@@ -110,6 +110,9 @@ model BranchMaster {
   printLogs             PrintLog[]                @relation("PrintLogBranch")
   labelJobs             LabelJob[]                @relation("LabelJobBranch")
 
+  // ── Made from (kit phase 1 A, 20261129100000) ───────────────────────────
+  itemBulkGodowns       ItemBulkGodown[]          @relation("ItemBulkGodownBranch")
+
   // ── GST provider integration ───────────────────────────────────────────
   // Only a branch that holds its OWN registration (br_gstin_no) is named on a
   // credential; the rest file under the company's.

@@ -185,10 +185,14 @@ export class ItemsMasterController {
   @ApiOperation({
     summary: 'Restore a soft-deleted item and the child rows deleted with it',
     description:
-      'Restores the item and ONLY the unit conversions, prices, EAN codes and reorders that were ' +
-      'soft-deleted together with it (at or after its deletion instant) — rows an earlier save had ' +
-      "removed stay deleted. The item's stock track policy is re-derived. One transaction. 409 when the " +
-      'item is not deleted, or when its name or one of its EAN codes now belongs to another live item.',
+      'Restores the item and ONLY the unit conversions, prices, EAN codes, reorders, Made from rows ' +
+      '(recipe_inputs) and bulk godown rows that were soft-deleted together with it (at or after its ' +
+      'deletion instant) — rows an earlier save had removed stay deleted. A revived Made from row is ' +
+      'not judged for what its input has become since (deleted, inactive, No stock), as the other ' +
+      "children are not. The item's stock track policy is re-derived. One transaction. 409 when the " +
+      'item is not deleted, when its name or one of its EAN codes now belongs to another live item, ' +
+      'or when its Made from rows would break the one-level rule (ITEM_RECIPE_PACK_INPUT_HAS_RECIPE, ' +
+      '_INPUT_IS_HAMPER, _USED_AS_PACK_INPUT, _IS_HAMPER_INPUT; field recipe_inputs, rule RESTORE).',
   })
   @ApiQuery({ name: 'item_id', schema: { type: 'string', format: 'uuid' } })
   @ApiCreatedResponse({ type: ItemCompositeSuccessDeleteDto })

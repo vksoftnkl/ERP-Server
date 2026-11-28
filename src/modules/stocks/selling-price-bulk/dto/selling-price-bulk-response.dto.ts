@@ -365,6 +365,44 @@ export class SellingPriceLineRowDto extends OmitType(SellingPriceRowDto, ['level
   itemStockUnit!: string | null;
 }
 
+/** Kit phase 1 A (plan §6.4) — a GET /stock/price-bulk line: the P1 line + the recipe cost. */
+export class SellingPriceGridLineRowDto extends SellingPriceLineRowDto {
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    example: 21.002,
+    description:
+      "Made from (RP13): the item's recipe cost w/o GST (recipe-cost.rules.ts: each first-choice " +
+      "input's line cost × qty per 1 × (1 + allowed loss %), + packing) × this line's unitFactor, " +
+      '6 dp, at this branch. null: no recipe, or an input without a line cost (recipeMissing).',
+  })
+  recipeCostWot!: number | null;
+
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    example: 22.0521,
+    description: 'recipeCostWot with GST: stockCostWithGst(recipeCostWot, taxPerc), 6 dp.',
+  })
+  recipeCost!: number | null;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: 'SUGAR 0.500 kg × 40.40 + 1 % + packing 0.60',
+    description: 'The recipe in words, per 1 base unit; null without a recipe.',
+  })
+  recipeText!: string | null;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description:
+      'The first-choice input with no line cost (its name), when recipeCostWot is null for it.',
+  })
+  recipeMissing!: string | null;
+}
+
 export class SellingPriceLinesMetaDto {
   @ApiProperty({ example: 200, description: 'ITEMS per page.' })
   limit!: number;
@@ -380,8 +418,8 @@ export class SellingPriceLinesMetaDto {
 }
 
 export class SellingPriceLinesDataDto {
-  @ApiProperty({ type: SellingPriceLineRowDto, isArray: true })
-  items!: SellingPriceLineRowDto[];
+  @ApiProperty({ type: SellingPriceGridLineRowDto, isArray: true })
+  items!: SellingPriceGridLineRowDto[];
 
   @ApiProperty({ type: SellingPriceLinesMetaDto })
   meta!: SellingPriceLinesMetaDto;

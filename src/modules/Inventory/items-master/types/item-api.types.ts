@@ -1,3 +1,4 @@
+import type { MadeFromItemFields } from '../../item-recipe/item-made-from.fields';
 export type { InventoryErrorDetail as ItemErrorDetail } from 'src/common/types/module-api.types';
 export type { InventoryErrorResponse as ItemErrorResponse } from 'src/common/types/module-api.types';
 export type { InventorySuccessResponse as ItemSuccessResponse } from 'src/common/types/module-api.types';
@@ -44,7 +45,12 @@ export interface BulkLoadItemPayload {
   tracking_type: string;
 }
 
-export interface ItemPayload {
+/**
+ * The card's item. Kit phase 1 A: the Made from tab + Scrap fields (MadeFromItemFields);
+ * item_is_kit / item_auto_break / item_auto_make left the card's answer on 2026-11-29 (the
+ * columns keep their 3.0 values; GET /item-price-details still answers them, read-only).
+ */
+export interface ItemPayload extends MadeFromItemFields {
   item_id: string;
   item_company_id: string | null;
   item_branch_id: string | null;
@@ -83,9 +89,6 @@ export interface ItemPayload {
   item_price_list: boolean;
   item_weigh_scale: boolean;
   item_retail_item: boolean;
-  item_is_kit: boolean;
-  item_auto_break: boolean;
-  item_auto_make: boolean;
   item_allow_loyalty: boolean;
   item_allow_promo: boolean;
   item_has_offer: boolean;
@@ -127,6 +130,8 @@ export interface ItemPayload {
   item_default_tax_name?: string | null;
   /** Sticker printing S-P1: the Sticker design's ptl_name (composite get). */
   item_barcode_sticker_name?: string | null;
+  /** Kit phase 1 A: the Scrap of item's name (composite get). */
+  item_scrap_of_item_name?: string | null;
   /** Composite get only (item master review 11-20 Q2): any unit row of the item, live or
    *  removed, is on a document line or a stock row — the base unit can no longer be re-picked. */
   item_units_in_use?: boolean;

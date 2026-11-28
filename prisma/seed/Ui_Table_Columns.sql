@@ -1,4 +1,4 @@
--- Seed: fixed.ui_table_columns -- the column layout of every entry-screen item grid (2572 rows).
+-- Seed: fixed.ui_table_columns -- the column layout of every entry-screen item grid (2599 rows).
 --
 -- Purchase 56-59 / 62 and Supplier Dues 65 / 66 as migration 20261029140000 left them, and 56 / 57
 -- as 20261102140000 left them (56: + 45..53, 57: + 23..27), and 59 as 20261104120000 left it
@@ -120,6 +120,15 @@
 -- Labels column, Qt keeps the slot hidden); every shown width x 100 / 95.38 (the rounding rest to Item), so the
 -- 16 default columns add up to 100.00 again and the 9 optional ones (Excess, Excess action, Model / design,
 -- Size, Colour, Sell A-D) stay on the same scale.
+-- 91 / 92 / 93 the item card's Made from tab (menu 29) as 20261129100000_kit_p1_made_from created them
+-- (plan-kit-phase-1 §5.4 item 2): numbers are the screen's column enums. 91 Inputs (editable): 0..10 shown
+-- (#, Input item, Unit, Qty per 1, Allowed loss %, Taken from, Line cost (w/o GST), Cost per 1, GST, Stock
+-- there, Can make; ids 2895-2905), Input item / Qty per 1 / Allowed loss % take focus, 11..14 hidden (IriId,
+-- InputItemId, LineNo, ChoiceNo; ids 2915-2918); 92 Used in (read-only): 0..5 shown (Item made from it, Qty
+-- per 1, A pack, Stock policy, Shelf min, On shelf; ids 2906-2911), 6 ItemId hidden (2919); 93 Bulk godowns
+-- (editable): 0..2 shown (Branch, Own bulk godown, Taken from; ids 2912-2914), Own bulk godown takes focus,
+-- 3 BranchId / 4 GodownId hidden (2920 / 2921). Shown widths are the mockup PNGs' pixel widths in
+-- proportion, 100.00 per table (the rounding rest to the widest).
 -- 51-55, 60, 61, 63, 64 were registered through the API and are not carried here yet.
 --
 -- A grid column exists for the client only if it has a row here: the entry screens
@@ -2460,6 +2469,36 @@ SELECT v.* FROM (VALUES
     ,(2880, 90  , 4  , 'Before'              , 11.07            , true , false, 4  , false, NULL, NULL, true , false, 'system')
     ,(2881, 90  , 5  , 'Reprint now'         , 15.36            , true , true , 5  , false, NULL, NULL, true , false, 'system')
     ,(2882, 90  , 6  , 'LineId'              , 0.00             , false, false, 6  , false, NULL, NULL, true , false, 'system')
+    -- ============ ITEM MADE FROM - INPUTS (id 91) ============
+    ,(2895, 91  , 0  , '#'                  , 3.11             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(2896, 91  , 1  , 'Input item'         , 27.99            , true , true , 1  , false, NULL, NULL, true , false, 'system')
+    ,(2897, 91  , 2  , 'Unit'               , 7.25             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(2898, 91  , 3  , 'Qty per 1'          , 7.77             , true , true , 3  , false, NULL, NULL, true , false, 'system')
+    ,(2899, 91  , 4  , 'Allowed loss %'     , 7.25             , true , true , 4  , false, NULL, NULL, true , false, 'system')
+    ,(2900, 91  , 5  , 'Taken from'         , 11.09            , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(2901, 91  , 6  , 'Line cost (w/o GST)', 8.08             , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(2902, 91  , 7  , 'Cost per 1'         , 7.77             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(2903, 91  , 8  , 'GST'                , 4.87             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(2904, 91  , 9  , 'Stock there'        , 7.88             , true , false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(2905, 91  , 10 , 'Can make'           , 6.94             , true , false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(2915, 91  , 11 , 'IriId'              , 0.00             , false, false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(2916, 91  , 12 , 'InputItemId'        , 0.00             , false, false, 12 , false, NULL, NULL, true , false, 'system')
+    ,(2917, 91  , 13 , 'LineNo'             , 0.00             , false, false, 13 , false, NULL, NULL, true , false, 'system')
+    ,(2918, 91  , 14 , 'ChoiceNo'           , 0.00             , false, false, 14 , false, NULL, NULL, true , false, 'system')
+    -- ============ ITEM MADE FROM - USED IN (id 92) ============
+    ,(2906, 92  , 0  , 'Item made from it'  , 27.96            , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(2907, 92  , 1  , 'Qty per 1'          , 14.41            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(2908, 92  , 2  , 'A pack'             , 10.17            , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(2909, 92  , 3  , 'Stock policy'       , 20.34            , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(2910, 92  , 4  , 'Shelf min'          , 13.56            , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(2911, 92  , 5  , 'On shelf'           , 13.56            , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(2919, 92  , 6  , 'ItemId'             , 0.00             , false, false, 6  , false, NULL, NULL, true , false, 'system')
+    -- ============ ITEM MADE FROM - BULK GODOWNS (id 93) ============
+    ,(2912, 93  , 0  , 'Branch'             , 26.87            , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(2913, 93  , 1  , 'Own bulk godown'    , 31.54            , true , true , 1  , false, NULL, NULL, true , false, 'system')
+    ,(2914, 93  , 2  , 'Taken from'         , 41.59            , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(2920, 93  , 3  , 'BranchId'           , 0.00             , false, false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(2921, 93  , 4  , 'GodownId'           , 0.00             , false, false, 4  , false, NULL, NULL, true , false, 'system')
     -- ============ (unnamed) (id null) ============
     ,(879 , NULL, 0  , '#'                     , 48               , false, false, 0  , false, NULL, NULL, true , false, 'system')
     ,(1   , NULL, 1  , 'Unit'                  , 325              , true , false, 1  , false, NULL, NULL, true , false, 'system')

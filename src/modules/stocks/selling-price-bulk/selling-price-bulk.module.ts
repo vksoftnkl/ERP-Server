@@ -8,6 +8,7 @@ import { PriceBucketGateway } from './price-bucket.gateway';
 import { PurchasePriceStepGateway } from './purchase-price-step.gateway';
 import { PurchasePriceStepService } from './purchase-price-step.service';
 import { ItemPriceLogModule } from '../../Inventory/item-price-log/item-price-log.module';
+import { ItemRecipeModule } from '../../Inventory/item-recipe/item-recipe.module';
 
 /**
  * Change Selling Price (bulk), menu 30.
@@ -30,7 +31,8 @@ import { ItemPriceLogModule } from '../../Inventory/item-price-log/item-price-lo
  */
 @Module({
   // ItemPriceLogModule: the save's writes go through its PriceMasterWriter (notes 144).
-  imports: [AuditLogModule, AppSettingsModule, ItemPriceLogModule],
+  // ItemRecipeModule (kit phase 1 A, RP13): the recipe cost on the GET's lines.
+  imports: [AuditLogModule, AppSettingsModule, ItemPriceLogModule, ItemRecipeModule],
   controllers: [SellingPriceBulkController],
   // P2 — PurchasePriceStepService: the purchase invoice's price step (PurchaseModule) and the
   // purchase view of menu 30; its gateway reads the bills.

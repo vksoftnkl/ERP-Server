@@ -1,4 +1,4 @@
--- Seed: fixed.dropdown_columns -- the column layout of every configured lookup popup (232 rows).
+-- Seed: fixed.dropdown_columns -- the column layout of every configured lookup popup (238 rows).
 --
 -- 72 EMPLOYEES BY DESIGNATION: its four columns (the live uuids 01a1789c-...) copied from the live
 -- rows (review step 5, decision 5, 2026-11-20); the dropdown was registered from the share file
@@ -18,6 +18,8 @@
 -- 81 STICKER DESIGNS (seven columns, pinned uuids 01a2129c-8100-...0810 - ...0816), 82 DEVICES - THIS BRANCH
 -- (...8200-...0820 - ...0822) and 83 USERS - THIS COMPANY (...8300-...0830 - ...0832) as migration
 -- 20261126100000_sticker_printing_sp1 inserts them.
+-- 84 ITEMS - RECIPE INPUTS: its six columns (pinned uuids 01a2129c-8400-...0840 - ...0845) as migration
+-- 20261129100000_kit_p1_made_from inserts them.
 -- 48 PRINT PURPOSES - DESKTOP: column 2 Company (ppo_company_id, hidden; pinned uuid ...0482) as
 -- migration 20261116130000_print_purpose_dropdown_company inserts it.
 --
@@ -342,6 +344,13 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-8300-7000-8000-000000000830', 83, 0, '#'                   , 'usr_id'            , NULL                  , 'Text'   , 10.00 , 'Left'  , false, false, 'system')
     ,('01a2129c-8300-7000-8000-000000000831', 83, 1, 'Login'               , 'usr_login_name'    , NULL                  , 'Text'   , 40.00 , 'Left'  , true , true , 'system')
     ,('01a2129c-8300-7000-8000-000000000832', 83, 2, 'Name'                , 'usr_full_name'     , NULL                  , 'Text'   , 60.00 , 'Left'  , true , true , 'system')
+    -- ============ ITEMS - RECIPE INPUTS (id 84) ============
+    ,('01a2129c-8400-7000-8000-000000000840', 84, 0, '#'                 , 'item_id'             , NULL                  , 'Text'   , 10.00 , 'Left' , false, false, 'system')
+    ,('01a2129c-8400-7000-8000-000000000841', 84, 1, 'Code'              , 'item_code'           , NULL                  , 'Text'   , 15.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8400-7000-8000-000000000842', 84, 2, 'Item'              , 'item_name_en'        , NULL                  , 'Text'   , 50.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8400-7000-8000-000000000843', 84, 3, 'Unit'              , 'unit_name'           , NULL                  , 'Text'   , 15.00 , 'Left' , true , false, 'system')
+    ,('01a2129c-8400-7000-8000-000000000844', 84, 4, 'Stock'             , 'stock_qty'           , NULL                  , 'Numeric', 20.00 , 'Right', true , false, 'system')
+    ,('01a2129c-8400-7000-8000-000000000845', 84, 5, 'Barcode'           , 'item_default_barcode', NULL                  , 'Text'   , 10.00 , 'Left' , false, true , 'system')
 ) AS v(dropdown_columns_id, dropdown_columns_dropdown_id, dropdown_columns_no, dropdown_columns_name, dropdown_columns_sql_name, dropdown_columns_alias, dropdown_columns_data_type, dropdown_columns_width, dropdown_columns_allignment, dropdown_columns_visiblity, dropdown_columns_filter, dropdown_columns_created_by)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.dropdown_columns existing

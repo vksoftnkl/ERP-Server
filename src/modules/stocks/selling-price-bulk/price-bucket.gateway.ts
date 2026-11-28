@@ -49,6 +49,8 @@ export interface ListSellingPricesArgs {
   /** The EFFECTIVE preset: the item's own, else its group's. */
   trackPresetId?: string;
   taxId?: string;
+  /** Kit phase 1 A (RP13): only items whose live Made from rows name this item (any line or choice). */
+  madeFromItemId?: string;
   /** Inactive items are left out unless this is false. */
   activeOnly: boolean;
   limit: number;
@@ -704,6 +706,12 @@ export class PriceBucketGateway {
                            (SELECT g.itg_track_preset_id FROM inventory.item_group_master g
                              WHERE g.itg_id = i.item_group_id)) = ${args.trackPresetId ?? null}::uuid)
           AND (${args.taxId ?? null}::uuid IS NULL OR i.item_default_tax_id = ${args.taxId ?? null}::uuid)
+          AND (${args.madeFromItemId ?? null}::uuid IS NULL
+               OR EXISTS (SELECT 1 FROM inventory.item_recipe_input r
+                           WHERE r.iri_item_id = i.item_id
+                             AND r.iri_input_item_id = ${args.madeFromItemId ?? null}::uuid
+                             AND r.iri_is_deleted = false
+                             AND r.iri_is_active = true))
           AND (${args.activeOnly} = false OR i.item_is_active = true)`;
   }
 

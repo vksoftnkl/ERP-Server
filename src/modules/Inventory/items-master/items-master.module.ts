@@ -12,6 +12,7 @@ import { StockTrackPolicyModule } from 'src/modules/stocks/stock-track-policy/st
 import { AppSettingsModule } from 'src/modules/settings/appSettings/app-settings.module';
 import { CommonPostingModule } from 'src/common/posting/posting.module';
 import { ItemHsnCheckService } from './item-hsn-check.service';
+import { ItemRecipeModule } from '../item-recipe/item-recipe.module';
 @Module({
   imports: [
     AuditLogModule,
@@ -22,6 +23,7 @@ import { ItemHsnCheckService } from './item-hsn-check.service';
     StockTrackPolicyModule,
     AppSettingsModule, // inventory.hsn_check / hsn_min_length (item master review point 1)
     CommonPostingModule, // StatutoryService.hsnDigits (GST rule 46)
+    ItemRecipeModule, // kit phase 1 A: the Made from tab (recipe, bulk godowns, RP7)
   ],
   controllers: [ItemsMasterController],
   providers: [ItemsMasterService, ItemMasterUpdateService, ItemHsnCheckService, ItemExceptionFilter],

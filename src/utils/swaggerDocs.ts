@@ -74,6 +74,7 @@ import { OpeningStockVoucherModule } from '../modules/stocks/opening-stock-vouch
 import { PhysicalStockVoucherModule } from '../modules/stocks/physical-stock-voucher/physical-stock-voucher.module';
 import { StockTransferModule } from '../modules/stocks/stock-transfer/stock-transfer.module';
 import { SellingPriceBulkModule } from '../modules/stocks/selling-price-bulk/selling-price-bulk.module';
+import { ItemRecipeModule } from '../modules/Inventory/item-recipe/item-recipe.module';
 import { PromotionLoyaltyPointsModule } from '../modules/sales/loyalty/promotion-loyalty-points.module';
 import { PromotionSchemeModule } from '../modules/sales/promotion-scheme/promotion-scheme.module';
 import { ItemsGroupMasterModule } from 'src/modules/Inventory/items-group-master/items-group-master.module';
@@ -244,7 +245,7 @@ export const swaggerModuleDocuments = [
     path: 'items',
     title: 'Items API',
     description: 'Items module endpoints',
-    include: [ItemsMasterModule],
+    include: [ItemsMasterModule, ItemRecipeModule],
   },
   {
     path: 'accounts-group',

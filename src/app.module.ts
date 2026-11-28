@@ -150,6 +150,7 @@ import { ItemsQtyPriceMasterModule } from './modules/Inventory/items-qty-price-m
 import { ItemQtyRatesModule } from './modules/Inventory/item-qty-rates/item-qty-rates.module';
 import { ItemsTaxHistoryMasterModule } from './modules/Inventory/items-tax-history-master/items-tax-history-master.module';
 import { ItemsMasterModule } from './modules/Inventory/items-master/items-master.module';
+import { ItemRecipeModule } from './modules/Inventory/item-recipe/item-recipe.module';
 import { StickersModule } from './modules/Inventory/stickers/stickers.module';
 const parseNumber = (value: string | undefined, fallback: number): number => {
   if (!value) {
@@ -212,6 +213,7 @@ const isThrottlerEnabled = parseBoolean(process.env.THROTTLE_ENABLED, true);
     ItemQtyRatesModule,
     ItemsTaxHistoryMasterModule,
     ItemsMasterModule,
+    ItemRecipeModule, // kit phase 1 A: GET /items/recipe/facts
     // Sticker printing S-P1 (menu 32): /stickers/*.
     StickersModule,
     AccGroupMasterModule,

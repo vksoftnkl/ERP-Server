@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { ItemRecipeService } from '../../Inventory/item-recipe/item-recipe.service';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { AuditLogService } from 'src/modules/audit-log/audit-log.service';
@@ -51,6 +52,7 @@ import {
   type PriceVerdict,
   type SellingPriceBackResult,
   type SellingPriceLinePageMeta,
+  type SellingPriceGridLineRow,
   type SellingPriceLineRow,
   type SellingPriceProblem,
   type SellingPriceRow,
@@ -240,6 +242,8 @@ export class SellingPriceBulkService {
     private readonly gateway: PriceBucketGateway,
     /** Notes 144 — every price write goes through it, and is logged by it. */
     private readonly writer: PriceMasterWriter,
+    /** Kit phase 1 A (RP13): the recipe cost on the GET's lines. Optional for hand-built specs. */
+    @Optional() private readonly itemRecipe?: ItemRecipeService,
   ) {}
 
   /** §3 — Q25, paged. */
@@ -275,7 +279,7 @@ export class SellingPriceBulkService {
    */
   async listPriceLines(
     queryDto: ListSellingPriceQueryDto,
-  ): Promise<{ items: SellingPriceLineRow[]; meta: SellingPriceLinePageMeta }> {
+  ): Promise<{ items: SellingPriceGridLineRow[]; meta: SellingPriceLinePageMeta }> {
     await this.assertCanEditPrices();
     await this.assertBranchAllowed(queryDto.branchId);
     const limit = Math.min(queryDto.limit ?? DEFAULT_PRICE_GRID_LIMIT, MAX_PRICE_GRID_LIMIT);
@@ -292,16 +296,32 @@ export class SellingPriceBulkService {
       itemCategoryId: queryDto.itemCategoryId,
       trackPresetId: queryDto.trackPresetId,
       taxId: queryDto.taxId,
+      madeFromItemId: queryDto.madeFromItemId,
       activeOnly: queryDto.activeOnly ?? true,
       unpricedOnly: queryDto.unpricedOnly === true,
       limit,
       offset,
     });
-    const items = await this.decorateLines(this.prisma, page.items, {
+    const lines = await this.decorateLines(this.prisma, page.items, {
       companyId: queryDto.companyId,
       branchId: queryDto.branchId,
       withSpread: true,
     });
+    // Kit phase 1 A (plan §6.4, RP13): each line's recipe cost at this branch, for the Made from
+    // filter and the tool "Cost = recipe cost" (the save is today's POST).
+    const items: SellingPriceGridLineRow[] = this.itemRecipe
+      ? await this.itemRecipe.lineKeys(
+          this.prisma,
+          { companyId: queryDto.companyId, branchId: queryDto.branchId },
+          lines,
+        )
+      : lines.map((line) => ({
+          ...line,
+          recipeCostWot: null,
+          recipeCost: null,
+          recipeText: null,
+          recipeMissing: null,
+        }));
     return { items, meta: page.meta };
   }
 

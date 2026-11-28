@@ -78,12 +78,30 @@ export class ItemPayloadDto {
   item_weigh_scale!: boolean;
   @ApiProperty()
   item_retail_item!: boolean;
+  // Kit phase 1 A — the Made from tab + Scrap. (item_is_kit / item_auto_break / item_auto_make
+  // left the answer on 2026-11-29; the save still accepts and ignores them.)
+  @ApiProperty({ enum: ['NORMAL', 'MAKE_WHEN_SHORT', 'NO_STOCK'] })
+  item_stock_policy!: string;
+  @ApiProperty({
+    description:
+      'N3: true when the bill honours the Stock policy today (NORMAL). False for MAKE_WHEN_SHORT / ' +
+      'NO_STOCK until kit phase C: the bill still sells from stock — the card shows its amber line.',
+  })
+  item_stock_policy_at_bill!: boolean;
   @ApiProperty()
-  item_is_kit!: boolean;
+  item_is_pack_of_input!: boolean;
+  @ApiProperty({ description: 'Per 1 base unit, w/o GST.' })
+  item_packing_charge!: number;
+  @ApiProperty({ nullable: true, type: String, enum: ['VEG', 'NON_VEG', 'NOT_FOOD'] })
+  item_food_type!: string | null;
+  @ApiProperty({ nullable: true, type: String })
+  item_label_note!: string | null;
   @ApiProperty()
-  item_auto_break!: boolean;
-  @ApiProperty()
-  item_auto_make!: boolean;
+  item_is_scrap!: boolean;
+  @ApiProperty({ nullable: true, type: Number, description: 'w/o GST per base unit.' })
+  item_scrap_rate!: number | null;
+  @ApiProperty({ nullable: true, type: String, format: 'uuid' })
+  item_scrap_of_item_id!: string | null;
   @ApiProperty()
   item_allow_loyalty!: boolean;
   @ApiProperty()
@@ -219,6 +237,12 @@ export class ItemPayloadDto {
       'resolved on the composite get endpoint',
   })
   item_barcode_sticker_name?: string | null;
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: 'Kit phase 1 A: the name of item_scrap_of_item_id (composite get and save).',
+  })
+  item_scrap_of_item_name?: string | null;
   @ApiPropertyOptional({
     type: Boolean,
     description:

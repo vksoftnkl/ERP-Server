@@ -3044,6 +3044,7 @@ Table godown_locations {
   saleDcReturnItems sale_dc_return_item [not null]
   transportBandsFrom txn_transport_detail [not null]
   transportBandsTo txn_transport_detail [not null]
+  itemBulkGodowns item_bulk_godown [not null]
   gdlSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
 }
 
@@ -3145,6 +3146,37 @@ brand_is_deleted (notes 139 A2/B6). Partial + expression, so DB-only, never decl
   children item_brand_master [not null]
   promotionSchemeItems promotion_scheme_item [not null]
   loyaltySchemeItems loyalty_scheme_item [not null]
+}
+
+Table item_bulk_godown {
+  ibgId String [pk, note: 'Deterministic: uuid v5 of item id + branch id (written by the server).']
+  ibgItemId String [not null]
+  ibgBranchId String [not null]
+  ibgGodownId String [not null]
+  ibgIsActive Boolean [not null, default: true]
+  ibgIsDeleted Boolean [not null, default: false]
+  ibgCreatedOn DateTime [default: `now()`, not null]
+  ibgCreatedBy String
+  ibgModifiedOn DateTime [default: `now()`, not null]
+  ibgModifiedBy String
+  ibgSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
+  item item_master [not null]
+  branch branch_master [not null]
+  godown godown_locations [not null]
+
+  Note: 'inventory.item_bulk_godown — an item\'s own bulk godown per branch (item card
+Made from tab, Q8 / Q15; kit phase 1 A, plan section 5.3, migration
+20261129100000_kit_p1_made_from). Where packs and hampers take this item
+from at that branch. Fill only the exceptions: no row = the branch setting
+inventory.bulk_godown, else the shop.
+
+ibgId has NO default: the server writes a DETERMINISTIC id (uuid v5 of item
+id + branch id), so two offline writes of one item and branch are the same
+row. No UNIQUE; the server checks the godown belongs to the branch
+(ITEM_BULK_GODOWN_NOT_IN_BRANCH) and one row per branch (ITEM_BULK_GODOWN_TWICE).
+
+Partial indexes (DB-only): ix_ibg_item_branch (ibgItemId, ibgBranchId)
+WHERE NOT ibg_is_deleted; ix_sync_pending_item_bulk_godown.'
 }
 
 Table item_colour_master {
@@ -3260,6 +3292,16 @@ Table item_master {
   itemItcClass String
   itemShortagePct Decimal
   itemDefaultMarkupPct Decimal
+  itemStockPolicy String [not null, default: 'NORMAL', note: 'NORMAL | MAKE_WHEN_SHORT | NO_STOCK (Q20). The bill honours the two bill
+policies from phase C; until then the item sells from stock (N3).']
+  itemIsPackOfInput Boolean [not null, default: false, note: 'A pack of its one input (exactly one recipe line, "or" rows allowed; Q17).']
+  itemPackingCharge Decimal [not null, default: 0, note: 'Packing per 1 base unit, w/o GST.']
+  itemFoodType String [note: 'Pack label (SM11): VEG | NON_VEG | NOT_FOOD; NULL = not set.']
+  itemLabelNote String [note: 'Pack label note (SM11 / S12).']
+  itemIsScrap Boolean [not null, default: false, note: 'Scrap tick (Q14): comes OUT of a Make or Break as scrap / by-product.']
+  itemScrapRate Decimal [note: 'w/o GST per base unit (Q16, Q21); only on a Scrap item.']
+  itemScrapOfItemId String [note: 'The input this scrap is the same material as; NULL = packing scrap.
+FK fk_item_scrap_of, SET NULL when that item row goes.']
   itemCustGroup String
   itemBaseUnitId String
   itemIsService Boolean [not null, default: false]
@@ -3277,9 +3319,9 @@ Table item_master {
   itemPriceList Boolean [not null, default: false]
   itemWeighScale Boolean [not null, default: false]
   itemRetailItem Boolean [not null, default: true]
-  itemIsKit Boolean [not null, default: false]
-  itemAutoBreak Boolean [not null, default: false]
-  itemAutoMake Boolean [not null, default: false]
+  itemIsKit Boolean [not null, default: false, note: 'Retired from the card by kit phase 1 (20261129100000); kept for 3.0 imports.']
+  itemAutoBreak Boolean [not null, default: false, note: 'Retired from the card by kit phase 1; kept for 3.0 imports.']
+  itemAutoMake Boolean [not null, default: false, note: 'Retired from the card by kit phase 1 (Stock policy NO_STOCK replaces it).']
   itemAllowLoyalty Boolean [not null, default: false]
   itemAllowPromo Boolean [not null, default: false]
   itemHasOffer Boolean [not null, default: false]
@@ -3358,6 +3400,11 @@ changes nothing until this item is explicitly re-saved.']
   saleDcItems sale_dc_item [not null]
   saleDcReturnItems sale_dc_return_item [not null]
   labelJobLines label_job_line [not null]
+  scrapOf item_master
+  scrapItems item_master [not null]
+  recipeInputs item_recipe_input [not null, note: 'This item\'s recipe lines (it is the made item).']
+  recipeUsedIn item_recipe_input [not null, note: 'Recipe lines naming this item as an input ("Used in").']
+  bulkGodowns item_bulk_godown [not null]
   itemSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
 }
 
@@ -3530,6 +3577,47 @@ Table item_qty_price {
   branch branch_master
   priceLevel item_price_levels
   party customers
+}
+
+Table item_recipe_input {
+  iriId String [pk]
+  iriItemId String [not null, note: 'The made item (pack or hamper).']
+  iriLineNo Int [not null]
+  iriChoiceNo Int [not null, default: 1, note: '1 = first choice; 2, 3 .. = "or" rows of the same line.']
+  iriInputItemId String [not null]
+  iriQty Decimal [not null, note: 'In the input\'s base unit, per 1 base unit of the made item.']
+  iriLossPct Decimal [not null, default: 0, note: 'Allowed loss %, 0 to below 100 (2.0408 = the 3.0 "49 kg from 50").']
+  iriIsActive Boolean [not null, default: true]
+  iriIsDeleted Boolean [not null, default: false]
+  iriCreatedOn DateTime [default: `now()`, not null]
+  iriCreatedBy String
+  iriModifiedOn DateTime [default: `now()`, not null]
+  iriModifiedBy String
+  iriSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
+  madeItem item_master [not null]
+  inputItem item_master [not null]
+
+  Note: 'inventory.item_recipe_input — the item card\'s Made from tab (menu 29,
+Ctrl+5): what goes into 1 base unit of a made item (kit phase 1 A, plan
+inventory/kit-repack/plan-kit-phase-1-2026-11-27.md section 5.2, migration
+20261129100000_kit_p1_made_from).
+
+A pack has one line (and its "or" rows); a hamper several. iriLineNo 1..n,
+iriChoiceNo 1 = the first choice, 2.. = the "or" rows of that line in
+priority order (Q12 b / c). One level only (Q10): an input may be a pack,
+never a hamper; a pack\'s input has no recipe (the card save checks).
+
+NO UNIQUE (offline): a recipe edited at two places meets on the item row
+(the header fields are item_master columns) and adds rows; the card save
+refuses an input twice (ITEM_RECIPE_INPUT_TWICE), a Make names a broken
+recipe (SCV_RECIPE_BROKEN, phase B1).
+
+CHECK constraints (DB-only): ck_iri_line_no (>= 1), ck_iri_choice_no (>= 1),
+ck_iri_not_self (input <> made item), ck_iri_qty (> 0), ck_iri_loss_pct
+(0 to below 100).
+Partial indexes (DB-only): ix_iri_item (iriItemId, iriLineNo, iriChoiceNo)
+and ix_iri_input (iriInputItemId), both WHERE NOT iri_is_deleted;
+ix_sync_pending_item_recipe_input.'
 }
 
 Table item_reorders {
@@ -4385,6 +4473,7 @@ Table branch_master {
   printerProfiles printer_profile [not null]
   printLogs print_log [not null]
   labelJobs label_job [not null]
+  itemBulkGodowns item_bulk_godown [not null]
   gstCredentials gst_company_credential [not null]
   loyaltyMembersEnrolled loyalty_member [not null]
   loyaltyLedgerRows loyalty_ledger [not null]
@@ -13665,6 +13754,12 @@ Ref: item_batch_stock.ibsBatchId > item_batch_master.btmId
 
 Ref: item_brand_master.brand_parent_id - item_brand_master.brand_id [delete: Restrict]
 
+Ref: item_bulk_godown.ibgItemId > item_master.itemId [delete: Restrict]
+
+Ref: item_bulk_godown.ibgBranchId > branch_master.brId [delete: Restrict]
+
+Ref: item_bulk_godown.ibgGodownId > godown_locations.gdlId [delete: Restrict]
+
 Ref: item_colour_master.iclCompanyId > companys.compId [delete: Restrict]
 
 Ref: item_ean_codes.eanUcUnitId > item_unit_conversion.iucId [delete: Restrict]
@@ -13687,6 +13782,8 @@ Ref: item_master.itemDefaultTaxId > tax_rate_master.taxId [delete: Restrict]
 
 Ref: item_master.itemCompanyId > companys.compId [delete: Restrict]
 
+Ref: item_master.itemScrapOfItemId - item_master.itemId [delete: Set Null]
+
 Ref: item_price_master.ipmItemId > item_master.itemId [delete: Restrict]
 
 Ref: item_price_master.ipmCompanyId > companys.compId [delete: Restrict]
@@ -13708,6 +13805,10 @@ Ref: item_qty_price.iqpBranchId > branch_master.brId [delete: Restrict]
 Ref: item_qty_price.iqpPriceLevel > item_price_levels.iplId [delete: Restrict]
 
 Ref: item_qty_price.iqpPartyId > customers.cusId [delete: Restrict]
+
+Ref: item_recipe_input.iriItemId > item_master.itemId [delete: Restrict]
+
+Ref: item_recipe_input.iriInputItemId > item_master.itemId [delete: Restrict]
 
 Ref: item_reorders.irItemId > item_master.itemId [delete: Restrict]
 

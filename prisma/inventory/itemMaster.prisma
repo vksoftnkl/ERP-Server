@@ -24,6 +24,29 @@ model ItemMaster {
   itemItcClass         String?  @db.VarChar(15) @map("item_itc_class")             // ELIGIBLE | INELIGIBLE | BLOCKED_17_5
   itemShortagePct      Decimal? @db.Decimal(5, 2) @map("item_shortage_pct")
   itemDefaultMarkupPct Decimal? @db.Decimal(7, 3) @map("item_default_markup_pct")
+  // Made from + scrap (kit phase 1 A, migration 20261129100000; plan section 5.1).
+  // CHECKs (DB-only, value-shape): ck_item_stock_policy, ck_item_packing_charge,
+  // ck_item_food_type, ck_item_scrap_rate, ck_item_scrap_of_not_self,
+  // ck_item_scrap_fields (Scrap rate / Scrap of only on a Scrap item). Partial
+  // ix_item_scrap (item_company_id) WHERE item_is_scrap AND NOT deleted is DB-only.
+  /// NORMAL | MAKE_WHEN_SHORT | NO_STOCK (Q20). The bill honours the two bill
+  /// policies from phase C; until then the item sells from stock (N3).
+  itemStockPolicy      String   @default("NORMAL") @db.VarChar(20) @map("item_stock_policy")
+  /// A pack of its one input (exactly one recipe line, "or" rows allowed; Q17).
+  itemIsPackOfInput    Boolean  @default(false) @map("item_is_pack_of_input")
+  /// Packing per 1 base unit, w/o GST.
+  itemPackingCharge    Decimal  @default(0) @db.Decimal(18, 4) @map("item_packing_charge")
+  /// Pack label (SM11): VEG | NON_VEG | NOT_FOOD; NULL = not set.
+  itemFoodType         String?  @db.VarChar(10) @map("item_food_type")
+  /// Pack label note (SM11 / S12).
+  itemLabelNote        String?  @db.VarChar(500) @map("item_label_note")
+  /// Scrap tick (Q14): comes OUT of a Make or Break as scrap / by-product.
+  itemIsScrap          Boolean  @default(false) @map("item_is_scrap")
+  /// w/o GST per base unit (Q16, Q21); only on a Scrap item.
+  itemScrapRate        Decimal? @db.Decimal(18, 4) @map("item_scrap_rate")
+  /// The input this scrap is the same material as; NULL = packing scrap.
+  /// FK fk_item_scrap_of, SET NULL when that item row goes.
+  itemScrapOfItemId    String?  @db.Uuid @map("item_scrap_of_item_id")
   itemCustGroup        String?  @db.Uuid @map("item_cust_group")
   // Units / Batch / Expiry
   itemBaseUnitId       String?  @db.Uuid @map("item_base_unit_id")
@@ -44,8 +67,11 @@ model ItemMaster {
   itemPriceList        Boolean  @default(false) @map("item_price_list")
   itemWeighScale       Boolean  @default(false) @map("item_weigh_scale")
   itemRetailItem       Boolean  @default(true)  @map("item_retail_item")
+  /// Retired from the card by kit phase 1 (20261129100000); kept for 3.0 imports.
   itemIsKit            Boolean  @default(false) @map("item_is_kit")
+  /// Retired from the card by kit phase 1; kept for 3.0 imports.
   itemAutoBreak        Boolean  @default(false) @map("item_auto_break")
+  /// Retired from the card by kit phase 1 (Stock policy NO_STOCK replaces it).
   itemAutoMake         Boolean  @default(false) @map("item_auto_make")
   itemAllowLoyalty     Boolean  @default(false) @map("item_allow_loyalty")
   itemAllowPromo       Boolean  @default(false) @map("item_allow_promo")
@@ -142,6 +168,15 @@ model ItemMaster {
 
   // ── Sticker printing (20261126100000) ───────────────────────────────────
   labelJobLines         LabelJobLine[]            @relation("LabelJobLineItem")
+
+  // ── Made from + scrap (kit phase 1 A, 20261129100000) ───────────────────
+  scrapOf               ItemMaster?               @relation("ItemScrapOf", fields: [itemScrapOfItemId], references: [itemId], onUpdate: Cascade, onDelete: SetNull, map: "fk_item_scrap_of")
+  scrapItems            ItemMaster[]              @relation("ItemScrapOf")
+  /// This item's recipe lines (it is the made item).
+  recipeInputs          ItemRecipeInput[]         @relation("ItemRecipeInputMadeItem")
+  /// Recipe lines naming this item as an input ("Used in").
+  recipeUsedIn          ItemRecipeInput[]         @relation("ItemRecipeInputInputItem")
+  bulkGodowns           ItemBulkGodown[]          @relation("ItemBulkGodownItem")
   /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
   itemSyncDate DateTime? @db.Timestamptz(6) @map("item_sync_date")
 

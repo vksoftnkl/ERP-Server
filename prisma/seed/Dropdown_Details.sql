@@ -1,4 +1,4 @@
--- Seed: fixed.dropdown_details -- the configured lookup popups and their SQL (65 rows).
+-- Seed: fixed.dropdown_details -- the configured lookup popups and their SQL (66 rows).
 --
 -- 75 QTY PRICE - SELLING LEVELS (menu 244's Price level picker) as migration
 -- 20261106160000_qty_price_layout_fixes inserts it.
@@ -17,6 +17,8 @@
 -- 20261126100000_sticker_printing_sp1 inserts them.
 -- 82 also lists the counters with no branch of their own that printed sticker jobs at this branch
 -- (D8 VKPOS1 at Acme CBE), as migration 20261126100100_sticker_sp1_wording leaves it.
+-- 84 ITEMS - RECIPE INPUTS (item card Made from tab Input item picker; menu 30 Filter Made from) as
+-- migration 20261129100000_kit_p1_made_from inserts it.
 -- 48 PRINT PURPOSES - DESKTOP returns ppo_company_id (Voucher Types decision 61) as migration
 -- 20261116130000_print_purpose_dropdown_company sets it.
 -- 8 company and 5 branch list active, not-deleted rows only, regional SQL NULL (review list
@@ -655,6 +657,33 @@ ORDER BY e.emp_name$seed$, NULL)
    AND u.usr_is_active = true
    AND (u.usr_company_id IS NULL OR u.usr_company_id::text = 'icompany_id')
  ORDER BY u.usr_login_name$seed$, NULL)
+    ,(84, 'ITEMS - RECIPE INPUTS', 'Item card Made from tab (menu 29) Input item picker, and Change Selling Price (menu 30) Filter Made from: live, active, non-service items of this company or shared (company NULL), without the "No stock of its own" items and the hampers (a live recipe that is not a pack; a pack may go into a hamper, Q10); code, name, base unit, SALEABLE on-hand stock at this branch (all godowns, base unit), barcode searched but hidden. Params icompany_id, ibranch_id, always sent; compared as text, never cast.', 'item_name_en'       , 'asc'      , 12, true , 0   , 'Desktop', 'item_name_en'     , 'system', $seed$SELECT i.item_id,
+       COALESCE(i.item_code, '') AS item_code,
+       i.item_name_en,
+       COALESCE(u.unit_name, '') AS unit_name,
+       COALESCE(s.stock_qty, 0) AS stock_qty,
+       COALESCE(i.item_default_barcode, '') AS item_default_barcode
+  FROM inventory.item_master i
+  LEFT JOIN inventory.item_unit_master u ON u.unit_id = i.item_base_unit_id
+  LEFT JOIN (SELECT b.sbl_item_id, SUM(b.sbl_on_hand_qty) AS stock_qty
+               FROM stock.stock_balance b
+              WHERE b.sbl_is_deleted = false
+                AND b.sbl_bucket = 'SALEABLE'
+                AND b.sbl_company_id::text = 'icompany_id'
+                AND b.sbl_branch_id::text = 'ibranch_id'
+              GROUP BY b.sbl_item_id) s ON s.sbl_item_id = i.item_id
+ WHERE i.item_is_deleted = false
+   AND i.item_is_active = true
+   AND i.item_is_service = false
+   AND (i.item_company_id IS NULL OR i.item_company_id::text = 'icompany_id')
+   AND i.item_stock_policy <> 'NO_STOCK'
+   AND (i.item_is_pack_of_input = true
+        OR NOT EXISTS (SELECT 1
+                         FROM inventory.item_recipe_input r
+                        WHERE r.iri_item_id = i.item_id
+                          AND r.iri_is_deleted = false
+                          AND r.iri_is_active = true))
+ ORDER BY i.item_name_en$seed$, NULL)
 ON CONFLICT (dropdown_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

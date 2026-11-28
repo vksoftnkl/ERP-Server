@@ -1,0 +1,48 @@
+/// inventory.item_recipe_input — the item card's Made from tab (menu 29,
+/// Ctrl+5): what goes into 1 base unit of a made item (kit phase 1 A, plan
+/// inventory/kit-repack/plan-kit-phase-1-2026-11-27.md section 5.2, migration
+/// 20261129100000_kit_p1_made_from).
+///
+/// A pack has one line (and its "or" rows); a hamper several. iriLineNo 1..n,
+/// iriChoiceNo 1 = the first choice, 2.. = the "or" rows of that line in
+/// priority order (Q12 b / c). One level only (Q10): an input may be a pack,
+/// never a hamper; a pack's input has no recipe (the card save checks).
+///
+/// NO UNIQUE (offline): a recipe edited at two places meets on the item row
+/// (the header fields are item_master columns) and adds rows; the card save
+/// refuses an input twice (ITEM_RECIPE_INPUT_TWICE), a Make names a broken
+/// recipe (SCV_RECIPE_BROKEN, phase B1).
+///
+/// CHECK constraints (DB-only): ck_iri_line_no (>= 1), ck_iri_choice_no (>= 1),
+/// ck_iri_not_self (input <> made item), ck_iri_qty (> 0), ck_iri_loss_pct
+/// (0 to below 100).
+/// Partial indexes (DB-only): ix_iri_item (iriItemId, iriLineNo, iriChoiceNo)
+/// and ix_iri_input (iriInputItemId), both WHERE NOT iri_is_deleted;
+/// ix_sync_pending_item_recipe_input.
+model ItemRecipeInput {
+  iriId           String    @id(map: "pk_item_recipe_input") @default(dbgenerated("uuidv7()")) @db.Uuid @map("iri_id")
+  /// The made item (pack or hamper).
+  iriItemId       String    @db.Uuid                               @map("iri_item_id")
+  iriLineNo       Int                                              @map("iri_line_no")
+  /// 1 = first choice; 2, 3 .. = "or" rows of the same line.
+  iriChoiceNo     Int       @default(1) @db.SmallInt               @map("iri_choice_no")
+  iriInputItemId  String    @db.Uuid                               @map("iri_input_item_id")
+  /// In the input's base unit, per 1 base unit of the made item.
+  iriQty          Decimal   @db.Decimal(18, 6)                     @map("iri_qty")
+  /// Allowed loss %, 0 to below 100 (2.0408 = the 3.0 "49 kg from 50").
+  iriLossPct      Decimal   @default(0) @db.Decimal(7, 4)          @map("iri_loss_pct")
+  iriIsActive     Boolean   @default(true)                         @map("iri_is_active")
+  iriIsDeleted    Boolean   @default(false)                        @map("iri_is_deleted")
+  iriCreatedOn    DateTime  @default(now()) @db.Timestamptz(6)     @map("iri_created_on")
+  iriCreatedBy    String?   @db.VarChar(100)                       @map("iri_created_by")
+  iriModifiedOn   DateTime  @default(now()) @db.Timestamptz(6)     @map("iri_modified_on")
+  iriModifiedBy   String?   @db.VarChar(100)                       @map("iri_modified_by")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  iriSyncDate     DateTime? @db.Timestamptz(6)                     @map("iri_sync_date")
+
+  madeItem        ItemMaster @relation("ItemRecipeInputMadeItem",  fields: [iriItemId],      references: [itemId], onUpdate: Cascade, onDelete: Restrict, map: "fk_iri_item")
+  inputItem       ItemMaster @relation("ItemRecipeInputInputItem", fields: [iriInputItemId], references: [itemId], onUpdate: Cascade, onDelete: Restrict, map: "fk_iri_input_item")
+
+  @@map("item_recipe_input")
+  @@schema("inventory")
+}

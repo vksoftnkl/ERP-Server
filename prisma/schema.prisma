@@ -4969,6 +4969,9 @@ model GodownLocation {
   // it is depends on ttdDirection.
   transportBandsFrom    TxnTransportDetail[]      @relation("TransportBandFromGodown")
   transportBandsTo      TxnTransportDetail[]      @relation("TransportBandToGodown")
+
+  // ── Made from (kit phase 1 A, 20261129100000) ───────────────────────────
+  itemBulkGodowns       ItemBulkGodown[]          @relation("ItemBulkGodownGodown")
   /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
   gdlSyncDate DateTime? @db.Timestamptz(6) @map("gdl_sync_date")
 
@@ -5152,6 +5155,43 @@ model ItemBrandMaster {
   @@index([brand_is_active], map: "idx_brand_active")
 }
 
+// ----- prisma/inventory/itemBulkGodown.prisma -----
+/// inventory.item_bulk_godown — an item's own bulk godown per branch (item card
+/// Made from tab, Q8 / Q15; kit phase 1 A, plan section 5.3, migration
+/// 20261129100000_kit_p1_made_from). Where packs and hampers take this item
+/// from at that branch. Fill only the exceptions: no row = the branch setting
+/// inventory.bulk_godown, else the shop.
+///
+/// ibgId has NO default: the server writes a DETERMINISTIC id (uuid v5 of item
+/// id + branch id), so two offline writes of one item and branch are the same
+/// row. No UNIQUE; the server checks the godown belongs to the branch
+/// (ITEM_BULK_GODOWN_NOT_IN_BRANCH) and one row per branch (ITEM_BULK_GODOWN_TWICE).
+///
+/// Partial indexes (DB-only): ix_ibg_item_branch (ibgItemId, ibgBranchId)
+/// WHERE NOT ibg_is_deleted; ix_sync_pending_item_bulk_godown.
+model ItemBulkGodown {
+  /// Deterministic: uuid v5 of item id + branch id (written by the server).
+  ibgId           String    @id(map: "pk_item_bulk_godown") @db.Uuid @map("ibg_id")
+  ibgItemId       String    @db.Uuid                               @map("ibg_item_id")
+  ibgBranchId     String    @db.Uuid                               @map("ibg_branch_id")
+  ibgGodownId     String    @db.Uuid                               @map("ibg_godown_id")
+  ibgIsActive     Boolean   @default(true)                         @map("ibg_is_active")
+  ibgIsDeleted    Boolean   @default(false)                        @map("ibg_is_deleted")
+  ibgCreatedOn    DateTime  @default(now()) @db.Timestamptz(6)     @map("ibg_created_on")
+  ibgCreatedBy    String?   @db.VarChar(100)                       @map("ibg_created_by")
+  ibgModifiedOn   DateTime  @default(now()) @db.Timestamptz(6)     @map("ibg_modified_on")
+  ibgModifiedBy   String?   @db.VarChar(100)                       @map("ibg_modified_by")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  ibgSyncDate     DateTime? @db.Timestamptz(6)                     @map("ibg_sync_date")
+
+  item            ItemMaster     @relation("ItemBulkGodownItem",   fields: [ibgItemId],   references: [itemId], onUpdate: Cascade, onDelete: Restrict, map: "fk_ibg_item")
+  branch          BranchMaster   @relation("ItemBulkGodownBranch", fields: [ibgBranchId], references: [brId],   onUpdate: Cascade, onDelete: Restrict, map: "fk_ibg_branch")
+  godown          GodownLocation @relation("ItemBulkGodownGodown", fields: [ibgGodownId], references: [gdlId],  onUpdate: Cascade, onDelete: Restrict, map: "fk_ibg_godown")
+
+  @@map("item_bulk_godown")
+  @@schema("inventory")
+}
+
 // ----- prisma/inventory/itemColourMaster.prisma -----
 /// inventory.item_colour_master — textile colours picked on an inward line
 /// (textile auto batch, addendum 2 E1). Company NULL = shared by every company.
@@ -5321,6 +5361,29 @@ model ItemMaster {
   itemItcClass         String?  @db.VarChar(15) @map("item_itc_class")             // ELIGIBLE | INELIGIBLE | BLOCKED_17_5
   itemShortagePct      Decimal? @db.Decimal(5, 2) @map("item_shortage_pct")
   itemDefaultMarkupPct Decimal? @db.Decimal(7, 3) @map("item_default_markup_pct")
+  // Made from + scrap (kit phase 1 A, migration 20261129100000; plan section 5.1).
+  // CHECKs (DB-only, value-shape): ck_item_stock_policy, ck_item_packing_charge,
+  // ck_item_food_type, ck_item_scrap_rate, ck_item_scrap_of_not_self,
+  // ck_item_scrap_fields (Scrap rate / Scrap of only on a Scrap item). Partial
+  // ix_item_scrap (item_company_id) WHERE item_is_scrap AND NOT deleted is DB-only.
+  /// NORMAL | MAKE_WHEN_SHORT | NO_STOCK (Q20). The bill honours the two bill
+  /// policies from phase C; until then the item sells from stock (N3).
+  itemStockPolicy      String   @default("NORMAL") @db.VarChar(20) @map("item_stock_policy")
+  /// A pack of its one input (exactly one recipe line, "or" rows allowed; Q17).
+  itemIsPackOfInput    Boolean  @default(false) @map("item_is_pack_of_input")
+  /// Packing per 1 base unit, w/o GST.
+  itemPackingCharge    Decimal  @default(0) @db.Decimal(18, 4) @map("item_packing_charge")
+  /// Pack label (SM11): VEG | NON_VEG | NOT_FOOD; NULL = not set.
+  itemFoodType         String?  @db.VarChar(10) @map("item_food_type")
+  /// Pack label note (SM11 / S12).
+  itemLabelNote        String?  @db.VarChar(500) @map("item_label_note")
+  /// Scrap tick (Q14): comes OUT of a Make or Break as scrap / by-product.
+  itemIsScrap          Boolean  @default(false) @map("item_is_scrap")
+  /// w/o GST per base unit (Q16, Q21); only on a Scrap item.
+  itemScrapRate        Decimal? @db.Decimal(18, 4) @map("item_scrap_rate")
+  /// The input this scrap is the same material as; NULL = packing scrap.
+  /// FK fk_item_scrap_of, SET NULL when that item row goes.
+  itemScrapOfItemId    String?  @db.Uuid @map("item_scrap_of_item_id")
   itemCustGroup        String?  @db.Uuid @map("item_cust_group")
   // Units / Batch / Expiry
   itemBaseUnitId       String?  @db.Uuid @map("item_base_unit_id")
@@ -5341,8 +5404,11 @@ model ItemMaster {
   itemPriceList        Boolean  @default(false) @map("item_price_list")
   itemWeighScale       Boolean  @default(false) @map("item_weigh_scale")
   itemRetailItem       Boolean  @default(true)  @map("item_retail_item")
+  /// Retired from the card by kit phase 1 (20261129100000); kept for 3.0 imports.
   itemIsKit            Boolean  @default(false) @map("item_is_kit")
+  /// Retired from the card by kit phase 1; kept for 3.0 imports.
   itemAutoBreak        Boolean  @default(false) @map("item_auto_break")
+  /// Retired from the card by kit phase 1 (Stock policy NO_STOCK replaces it).
   itemAutoMake         Boolean  @default(false) @map("item_auto_make")
   itemAllowLoyalty     Boolean  @default(false) @map("item_allow_loyalty")
   itemAllowPromo       Boolean  @default(false) @map("item_allow_promo")
@@ -5439,6 +5505,15 @@ model ItemMaster {
 
   // ── Sticker printing (20261126100000) ───────────────────────────────────
   labelJobLines         LabelJobLine[]            @relation("LabelJobLineItem")
+
+  // ── Made from + scrap (kit phase 1 A, 20261129100000) ───────────────────
+  scrapOf               ItemMaster?               @relation("ItemScrapOf", fields: [itemScrapOfItemId], references: [itemId], onUpdate: Cascade, onDelete: SetNull, map: "fk_item_scrap_of")
+  scrapItems            ItemMaster[]              @relation("ItemScrapOf")
+  /// This item's recipe lines (it is the made item).
+  recipeInputs          ItemRecipeInput[]         @relation("ItemRecipeInputMadeItem")
+  /// Recipe lines naming this item as an input ("Used in").
+  recipeUsedIn          ItemRecipeInput[]         @relation("ItemRecipeInputInputItem")
+  bulkGodowns           ItemBulkGodown[]          @relation("ItemBulkGodownItem")
   /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
   itemSyncDate DateTime? @db.Timestamptz(6) @map("item_sync_date")
 
@@ -5709,6 +5784,56 @@ model ItemQtyPrice {
   // DB-only partial index ix_iqp_lookup on (iqp_item_id, iqp_company_id,
   // iqp_effective_from DESC) WHERE iqp_is_deleted = false AND iqp_is_active =
   // true is not expressible in Prisma schema.
+}
+
+// ----- prisma/inventory/itemRecipeInput.prisma -----
+/// inventory.item_recipe_input — the item card's Made from tab (menu 29,
+/// Ctrl+5): what goes into 1 base unit of a made item (kit phase 1 A, plan
+/// inventory/kit-repack/plan-kit-phase-1-2026-11-27.md section 5.2, migration
+/// 20261129100000_kit_p1_made_from).
+///
+/// A pack has one line (and its "or" rows); a hamper several. iriLineNo 1..n,
+/// iriChoiceNo 1 = the first choice, 2.. = the "or" rows of that line in
+/// priority order (Q12 b / c). One level only (Q10): an input may be a pack,
+/// never a hamper; a pack's input has no recipe (the card save checks).
+///
+/// NO UNIQUE (offline): a recipe edited at two places meets on the item row
+/// (the header fields are item_master columns) and adds rows; the card save
+/// refuses an input twice (ITEM_RECIPE_INPUT_TWICE), a Make names a broken
+/// recipe (SCV_RECIPE_BROKEN, phase B1).
+///
+/// CHECK constraints (DB-only): ck_iri_line_no (>= 1), ck_iri_choice_no (>= 1),
+/// ck_iri_not_self (input <> made item), ck_iri_qty (> 0), ck_iri_loss_pct
+/// (0 to below 100).
+/// Partial indexes (DB-only): ix_iri_item (iriItemId, iriLineNo, iriChoiceNo)
+/// and ix_iri_input (iriInputItemId), both WHERE NOT iri_is_deleted;
+/// ix_sync_pending_item_recipe_input.
+model ItemRecipeInput {
+  iriId           String    @id(map: "pk_item_recipe_input") @default(dbgenerated("uuidv7()")) @db.Uuid @map("iri_id")
+  /// The made item (pack or hamper).
+  iriItemId       String    @db.Uuid                               @map("iri_item_id")
+  iriLineNo       Int                                              @map("iri_line_no")
+  /// 1 = first choice; 2, 3 .. = "or" rows of the same line.
+  iriChoiceNo     Int       @default(1) @db.SmallInt               @map("iri_choice_no")
+  iriInputItemId  String    @db.Uuid                               @map("iri_input_item_id")
+  /// In the input's base unit, per 1 base unit of the made item.
+  iriQty          Decimal   @db.Decimal(18, 6)                     @map("iri_qty")
+  /// Allowed loss %, 0 to below 100 (2.0408 = the 3.0 "49 kg from 50").
+  iriLossPct      Decimal   @default(0) @db.Decimal(7, 4)          @map("iri_loss_pct")
+  iriIsActive     Boolean   @default(true)                         @map("iri_is_active")
+  iriIsDeleted    Boolean   @default(false)                        @map("iri_is_deleted")
+  iriCreatedOn    DateTime  @default(now()) @db.Timestamptz(6)     @map("iri_created_on")
+  iriCreatedBy    String?   @db.VarChar(100)                       @map("iri_created_by")
+  iriModifiedOn   DateTime  @default(now()) @db.Timestamptz(6)     @map("iri_modified_on")
+  iriModifiedBy   String?   @db.VarChar(100)                       @map("iri_modified_by")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  iriSyncDate     DateTime? @db.Timestamptz(6)                     @map("iri_sync_date")
+
+  madeItem        ItemMaster @relation("ItemRecipeInputMadeItem",  fields: [iriItemId],      references: [itemId], onUpdate: Cascade, onDelete: Restrict, map: "fk_iri_item")
+  inputItem       ItemMaster @relation("ItemRecipeInputInputItem", fields: [iriInputItemId], references: [itemId], onUpdate: Cascade, onDelete: Restrict, map: "fk_iri_input_item")
+
+  @@map("item_recipe_input")
+  @@schema("inventory")
 }
 
 // ----- prisma/inventory/itemReorder.prisma -----
@@ -7089,6 +7214,9 @@ model BranchMaster {
   printerProfiles       PrinterProfile[]          @relation("PrinterProfileBranch")
   printLogs             PrintLog[]                @relation("PrintLogBranch")
   labelJobs             LabelJob[]                @relation("LabelJobBranch")
+
+  // ── Made from (kit phase 1 A, 20261129100000) ───────────────────────────
+  itemBulkGodowns       ItemBulkGodown[]          @relation("ItemBulkGodownBranch")
 
   // ── GST provider integration ───────────────────────────────────────────
   // Only a branch that holds its OWN registration (br_gstin_no) is named on a

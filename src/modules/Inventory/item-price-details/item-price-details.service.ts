@@ -7,6 +7,11 @@ type ItemPriceMasterWithConversion = Prisma.ItemPriceMasterGetPayload<{
 }>;
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { ItemPayload } from '../items-master/types/item-api.types';
+import {
+  madeFromItemFields,
+  retiredKitTicks,
+  type RetiredKitTicks,
+} from '../item-recipe/item-made-from.fields';
 import { ItemPricePayload } from '../items-price-master/types/item-price-api.types';
 import {
   ItemPriceDetailErrorDetail,
@@ -111,7 +116,7 @@ export class ItemPriceDetailsService {
   }
   private toItemPayload(
     record: ItemMaster & { trackPreset?: { sptName: string } | null },
-  ): ItemPayload {
+  ): ItemPayload & RetiredKitTicks {
     return {
       item_id: record.itemId,
       item_company_id: record.itemCompanyId,
@@ -147,9 +152,10 @@ export class ItemPriceDetailsService {
       item_price_list: record.itemPriceList,
       item_weigh_scale: record.itemWeighScale,
       item_retail_item: record.itemRetailItem,
-      item_is_kit: record.itemIsKit,
-      item_auto_break: record.itemAutoBreak,
-      item_auto_make: record.itemAutoMake,
+      // Kit phase 1 A: the retired kit ticks stay on this route's answer (read-only), and the
+      // Made from fields join it.
+      ...retiredKitTicks(record),
+      ...madeFromItemFields(record),
       item_allow_loyalty: record.itemAllowLoyalty,
       item_allow_promo: record.itemAllowPromo,
       item_has_offer: record.itemHasOffer,

@@ -36,6 +36,8 @@ const HEADER_SKIP = new Set([
   'item_units_in_use',
   'item_photo',
   'item_image_url',
+  // Kit phase 1 A: derived from item_stock_policy, not an edit.
+  'item_stock_policy_at_bill',
 ]);
 
 const num = (v: unknown): number | null => {
@@ -140,6 +142,33 @@ export function itemRevisionSnapshot(composite: ItemCompositePayload): ItemRevis
       reorderLevel: num(r.ir_reorder_level),
       reorderQty: num(r.ir_reorder_qty),
       isActive: yesNo(r.ir_is_active),
+    });
+  }
+
+  // Kit phase 1 A — the Made from rows and the bulk godown rows.
+  const recipe = [...(composite.recipe_inputs ?? [])].sort(
+    (a, b) => a.iri_line_no - b.iri_line_no || a.iri_choice_no - b.iri_choice_no,
+  );
+  for (const r of recipe) {
+    push({
+      lineId: r.iri_id,
+      section: 'Made from',
+      name: joinName(
+        `${r.iri_line_no}${r.iri_choice_no > 1 ? ` or ${r.iri_choice_no - 1}` : ''}`,
+        text(r.input_item_name),
+      ),
+      inputItemId: r.iri_input_item_id,
+      qtyPer1: num(r.iri_qty),
+      lossPct: num(r.iri_loss_pct),
+    });
+  }
+  for (const g of composite.bulk_godowns ?? []) {
+    push({
+      lineId: g.ibg_id,
+      section: 'Bulk godown',
+      name: joinName(text(g.branch_name) ?? g.ibg_branch_id, text(g.godown_name)),
+      branchId: g.ibg_branch_id,
+      godownId: g.ibg_godown_id,
     });
   }
 

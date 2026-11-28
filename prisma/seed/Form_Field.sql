@@ -1,4 +1,7 @@
--- Seed: fixed.form_field -- the fields inside each widget-master tab (457 rows).
+-- Seed: fixed.form_field -- the fields inside each widget-master tab (454 rows).
+--
+-- 628 / 622 / 633 (item_is_kit / item_auto_break / item_auto_make, Item Master EAN Table) are out:
+-- kit phase 1 retired those ticks (migration 20261129100000_kit_p1_made_from deletes the rows).
 --
 -- Runs after Form_Section.sql -- field_section_id is a foreign key into it, ON DELETE
 -- CASCADE.
@@ -459,18 +462,15 @@ SELECT v.* FROM (VALUES
     ,(626, 72, 'item_price_list'             , 'Price List'              , '', 7 , true , 'system')
     ,(627, 72, 'item_allow_sales_return'     , 'Allow Sales Return'      , '', 8 , true , 'system')
     ,(639, 72, 'item_allow_freight'          , 'Allow Freight'           , '', 9 , true , 'system')
-    ,(628, 72, 'item_is_kit'                 , 'Is Kit'                  , '', 10, true , 'system')
     ,(632, 72, 'item_allow_negative_so'      , 'Allow Negative SO'       , '', 11, true , 'system')
     ,(645, 72, 'item_allow_loyalty'          , 'Allow Loyalty'           , '', 12, true , 'system')
     ,(623, 72, 'item_is_batch_based'         , 'Batch Based'             , '', 13, true , 'system')
     ,(630, 72, 'item_allow_purchase'         , 'Allow Purchase'          , '', 14, true , 'system')
-    ,(622, 72, 'item_auto_break'             , 'Auto Break'              , '', 15, true , 'system')
     ,(635, 72, 'item_is_demand'              , 'Is Demand'               , '', 16, true , 'system')
     ,(643, 72, 'item_has_offer'              , 'Has Offer'               , '', 17, true , 'system')
     ,(637, 72, 'item_barcode_sticker'        , 'Barcode Sticker'         , '', 18, true , 'system')
     ,(638, 72, 'item_is_service'             , 'Service Item'            , '', 19, true , 'system')
     ,(624, 72, 'item_allow_po'               , 'Allow PO'                , '', 20, true , 'system')
-    ,(633, 72, 'item_auto_make'              , 'Auto Make'               , '', 21, true , 'system')
     ,(636, 72, 'item_is_expiry_item'         , 'Expiry Item'             , '', 22, true , 'system')
     ,(644, 72, 'item_random_stock'           , 'Random Stock'            , '', 23, true , 'system')
     ,(634, 72, 'item_allow_so'               , 'Allow SO'                , '', 24, true , 'system')

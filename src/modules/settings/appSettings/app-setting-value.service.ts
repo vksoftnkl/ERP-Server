@@ -17,6 +17,7 @@ import {
 } from 'src/common/utils/module-service.utils';
 import { SaveAppSettingValueDto } from './dto/save-app-setting-value.dto';
 import {
+  BULK_GODOWN_SETTING_KEY,
   isScopeWithinMax,
   keyRuleErrors,
   normalizeKeyedValue,
@@ -298,6 +299,7 @@ export class AppSettingValueService {
     await this.ensureTargetExists(tx, target, index);
     const value = normalizeKeyedValue(def.asdKey, normalizeNullableString(saveDto.asvValue) ?? null);
     this.ensureValueIsAllowed(value, def, index);
+    await this.ensureBulkGodown(tx, def.asdKey, value, asvScope, target.asvBranchId, index);
 
     const existing = await tx.appSettingValue.findFirst({
       where: { asvSettingKey, asvIsDeleted: false, ...target },
@@ -357,6 +359,14 @@ export class AppSettingValueService {
         ? normalizeKeyedValue(def.asdKey, normalizeNullableString(saveDto.asvValue) ?? null)
         : existing.asvValue;
     this.ensureValueIsAllowed(value, def, index);
+    await this.ensureBulkGodown(
+      tx,
+      def.asdKey,
+      value,
+      existing.asvScope as AppSettingScope,
+      existing.asvBranchId,
+      index,
+    );
     return this.applyUpdate(tx, existing, saveDto, value, actor, 'Override updated');
   }
 
@@ -560,6 +570,61 @@ export class AppSettingValueService {
     if (keyed.length > 0) {
       throwUnprocessable<AppSettingsErrorDetail>('Invalid setting value', keyed);
     }
+  }
+
+  /**
+   * Kit phase 1 A (plan §6.3) — `inventory.bulk_godown` names a live godown of the branch the
+   * override is for. A godown belongs to one branch, so the value is only meaningful at BRANCH
+   * scope: a COMPANY / GLOBAL value would point every branch at one branch's godown, and is
+   * refused the same way. Null (the deliberate blank: "the shop") is always legal. 422
+   * APP_SETTING_BULK_GODOWN_INVALID, params.branch for the words.
+   */
+  private async ensureBulkGodown(
+    tx: SettingsWriteClient,
+    key: string,
+    value: string | null,
+    scope: AppSettingScope,
+    branchId: string | null,
+    index: number,
+  ): Promise<void> {
+    if (key !== BULK_GODOWN_SETTING_KEY || value === null || value.trim() === '') {
+      return;
+    }
+    const [row] = await tx.$queryRaw<
+      Array<{ godownBranchId: string | null; live: boolean | null; branchName: string | null }>
+    >`
+      SELECT g.gdl_branch_id                               AS "godownBranchId",
+             (g.gdl_is_deleted = false AND g.gdl_is_active) AS "live",
+             (SELECT br.br_name FROM public.branch_master br
+               WHERE br.br_id = ${branchId}::uuid)           AS "branchName"
+        FROM (SELECT 1) one
+        LEFT JOIN inventory.godown_locations g ON g.gdl_id = ${value.trim()}::uuid`;
+    const ok =
+      scope === AppSettingScope.BRANCH &&
+      !!branchId &&
+      row?.live === true &&
+      row.godownBranchId === branchId;
+    if (ok) {
+      return;
+    }
+    const branch =
+      scope === AppSettingScope.BRANCH
+        ? (row?.branchName ?? branchId ?? 'this branch')
+        : 'every branch';
+    throwUnprocessable<AppSettingsErrorDetail & { params: Record<string, string> }>(
+      'Invalid setting value',
+      [
+        {
+          field: this.fieldPath(index, 'asvValue'),
+          code: AppSettingsErrorCode.BULK_GODOWN_INVALID,
+          message:
+            scope === AppSettingScope.BRANCH
+              ? `${value} is not a live godown of ${branch}: ${key} takes one of that branch's godowns.`
+              : `${key} is set per branch (asvScope BRANCH): a godown belongs to one branch, not ${branch}.`,
+          params: { branch },
+        },
+      ],
+    );
   }
 
   /**

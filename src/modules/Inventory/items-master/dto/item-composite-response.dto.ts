@@ -18,6 +18,10 @@ import {
   ItemReorderPayloadDto,
 } from '../../items-reorder-master/dto/item-reorder-response.dto';
 import {
+  ItemBulkGodownPayloadDto,
+  ItemRecipeInputPayloadDto,
+} from '../../item-recipe/dto/recipe-facts-response.dto';
+import {
   ItemCompositeDeleteResult,
   ItemCompositePayload,
   ItemCompositeSuccessResponse,
@@ -47,6 +51,17 @@ export class ItemCompositePayloadDto {
   ean_codes!: ItemEanCodePayloadDto[];
   @ApiProperty({ type: [ItemReorderPayloadDto] })
   reorders!: ItemReorderPayloadDto[];
+  @ApiProperty({
+    type: [ItemRecipeInputPayloadDto],
+    description: "Kit phase 1 A — the Made from rows (the item's whole live recipe, every answer).",
+  })
+  recipe_inputs!: ItemRecipeInputPayloadDto[];
+  @ApiProperty({
+    type: [ItemBulkGodownPayloadDto],
+    description:
+      "Kit phase 1 A — the item's own bulk godown per branch (all live rows, every answer).",
+  })
+  bulk_godowns!: ItemBulkGodownPayloadDto[];
 }
 
 export class ItemCompositeSuccessSingleDto {

@@ -15,6 +15,7 @@ import {
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   NullableInteger,
+  NullableNumber,
   NullableString,
   NullableUuid,
   OptionalInteger,
@@ -23,6 +24,7 @@ import {
   OptionalUuid,
   toTrimmedString,
 } from 'src/common/dto/dtoDecorators';
+import { FOOD_TYPES, STOCK_POLICIES } from '../../item-recipe/item-recipe-error-codes';
 
 const toUuidArray = (value: unknown): string[] | undefined => {
   if (value === undefined) {
@@ -250,17 +252,108 @@ export class SaveItemDto {
   @OptionalNotNullBoolean()
   item_retail_item?: boolean;
 
-  @ApiPropertyOptional({ default: false })
+  // Kit phase 1 (Q10, picture 2 point 13): Is Kit / Auto Break / Auto Make left the card on
+  // 2026-11-29. The keys are still ACCEPTED (an older client sends them, and the house
+  // ValidationPipe refuses an undeclared key) and IGNORED: the save never writes them, the
+  // card's answer no longer carries them, the columns keep their values for 3.0 imports.
+  @ApiPropertyOptional({
+    deprecated: true,
+    description:
+      'Retired 2026-11-29 (kit phase 1): accepted and ignored. A filled Made from (recipe_inputs) says it.',
+  })
   @OptionalNotNullBoolean()
   item_is_kit?: boolean;
 
-  @ApiPropertyOptional({ default: false })
+  @ApiPropertyOptional({
+    deprecated: true,
+    description: 'Retired 2026-11-29 (kit phase 1): accepted and ignored. Auto Break is dropped.',
+  })
   @OptionalNotNullBoolean()
   item_auto_break?: boolean;
 
-  @ApiPropertyOptional({ default: false })
+  @ApiPropertyOptional({
+    deprecated: true,
+    description:
+      'Retired 2026-11-29 (kit phase 1): accepted and ignored. item_stock_policy NO_STOCK replaces it.',
+  })
   @OptionalNotNullBoolean()
   item_auto_make?: boolean;
+
+  // ── Made from tab + Scrap (kit phase 1 A, plan §5.1 / §6.1) ───────────────
+  @ApiPropertyOptional({
+    enum: STOCK_POLICIES,
+    default: 'NORMAL',
+    description:
+      'Q20: NORMAL (made ahead) | MAKE_WHEN_SHORT (the bill makes the short qty) | NO_STOCK (no stock ' +
+      'of its own). Not NORMAL needs at least one recipe row (ITEM_RECIPE_POLICY_NEEDS_RECIPE); NO_STOCK ' +
+      'is refused while the item has stock (ITEM_RECIPE_NO_STOCK_HAS_STOCK). The bill honours the two ' +
+      'bill policies from kit phase C (N3): see item_stock_policy_at_bill in the answer. null = NORMAL.',
+  })
+  @IsOptional()
+  @IsIn([...STOCK_POLICIES])
+  item_stock_policy?: string | null;
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Q17: "A pack of its input" — exactly one recipe line ("or" rows allowed), its input bought, ' +
+      'not made (ITEM_RECIPE_PACK_NEEDS_ONE_INPUT / _PACK_INPUT_HAS_RECIPE).',
+  })
+  @OptionalNotNullBoolean()
+  item_is_pack_of_input?: boolean;
+
+  @ApiPropertyOptional({
+    minimum: 0,
+    default: 0,
+    description: 'Packing charge per 1 base unit, w/o GST (film + label; basket + wrap). null = 0.',
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  item_packing_charge?: number | null;
+
+  @ApiPropertyOptional({
+    enum: FOOD_TYPES,
+    nullable: true,
+    description: 'Pack label food mark (SM11). null = not set.',
+  })
+  @IsOptional()
+  @IsIn([...FOOD_TYPES])
+  item_food_type?: string | null;
+
+  @ApiPropertyOptional({
+    maxLength: 500,
+    nullable: true,
+    description: 'Pack label note (SM11 / S12).',
+  })
+  @NullableString(500)
+  item_label_note?: string | null;
+
+  @ApiPropertyOptional({
+    default: false,
+    description: 'Q14: the item comes OUT of a Make or Break as scrap.',
+  })
+  @OptionalNotNullBoolean()
+  item_is_scrap?: boolean;
+
+  @ApiPropertyOptional({
+    minimum: 0,
+    nullable: true,
+    description:
+      'Q16 / Q21: w/o GST per base unit. Only on an item ticked item_is_scrap (ITEM_SCRAP_FIELDS_WITHOUT_TICK).',
+  })
+  @NullableNumber(0)
+  item_scrap_rate?: number | null;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description:
+      'Q16: the input this scrap is the same material as (null = packing scrap). Only on a Scrap ' +
+      'item; never the item itself.',
+  })
+  @NullableUuid()
+  item_scrap_of_item_id?: string | null;
 
   @ApiPropertyOptional({ default: false })
   @OptionalNotNullBoolean()

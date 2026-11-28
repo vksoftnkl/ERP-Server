@@ -35,7 +35,10 @@ import {
   refuseBaseUnitChange,
 } from '../utils/item-base-unit.helper';
 
-export type ItemChildrenSyncResult = Omit<ItemCompositePayload, 'item' | 'scheduled_prices'>;
+export type ItemChildrenSyncResult = Omit<
+  ItemCompositePayload,
+  'item' | 'scheduled_prices' | 'recipe_inputs' | 'bulk_godowns'
+>;
 
 /**
  * item_ean_codes.ean_unit_id, item_reorders.ir_unit_id and

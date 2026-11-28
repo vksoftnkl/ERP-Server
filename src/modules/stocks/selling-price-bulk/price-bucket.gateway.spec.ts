@@ -248,11 +248,21 @@ describe('PriceBucketGateway', () => {
       expect(statement.values.slice(-2)).toEqual([50, 100]);
       expect(statement.values).toContain(COMPANY_ID);
       expect(statement.values).toContain(BRANCH_ID);
-      // group, brand, section, supplier, item, category, preset, tax — each twice.
-      expect(statement.values.filter((value) => value === null)).toHaveLength(16);
+      // group, brand, section, supplier, item, category, preset, tax, made from — each twice.
+      expect(statement.values.filter((value) => value === null)).toHaveLength(18);
       expect(statement.values.filter((value) => typeof value === 'boolean')).toEqual([true]);
       expect(statement.sql).toContain('LIMIT');
       expect(statement.sql).toContain('OFFSET');
+    });
+
+    it('kit phase 1 A (RP13): madeFromItemId keeps the items whose live Made from names it', async () => {
+      await gateway.listPrices(args({ madeFromItemId: ITEM_ID }));
+
+      const statement = statementOf(prisma.$queryRaw);
+      expect(statement.values.filter((value) => value === ITEM_ID)).toHaveLength(2);
+      expect(statement.sql).toContain('inventory.item_recipe_input');
+      expect(statement.sql).toContain('r.iri_input_item_id');
+      expect(statement.sql).toContain('r.iri_is_deleted = false');
     });
 
     it('binds every filter it is given, the inactive switch and the loose search', async () => {

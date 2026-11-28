@@ -43,4 +43,10 @@ export enum AppSettingsErrorCode {
    * letters A-Z, none twice (the first stands for 0). A 422.
    */
   COST_CODE_INVALID = 'APP_SETTING_COST_CODE_INVALID',
+  /**
+   * Kit phase 1 A (plan §6.3): inventory.bulk_godown must name a live godown of the branch the
+   * override is set for (BRANCH scope); a godown belongs to one branch, so a COMPANY / GLOBAL value
+   * is refused too ({branch} = "every branch"). A 422.
+   */
+  BULK_GODOWN_INVALID = 'APP_SETTING_BULK_GODOWN_INVALID',
 }

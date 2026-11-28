@@ -11,7 +11,7 @@ import { ItemsEanCodeMasterService } from '../items-ean-code-master/items-ean-co
 import { ItemsReorderMasterService } from '../items-reorder-master/items-reorder-master.service';
 import { ItemMasterUpdateService } from './item-master-update.service';
 import { StockTrackPolicyService } from 'src/modules/stocks/stock-track-policy/stock-track-policy.service';
-import { assertNoLiveReferences, type LiveReference } from '../utils/master-tree.helper';
+import { countLiveReferences, type LiveReference } from '../utils/master-tree.helper';
 import { baseRowRePick, refuseBaseUnitChange } from '../utils/item-base-unit.helper';
 import {
   ITEM_REVISION_SCREEN_NAME,
@@ -21,6 +21,9 @@ import {
 } from './item-revision';
 import { rowUnitLock, unitRowsInUse } from '../utils/item-unit-in-use.helper';
 import { ItemHsnCheckService } from './item-hsn-check.service';
+import { ItemRecipeService } from '../item-recipe/item-recipe.service';
+import { MADE_FROM_USERS_WORDS } from '../item-recipe/item-recipe-error-codes';
+import { madeFromItemFields } from '../item-recipe/item-made-from.fields';
 import { PriceBucketService } from '../items-price-master/price-bucket.service';
 import type { ItemPricePayload } from '../items-price-master/types/item-price-api.types';
 import { PrismaService } from 'src/database/prisma/prisma.service';
@@ -94,6 +97,12 @@ const ITEM_FOREIGN_KEYS: Readonly<
     what: 'stock track preset',
     code: ItemErrorCode.UNKNOWN_TRACK_PRESET,
   },
+  // Kit phase 1 A: Scrap of (20261129100000).
+  fk_item_scrap_of: {
+    field: 'item_scrap_of_item_id',
+    what: 'item',
+    code: ItemErrorCode.UNKNOWN_REFERENCE,
+  },
 };
 /**
  * What keeps an item from being deleted: stock that still exists (notes 70
@@ -101,9 +110,11 @@ const ITEM_FOREIGN_KEYS: Readonly<
  * it: an open sale order or quotation, a promotion or loyalty scheme that is
  * not closed. Past, finished documents do not block; a soft delete keeps them
  * readable. Another item's packing list is checked beside these (an array
- * column, see softDeleteComposite).
+ * column, see softDeleteComposite). Kit phase 1 A (user 2026-11-28: refuse):
+ * another live item's Made from that takes it as an input, any line or "or" row.
+ * Each label is the {what} of its ITEM_IN_USE refusal (params what / count).
  */
-const ITEM_DELETE_REFERENCES: readonly LiveReference[] = [
+export const ITEM_DELETE_REFERENCES: readonly LiveReference[] = [
   {
     table: 'stock.stock_balance',
     column: 'sbl_item_id',
@@ -164,7 +175,17 @@ const ITEM_DELETE_REFERENCES: readonly LiveReference[] = [
       "AND l.lsc_status <> 'CLOSED')",
     label: 'loyalty gifts',
   },
+  {
+    table: 'inventory.item_recipe_input',
+    column: 'iri_input_item_id',
+    live:
+      'iri_is_deleted = false AND iri_is_active = true AND EXISTS (' +
+      'SELECT 1 FROM inventory.item_master m WHERE m.item_id = iri_item_id AND m.item_is_deleted = false)',
+    label: MADE_FROM_USERS_WORDS,
+  },
 ];
+/** The {what} of ITEM_IN_USE for other items' packing lists (item_packing_item_ids). */
+export const PACKING_LIST_USERS_WORDS = 'packing lists of other items';
 /** The item's unique keys (notes 137 B5 / B6), and the codes a clash answers with. */
 type ItemUniqueField = 'item_name_en' | 'item_code' | 'item_sku' | 'item_default_barcode';
 type ItemUniqueKeys = {
@@ -203,6 +224,9 @@ export class ItemsMasterService {
     private readonly priceBucketService: PriceBucketService,
     // Optional: the hand-built services of the e2e specs leave it out (no HSN check there).
     @Optional() private readonly itemHsnCheck?: ItemHsnCheckService,
+    // Kit phase 1 A — the Made from tab (recipe, bulk godowns, RP7). Optional for the same
+    // hand-built specs: without it the card neither saves nor answers those rows.
+    @Optional() private readonly itemRecipe?: ItemRecipeService,
   ) {}
   /**
    * @param tx When supplied, the write runs inside the caller's transaction
@@ -244,11 +268,32 @@ export class ItemsMasterService {
         : { payload: await this.createItem(dto, tx), before: null };
       const itemId = saved.payload.item_id;
       const children = await this.itemMasterUpdateService.syncChildren(itemId, dto, tx);
+      // Kit phase 1 A (plan §6.1 / §6.3): the Made from rows and bulk godown rows, judged on the
+      // item as saved — a refusal rolls the whole card back.
+      const recipe = this.itemRecipe
+        ? await this.itemRecipe.syncCardRecipe(tx, {
+            itemId,
+            before: saved.before
+              ? {
+                  itemStockPolicy: saved.before.itemStockPolicy,
+                  itemDefaultTaxId: saved.before.itemDefaultTaxId,
+                }
+              : null,
+            taxId: saved.payload.item_default_tax_id,
+            recipeInputs: dto.recipe_inputs,
+            bulkGodowns: dto.bulk_godowns,
+            gstConfirmed: dto.item_recipe_gst_confirmed === true,
+          })
+        : { recipe_inputs: [], bulk_godowns: [] };
       // AFTER the price sync, not before: this save may both change the
       // tracking (preset, group) and remove the row that would otherwise
       // collide under it, and the payload is the final word on which rows
       // exist. Re-keying first would refuse a save whose end state is valid.
       if (await this.priceBucketService.rekeyItem(tx, itemId)) {
+        children.prices = await this.itemsPriceMasterService.findByItemId(itemId, tx);
+      }
+      // RP7 (decision 28): a made item's price line with no cost takes the recipe cost.
+      if (this.itemRecipe && (await this.itemRecipe.fillEmptyLineCosts(tx, itemId))) {
         children.prices = await this.itemsPriceMasterService.findByItemId(itemId, tx);
       }
       // Notes 140 C — read-only beside the prices the card just saved.
@@ -259,7 +304,7 @@ export class ItemsMasterService {
         await this.assertCompanyMove(tx, saved.before, saved.payload.item_company_id);
       }
       const item = await this.alignBaseUnit(tx, saved.payload, dto, children.unit_conversions);
-      const result = { item, ...children, scheduled_prices };
+      const result = { item, ...children, scheduled_prices, ...recipe };
       await this.writeItemRevision(tx, before, result);
       return result;
     }, COMPOSITE_TRANSACTION_OPTIONS);
@@ -323,7 +368,7 @@ export class ItemsMasterService {
    */
   async getComposite(itemId: string): Promise<ItemCompositePayload> {
     const item = await this.getById(itemId);
-    const [unit_conversions, prices, scheduled_prices, ean_codes, reorders, inUse] =
+    const [unit_conversions, prices, scheduled_prices, ean_codes, reorders, inUse, recipe] =
       await Promise.all([
         this.itemUnitConversionService.findByItemId(itemId),
         this.itemsPriceMasterService.findByItemId(itemId),
@@ -331,6 +376,9 @@ export class ItemsMasterService {
         this.itemsEanCodeMasterService.findByItemId(itemId),
         this.itemsReorderMasterService.findByItemId(itemId),
         unitRowsInUse(this.prisma, itemId),
+        this.itemRecipe
+          ? this.itemRecipe.readCard(this.prisma, itemId)
+          : Promise.resolve({ recipe_inputs: [], bulk_godowns: [] }),
       ]);
     const named = await this.resolveCompositeNames({
       item,
@@ -339,6 +387,7 @@ export class ItemsMasterService {
       scheduled_prices,
       ean_codes,
       reorders,
+      ...recipe,
     });
     // Item master review 11-20 Q2 — which unit rows are used, and by what: the
     // card's confirm names it before a re-pick (allowed either way since
@@ -408,6 +457,8 @@ export class ItemsMasterService {
     const taxIds = collect(item.item_default_tax_id);
     // Sticker printing S-P1: the item card's Sticker design (a print_template).
     const stickerIds = collect(item.item_barcode_sticker_id);
+    // Kit phase 1 A: Scrap of.
+    const scrapOfIds = collect(item.item_scrap_of_item_id);
     const [
       companies,
       branches,
@@ -421,6 +472,7 @@ export class ItemsMasterService {
       custGroups,
       taxes,
       stickerDesigns,
+      scrapOfItems,
     ] = await Promise.all([
       companyIds.length
         ? this.prisma.company.findMany({
@@ -497,6 +549,12 @@ export class ItemsMasterService {
             select: { ptlId: true, ptlName: true },
           })
         : [],
+      scrapOfIds.length
+        ? this.prisma.itemMaster.findMany({
+            where: { itemId: { in: scrapOfIds } },
+            select: { itemId: true, itemNameEn: true },
+          })
+        : [],
     ]);
     const companyName = new Map(companies.map((r) => [r.compId, r.compName]));
     const branchName = new Map(branches.map((r) => [r.brId, r.brName]));
@@ -510,6 +568,7 @@ export class ItemsMasterService {
     const custGroupName = new Map(custGroups.map((r) => [r.cgrId, r.cgrName]));
     const taxName = new Map(taxes.map((r) => [r.taxId, r.taxName]));
     const stickerDesignName = new Map(stickerDesigns.map((r) => [r.ptlId, r.ptlName]));
+    const scrapOfName = new Map(scrapOfItems.map((r) => [r.itemId, r.itemNameEn]));
     const nameOf = <T>(map: Map<string, T>, id: string | null | undefined): T | null =>
       id ? (map.get(id) ?? null) : null;
     const namePrice = <T extends ItemPricePayload>(r: T): T => {
@@ -537,6 +596,7 @@ export class ItemsMasterService {
         item_base_unit_name: nameOf(unitName, item.item_base_unit_id),
         item_default_tax_name: nameOf(taxName, item.item_default_tax_id),
         item_barcode_sticker_name: nameOf(stickerDesignName, item.item_barcode_sticker_id),
+        item_scrap_of_item_name: nameOf(scrapOfName, item.item_scrap_of_item_id),
       },
       unit_conversions: unit_conversions.map((r) => ({
         ...r,
@@ -563,6 +623,9 @@ export class ItemsMasterService {
           ir_godown_name: nameOf(godownName, r.ir_godown_id),
         };
       }),
+      // Kit phase 1 A: named by their own reader (ItemRecipeService.readCard).
+      recipe_inputs: composite.recipe_inputs ?? [],
+      bulk_godowns: composite.bulk_godowns ?? [],
     };
   }
   async listForBulkLoad(params: {
@@ -723,26 +786,47 @@ export class ItemsMasterService {
       // stays valued and unsellable. Past transactions do not block — a soft
       // delete keeps them readable — only stock that still exists, and (notes
       // 137 D3) open documents, live schemes and other items' packing lists.
-      await assertNoLiveReferences(tx, ITEM_DELETE_REFERENCES, itemId, {
-        label: 'item',
-        idField: 'item_id',
-        inUseCode: ItemErrorCode.IN_USE,
-      });
+      // Kit P1 A review (fix batch 11-28): ONE refusal, one errors[] entry per reason that
+      // holds, in the list's order (the packing lists last), each with params { what, count }
+      // for its wording row. A client words the first.
+      const used = (await countLiveReferences(tx, ITEM_DELETE_REFERENCES, itemId)).filter(
+        (ref) => ref.count > 0,
+      );
       const packers = await tx.itemMaster.findMany({
         where: { itemIsDeleted: false, itemPackingItemIds: { has: itemId } },
         select: { itemNameEn: true },
-        take: 5,
       });
-      if (packers.length) {
-        throwInventoryConflict<ItemErrorDetail>('This item is still in use', [
-          {
-            field: 'item_id',
-            code: ItemErrorCode.IN_USE,
-            message:
-              `Packed into ${packers.map((row) => row.itemNameEn).join(', ')}. ` +
-              'Take it out of their packing lists first.',
-          },
-        ]);
+      if (used.length || packers.length) {
+        const inUse = (what: string, count: number, message: string) => ({
+          field: 'item_id',
+          code: ItemErrorCode.IN_USE,
+          message,
+          params: { what, count },
+        });
+        const names = packers.map((row) => row.itemNameEn);
+        throwInventoryConflict<ItemErrorDetail & { params: { what: string; count: number } }>(
+          'This item is still in use',
+          [
+            ...used.map((ref) =>
+              inUse(
+                ref.label,
+                ref.count,
+                `Used by ${ref.count} ${ref.label}. Re-point or delete those first; a deleted item ` +
+                  'would vanish from every picker while they keep using it.',
+              ),
+            ),
+            ...(names.length
+              ? [
+                  inUse(
+                    PACKING_LIST_USERS_WORDS,
+                    names.length,
+                    `Packed into ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}. ` +
+                      'Take it out of their packing lists first.',
+                  ),
+                ]
+              : []),
+          ],
+        );
       }
       const item = await this.setItemDeleted(tx, existing, true);
       const [unitConversionIds, priceIds, eanCodeIds, reorderIds] = await Promise.all([
@@ -766,6 +850,10 @@ export class ItemsMasterService {
         reorderIds,
       });
       await this.stockTrackPolicyService.retireForItem(itemId, tx);
+      // Kit phase 1 A (user 2026-11-28): a deleted made item takes its own Made from rows and
+      // bulk godown rows with it, stamped at or after the item's deletion instant (restore
+      // brings them back by that instant, fix batch 2 Q1).
+      await this.itemRecipe?.retireForItem(tx, itemId);
       return { item, ...children };
     }, COMPOSITE_TRANSACTION_OPTIONS);
   }
@@ -777,6 +865,8 @@ export class ItemsMasterService {
    * brought every one of them back (notes 67 B4). The derived stock track
    * policy is re-derived. One transaction: a restored name or EAN code that
    * another live item has taken since is a 409 and nothing is restored.
+   * Kit phase 1 A fix batch 2 (Q1): a made item's Made from and bulk godown
+   * rows come back by the same rule (reviveForItem), so its next save passes.
    */
   async restoreComposite(itemId: string): Promise<ItemCompositeDeleteResult> {
     try {
@@ -839,6 +929,10 @@ export class ItemsMasterService {
           eanCodeIds,
           reorderIds,
         });
+        // Fix batch 2 Q1 (user 2026-11-28): the made item's Made from and bulk godown rows that
+        // the delete retired come back the same way (soft-deleted at or after deletedOn); a
+        // one-level break since is a 409 and nothing is restored (ItemRecipeService.reviveForItem).
+        await this.itemRecipe?.reviveForItem(tx, itemId, deletedOn);
         const restored = await tx.itemMaster.findFirstOrThrow({ where: { itemId } });
         await this.stockTrackPolicyService.syncFromItem(restored, tx);
         // The group's policy may have changed while the item was deleted, so
@@ -1012,6 +1106,14 @@ export class ItemsMasterService {
       itemCreatedBy: createdBy,
     };
     this.applyOptionalFields(data, saveItemDto);
+    // Kit phase 1 A: Scrap rate / Scrap of only on a Scrap item (before ck_item_scrap_fields).
+    this.itemRecipe?.assertScrapFields({
+      itemId: null,
+      itemName: itemNameEn,
+      isScrap: saveItemDto.item_is_scrap === true,
+      scrapRate: saveItemDto.item_scrap_rate,
+      scrapOfItemId: saveItemDto.item_scrap_of_item_id,
+    });
     const create = async (client: Prisma.TransactionClient) => {
       await this.assertBranchOfCompany(client, companyId, saveItemDto.item_branch_id ?? null);
       await this.inheritClassDefaults(client, data, saveItemDto);
@@ -1273,6 +1375,23 @@ export class ItemsMasterService {
         data.itemBaseUnitId = saveItemDto.item_base_unit_id ?? null;
       }
       this.applyOptionalFields(data, saveItemDto);
+      // Kit phase 1 A: the Scrap fields as this save leaves them (an omitted key keeps its value).
+      this.itemRecipe?.assertScrapFields({
+        itemId,
+        itemName: itemNameEn,
+        isScrap:
+          saveItemDto.item_is_scrap !== undefined
+            ? saveItemDto.item_is_scrap === true
+            : existing.itemIsScrap,
+        scrapRate:
+          saveItemDto.item_scrap_rate !== undefined
+            ? saveItemDto.item_scrap_rate
+            : existing.itemScrapRate,
+        scrapOfItemId:
+          saveItemDto.item_scrap_of_item_id !== undefined
+            ? saveItemDto.item_scrap_of_item_id
+            : existing.itemScrapOfItemId,
+      });
       await this.assertReferencesLive(client, saveItemDto, existing);
       await this.assertStickerDesign(
         client,
@@ -1869,14 +1988,35 @@ export class ItemsMasterService {
     if (hasOwnProperty(saveItemDto, 'item_retail_item')) {
       data.itemRetailItem = saveItemDto.item_retail_item;
     }
-    if (hasOwnProperty(saveItemDto, 'item_is_kit')) {
-      data.itemIsKit = saveItemDto.item_is_kit;
+    // item_is_kit / item_auto_break / item_auto_make: retired from the card (kit phase 1,
+    // 2026-11-29) — accepted by the DTO for older clients and never written here.
+    // Kit phase 1 A — the Made from tab + Scrap. undefined = not sent = keep (Prisma skips it).
+    if (saveItemDto.item_stock_policy !== undefined) {
+      data.itemStockPolicy = saveItemDto.item_stock_policy ?? 'NORMAL';
     }
-    if (hasOwnProperty(saveItemDto, 'item_auto_break')) {
-      data.itemAutoBreak = saveItemDto.item_auto_break;
+    if (saveItemDto.item_is_pack_of_input !== undefined) {
+      data.itemIsPackOfInput = saveItemDto.item_is_pack_of_input;
     }
-    if (hasOwnProperty(saveItemDto, 'item_auto_make')) {
-      data.itemAutoMake = saveItemDto.item_auto_make;
+    if (saveItemDto.item_packing_charge !== undefined) {
+      data.itemPackingCharge = new Prisma.Decimal(saveItemDto.item_packing_charge ?? 0);
+    }
+    if (saveItemDto.item_food_type !== undefined) {
+      data.itemFoodType = saveItemDto.item_food_type;
+    }
+    if (saveItemDto.item_label_note !== undefined) {
+      data.itemLabelNote = saveItemDto.item_label_note?.trim() || null;
+    }
+    if (saveItemDto.item_is_scrap !== undefined) {
+      data.itemIsScrap = saveItemDto.item_is_scrap;
+    }
+    if (saveItemDto.item_scrap_rate !== undefined) {
+      data.itemScrapRate =
+        saveItemDto.item_scrap_rate === null
+          ? null
+          : new Prisma.Decimal(saveItemDto.item_scrap_rate);
+    }
+    if (saveItemDto.item_scrap_of_item_id !== undefined) {
+      data.itemScrapOfItemId = saveItemDto.item_scrap_of_item_id;
     }
     if (hasOwnProperty(saveItemDto, 'item_allow_loyalty')) {
       data.itemAllowLoyalty = saveItemDto.item_allow_loyalty;
@@ -2004,7 +2144,8 @@ export class ItemsMasterService {
       item_allow_sales_return: record.itemAllowSalesReturn,
       item_allow_purchase: record.itemAllowPurchase,
       item_purchase_uom_id: record.itemPurchaseUomId ?? null,
-      item_min_shelf_life_pct: record.itemMinShelfLifePct == null ? null : toNumber(record.itemMinShelfLifePct),
+      item_min_shelf_life_pct:
+        record.itemMinShelfLifePct == null ? null : toNumber(record.itemMinShelfLifePct),
       item_itc_class: record.itemItcClass ?? null,
       item_shortage_pct: record.itemShortagePct == null ? null : toNumber(record.itemShortagePct),
       item_allow_po: record.itemAllowPo,
@@ -2014,9 +2155,8 @@ export class ItemsMasterService {
       item_price_list: record.itemPriceList,
       item_weigh_scale: record.itemWeighScale,
       item_retail_item: record.itemRetailItem,
-      item_is_kit: record.itemIsKit,
-      item_auto_break: record.itemAutoBreak,
-      item_auto_make: record.itemAutoMake,
+      // Kit phase 1 A (the retired kit ticks are no longer answered).
+      ...madeFromItemFields(record),
       item_allow_loyalty: record.itemAllowLoyalty,
       item_allow_promo: record.itemAllowPromo,
       item_has_offer: record.itemHasOffer,

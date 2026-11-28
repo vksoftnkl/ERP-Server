@@ -1,12 +1,16 @@
 import { Type } from 'class-transformer';
-import { IsArray, IsOptional, ValidateNested, IsBoolean } from 'class-validator';
+import { IsArray, IsOptional, ValidateNested } from 'class-validator';
 import { ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { SaveItemDto } from './save-item.dto';
 import { SaveItemUnitConversionDto } from '../../item-unit-conversion/dto/save-item-unit-conversion.dto';
 import { SaveItemPriceDto } from '../../items-price-master/dto/save-item-price.dto';
 import { SaveItemEanCodeDto } from '../../items-ean-code-master/dto/save-item-ean-code.dto';
 import { SaveItemReorderDto } from '../../items-reorder-master/dto/save-item-reorder.dto';
-import { OptionalUuid } from 'src/common/dto/dtoDecorators';
+import { OptionalNotNullBoolean, OptionalUuid } from 'src/common/dto/dtoDecorators';
+import {
+  CompositeItemBulkGodownDto,
+  CompositeItemRecipeInputDto,
+} from '../../item-recipe/dto/save-item-recipe.dto';
 
 export class CompositeItemUnitConversionDto extends OmitType(SaveItemUnitConversionDto, [
   'iuc_item_id',
@@ -61,9 +65,47 @@ export class SaveItemCompositeDto extends SaveItemDto {
       'inventory.hsn_check = WARN) and chose to save anyway. Ignored under BLOCK. Never stored.',
     example: true,
   })
-  @IsOptional()
-  @IsBoolean()
+  // The house yes/no decorator (fix batch 11-28): a plain @IsBoolean() under implicit
+  // conversion read any string, even "false", as true.
+  @OptionalNotNullBoolean()
   item_hsn_confirmed?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Kit phase 1 (Q24): the operator saw ITEM_RECIPE_GST_BELOW_INPUT (409, confirmable: true — the ' +
+      "item's GST below the highest first-choice input's) and chose to save anyway. Never stored.",
+    example: true,
+  })
+  // The house yes/no decorator: under implicit conversion a plain @IsBoolean() reads any string
+  // (even "false") as true, which would confirm Q24 unasked.
+  @OptionalNotNullBoolean()
+  item_recipe_gst_confirmed?: boolean;
+
+  @ApiPropertyOptional({
+    type: [CompositeItemRecipeInputDto],
+    description:
+      'Kit phase 1 A — the Made from tab (Ctrl+5): what goes into 1 base unit of this item. DIFF-SYNCED: ' +
+      'matched by iri_id, else by line + choice; omitted = untouched, [] = all removed. Refusals: ' +
+      'ITEM_RECIPE_* (plan §6.3), all 422 but ITEM_RECIPE_GST_BELOW_INPUT (409, confirmable).',
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CompositeItemRecipeInputDto)
+  recipe_inputs?: CompositeItemRecipeInputDto[];
+
+  @ApiPropertyOptional({
+    type: [CompositeItemBulkGodownDto],
+    description:
+      "Kit phase 1 A — this item's own bulk godown per branch (only the exceptions; no row = the " +
+      "branch's inventory.bulk_godown). Matched by branch; omitted = untouched, [] = all removed. " +
+      'ITEM_BULK_GODOWN_NOT_IN_BRANCH / ITEM_BULK_GODOWN_TWICE (422).',
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CompositeItemBulkGodownDto)
+  bulk_godowns?: CompositeItemBulkGodownDto[];
 
   @ApiPropertyOptional({ type: [CompositeItemUnitConversionDto] })
   @IsOptional()

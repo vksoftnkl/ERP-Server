@@ -9,7 +9,8 @@ import { ItemsEanCodeMasterService } from '../items-ean-code-master/items-ean-co
 import { ItemsReorderMasterService } from '../items-reorder-master/items-reorder-master.service';
 import { SaveItemCompositeDto } from './dto/save-item-composite.dto';
 import { createHouseValidationPipe } from '../../../common/validation/house-validation';
-import { ItemsMasterService } from './items-master.service';
+import { ITEM_DELETE_REFERENCES, ItemsMasterService } from './items-master.service';
+import type { ItemRecipeService } from '../item-recipe/item-recipe.service';
 import { ItemMasterUpdateService } from './item-master-update.service';
 import { PriceBucketService } from '../items-price-master/price-bucket.service';
 import { StockTrackPolicyService } from '../../stocks/stock-track-policy/stock-track-policy.service';
@@ -371,11 +372,17 @@ describe('ItemsMasterService composite endpoints', () => {
     // History step 2 (2026-11-21): ONE "Item Revision" row for the whole save, in its
     // transaction — a create has no "before"; the "after" holds the header and the lines.
     expect(auditLogService.logDocumentRevision).toHaveBeenCalledTimes(1);
-    const [revision, revisionTx] = (auditLogService.logDocumentRevision as jest.Mock).mock.calls[0] as [
+    const [revision, revisionTx] = (auditLogService.logDocumentRevision as jest.Mock).mock
+      .calls[0] as [
       { after: { header: { item_id: string }; lines: Array<{ section: string }> } },
       unknown,
     ];
-    expect(revision).toMatchObject({ screenName: 'Item Revision', tableName: 'item_master', docId: ITEM_ID, before: null });
+    expect(revision).toMatchObject({
+      screenName: 'Item Revision',
+      tableName: 'item_master',
+      docId: ITEM_ID,
+      before: null,
+    });
     expect(revision.after.header.item_id).toBe(ITEM_ID);
     expect(revision.after.lines.map((l) => l.section)).toEqual(
       expect.arrayContaining(['Unit', 'Price', 'Barcode', 'Reorder']),
@@ -558,7 +565,11 @@ describe('ItemsMasterService composite endpoints', () => {
     });
 
     it('keeps them when an update leaves them out', async () => {
-      const dto = await piped({ item_id: ITEM_ID, item_name_en: 'Widget', item_group_id: GROUP_ID });
+      const dto = await piped({
+        item_id: ITEM_ID,
+        item_name_en: 'Widget',
+        item_group_id: GROUP_ID,
+      });
       expect(Object.prototype.hasOwnProperty.call(dto, 'item_shortage_pct')).toBe(true);
 
       await service.saveComposite(dto);
@@ -677,7 +688,10 @@ describe('ItemsMasterService composite endpoints', () => {
     // new unit; the card asks first. Both ways must save the same.
     it.each([
       ['while the item was never used', []],
-      ['once the item is used (allowed since 2026-11-21)', [{ iuc_id: OTHER_IUC_ID, used_by: 'sale bill' }]],
+      [
+        'once the item is used (allowed since 2026-11-21)',
+        [{ iuc_id: OTHER_IUC_ID, used_by: 'sale bill' }],
+      ],
     ])("re-picks the base row's unit on the same row %s", async (_when, rows) => {
       usage(rows);
       unitConversionService.findByItemId.mockResolvedValue([
@@ -773,10 +787,7 @@ describe('ItemsMasterService composite endpoints', () => {
         unitConversionService.findByItemId
           .mockResolvedValueOnce(stored())
           .mockResolvedValueOnce(stored())
-          .mockResolvedValue([
-            storedRows()[0],
-            { ...stored()[1], iuc_unit_id: NEW_UNIT_ID },
-          ]);
+          .mockResolvedValue([storedRows()[0], { ...stored()[1], iuc_unit_id: NEW_UNIT_ID }]);
         usage(rows);
 
         await service.saveComposite(rePick());
@@ -1279,6 +1290,134 @@ describe('ItemsMasterService composite endpoints', () => {
     expect(priceService.toggleDelete).not.toHaveBeenCalled();
   });
 
+  // Kit phase 1 A (user 2026-11-28): an item another live item's Made from takes is not deleted.
+  it('softDeleteComposite refuses an item a live Made from takes as an input (ITEM_IN_USE)', async () => {
+    const recipe = ITEM_DELETE_REFERENCES.findIndex(
+      (ref) => ref.table === 'inventory.item_recipe_input',
+    );
+    expect(ITEM_DELETE_REFERENCES[recipe]).toMatchObject({
+      column: 'iri_input_item_id',
+      label: 'Made from recipes of other items',
+    });
+    // Live = a live, active row of a made item that is not deleted ("or" rows count too).
+    expect(ITEM_DELETE_REFERENCES[recipe].live).toContain('iri_is_deleted = false');
+    expect(ITEM_DELETE_REFERENCES[recipe].live).toContain('iri_is_active = true');
+    expect(ITEM_DELETE_REFERENCES[recipe].live).toContain('m.item_is_deleted = false');
+    prisma.itemMaster.findFirst.mockResolvedValue(makeItemRecord({ itemIsDeleted: false }));
+    prisma.$queryRaw.mockResolvedValue([{ ord: recipe, n: BigInt(2) }]);
+
+    await expect(service.softDeleteComposite(ITEM_ID)).rejects.toMatchObject({
+      status: 409,
+      response: {
+        errors: [
+          expect.objectContaining({
+            field: 'item_id',
+            code: 'ITEM_IN_USE',
+            message: expect.stringContaining('Used by 2 Made from recipes of other items'),
+            params: { what: 'Made from recipes of other items', count: 2 },
+          }),
+        ],
+      },
+    });
+    expect(prisma.itemMaster.updateMany).not.toHaveBeenCalled();
+    expect(priceService.toggleDelete).not.toHaveBeenCalled();
+  });
+
+  // Kit P1 A review fix batch (11-28): params { what, count } on EVERY reason, one errors[]
+  // entry per reason that holds, in the list's order, the packing lists last.
+  it('softDeleteComposite answers ITEM_IN_USE with what / count for every reason that holds', async () => {
+    const stock = ITEM_DELETE_REFERENCES.findIndex((ref) => ref.table === 'stock.stock_balance');
+    const orders = ITEM_DELETE_REFERENCES.findIndex((ref) => ref.table === 'sales.sale_order_item');
+    prisma.itemMaster.findFirst.mockResolvedValue(makeItemRecord({ itemIsDeleted: false }));
+    prisma.$queryRaw.mockResolvedValue([
+      { ord: stock, n: BigInt(3) },
+      { ord: orders, n: BigInt(1) },
+    ]);
+    prisma.itemMaster.findMany.mockResolvedValue(
+      ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((n) => ({ itemNameEn: `Gift ${n}` })),
+    );
+
+    const error = await service.softDeleteComposite(ITEM_ID).catch((e: unknown) => e);
+
+    expect(error).toMatchObject({ status: 409 });
+    const errors = (
+      error as {
+        response: {
+          errors: Array<{ field: string; code: string; message: string; params: unknown }>;
+        };
+      }
+    ).response.errors;
+    expect(errors.map((e) => [e.field, e.code, e.params])).toEqual([
+      [
+        'item_id',
+        'ITEM_IN_USE',
+        { what: 'stock holdings with quantity on hand or in transit', count: 3 },
+      ],
+      ['item_id', 'ITEM_IN_USE', { what: 'open sale order lines', count: 1 }],
+      ['item_id', 'ITEM_IN_USE', { what: 'packing lists of other items', count: 7 }],
+    ]);
+    expect(errors[2].message).toBe(
+      'Packed into Gift A, Gift B, Gift C, Gift D, Gift E and 2 more. Take it out of their packing lists first.',
+    );
+    expect(prisma.itemMaster.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('softDeleteComposite: the packing lists alone still refuse, with what / count', async () => {
+    prisma.itemMaster.findFirst.mockResolvedValue(makeItemRecord({ itemIsDeleted: false }));
+    prisma.$queryRaw.mockResolvedValue([]);
+    prisma.itemMaster.findMany.mockResolvedValue([{ itemNameEn: 'Gift A' }]);
+
+    await expect(service.softDeleteComposite(ITEM_ID)).rejects.toMatchObject({
+      status: 409,
+      response: {
+        errors: [
+          {
+            field: 'item_id',
+            code: 'ITEM_IN_USE',
+            message: 'Packed into Gift A. Take it out of their packing lists first.',
+            params: { what: 'packing lists of other items', count: 1 },
+          },
+        ],
+      },
+    });
+  });
+
+  it("softDeleteComposite retires a made item's own Made from and bulk godown rows, after the item", async () => {
+    const itemRecipe = {
+      retireForItem: jest.fn().mockResolvedValue({ recipeRows: 2, bulkRows: 1 }),
+    };
+    const withRecipe = new ItemsMasterService(
+      prisma as unknown as PrismaService,
+      auditLogService as AuditLogService,
+      requestContextService as unknown as RequestContextService,
+      unitConversionService as unknown as ItemUnitConversionService,
+      priceService as unknown as ItemsPriceMasterService,
+      eanCodeService as unknown as ItemsEanCodeMasterService,
+      reorderService as unknown as ItemsReorderMasterService,
+      new ItemMasterUpdateService(
+        unitConversionService as unknown as ItemUnitConversionService,
+        priceService as unknown as ItemsPriceMasterService,
+        eanCodeService as unknown as ItemsEanCodeMasterService,
+        reorderService as unknown as ItemsReorderMasterService,
+        priceBucketService as unknown as PriceBucketService,
+      ),
+      stockTrackPolicyService as unknown as StockTrackPolicyService,
+      priceBucketService as unknown as PriceBucketService,
+      undefined,
+      itemRecipe as unknown as ItemRecipeService,
+    );
+    prisma.itemMaster.findFirst.mockResolvedValue(makeItemRecord({ itemIsDeleted: false }));
+
+    await withRecipe.softDeleteComposite(ITEM_ID);
+
+    const tx = prisma as unknown as Prisma.TransactionClient;
+    expect(itemRecipe.retireForItem).toHaveBeenCalledWith(tx, ITEM_ID);
+    // After the item row: its rows are stamped at or after the item's deletion instant.
+    expect(itemRecipe.retireForItem.mock.invocationCallOrder[0]).toBeGreaterThan(
+      prisma.itemMaster.updateMany.mock.invocationCallOrder[0],
+    );
+  });
+
   // Notes 67 B4: restore used to bring back every child ever removed.
   it('restoreComposite restores only the children deleted at or after the item', async () => {
     const deletedOn = new Date('2026-09-30T06:00:00.000Z');
@@ -1308,6 +1447,68 @@ describe('ItemsMasterService composite endpoints', () => {
       expect.anything(),
     );
     expect(result.item).toEqual({ item_id: ITEM_ID, deleted: false });
+  });
+
+  // Fix batch 2 Q1 (user 2026-11-28): restore brings back the Made from / bulk rows the delete retired.
+  const withRecipeService = (itemRecipe: Record<string, jest.Mock>) =>
+    new ItemsMasterService(
+      prisma as unknown as PrismaService,
+      auditLogService as AuditLogService,
+      requestContextService as unknown as RequestContextService,
+      unitConversionService as unknown as ItemUnitConversionService,
+      priceService as unknown as ItemsPriceMasterService,
+      eanCodeService as unknown as ItemsEanCodeMasterService,
+      reorderService as unknown as ItemsReorderMasterService,
+      new ItemMasterUpdateService(
+        unitConversionService as unknown as ItemUnitConversionService,
+        priceService as unknown as ItemsPriceMasterService,
+        eanCodeService as unknown as ItemsEanCodeMasterService,
+        reorderService as unknown as ItemsReorderMasterService,
+        priceBucketService as unknown as PriceBucketService,
+      ),
+      stockTrackPolicyService as unknown as StockTrackPolicyService,
+      priceBucketService as unknown as PriceBucketService,
+      undefined,
+      itemRecipe as unknown as ItemRecipeService,
+    );
+
+  it("restoreComposite revives a made item's Made from and bulk rows by the item's deletion instant, after the item", async () => {
+    const deletedOn = new Date('2026-11-28T06:00:00.000Z');
+    const deleted = makeItemRecord({ itemIsDeleted: true, itemModifiedOn: deletedOn });
+    prisma.itemMaster.findFirst.mockResolvedValue(deleted);
+    prisma.itemMaster.findFirstOrThrow.mockResolvedValue({ ...deleted, itemIsDeleted: false });
+    const itemRecipe = {
+      reviveForItem: jest.fn().mockResolvedValue({ recipeRows: 2, bulkRows: 1 }),
+    };
+
+    const result = await withRecipeService(itemRecipe).restoreComposite(ITEM_ID);
+
+    const tx = prisma as unknown as Prisma.TransactionClient;
+    expect(itemRecipe.reviveForItem).toHaveBeenCalledWith(tx, ITEM_ID, deletedOn);
+    expect(itemRecipe.reviveForItem.mock.invocationCallOrder[0]).toBeGreaterThan(
+      prisma.itemMaster.updateMany.mock.invocationCallOrder[0],
+    );
+    // The answer keeps its shape (no new keys).
+    expect(Object.keys(result).sort()).toEqual(
+      ['ean_codes', 'item', 'prices', 'reorders', 'unit_conversions'].sort(),
+    );
+  });
+
+  it('restoreComposite: a one-level refusal of the revived rows is the answer (409), the policy is not re-derived', async () => {
+    prisma.itemMaster.findFirst.mockResolvedValue(makeItemRecord({ itemIsDeleted: true }));
+    const refusal = Object.assign(new Error('Item cannot be restored'), {
+      status: 409,
+      response: {
+        errors: [
+          { code: 'ITEM_RECIPE_PACK_INPUT_HAS_RECIPE', field: 'recipe_inputs', rule: 'RESTORE' },
+        ],
+      },
+    });
+    const itemRecipe = { reviveForItem: jest.fn().mockRejectedValue(refusal) };
+
+    await expect(withRecipeService(itemRecipe).restoreComposite(ITEM_ID)).rejects.toBe(refusal);
+    expect(stockTrackPolicyService.syncFromItem).not.toHaveBeenCalled();
+    expect(priceBucketService.rekeyItem).not.toHaveBeenCalled();
   });
 
   it('restoreComposite refuses an item that is not deleted', async () => {

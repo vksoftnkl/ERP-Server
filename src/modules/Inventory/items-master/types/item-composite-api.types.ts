@@ -11,6 +11,10 @@ import { ItemEanCodePayload } from '../../items-ean-code-master/types/item-ean-c
 import { ItemEanCodeDeleteResult } from '../../items-ean-code-master/types/item-ean-code-api.types';
 import { ItemReorderPayload } from '../../items-reorder-master/types/item-reorder-api.types';
 import { ItemReorderDeleteResult } from '../../items-reorder-master/types/item-reorder-api.types';
+import type {
+  ItemBulkGodownPayload,
+  ItemRecipeInputPayload,
+} from '../../item-recipe/types/item-recipe.types';
 export interface ItemCompositePayload {
   item: ItemPayload;
   unit_conversions: ItemUnitConversionPayload[];
@@ -20,6 +24,10 @@ export interface ItemCompositePayload {
   scheduled_prices: ScheduledItemPricePayload[];
   ean_codes: ItemEanCodePayload[];
   reorders: ItemReorderPayload[];
+  /** Kit phase 1 A — the Made from rows (always the item's whole live recipe). */
+  recipe_inputs: ItemRecipeInputPayload[];
+  /** Kit phase 1 A — the item's own bulk godown per branch (always all live rows). */
+  bulk_godowns: ItemBulkGodownPayload[];
 }
 export interface ItemCompositeDeleteResult {
   item: { item_id: string; deleted: boolean };

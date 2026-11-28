@@ -39,7 +39,7 @@ import type {
   PurchaseViewResult,
   SellingPriceBackResult,
   SellingPriceLinePageMeta,
-  SellingPriceLineRow,
+  SellingPriceGridLineRow,
   SellingPriceRow,
   SellingPriceSaveResult,
   SellingPriceScheduleCancelResult,
@@ -107,7 +107,12 @@ export class SellingPriceBulkController {
       "branches), unitFactor / unitSlNo / isDefaultUnit, and the item row's facts " +
       '(itemGroupName, taxName, trackPresetName, trackMrp, trackSalePrice, itemCompanyId, ' +
       'itemStockQty in itemStockUnit). unpricedOnly keeps the items with a NO_PRICE line. The ' +
-      'filter popup keys (notes 76) are unchanged.',
+      'filter popup keys (notes 76) are unchanged. Kit phase 1 A (RP13): madeFromItemId keeps the ' +
+      'items whose Made from names that item (packs and hampers; any line, any choice), and every ' +
+      'line carries recipeCostWot (the recipe cost w/o GST × unitFactor, null without a recipe or ' +
+      'with an input without a line cost), recipeCost (stockCostWithGst(recipeCostWot, taxPerc)), ' +
+      'recipeText and recipeMissing — for the tool "Cost = recipe cost"; the save is POST ' +
+      '/stock/price-bulk as today.',
   })
   @ApiOkResponse({ type: SellingPriceLinesSuccessDto })
   @ApiBadRequestResponse({ type: SellingPriceErrorResponseDto })
@@ -115,10 +120,11 @@ export class SellingPriceBulkController {
     type: SellingPriceErrorResponseDto,
     description: 'STOCK_PRICE_RIGHT_EDIT (no Edit on menu 30) · STOCK_PRICE_BRANCH_HQ_ONLY.',
   })
-  async listPrices(
-    @Query() queryDto: ListSellingPriceQueryDto,
-  ): Promise<
-    SellingPriceSuccessResponse<{ items: SellingPriceLineRow[]; meta: SellingPriceLinePageMeta }>
+  async listPrices(@Query() queryDto: ListSellingPriceQueryDto): Promise<
+    SellingPriceSuccessResponse<{
+      items: SellingPriceGridLineRow[];
+      meta: SellingPriceLinePageMeta;
+    }>
   > {
     const data = await this.sellingPriceBulkService.listPriceLines(queryDto);
     return {

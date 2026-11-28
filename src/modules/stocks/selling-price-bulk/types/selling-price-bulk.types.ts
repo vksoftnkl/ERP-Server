@@ -1,3 +1,4 @@
+import type { RecipeCostLineKeys } from '../../../Inventory/item-recipe/types/item-recipe.types';
 import type { StockErrorDetail, StockErrorResponse } from 'src/common/utils/module-service.utils';
 
 export type { StockErrorDetail, StockErrorResponse };
@@ -296,6 +297,13 @@ export interface SellingPriceLineLevel extends SellingPriceLevelValue {
 /** P1 §7.1 — a line of GET /stock/price-bulk: the old row keys plus the line's own. */
 export type SellingPriceLineRow = Omit<SellingPriceRow, 'levels'> &
   SellingPriceLineFields & { levels: SellingPriceLineLevel[] };
+
+/**
+ * Kit phase 1 A (plan §6.4, RP13) — a line of GET /stock/price-bulk: the P1 line plus the made
+ * item's recipe cost (null on an item without a recipe). Only the GET carries these; the purchase
+ * view's lines do not.
+ */
+export type SellingPriceGridLineRow = SellingPriceLineRow & RecipeCostLineKeys;
 
 /** P1 §7.1 — the page meta: limit / offset / count count ITEMS; lines counts the lines. */
 export interface SellingPriceLinePageMeta {

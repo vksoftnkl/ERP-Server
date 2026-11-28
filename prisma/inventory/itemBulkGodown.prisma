@@ -1,0 +1,35 @@
+/// inventory.item_bulk_godown — an item's own bulk godown per branch (item card
+/// Made from tab, Q8 / Q15; kit phase 1 A, plan section 5.3, migration
+/// 20261129100000_kit_p1_made_from). Where packs and hampers take this item
+/// from at that branch. Fill only the exceptions: no row = the branch setting
+/// inventory.bulk_godown, else the shop.
+///
+/// ibgId has NO default: the server writes a DETERMINISTIC id (uuid v5 of item
+/// id + branch id), so two offline writes of one item and branch are the same
+/// row. No UNIQUE; the server checks the godown belongs to the branch
+/// (ITEM_BULK_GODOWN_NOT_IN_BRANCH) and one row per branch (ITEM_BULK_GODOWN_TWICE).
+///
+/// Partial indexes (DB-only): ix_ibg_item_branch (ibgItemId, ibgBranchId)
+/// WHERE NOT ibg_is_deleted; ix_sync_pending_item_bulk_godown.
+model ItemBulkGodown {
+  /// Deterministic: uuid v5 of item id + branch id (written by the server).
+  ibgId           String    @id(map: "pk_item_bulk_godown") @db.Uuid @map("ibg_id")
+  ibgItemId       String    @db.Uuid                               @map("ibg_item_id")
+  ibgBranchId     String    @db.Uuid                               @map("ibg_branch_id")
+  ibgGodownId     String    @db.Uuid                               @map("ibg_godown_id")
+  ibgIsActive     Boolean   @default(true)                         @map("ibg_is_active")
+  ibgIsDeleted    Boolean   @default(false)                        @map("ibg_is_deleted")
+  ibgCreatedOn    DateTime  @default(now()) @db.Timestamptz(6)     @map("ibg_created_on")
+  ibgCreatedBy    String?   @db.VarChar(100)                       @map("ibg_created_by")
+  ibgModifiedOn   DateTime  @default(now()) @db.Timestamptz(6)     @map("ibg_modified_on")
+  ibgModifiedBy   String?   @db.VarChar(100)                       @map("ibg_modified_by")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  ibgSyncDate     DateTime? @db.Timestamptz(6)                     @map("ibg_sync_date")
+
+  item            ItemMaster     @relation("ItemBulkGodownItem",   fields: [ibgItemId],   references: [itemId], onUpdate: Cascade, onDelete: Restrict, map: "fk_ibg_item")
+  branch          BranchMaster   @relation("ItemBulkGodownBranch", fields: [ibgBranchId], references: [brId],   onUpdate: Cascade, onDelete: Restrict, map: "fk_ibg_branch")
+  godown          GodownLocation @relation("ItemBulkGodownGodown", fields: [ibgGodownId], references: [gdlId],  onUpdate: Cascade, onDelete: Restrict, map: "fk_ibg_godown")
+
+  @@map("item_bulk_godown")
+  @@schema("inventory")
+}

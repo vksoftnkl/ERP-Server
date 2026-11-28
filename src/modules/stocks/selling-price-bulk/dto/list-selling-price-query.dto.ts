@@ -87,6 +87,15 @@ export class ListSellingPriceQueryDto {
   taxId?: string;
 
   @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'Kit phase 1 A (RP13): Filter "Made from" — only the items whose Made from names this item on ' +
+      'a live row (any line, first choice or "or" row): its packs and hampers. An unknown id loads 0 items.',
+  })
+  @OptionalUuid()
+  madeFromItemId?: string;
+
+  @ApiPropertyOptional({
     default: true,
     description: 'Only active items (default). false lists inactive ones too; deleted never.',
   })

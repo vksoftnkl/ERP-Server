@@ -166,6 +166,9 @@ export function isScopeWithinMax(scope: AppSettingScope, maxScope: AppSettingSco
 /** The cost-code cipher letters of label designs (company setting). */
 export const LABEL_COST_CODE_KEY = 'inventory.label_cost_code';
 
+/** Kit phase 1 A — the branch's bulk godown (UUID, max scope BRANCH; checked by the service). */
+export const BULK_GODOWN_SETTING_KEY = 'inventory.bulk_godown';
+
 /**
  * A key's own spelling of its value, before it is checked and stored. Only
  * the cost-code letters have one: upper-cased and trimmed ("blackhorse" is
