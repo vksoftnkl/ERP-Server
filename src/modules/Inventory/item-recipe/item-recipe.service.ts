@@ -1281,7 +1281,7 @@ function toCostLine(row: RecipeRowRecord, inputLineCostWot: Prisma.Decimal | nul
 }
 
 /** One break of the one-level rule (Q10): the code, the developer's message and the params. */
-interface LevelBreak {
+export interface LevelBreak {
   code: ItemRecipeErrorCode;
   message: string;
   params: Record<string, string>;
@@ -1292,9 +1292,9 @@ interface LevelBreak {
  * that is not a pack) as an input. The card save (every row it leaves) and the restore (every
  * row it brings back) both judge it.
  */
-function inputLevelBreak(
-  item: RecipeItemRecord,
-  input: RecipeItemRecord | undefined,
+export function inputLevelBreak(
+  item: Pick<RecipeItemRecord, 'itemName' | 'isPackOfInput' | 'recipeRowCount'>,
+  input: Pick<RecipeItemRecord, 'itemName' | 'isPackOfInput' | 'recipeRowCount'> | undefined,
 ): LevelBreak | null {
   if (!input || input.recipeRowCount === 0) {
     return null;
@@ -1320,8 +1320,8 @@ function inputLevelBreak(
  * Q10 on the live made items that take this item as an input, once it has a recipe: a pack's
  * input is bought (never made), and a hamper's input may be a pack, never a hamper.
  */
-function usersLevelBreak(
-  item: RecipeItemRecord,
+export function usersLevelBreak(
+  item: Pick<RecipeItemRecord, 'itemName' | 'isPackOfInput'>,
   users: readonly RecipeUserRecord[],
 ): LevelBreak | null {
   const pack = users.find((u) => u.isPackOfInput);

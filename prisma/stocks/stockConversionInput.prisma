@@ -1,0 +1,67 @@
+/// stock.stock_conversion_input — What goes in (Make) / What comes back
+/// (Break) of a Stock Conversion (kit phase 1 B1, plan section 9.1, migration
+/// 20261130100000_kit_p1_b1_stock_conversion).
+///
+/// Make: one row per input item, with its own From godown (Q15 / Q18),
+/// Actual used (NULL = needed), the loss check against the allowed %, and the
+/// first lot used. Break: one row per input x lot it goes back to (the last
+/// lot taken first), bucket EXPIRED when that lot expired before the Break.
+///
+/// LIST-partitioned by scvnAccYear, PK (scvnId, scvnAccYear). NO UNIQUE.
+/// Every figure w/o GST.
+/// CHECK constraints (DB-only): ck_scvn_acc_year, ck_scvn_row_no (>= 1),
+/// ck_scvn_qtys (all >= 0), ck_scvn_bucket (SALEABLE | DAMAGED | QUARANTINE |
+/// EXPIRED | SAMPLE, as ck_svi_bucket), ck_scvn_amounts (>= 0).
+/// Partial indexes (DB-only): ix_scvn_doc, ix_sync_pending_stock_conversion_input.
+model StockConversionInput {
+  scvnId                String    @default(dbgenerated("uuidv7()")) @db.Uuid @map("scvn_id")
+  /// THE PARTITION KEY: the entry's year.
+  scvnAccYear           String    @db.Char(9)                          @map("scvn_acc_year")
+  scvnConversionId      String    @db.Uuid                             @map("scvn_conversion_id")
+  scvnCompanyId         String    @db.Uuid                             @map("scvn_company_id")
+  scvnBranchId          String    @db.Uuid                             @map("scvn_branch_id")
+  scvnRowNo             Int                                            @map("scvn_row_no")
+  scvnInputItemId       String    @db.Uuid                             @map("scvn_input_item_id")
+  /// The input's base unit row (item_unit_conversion).
+  scvnUomId             String    @db.Uuid                             @map("scvn_uom_id")
+  /// Make: its From godown. Break: the godown it comes back to.
+  scvnGodownId          String    @db.Uuid                             @map("scvn_godown_id")
+  /// Make: sum of its uses' needed. Break: the default qty back.
+  scvnNeededQty         Decimal   @default(0) @db.Decimal(18, 6)       @map("scvn_needed_qty")
+  /// Make: Actual used (NULL = needed). Break: Back (<= the default).
+  scvnActualQty         Decimal?  @db.Decimal(18, 6)                   @map("scvn_actual_qty")
+  /// Make: same-material scrap back (recovered in the loss).
+  scvnSameScrapQty      Decimal   @default(0) @db.Decimal(18, 6)       @map("scvn_same_scrap_qty")
+  /// Make: actual used - needed - same-material scrap back.
+  scvnLossQty           Decimal   @default(0) @db.Decimal(18, 6)       @map("scvn_loss_qty")
+  /// Make: sum over its uses of needed x allowed loss %.
+  scvnAllowedQty        Decimal   @default(0) @db.Decimal(18, 6)       @map("scvn_allowed_qty")
+  /// Make: loss - allowed when above it and posted anyway (Q1 b).
+  scvnWrittenOffQty     Decimal   @default(0) @db.Decimal(18, 6)       @map("scvn_written_off_qty")
+  /// Make: the first lot used. Break: the lot it goes back to.
+  scvnLotId             String?   @db.Uuid                             @map("scvn_lot_id")
+  scvnBucket            String    @default("SALEABLE") @db.VarChar(20) @map("scvn_bucket")
+  scvnCostRate          Decimal   @default(0) @db.Decimal(18, 6)       @map("scvn_cost_rate")
+  /// Make: its REPACK_OUT value. Break: the value back.
+  scvnValue             Decimal   @default(0) @db.Decimal(18, 2)       @map("scvn_value")
+  scvnWrittenOffValue   Decimal   @default(0) @db.Decimal(18, 2)       @map("scvn_written_off_value")
+  scvnScrapValue        Decimal   @default(0) @db.Decimal(18, 2)       @map("scvn_scrap_value")
+  scvnIsDeleted         Boolean   @default(false)                      @map("scvn_is_deleted")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  scvnSyncDate          DateTime? @db.Timestamptz(6)                   @map("scvn_sync_date")
+  scvnCreatedOn         DateTime  @default(now()) @db.Timestamptz(6)   @map("scvn_created_on")
+  scvnCreatedBy         String?   @db.Text                             @map("scvn_created_by")
+  scvnModifiedOn        DateTime? @db.Timestamptz(6)                   @map("scvn_modified_on")
+  scvnModifiedBy        String?   @db.Text                             @map("scvn_modified_by")
+
+  // ── Relations ───────────────────────────────────────────────────────
+  conversion            StockConversion    @relation("StockConversionInputs",      fields: [scvnConversionId, scvnAccYear], references: [scvId, scvAccYear], onUpdate: Cascade, onDelete: Cascade,  map: "fk_scvn_conversion")
+  inputItem             ItemMaster         @relation("StockConversionInputItem",   fields: [scvnInputItemId],               references: [itemId],            onUpdate: Cascade, onDelete: Restrict, map: "fk_scvn_input_item")
+  uom                   ItemUnitConversion @relation("StockConversionInputUom",    fields: [scvnUomId],                     references: [iucId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_scvn_uom")
+  godown                GodownLocation     @relation("StockConversionInputGodown", fields: [scvnGodownId],                  references: [gdlId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_scvn_godown")
+  lot                   StockLot?          @relation("StockConversionInputLot",    fields: [scvnLotId],                     references: [sltId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_scvn_lot")
+
+  @@id([scvnId, scvnAccYear], map: "pk_stock_conversion_input")
+  @@map("stock_conversion_input")
+  @@schema("stock")
+}

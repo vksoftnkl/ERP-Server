@@ -246,6 +246,9 @@ describe('item-ledger rules', () => {
       // Delivery tracking (§8.4 item 13): a Delivery Note's corrections open menu 305.
       [{ linkDocType: 'DELIVERY_NOTE', voucherType: 'ADJUSTMENT' }, 'DELIVERY_NOTE'],
       [{ linkDocType: 'DELIVERY_NOTE', voucherType: 'TRANSFER_OUT' }, 'DELIVERY_NOTE'],
+      // Kit phase 1 B1 (plan §11.2): a Make / Break's REPACK shadows open menu 43 on the entry.
+      [{ linkDocType: 'STOCK_CONVERSION', voucherType: 'REPACK_OUT' }, 'STOCK_CONVERSION'],
+      [{ linkDocType: 'STOCK_CONVERSION', voucherType: 'REPACK_IN' }, 'STOCK_CONVERSION'],
     ])('%j → %s', (input, expected) => {
       const blank: Parameters<typeof docKindOf>[0] = {
         linkDocType: null,

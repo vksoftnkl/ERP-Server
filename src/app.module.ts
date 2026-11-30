@@ -113,6 +113,7 @@ import { ItemInwardHistoryModule } from './modules/stocks/item-inward-history/it
 import { LotByBatchModule } from './modules/stocks/lot-by-batch/lot-by-batch.module';
 import { BatchDetailModule } from './modules/stocks/batch-detail/batch-detail.module';
 import { StockAdjustmentModule } from './modules/stocks/stock-adjustment/stock-adjustment.module';
+import { StockConversionModule } from './modules/stocks/stock-conversion/stock-conversion.module';
 import { SellingPriceBulkModule } from './modules/stocks/selling-price-bulk/selling-price-bulk.module';
 import { CostPriceBulkModule } from './modules/stocks/cost-price-bulk/cost-price-bulk.module';
 import { ItemLedgerModule } from './modules/stocks/reports/item-ledger/item-ledger.module';
@@ -312,6 +313,8 @@ const isThrottlerEnabled = parseBoolean(process.env.THROTTLE_ENABLED, true);
     LotByBatchModule,
     BatchDetailModule,
     StockAdjustmentModule,
+    // Kit phase 1 B1 — Stock Conversion (menu 43), /stock/conversion/*.
+    StockConversionModule,
     SellingPriceBulkModule,
     CostPriceBulkModule,
     // Item Ledger (menu 301), /stock/reports/item-ledger/*.

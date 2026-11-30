@@ -43,6 +43,8 @@ import { ItemRecipeModule } from '../../Inventory/item-recipe/item-recipe.module
     PurchasePriceStepGateway,
     PurchasePriceStepService,
   ],
-  exports: [SellingPriceBulkService, PriceBucketGateway, PurchasePriceStepService],
+  // Kit phase 1 B1: Stock Conversion's Q4 prices (applyBucketPrice) and N5 put-back read the row
+  // tokens / figures through PurchasePriceStepGateway (P2's Q7 rule).
+  exports: [SellingPriceBulkService, PriceBucketGateway, PurchasePriceStepService, PurchasePriceStepGateway],
 })
 export class SellingPriceBulkModule {}

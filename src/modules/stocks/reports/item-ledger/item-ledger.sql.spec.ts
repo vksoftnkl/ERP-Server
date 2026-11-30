@@ -153,6 +153,8 @@ describe('item-ledger SQL', () => {
       expect(ledgerChain(scope()).values).toEqual(expect.arrayContaining([...AMENDABLE_SHADOW_DOC_TYPES]));
       // A Delivery Note posts several corrections and is never amended (delivery tracking §8.4 item 13).
       expect(ledgerChain(scope()).values).not.toContain('DELIVERY_NOTE');
+      // Nor is a Stock Conversion (kit phase 1 B1): a cancel reverses both its shadows.
+      expect(ledgerChain(scope()).values).not.toContain('STOCK_CONVERSION');
     });
 
     it('sorts a reversal right after its original', () => {

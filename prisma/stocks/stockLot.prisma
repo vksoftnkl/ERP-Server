@@ -177,6 +177,10 @@ model StockLot {
 
   // ── Sticker printing (20261126100000): the lot a label was printed from ─
   labelJobLines         LabelJobLine[]            @relation("LabelJobLineLot")
+  // ── Stock Conversion (kit phase 1 B1, 20261130100000) ─────────────────
+  stockConversionItems  StockConversionItem[]     @relation("StockConversionItemLot")
+  stockConversionInputs StockConversionInput[]    @relation("StockConversionInputLot")
+  stockConversionScraps StockConversionScrap[]    @relation("StockConversionScrapLot")
 
   @@map("stock_lot")
   @@schema("stock")

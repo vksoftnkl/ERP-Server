@@ -68,6 +68,9 @@ export enum TxnStatusDocType {
   // Sticker printing S-P1 (20261126100000, ck_tsl_src_doc_type): a sticker job
   // (inventory.label_job, menu 32) — SENT, then PRINTED or PRINT_FAILED.
   LABEL_JOB = 'LABEL_JOB',
+  // Kit phase 1 B1 (20261130100000, ck_tsl_src_doc_type): a Stock Conversion Make / Break
+  // (stock.stock_conversion, menu 43) — CREATED, POSTED, CANCELLED; module INVENTORY.
+  STOCK_CONVERSION = 'STOCK_CONVERSION',
   OTHER = 'OTHER',
 }
 // tsl_event has no value CHECK of its own — ck_tsl_event_shape only demands a

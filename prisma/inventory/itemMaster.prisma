@@ -177,6 +177,12 @@ model ItemMaster {
   /// Recipe lines naming this item as an input ("Used in").
   recipeUsedIn          ItemRecipeInput[]         @relation("ItemRecipeInputInputItem")
   bulkGodowns           ItemBulkGodown[]          @relation("ItemBulkGodownItem")
+  // ── Stock Conversion (kit phase 1 B1, 20261130100000) ─────────────────
+  stockConversionItems  StockConversionItem[]     @relation("StockConversionItemItem")
+  stockConversionUses   StockConversionUse[]      @relation("StockConversionUseInputItem")
+  stockConversionInputs StockConversionInput[]    @relation("StockConversionInputItem")
+  stockConversionScraps StockConversionScrap[]    @relation("StockConversionScrapItem")
+  stockConversionScrapsFrom StockConversionScrap[] @relation("StockConversionScrapFromInput")
   /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
   itemSyncDate DateTime? @db.Timestamptz(6) @map("item_sync_date")
 

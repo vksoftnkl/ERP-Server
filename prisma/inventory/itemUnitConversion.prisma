@@ -59,6 +59,10 @@ model ItemUnitConversion {
 
   // ── Sticker printing (20261126100000): the label unit of a job line ─────
   labelJobLines         LabelJobLine[]            @relation("LabelJobLineUnit")
+  // ── Stock Conversion (kit phase 1 B1, 20261130100000): base unit rows ──
+  stockConversionItems  StockConversionItem[]     @relation("StockConversionItemUom")
+  stockConversionInputs StockConversionInput[]    @relation("StockConversionInputUom")
+  stockConversionScraps StockConversionScrap[]    @relation("StockConversionScrapUom")
 
   @@map("item_unit_conversion")
   @@schema("inventory")

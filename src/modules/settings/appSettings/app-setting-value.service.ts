@@ -18,6 +18,7 @@ import {
 import { SaveAppSettingValueDto } from './dto/save-app-setting-value.dto';
 import {
   BULK_GODOWN_SETTING_KEY,
+  EMPTY_BAG_ITEM_SETTING_KEY,
   isScopeWithinMax,
   keyRuleErrors,
   normalizeKeyedValue,
@@ -300,6 +301,7 @@ export class AppSettingValueService {
     const value = normalizeKeyedValue(def.asdKey, normalizeNullableString(saveDto.asvValue) ?? null);
     this.ensureValueIsAllowed(value, def, index);
     await this.ensureBulkGodown(tx, def.asdKey, value, asvScope, target.asvBranchId, index);
+    await this.ensureEmptyBagItem(tx, def.asdKey, value, target.asvCompanyId, index);
 
     const existing = await tx.appSettingValue.findFirst({
       where: { asvSettingKey, asvIsDeleted: false, ...target },
@@ -367,6 +369,7 @@ export class AppSettingValueService {
       existing.asvBranchId,
       index,
     );
+    await this.ensureEmptyBagItem(tx, def.asdKey, value, existing.asvCompanyId, index);
     return this.applyUpdate(tx, existing, saveDto, value, actor, 'Override updated');
   }
 
@@ -625,6 +628,41 @@ export class AppSettingValueService {
         },
       ],
     );
+  }
+
+  /**
+   * Kit phase 1 B1 (N4) — `inventory.empty_bag_item` names a live, active item ticked Scrap of the
+   * override's company (or a shared item; any company at GLOBAL scope). Null / blank = no
+   * suggestion, always legal. 422 APP_SETTING_EMPTY_BAG_ITEM_INVALID, params.item for the words.
+   */
+  private async ensureEmptyBagItem(
+    tx: SettingsWriteClient,
+    key: string,
+    value: string | null,
+    companyId: string | null,
+    index: number,
+  ): Promise<void> {
+    if (key !== EMPTY_BAG_ITEM_SETTING_KEY || value === null || value.trim() === '') {
+      return;
+    }
+    const [row] = await tx.$queryRaw<Array<{ name: string | null; ok: boolean | null }>>`
+      SELECT i.item_name_en AS "name",
+             (i.item_is_scrap AND i.item_is_active AND NOT i.item_is_deleted AND NOT i.item_is_service
+              AND (${companyId}::uuid IS NULL OR i.item_company_id IS NULL OR i.item_company_id = ${companyId}::uuid)) AS "ok"
+        FROM (SELECT 1) one
+        LEFT JOIN inventory.item_master i ON i.item_id = ${value.trim()}::uuid`;
+    if (row?.ok === true) {
+      return;
+    }
+    const item = row?.name ?? value.trim();
+    throwUnprocessable<AppSettingsErrorDetail & { params: Record<string, string> }>('Invalid setting value', [
+      {
+        field: this.fieldPath(index, 'asvValue'),
+        code: AppSettingsErrorCode.EMPTY_BAG_ITEM_INVALID,
+        message: `${item} is not a live item ticked Scrap of this company: ${key} takes one (dropdown 85).`,
+        params: { item },
+      },
+    ]);
   }
 
   /**

@@ -201,6 +201,9 @@ export const SHADOW_DOC_TYPES = [
   // (the re-lot pair, the godown transfer) are shadows linked to the note, so
   // Enter opens menu 305 on the note; the row keeps its ADJUST / GODOWN_TRANSFER type.
   'DELIVERY_NOTE',
+  // Kit phase 1 B1 (plan §11.2): a Make / Break posts a REPACK_OUT and a REPACK_IN shadow
+  // linked to the entry (svh_link_src_doc_type STOCK_CONVERSION), so Enter opens menu 43 on it.
+  'STOCK_CONVERSION',
 ] as const;
 
 /**
@@ -209,7 +212,7 @@ export const SHADOW_DOC_TYPES = [
  * amended — it posts several correction shadows (and goods-back undos), so a
  * later one is no sign of an amend; its reversals stay CANCELLED.
  */
-export const AMENDABLE_SHADOW_DOC_TYPES = SHADOW_DOC_TYPES.filter((t) => t !== 'DELIVERY_NOTE');
+export const AMENDABLE_SHADOW_DOC_TYPES = SHADOW_DOC_TYPES.filter((t) => t !== 'DELIVERY_NOTE' && t !== 'STOCK_CONVERSION');
 
 export const SALES_DOC_TYPES = ['SALE_BILL', 'DELIVERY_CHALLAN', 'SALE_RETURN', 'DC_RETURN'];
 export const PURCHASE_DOC_TYPES = ['GRN', 'PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'PURCHASE_RETURN'];

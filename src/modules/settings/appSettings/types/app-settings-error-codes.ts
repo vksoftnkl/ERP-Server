@@ -49,4 +49,9 @@ export enum AppSettingsErrorCode {
    * is refused too ({branch} = "every branch"). A 422.
    */
   BULK_GODOWN_INVALID = 'APP_SETTING_BULK_GODOWN_INVALID',
+  /**
+   * Kit phase 1 B1 (N4): inventory.empty_bag_item must name a live, active item ticked Scrap of
+   * the override's company (or a shared item). A 422; params.item.
+   */
+  EMPTY_BAG_ITEM_INVALID = 'APP_SETTING_EMPTY_BAG_ITEM_INVALID',
 }

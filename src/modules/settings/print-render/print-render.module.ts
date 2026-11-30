@@ -40,6 +40,8 @@ import {
   GodownPositionPrintSource,
 } from './data/providers/godown-position.providers';
 import { DC_PRINT_PROVIDERS, DcPrintSource } from './data/providers/delivery-challan.providers';
+import { SCV_PRINT_PROVIDERS, ScvPrintSource } from './data/providers/stock-conversion.providers';
+import { StockConversionModule } from '../../stocks/stock-conversion/stock-conversion.module';
 import { DeliveryCoreModule } from '../../sales/delivery/core/delivery-core.module';
 import { DeliveryModule } from '../../sales/delivery/delivery.module';
 import { SalesPostingModule } from '../../sales/posting/posting.module';
@@ -87,6 +89,8 @@ import { PrintShareService } from './print-share.service';
   // for reports.godown_position.* (purposes GODOWN_POSITION and COUNT_SHEET, menu 306).
   // Sales DC P5: sales.dc.* (DELIVERY_CHALLAN, menu 182) and sales.dcr.* (DC_RETURN,
   // menu 251) read the documents themselves (PrismaService, no module import).
+  // Kit phase 1 B1: stock.conversion.* (STOCK_CONVERSION, menu 43) read the entry's own /get
+  // (StockConversionModule's StockConversionService.document).
   imports: [
     PgModule,
     PrintTemplateAssignmentModule,
@@ -98,6 +102,7 @@ import { PrintShareService } from './print-share.service';
     DeliveryModule,
     SalesPostingModule,
     GodownPositionModule,
+    StockConversionModule,
   ],
   // PrintShareController: documents handed out as a link (the sale bill's
   // WhatsApp send) — the module's one public route.
@@ -140,6 +145,8 @@ import { PrintShareService } from './print-share.service';
     ...GODOWN_POSITION_PRINT_PROVIDERS,
     DcPrintSource,
     ...DC_PRINT_PROVIDERS,
+    ScvPrintSource,
+    ...SCV_PRINT_PROVIDERS,
     {
       provide: PRINT_DATA_PROVIDERS,
       useFactory: (...providers: PrintDataProvider[]): PrintDataProvider[] => providers,
@@ -158,6 +165,7 @@ import { PrintShareService } from './print-share.service';
         ...DELIVERY_PRINT_PROVIDERS,
         ...GODOWN_POSITION_PRINT_PROVIDERS,
         ...DC_PRINT_PROVIDERS,
+        ...SCV_PRINT_PROVIDERS,
       ],
     },
     PrintDataProviderRegistry,

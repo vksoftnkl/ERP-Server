@@ -1848,14 +1848,15 @@ function oldPricesOf(value: unknown): PurchaseOldPriceEntry[] {
     : [];
 }
 
-/** The price log's source in the words a note uses. */
-function sourceWords(source: string): string {
+/** The price log's source in the words a note uses (Stock Conversion's cancel notes use it too). */
+export function sourceWords(source: string): string {
   const words: Record<string, string> = {
     CHANGE_SELLING_PRICE: 'Change Selling Price',
     ITEM_CARD: 'item card',
     QTY_PRICE: 'Qty-wise Prices',
     PURCHASE: 'a purchase',
     BULK_COST_CHANGE: 'Cost Price – Bulk Change',
+    STOCK_CONVERSION: 'Stock Conversion',
     IMPORT: 'import',
     BUCKET_REKEY: 'item card',
   };
@@ -1932,7 +1933,7 @@ export function businessTimeOf(docDate: string, posted: { on: string; at?: Date 
 }
 
 /** A log time in a note's words: `26-11-2026 07:13 PM` (withYear) or `26-11 07:13 PM`. */
-function whenText(at: Date, withYear: boolean): string {
+export function whenText(at: Date, withYear: boolean): string {
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Kolkata',
     day: '2-digit',
@@ -1995,7 +1996,7 @@ function isExclusionViolation(error: unknown): boolean {
  * first (ex_ipm_overlap, 23P01), the savepoint is rolled back and null comes back (the caller says
  * KEPT_NEWER), so the post goes on instead of failing with a 500. Anything else is rethrown.
  */
-async function insertOrYield<T>(tx: Tx, write: () => Promise<T>): Promise<T | null> {
+export async function insertOrYield<T>(tx: Tx, write: () => Promise<T>): Promise<T | null> {
   await tx.$executeRaw`SAVEPOINT csp_price_insert`;
   try {
     const done = await write();

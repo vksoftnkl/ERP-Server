@@ -159,7 +159,7 @@ VALUES
     -- 32 Sticker Printing (20261126100000_sticker_printing_sp1, plan-sticker-printing-sp1 §6.7):
     -- the Print list and Printed jobs, after Qty-wise Prices, before Item Masters. Verbs below.
     ,(  32,    3, 'Sticker Printing'                     , NULL                  , true ,  35.00, NULL, NULL, NULL, true , false)
-    -- ============ &4 Stock (menu 4, 7 rows) ============
+    -- ============ &4 Stock (menu 4, 8 rows) ============
     ,(   4, NULL, '&4 Stock'                             , NULL                  , true ,  40.00, '0', NULL, NULL, true , false)
     ,(  41,    4, 'Godown Transfer'                      , 'CTRL+T'              , true ,  40.00, NULL, NULL, NULL, true , false)
     ,(  44,    4, 'Opening Stock'                        , NULL                  , true ,  10.00, NULL, NULL, NULL, true , false)
@@ -167,6 +167,9 @@ VALUES
     -- 264: notes 60 / 20260928210000_stock_bucket_move -- ONE menu for every adjustment kind
     -- (adjustment, re-lot, move stock, issue, damage, expiry write-off); per-kind rights later.
     ,( 264,    4, 'Stock Adjustment'                     , NULL                  , true ,  30.00, NULL, NULL, NULL, true , true)
+    -- 43 Stock Conversion (20261130100000_kit_p1_b1_stock_conversion, plan-kit-phase-1 §9.3): Make / Break,
+    -- after Stock Adjustment, before Godown Transfer. Verbs below.
+    ,(  43,    4, 'Stock Conversion'                     , NULL                  , true ,  32.00, NULL, NULL, NULL, true , false)
     ,( 192,    4, 'Branch Outward'                       , NULL                  , true ,  50.00, NULL, NULL, NULL, true , false)
     ,( 193,    4, 'Branch Inward'                        , NULL                  , true ,  60.00, NULL, NULL, NULL, true , false)
     -- ============ &5 Accounts (menu 5, 18 rows) ============
@@ -485,6 +488,16 @@ UPDATE fixed.menu_master m
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,PRINT}'
  WHERE menu_id = 32
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Stock Conversion (43, 20261130100000_kit_p1_b1_stock_conversion, plan-kit-phase-1 §15): VIEW opens, lists and
+-- validates; CREATE a new entry; EDIT a draft; POST posts (and save-and-post; "Post anyway" needs nothing more);
+-- CANCEL cancels; PRINT Ctrl+P; EXPORT the list. No DELETE, AMEND or OVERRIDE (a posted entry is corrected with a
+-- Break or a Stock Adjustment, Q5). No user_menus rows: the admin ticks each right (rule 11-20). The migration sets
+-- the same list; this catches a fresh database. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE,EDIT,PRINT,EXPORT,POST,CANCEL}'
+ WHERE menu_id = 43
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

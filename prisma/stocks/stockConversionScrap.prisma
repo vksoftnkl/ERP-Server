@@ -1,0 +1,61 @@
+/// stock.stock_conversion_scrap — scrap / by-product lines of a Stock
+/// Conversion (kit phase 1 B1, plan section 9.1, migration
+/// 20261130100000_kit_p1_b1_stock_conversion).
+///
+/// An item ticked Scrap (item_is_scrap) that comes OUT of a Make or Break
+/// (Q14 / Q16): the input it came from, same material or not (same material
+/// counts as recovered in that input's loss), qty x rate (w/o GST; no rate =
+/// 0), the godown it goes into. Its value comes off that input's items. It
+/// comes into stock on the REPACK_IN voucher (scvsLotId written at post).
+/// scvsIsSuggested marks the empty-bag line a Make suggests (setting
+/// inventory.empty_bag_item, N4).
+///
+/// LIST-partitioned by scvsAccYear, PK (scvsId, scvsAccYear). NO UNIQUE.
+/// CHECK constraints (DB-only): ck_scvs_acc_year, ck_scvs_line_no (>= 1),
+/// ck_scvs_qty (> 0), ck_scvs_amounts (>= 0), ck_scvs_same_material (same
+/// material needs a From input).
+/// Partial indexes (DB-only): ix_scvs_doc, ix_sync_pending_stock_conversion_scrap.
+model StockConversionScrap {
+  scvsId                String    @default(dbgenerated("uuidv7()")) @db.Uuid @map("scvs_id")
+  /// THE PARTITION KEY: the entry's year.
+  scvsAccYear           String    @db.Char(9)                          @map("scvs_acc_year")
+  scvsConversionId      String    @db.Uuid                             @map("scvs_conversion_id")
+  scvsCompanyId         String    @db.Uuid                             @map("scvs_company_id")
+  scvsBranchId          String    @db.Uuid                             @map("scvs_branch_id")
+  scvsLineNo            Int                                            @map("scvs_line_no")
+  /// An item ticked Scrap (SCV_SCRAP_NOT_SCRAP_ITEM, app-side).
+  scvsItemId            String    @db.Uuid                             @map("scvs_item_id")
+  /// The scrap item's base unit row (item_unit_conversion).
+  scvsUomId             String    @db.Uuid                             @map("scvs_uom_id")
+  /// The input whose items its value comes off.
+  scvsFromInputItemId   String?   @db.Uuid                             @map("scvs_from_input_item_id")
+  scvsSameMaterial      Boolean   @default(false)                      @map("scvs_same_material")
+  scvsQty               Decimal   @db.Decimal(18, 6)                   @map("scvs_qty")
+  /// w/o GST per base unit (the item's Scrap rate, editable).
+  scvsRate              Decimal   @default(0) @db.Decimal(18, 4)       @map("scvs_rate")
+  scvsValue             Decimal   @default(0) @db.Decimal(18, 2)       @map("scvs_value")
+  /// The godown it goes into.
+  scvsGodownId          String    @db.Uuid                             @map("scvs_godown_id")
+  /// The lot it came into, written at post.
+  scvsLotId             String?   @db.Uuid                             @map("scvs_lot_id")
+  scvsIsSuggested       Boolean   @default(false)                      @map("scvs_is_suggested")
+  scvsIsDeleted         Boolean   @default(false)                      @map("scvs_is_deleted")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  scvsSyncDate          DateTime? @db.Timestamptz(6)                   @map("scvs_sync_date")
+  scvsCreatedOn         DateTime  @default(now()) @db.Timestamptz(6)   @map("scvs_created_on")
+  scvsCreatedBy         String?   @db.Text                             @map("scvs_created_by")
+  scvsModifiedOn        DateTime? @db.Timestamptz(6)                   @map("scvs_modified_on")
+  scvsModifiedBy        String?   @db.Text                             @map("scvs_modified_by")
+
+  // ── Relations ───────────────────────────────────────────────────────
+  conversion            StockConversion    @relation("StockConversionScraps",         fields: [scvsConversionId, scvsAccYear], references: [scvId, scvAccYear], onUpdate: Cascade, onDelete: Cascade,  map: "fk_scvs_conversion")
+  item                  ItemMaster         @relation("StockConversionScrapItem",      fields: [scvsItemId],                    references: [itemId],            onUpdate: Cascade, onDelete: Restrict, map: "fk_scvs_item")
+  uom                   ItemUnitConversion @relation("StockConversionScrapUom",       fields: [scvsUomId],                     references: [iucId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_scvs_uom")
+  fromInputItem         ItemMaster?        @relation("StockConversionScrapFromInput", fields: [scvsFromInputItemId],           references: [itemId],            onUpdate: Cascade, onDelete: Restrict, map: "fk_scvs_from_input_item")
+  godown                GodownLocation     @relation("StockConversionScrapGodown",    fields: [scvsGodownId],                  references: [gdlId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_scvs_godown")
+  lot                   StockLot?          @relation("StockConversionScrapLot",       fields: [scvsLotId],                     references: [sltId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_scvs_lot")
+
+  @@id([scvsId, scvsAccYear], map: "pk_stock_conversion_scrap")
+  @@map("stock_conversion_scrap")
+  @@schema("stock")
+}

@@ -114,6 +114,8 @@ export const AUDIT_SCREEN_MENUS: ReadonlyMap<string, readonly number[]> = new Ma
       ['Physical Stock', [45]],
       ['Physical Stock Count', [45]],
       ['Stock Adjustment', [264]],
+      // Kit phase 1 B1: one revision per save / post / cancel of a Make / Break.
+      ['Stock Conversion', [43]],
       ['Receipt', [99]],
       ['Payment', [100]],
       ['Voucher Register', [262]],

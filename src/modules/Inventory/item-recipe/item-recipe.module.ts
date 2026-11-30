@@ -16,6 +16,7 @@ import { ItemRecipeService } from './item-recipe.service';
   imports: [AppSettingsModule, ItemPriceLogModule],
   controllers: [ItemRecipeController],
   providers: [ItemRecipeService, ItemRecipeGateway],
-  exports: [ItemRecipeService],
+  // Kit phase 1 B1: Stock Conversion (menu 43) reads recipes, users and bulk godowns through the gateway.
+  exports: [ItemRecipeService, ItemRecipeGateway],
 })
 export class ItemRecipeModule {}

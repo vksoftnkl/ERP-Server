@@ -526,6 +526,40 @@ describe('AppSettingValueService', () => {
     });
   });
 
+  describe('save — inventory.empty_bag_item (kit phase 1 B1, N4)', () => {
+    const BAG = '01a1f3f7-641c-7595-bd7d-b84f9cbe7aba';
+    const bagDef = () =>
+      defRow({
+        asdKey: 'inventory.empty_bag_item',
+        asdDataType: AppSettingDataType.UUID,
+        asdMinValue: null,
+        asdMaxValue: null,
+        asdMaxScope: AppSettingScope.COMPANY,
+      });
+    const bag = () => ({ asvSettingKey: 'inventory.empty_bag_item', asvScope: AppSettingScope.COMPANY, asvCompanyId: COMPANY_ID, asvValue: BAG });
+
+    it('takes a live item ticked Scrap of the company', async () => {
+      prisma.appSettingDef.findFirst.mockResolvedValue(bagDef());
+      prisma.$queryRaw.mockResolvedValue([{ name: 'Gunny Bag Empty', ok: true }]);
+      await expect(service.save([bag()])).resolves.toHaveLength(1);
+    });
+
+    it('refuses an item not ticked Scrap: 422 APP_SETTING_EMPTY_BAG_ITEM_INVALID with the item', async () => {
+      prisma.appSettingDef.findFirst.mockResolvedValue(bagDef());
+      prisma.$queryRaw.mockResolvedValue([{ name: 'SUGAR', ok: false }]);
+      expect(await refusalOf(service.save([bag()]))).toMatchObject({
+        status: 422,
+        body: { errors: [{ field: 'data[0].asvValue', code: AppSettingsErrorCode.EMPTY_BAG_ITEM_INVALID, params: { item: 'SUGAR' } }] },
+      });
+    });
+
+    it('a blank value (no suggestion) is always legal', async () => {
+      prisma.appSettingDef.findFirst.mockResolvedValue(bagDef());
+      prisma.$queryRaw.mockResolvedValue([{ name: null, ok: false }]);
+      await expect(service.save([{ ...bag(), asvValue: null }])).resolves.toHaveLength(1);
+    });
+  });
+
   describe('softDelete — the reset', () => {
     it('refuses an id with no live override', async () => {
       const refusal = await refusalOf(service.softDelete(ASV_ID));

@@ -19,6 +19,9 @@
 -- (D8 VKPOS1 at Acme CBE), as migration 20261126100100_sticker_sp1_wording leaves it.
 -- 84 ITEMS - RECIPE INPUTS (item card Made from tab Input item picker; menu 30 Filter Made from) as
 -- migration 20261129100000_kit_p1_made_from inserts it.
+-- 85 ITEMS - SCRAP (Stock Conversion Scrap item picker; App Settings inventory.empty_bag_item), 86 ITEMS - MADE
+-- FROM (Stock Conversion Item made picker) and 87 ITEMS - USED AS INPUT (Quick fill input picker) as migration
+-- 20261130100000_kit_p1_b1_stock_conversion inserts them.
 -- 48 PRINT PURPOSES - DESKTOP returns ppo_company_id (Voucher Types decision 61) as migration
 -- 20261116130000_print_purpose_dropdown_company sets it.
 -- 8 company and 5 branch list active, not-deleted rows only, regional SQL NULL (review list
@@ -683,6 +686,89 @@ ORDER BY e.emp_name$seed$, NULL)
                         WHERE r.iri_item_id = i.item_id
                           AND r.iri_is_deleted = false
                           AND r.iri_is_active = true))
+ ORDER BY i.item_name_en$seed$, NULL)
+    ,(85, 'ITEMS - SCRAP', 'Stock Conversion (menu 43) Scrap item picker, and App Settings inventory.empty_bag_item (N4): live, active items ticked Scrap of this company or shared (company NULL); code, name, base unit, Scrap rate (w/o GST per base unit, 0 when none), Scrap of; barcode searched but hidden; item_scrap_of_item_id hidden. Param icompany_id, always sent; compared as text, never cast.', 'item_name_en'       , 'asc'      , 12, true , 0   , 'Desktop', 'item_name_en'     , 'system', $seed$SELECT i.item_id,
+       COALESCE(i.item_code, '') AS item_code,
+       i.item_name_en,
+       COALESCE(u.unit_name, '') AS unit_name,
+       COALESCE(i.item_scrap_rate, 0) AS scrap_rate,
+       COALESCE(so.item_name_en, '') AS scrap_of_name,
+       COALESCE(i.item_default_barcode, '') AS item_default_barcode,
+       i.item_scrap_of_item_id
+  FROM inventory.item_master i
+  LEFT JOIN inventory.item_unit_master u ON u.unit_id = i.item_base_unit_id
+  LEFT JOIN inventory.item_master so ON so.item_id = i.item_scrap_of_item_id
+ WHERE i.item_is_deleted = false
+   AND i.item_is_active = true
+   AND i.item_is_scrap = true
+   AND (i.item_company_id IS NULL OR i.item_company_id::text = 'icompany_id')
+ ORDER BY i.item_name_en$seed$, NULL)
+    ,(86, 'ITEMS - MADE FROM', 'Stock Conversion (menu 43) Item made picker: live, active, non-service items of this company or shared that have a live Made from, "No stock of its own" left out; code, name, base unit, Made from (the one input''s name, or "6 inputs"), A pack, SALEABLE on-hand stock at this branch (all godowns, base unit); barcode searched but hidden. Params icompany_id, ibranch_id, always sent; compared as text, never cast.', 'item_name_en'       , 'asc'      , 12, true , 0   , 'Desktop', 'item_name_en'     , 'system', $seed$SELECT i.item_id,
+       COALESCE(i.item_code, '') AS item_code,
+       i.item_name_en,
+       COALESCE(u.unit_name, '') AS unit_name,
+       CASE WHEN rc.line_count = 1 THEN COALESCE(f.item_name_en, '')
+            ELSE rc.line_count || ' inputs' END AS inputs_text,
+       CASE WHEN i.item_is_pack_of_input THEN 'Yes' ELSE '' END AS pack_text,
+       COALESCE(s.stock_qty, 0) AS stock_qty,
+       COALESCE(i.item_default_barcode, '') AS item_default_barcode
+  FROM inventory.item_master i
+  JOIN (SELECT r.iri_item_id, count(DISTINCT r.iri_line_no) AS line_count
+          FROM inventory.item_recipe_input r
+         WHERE r.iri_is_deleted = false
+           AND r.iri_is_active = true
+         GROUP BY r.iri_item_id) rc ON rc.iri_item_id = i.item_id
+  LEFT JOIN LATERAL (SELECT m.item_name_en
+                       FROM inventory.item_recipe_input r
+                       JOIN inventory.item_master m ON m.item_id = r.iri_input_item_id
+                      WHERE r.iri_item_id = i.item_id
+                        AND r.iri_is_deleted = false
+                        AND r.iri_is_active = true
+                      ORDER BY r.iri_line_no, r.iri_choice_no
+                      LIMIT 1) f ON true
+  LEFT JOIN inventory.item_unit_master u ON u.unit_id = i.item_base_unit_id
+  LEFT JOIN (SELECT b.sbl_item_id, SUM(b.sbl_on_hand_qty) AS stock_qty
+               FROM stock.stock_balance b
+              WHERE b.sbl_is_deleted = false
+                AND b.sbl_bucket = 'SALEABLE'
+                AND b.sbl_company_id::text = 'icompany_id'
+                AND b.sbl_branch_id::text = 'ibranch_id'
+              GROUP BY b.sbl_item_id) s ON s.sbl_item_id = i.item_id
+ WHERE i.item_is_deleted = false
+   AND i.item_is_active = true
+   AND i.item_is_service = false
+   AND (i.item_company_id IS NULL OR i.item_company_id::text = 'icompany_id')
+   AND i.item_stock_policy <> 'NO_STOCK'
+ ORDER BY i.item_name_en$seed$, NULL)
+    ,(87, 'ITEMS - USED AS INPUT', 'Stock Conversion (menu 43) Quick fill input picker: live, active items that a live Made from of a live item of this company names (first choice or an "or" row; "No stock of its own" made items not counted); code, name, base unit, Goes into ("3 items"), SALEABLE on-hand stock at this branch (all godowns, base unit); barcode searched but hidden. Params icompany_id, ibranch_id, always sent; compared as text, never cast.', 'item_name_en'       , 'asc'      , 12, true , 0   , 'Desktop', 'item_name_en'     , 'system', $seed$SELECT i.item_id,
+       COALESCE(i.item_code, '') AS item_code,
+       i.item_name_en,
+       COALESCE(u.unit_name, '') AS unit_name,
+       uc.made_count || CASE WHEN uc.made_count = 1 THEN ' item' ELSE ' items' END AS made_text,
+       COALESCE(s.stock_qty, 0) AS stock_qty,
+       COALESCE(i.item_default_barcode, '') AS item_default_barcode
+  FROM inventory.item_master i
+  JOIN (SELECT r.iri_input_item_id, count(DISTINCT r.iri_item_id) AS made_count
+          FROM inventory.item_recipe_input r
+          JOIN inventory.item_master m ON m.item_id = r.iri_item_id
+         WHERE r.iri_is_deleted = false
+           AND r.iri_is_active = true
+           AND m.item_is_deleted = false
+           AND m.item_is_active = true
+           AND m.item_stock_policy <> 'NO_STOCK'
+           AND (m.item_company_id IS NULL OR m.item_company_id::text = 'icompany_id')
+         GROUP BY r.iri_input_item_id) uc ON uc.iri_input_item_id = i.item_id
+  LEFT JOIN inventory.item_unit_master u ON u.unit_id = i.item_base_unit_id
+  LEFT JOIN (SELECT b.sbl_item_id, SUM(b.sbl_on_hand_qty) AS stock_qty
+               FROM stock.stock_balance b
+              WHERE b.sbl_is_deleted = false
+                AND b.sbl_bucket = 'SALEABLE'
+                AND b.sbl_company_id::text = 'icompany_id'
+                AND b.sbl_branch_id::text = 'ibranch_id'
+              GROUP BY b.sbl_item_id) s ON s.sbl_item_id = i.item_id
+ WHERE i.item_is_deleted = false
+   AND i.item_is_active = true
+   AND (i.item_company_id IS NULL OR i.item_company_id::text = 'icompany_id')
  ORDER BY i.item_name_en$seed$, NULL)
 ON CONFLICT (dropdown_id) DO NOTHING;
 

@@ -130,6 +130,16 @@ UPDATE accounts.acc_voucher_types
    AND vchr_menu_id IS NULL
    AND EXISTS (SELECT 1 FROM fixed.menu_master WHERE menu_id = 41);
 
+-- 20261130100000_kit_p1_b1_stock_conversion: the same for 'SCV', the voucher a posted Stock Conversion
+-- (Make / Break) raises under PERPETUAL for its packing charge and write-offs (menu 43).
+UPDATE accounts.acc_voucher_types
+   SET vchr_menu_id    = 43,
+       vchr_updated_on = now(),
+       vchr_updated_by = 'Acc_Voucher_Types_Register.sql'
+ WHERE vchr_type_code = 'SCV'
+   AND vchr_menu_id IS NULL
+   AND EXISTS (SELECT 1 FROM fixed.menu_master WHERE menu_id = 43);
+
 -- 20261118100000_dc_dc_return (plan-dc-dc-return §7.2): the same for the challan pair,
 -- 'DCh' (menu 182 Delivery Challan) and 'DCR' (menu 251 Challan Return). That migration
 -- also sets their per-device prefixes, vchr_gst_doc_no and print purposes on every

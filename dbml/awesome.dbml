@@ -2711,6 +2711,7 @@ rebuild for column order.']
   printerProfiles printer_profile [not null]
   printLogs print_log [not null]
   labelJobs label_job [not null, note: 'Sticker jobs; the counter owns their number series (20261126100000).']
+  stockConversions stock_conversion [not null, note: 'Stock Conversion entries; the counter owns their number series (20261130100000).']
   loyaltyLedgerRows loyalty_ledger [not null]
   loyaltyGiftRedeems loyalty_gift_redeem [not null]
   couponTxns loyalty_coupon_txn [not null]
@@ -3045,6 +3046,11 @@ Table godown_locations {
   transportBandsFrom txn_transport_detail [not null]
   transportBandsTo txn_transport_detail [not null]
   itemBulkGodowns item_bulk_godown [not null]
+  stockConversionsTo stock_conversion [not null]
+  stockConversionsFrom stock_conversion [not null]
+  stockConversionItems stock_conversion_item [not null]
+  stockConversionInputs stock_conversion_input [not null]
+  stockConversionScraps stock_conversion_scrap [not null]
   gdlSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
 }
 
@@ -3405,6 +3411,11 @@ changes nothing until this item is explicitly re-saved.']
   recipeInputs item_recipe_input [not null, note: 'This item\'s recipe lines (it is the made item).']
   recipeUsedIn item_recipe_input [not null, note: 'Recipe lines naming this item as an input ("Used in").']
   bulkGodowns item_bulk_godown [not null]
+  stockConversionItems stock_conversion_item [not null]
+  stockConversionUses stock_conversion_use [not null]
+  stockConversionInputs stock_conversion_input [not null]
+  stockConversionScraps stock_conversion_scrap [not null]
+  stockConversionScrapsFrom stock_conversion_scrap [not null]
   itemSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
 }
 
@@ -3895,6 +3906,9 @@ Table item_unit_conversion {
   saleDcItems sale_dc_item [not null]
   saleDcReturnItems sale_dc_return_item [not null]
   labelJobLines label_job_line [not null]
+  stockConversionItems stock_conversion_item [not null]
+  stockConversionInputs stock_conversion_input [not null]
+  stockConversionScraps stock_conversion_scrap [not null]
 }
 
 Table item_unit_master {
@@ -4474,6 +4488,7 @@ Table branch_master {
   printLogs print_log [not null]
   labelJobs label_job [not null]
   itemBulkGodowns item_bulk_godown [not null]
+  stockConversions stock_conversion [not null]
   gstCredentials gst_company_credential [not null]
   loyaltyMembersEnrolled loyalty_member [not null]
   loyaltyLedgerRows loyalty_ledger [not null]
@@ -4687,6 +4702,7 @@ the e-invoice applicability rows in StatutoryLimit.']
   printerProfiles printer_profile [not null]
   printLogs print_log [not null]
   labelJobs label_job [not null]
+  stockConversions stock_conversion [not null]
   gstCredentials gst_company_credential [not null]
   loyaltyMembers loyalty_member [not null]
   loyaltyLedgerRows loyalty_ledger [not null]
@@ -8024,6 +8040,7 @@ Table employee_master {
   stockVouchersDriven stock_voucher [not null]
   stockVouchersSupervised stock_voucher [not null]
   stockVouchersUnloadSupervised stock_voucher [not null]
+  stockConversionsPacked stock_conversion [not null]
 }
 
 Table cust_item_rates {
@@ -11559,6 +11576,327 @@ CHECKs: ck_sbd_batch_shape (stored upper(btrim())), ck_sbd_model,
 ck_sbd_src (the source triple is all-or-nothing).'
 }
 
+Table stock_conversion {
+  scvId String [not null]
+  scvAccYear String [not null, note: 'THE PARTITION KEY; its shadow vouchers and accounts voucher share it.']
+  scvCompanyId String [not null]
+  scvBranchId String [not null]
+  scvTenantId String
+  scvDeviceId String [not null, note: 'The counter; it owns the number series.']
+  scvSessionId String
+  scvMode String [not null, note: 'MAKE | BREAK (ck_scv_mode).']
+  scvSlno BigInt [not null, note: 'Per company + branch + year + device (ux_scv_slno, DB-only).']
+  scvRefno String [not null, note: 'SCV/{accYear}/{deviceCode}/{00000} (ux_scv_refno, DB-only).']
+  scvDocDate DateTime [not null]
+  scvDocDatetime DateTime [default: `now()`, not null]
+  scvToGodownId String [not null, note: 'Make: where the items made go. Break: where the inputs come back to.']
+  scvFromGodownId String [note: 'Break: where the items broken are (required). Make: NULL.']
+  scvPackedByEmpId String
+  scvRemarks String
+  scvStatus String [not null, default: 'DRAFT', note: 'DRAFT | POSTED | CANCELLED (ck_scv_status).']
+  scvLineCount Int [not null, default: 0]
+  scvMadeQty Decimal [not null, default: 0]
+  scvInputValue Decimal [not null, default: 0]
+  scvPackingValue Decimal [not null, default: 0, note: 'SIGNED: the lines\' packing; the 6 dp cost rate\'s rounding past a qty of
+10,000 can leave it at -0.01 (ck_scv_totals has no floor on it).']
+  scvScrapValue Decimal [not null, default: 0]
+  scvWrittenOffValue Decimal [not null, default: 0]
+  scvMadeValue Decimal [not null, default: 0]
+  scvOutSvhId String [note: 'The REPACK_OUT shadow stock voucher.']
+  scvInSvhId String [note: 'The REPACK_IN shadow stock voucher.']
+  scvAccVoucherId String [note: 'The accounts voucher (type SCV, PERPETUAL only).']
+  scvLinkSrcModule String
+  scvLinkSrcDocType String
+  scvLinkSrcDocId String
+  scvLinkSrcAccYear String
+  scvVersionNo Int [not null, default: 1]
+  scvPostedOn DateTime
+  scvPostedBy String
+  scvCancelledOn DateTime
+  scvCancelledBy String
+  scvCancelReason String [note: 'Required when CANCELLED (ck_scv_cancel_reason).']
+  scvIsDeleted Boolean [not null, default: false]
+  scvSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
+  scvCreatedOn DateTime [default: `now()`, not null]
+  scvCreatedBy String
+  scvModifiedOn DateTime
+  scvModifiedBy String
+  company companys [not null]
+  branch branch_master [not null]
+  device device_master [not null]
+  toGodown godown_locations [not null]
+  fromGodown godown_locations
+  packedBy employee_master
+  items stock_conversion_item [not null]
+  uses stock_conversion_use [not null]
+  inputs stock_conversion_input [not null]
+  scraps stock_conversion_scrap [not null]
+
+  indexes {
+    (scvId, scvAccYear) [pk]
+  }
+
+  Note: 'stock.stock_conversion — Stock Conversion (menu 43): one Make or Break
+(kit phase 1 B1, plan inventory/kit-repack/plan-kit-phase-1-2026-11-27.md
+section 9.1, migration 20261130100000_kit_p1_b1_stock_conversion).
+
+MAKE: inputs -> packs / hampers (titled "Repack" when every line is a pack,
+derived, not stored). BREAK: a made lot -> its inputs back. scvMode is
+fixed at the first save (SCV_MODE_LOCKED).
+
+LIST-partitioned by scvAccYear, PK (scvId, scvAccYear). Partitions come
+from public.ensure_acc_year_partitions, which 20261130100000 taught about
+this table and its four children.
+
+NUMBERED PER DEVICE (offline): scvSlno per company + branch + year +
+device (ux_scv_slno), scvRefno SCV/2026-2027/D14/00012 per branch
+(ux_scv_refno; it carries the device code). Both indexes are partial
+(WHERE scv_is_deleted = false), so they are DB-only and uniqueness is
+app-side; a P2002 names the PARTITION-local index.
+
+POSTING (StockPostingService, plan 11): two shadow stock vouchers, REPACK_OUT
+then REPACK_IN (svh_link_src_* = STOCK / STOCK_CONVERSION / scvId / year),
+and under PERPETUAL one accounts voucher of type SCV (DR INVENTORY / CR
+PACKING_CHARGES = packing; DR PACKING_LOSS / CR INVENTORY = written off).
+scvOutSvhId / scvInSvhId / scvAccVoucherId carry NO foreign key (as
+pi_posted_voucher_id): rows may reach the cloud in either order.
+Every figure is w/o GST (the stock ledger\'s footing).
+
+CHECK constraints (DB-only):
+ck_scv_acc_year            YYYY-YYYY, second = first + 1
+ck_scv_mode                MAKE | BREAK
+ck_scv_status              DRAFT | POSTED | CANCELLED
+ck_scv_slno                > 0
+ck_scv_version_no          >= 1
+ck_scv_break_from_godown   a BREAK names its From godown
+ck_scv_totals              counts and values >= 0, except packing
+(signed since 20261130100300)
+ck_scv_link                the phase C source triple all or none
+ck_scv_cancel_reason       CANCELLED needs a reason
+Partial indexes (DB-only): ux_scv_slno, ux_scv_refno, ix_scv_list,
+ix_scv_link, ix_sync_pending_stock_conversion.'
+}
+
+Table stock_conversion_input {
+  scvnId String [not null]
+  scvnAccYear String [not null, note: 'THE PARTITION KEY: the entry\'s year.']
+  scvnConversionId String [not null]
+  scvnCompanyId String [not null]
+  scvnBranchId String [not null]
+  scvnRowNo Int [not null]
+  scvnInputItemId String [not null]
+  scvnUomId String [not null, note: 'The input\'s base unit row (item_unit_conversion).']
+  scvnGodownId String [not null, note: 'Make: its From godown. Break: the godown it comes back to.']
+  scvnNeededQty Decimal [not null, default: 0, note: 'Make: sum of its uses\' needed. Break: the default qty back.']
+  scvnActualQty Decimal [note: 'Make: Actual used (NULL = needed). Break: Back (<= the default).']
+  scvnSameScrapQty Decimal [not null, default: 0, note: 'Make: same-material scrap back (recovered in the loss).']
+  scvnLossQty Decimal [not null, default: 0, note: 'Make: actual used - needed - same-material scrap back.']
+  scvnAllowedQty Decimal [not null, default: 0, note: 'Make: sum over its uses of needed x allowed loss %.']
+  scvnWrittenOffQty Decimal [not null, default: 0, note: 'Make: loss - allowed when above it and posted anyway (Q1 b).']
+  scvnLotId String [note: 'Make: the first lot used. Break: the lot it goes back to.']
+  scvnBucket String [not null, default: 'SALEABLE']
+  scvnCostRate Decimal [not null, default: 0]
+  scvnValue Decimal [not null, default: 0, note: 'Make: its REPACK_OUT value. Break: the value back.']
+  scvnWrittenOffValue Decimal [not null, default: 0]
+  scvnScrapValue Decimal [not null, default: 0]
+  scvnIsDeleted Boolean [not null, default: false]
+  scvnSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
+  scvnCreatedOn DateTime [default: `now()`, not null]
+  scvnCreatedBy String
+  scvnModifiedOn DateTime
+  scvnModifiedBy String
+  conversion stock_conversion [not null]
+  inputItem item_master [not null]
+  uom item_unit_conversion [not null]
+  godown godown_locations [not null]
+  lot stock_lot
+
+  indexes {
+    (scvnId, scvnAccYear) [pk]
+  }
+
+  Note: 'stock.stock_conversion_input — What goes in (Make) / What comes back
+(Break) of a Stock Conversion (kit phase 1 B1, plan section 9.1, migration
+20261130100000_kit_p1_b1_stock_conversion).
+
+Make: one row per input item, with its own From godown (Q15 / Q18),
+Actual used (NULL = needed), the loss check against the allowed %, and the
+first lot used. Break: one row per input x lot it goes back to (the last
+lot taken first), bucket EXPIRED when that lot expired before the Break.
+
+LIST-partitioned by scvnAccYear, PK (scvnId, scvnAccYear). NO UNIQUE.
+Every figure w/o GST.
+CHECK constraints (DB-only): ck_scvn_acc_year, ck_scvn_row_no (>= 1),
+ck_scvn_qtys (all >= 0), ck_scvn_bucket (SALEABLE | DAMAGED | QUARANTINE |
+EXPIRED | SAMPLE, as ck_svi_bucket), ck_scvn_amounts (>= 0).
+Partial indexes (DB-only): ix_scvn_doc, ix_sync_pending_stock_conversion_input.'
+}
+
+Table stock_conversion_item {
+  scviId String [not null]
+  scviAccYear String [not null, note: 'THE PARTITION KEY: the entry\'s year.']
+  scviConversionId String [not null]
+  scviCompanyId String [not null]
+  scviBranchId String [not null]
+  scviLineNo Int [not null]
+  scviItemId String [not null]
+  scviUomId String [not null, note: 'The item\'s base unit row (item_unit_conversion); qty in base units.']
+  scviQty Decimal [not null]
+  scviGodownId String [not null, note: 'Make: the To godown. Break: the From godown.']
+  scviLotId String [note: 'Make: the lot made, written at post. Break: the lot broken (required).']
+  scviBatchNo String [note: 'Blank on a Make line = the entry\'s number (D14-00012) at post.']
+  scviMfgDate DateTime [note: 'Packed on.']
+  scviExpiryDate DateTime [note: 'Never later than the earliest input lot taken (SCV_EXPIRY_AFTER_INPUT).']
+  scviPackingRate Decimal [not null, default: 0, note: 'Packing per 1 base unit, w/o GST.']
+  scviNewMrp Decimal [note: 'Q4: a typed MRP; becomes the item\'s MRP line from the post day.']
+  scviNewPrice Decimal [note: 'Q4: a typed RET (level 2); becomes the price from the post day.']
+  scviOldPrices Json [note: 'N5: the figures a Q4 change replaced, for a cancel to put back.']
+  scviStickers Int [not null, default: 0, note: 'Pack labels to print (B2\'s Sticker Printing reads it).']
+  scviSrcConversionId String [note: 'Break: the posted Make of this branch that made the lot. No FK.']
+  scviSrcAccYear String
+  scviCostRate Decimal [not null, default: 0, note: 'w/o GST per base unit.']
+  scviValue Decimal [not null, default: 0]
+  scviIsDeleted Boolean [not null, default: false]
+  scviSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
+  scviCreatedOn DateTime [default: `now()`, not null]
+  scviCreatedBy String
+  scviModifiedOn DateTime
+  scviModifiedBy String
+  conversion stock_conversion [not null]
+  item item_master [not null]
+  uom item_unit_conversion [not null]
+  godown godown_locations [not null]
+  lot stock_lot
+
+  indexes {
+    (scviId, scviAccYear) [pk]
+  }
+
+  Note: 'stock.stock_conversion_item — the lines of a Stock Conversion (kit phase 1
+B1, plan section 9.1, migration 20261130100000_kit_p1_b1_stock_conversion).
+
+Make: one row per item made (What comes out). Break: one row per made lot
+broken (What goes out). One item once per entry (SCV_ITEM_TWICE, app-side):
+NO UNIQUE (offline; line numbers are the service\'s).
+
+LIST-partitioned by scviAccYear (= its entry\'s year), PK (scviId,
+scviAccYear). Every figure w/o GST.
+
+CHECK constraints (DB-only): ck_scvi_acc_year, ck_scvi_line_no (>= 1),
+ck_scvi_qty (> 0), ck_scvi_packing_rate (>= 0), ck_scvi_new_prices (NULL or
+> 0), ck_scvi_stickers (>= 0), ck_scvi_expiry_order (expiry >= packed on),
+ck_scvi_src (Break source pair both or none), ck_scvi_amounts (>= 0).
+Partial indexes (DB-only): ix_scvi_doc, ix_scvi_lot, ix_scvi_src,
+ix_sync_pending_stock_conversion_item.'
+}
+
+Table stock_conversion_scrap {
+  scvsId String [not null]
+  scvsAccYear String [not null, note: 'THE PARTITION KEY: the entry\'s year.']
+  scvsConversionId String [not null]
+  scvsCompanyId String [not null]
+  scvsBranchId String [not null]
+  scvsLineNo Int [not null]
+  scvsItemId String [not null, note: 'An item ticked Scrap (SCV_SCRAP_NOT_SCRAP_ITEM, app-side).']
+  scvsUomId String [not null, note: 'The scrap item\'s base unit row (item_unit_conversion).']
+  scvsFromInputItemId String [note: 'The input whose items its value comes off.']
+  scvsSameMaterial Boolean [not null, default: false]
+  scvsQty Decimal [not null]
+  scvsRate Decimal [not null, default: 0, note: 'w/o GST per base unit (the item\'s Scrap rate, editable).']
+  scvsValue Decimal [not null, default: 0]
+  scvsGodownId String [not null, note: 'The godown it goes into.']
+  scvsLotId String [note: 'The lot it came into, written at post.']
+  scvsIsSuggested Boolean [not null, default: false]
+  scvsIsDeleted Boolean [not null, default: false]
+  scvsSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
+  scvsCreatedOn DateTime [default: `now()`, not null]
+  scvsCreatedBy String
+  scvsModifiedOn DateTime
+  scvsModifiedBy String
+  conversion stock_conversion [not null]
+  item item_master [not null]
+  uom item_unit_conversion [not null]
+  fromInputItem item_master
+  godown godown_locations [not null]
+  lot stock_lot
+
+  indexes {
+    (scvsId, scvsAccYear) [pk]
+  }
+
+  Note: 'stock.stock_conversion_scrap — scrap / by-product lines of a Stock
+Conversion (kit phase 1 B1, plan section 9.1, migration
+20261130100000_kit_p1_b1_stock_conversion).
+
+An item ticked Scrap (item_is_scrap) that comes OUT of a Make or Break
+(Q14 / Q16): the input it came from, same material or not (same material
+counts as recovered in that input\'s loss), qty x rate (w/o GST; no rate =
+0), the godown it goes into. Its value comes off that input\'s items. It
+comes into stock on the REPACK_IN voucher (scvsLotId written at post).
+scvsIsSuggested marks the empty-bag line a Make suggests (setting
+inventory.empty_bag_item, N4).
+
+LIST-partitioned by scvsAccYear, PK (scvsId, scvsAccYear). NO UNIQUE.
+CHECK constraints (DB-only): ck_scvs_acc_year, ck_scvs_line_no (>= 1),
+ck_scvs_qty (> 0), ck_scvs_amounts (>= 0), ck_scvs_same_material (same
+material needs a From input).
+Partial indexes (DB-only): ix_scvs_doc, ix_sync_pending_stock_conversion_scrap.'
+}
+
+Table stock_conversion_use {
+  scvuId String [not null]
+  scvuAccYear String [not null, note: 'THE PARTITION KEY: the entry\'s year.']
+  scvuConversionId String [not null]
+  scvuCompanyId String [not null]
+  scvuBranchId String [not null]
+  scvuItemLineNo Int [not null, note: 'The made line (StockConversionItem.scviLineNo).']
+  scvuRecipeLineNo Int [not null, note: 'The recipe line (item_recipe_input.iri_line_no).']
+  scvuChoiceNo Int [not null, default: 1, note: '1 = first choice; 2.. = the "or" row used.']
+  scvuInputItemId String [not null, note: 'The input actually used.']
+  scvuQtyPer1 Decimal [not null, note: 'Input base units per 1 base unit of the made item.']
+  scvuLossPct Decimal [not null, default: 0]
+  scvuNeededQty Decimal [not null, note: 'qty made x qty per 1.']
+  scvuUsedQty Decimal [not null, default: 0, note: 'At post: its share of the input\'s actual used (its REPACK_OUT qty).']
+  scvuValue Decimal [not null, default: 0]
+  scvuScrapValue Decimal [not null, default: 0]
+  scvuWrittenOffValue Decimal [not null, default: 0]
+  scvuOutLineNo Int [note: 'Its line on the REPACK_OUT shadow voucher (svi_line_no).']
+  scvuIsDeleted Boolean [not null, default: false]
+  scvuSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
+  scvuCreatedOn DateTime [default: `now()`, not null]
+  scvuCreatedBy String
+  scvuModifiedOn DateTime
+  scvuModifiedBy String
+  conversion stock_conversion [not null]
+  inputItem item_master [not null]
+
+  indexes {
+    (scvuId, scvuAccYear) [pk]
+  }
+
+  Note: 'stock.stock_conversion_use — Make only: one row per made line x recipe
+line, the recipe FROZEN at save (kit phase 1 B1, plan section 9.1,
+migration 20261130100000_kit_p1_b1_stock_conversion).
+
+The choice used (first choice or the "or" pick, Q19), qty per 1 and the
+allowed loss % are copied from inventory.item_recipe_input at save, so a
+later card edit never changes a saved entry. Each use has its own line on
+the REPACK_OUT shadow voucher (scvuOutLineNo), which holds its lots and
+ledger value, so a later Break knows each made line\'s own lots and costs.
+
+Values (w/o GST, written at post, plan 4.3): scvuValue = what this use puts
+into its made line (its share, by needed qty, of the input\'s out value
+less written off less scrap); scvuScrapValue / scvuWrittenOffValue its
+shares of the scrap and written-off values. The made line\'s value = the
+sum over its uses + packing.
+
+LIST-partitioned by scvuAccYear, PK (scvuId, scvuAccYear). NO UNIQUE.
+CHECK constraints (DB-only): ck_scvu_acc_year, ck_scvu_line_nos (>= 1),
+ck_scvu_qty_per_1 (> 0), ck_scvu_loss_pct (0 to below 100),
+ck_scvu_needed_qty (> 0), ck_scvu_amounts (>= 0).
+Partial indexes (DB-only): ix_scvu_doc, ix_sync_pending_stock_conversion_use.'
+}
+
 Table stock_cost_revaluation {
   scrId String [not null]
   scrAccYear String [not null]
@@ -12161,6 +12499,9 @@ StockLedger by fn_sml_apply(). NEVER written from application code.']
   saleDcReturnItems sale_dc_return_item [not null]
   saleBillItems sale_bill_item [not null]
   labelJobLines label_job_line [not null]
+  stockConversionItems stock_conversion_item [not null]
+  stockConversionInputs stock_conversion_input [not null]
+  stockConversionScraps stock_conversion_scrap [not null]
 
   Note: 'stock.stock_lot — the IDENTITY of a holding. Never its quantity.
 
@@ -14495,6 +14836,54 @@ Ref: stock_batch_detail.sbdItemId > item_master.itemId [delete: Restrict]
 Ref: stock_batch_detail.sbdSizeId > item_size_master.iszId [delete: Restrict]
 
 Ref: stock_batch_detail.sbdColourId > item_colour_master.iclId [delete: Restrict]
+
+Ref: stock_conversion.scvCompanyId > companys.compId [delete: Restrict]
+
+Ref: stock_conversion.scvBranchId > branch_master.brId [delete: Restrict]
+
+Ref: stock_conversion.scvDeviceId > device_master.devId [delete: Restrict]
+
+Ref: stock_conversion.scvToGodownId > godown_locations.gdlId [delete: Restrict]
+
+Ref: stock_conversion.scvFromGodownId > godown_locations.gdlId [delete: Restrict]
+
+Ref: stock_conversion.scvPackedByEmpId > employee_master.empId [delete: Restrict]
+
+Ref: stock_conversion_input.(scvnConversionId, scvnAccYear) > stock_conversion.(scvId, scvAccYear) [delete: Cascade]
+
+Ref: stock_conversion_input.scvnInputItemId > item_master.itemId [delete: Restrict]
+
+Ref: stock_conversion_input.scvnUomId > item_unit_conversion.iucId [delete: Restrict]
+
+Ref: stock_conversion_input.scvnGodownId > godown_locations.gdlId [delete: Restrict]
+
+Ref: stock_conversion_input.scvnLotId > stock_lot.sltId [delete: Restrict]
+
+Ref: stock_conversion_item.(scviConversionId, scviAccYear) > stock_conversion.(scvId, scvAccYear) [delete: Cascade]
+
+Ref: stock_conversion_item.scviItemId > item_master.itemId [delete: Restrict]
+
+Ref: stock_conversion_item.scviUomId > item_unit_conversion.iucId [delete: Restrict]
+
+Ref: stock_conversion_item.scviGodownId > godown_locations.gdlId [delete: Restrict]
+
+Ref: stock_conversion_item.scviLotId > stock_lot.sltId [delete: Restrict]
+
+Ref: stock_conversion_scrap.(scvsConversionId, scvsAccYear) > stock_conversion.(scvId, scvAccYear) [delete: Cascade]
+
+Ref: stock_conversion_scrap.scvsItemId > item_master.itemId [delete: Restrict]
+
+Ref: stock_conversion_scrap.scvsUomId > item_unit_conversion.iucId [delete: Restrict]
+
+Ref: stock_conversion_scrap.scvsFromInputItemId > item_master.itemId [delete: Restrict]
+
+Ref: stock_conversion_scrap.scvsGodownId > godown_locations.gdlId [delete: Restrict]
+
+Ref: stock_conversion_scrap.scvsLotId > stock_lot.sltId [delete: Restrict]
+
+Ref: stock_conversion_use.(scvuConversionId, scvuAccYear) > stock_conversion.(scvId, scvAccYear) [delete: Cascade]
+
+Ref: stock_conversion_use.scvuInputItemId > item_master.itemId [delete: Restrict]
 
 Ref: stock_cost_revaluation.scrBranchId > branch_master.brId [delete: Restrict]
 

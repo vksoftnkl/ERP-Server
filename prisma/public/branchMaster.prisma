@@ -112,6 +112,8 @@ model BranchMaster {
 
   // ── Made from (kit phase 1 A, 20261129100000) ───────────────────────────
   itemBulkGodowns       ItemBulkGodown[]          @relation("ItemBulkGodownBranch")
+  // ── Stock Conversion (kit phase 1 B1, 20261130100000) ─────────────────
+  stockConversions      StockConversion[]         @relation("StockConversionBranch")
 
   // ── GST provider integration ───────────────────────────────────────────
   // Only a branch that holds its OWN registration (br_gstin_no) is named on a

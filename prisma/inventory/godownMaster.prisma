@@ -55,6 +55,12 @@ model GodownLocation {
 
   // ── Made from (kit phase 1 A, 20261129100000) ───────────────────────────
   itemBulkGodowns       ItemBulkGodown[]          @relation("ItemBulkGodownGodown")
+  // ── Stock Conversion (kit phase 1 B1, 20261130100000) ─────────────────
+  stockConversionsTo    StockConversion[]         @relation("StockConversionToGodown")
+  stockConversionsFrom  StockConversion[]         @relation("StockConversionFromGodown")
+  stockConversionItems  StockConversionItem[]     @relation("StockConversionItemGodown")
+  stockConversionInputs StockConversionInput[]    @relation("StockConversionInputGodown")
+  stockConversionScraps StockConversionScrap[]    @relation("StockConversionScrapGodown")
   /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
   gdlSyncDate DateTime? @db.Timestamptz(6) @map("gdl_sync_date")
 

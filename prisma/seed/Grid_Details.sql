@@ -25,6 +25,15 @@
 -- (F2): printed and carried count only lines with lbjl_reprint_of_line_id IS NULL (a resend
 -- of a failed reprint is a reprint). Its 13 columns are in Grid_Columns.sql.
 --
+-- 225 MAIN LIST - STOCK CONVERSION, 227 POPUP - ITEMS MADE FROM AN INPUT (Quick fill) and 228 POPUP - MADE
+-- STOCK TO BREAK (Break batch picker) for Stock Conversion, menu 43, as migration
+-- 20261130100000_kit_p1_b1_stock_conversion inserts them: tokens always sent and compared as text, never
+-- cast; 225 icompany_id, ibranch_id, iacc_year, ifrom_date, ito_date, istatus, imode; 227 icompany_id,
+-- iinput_item_id; 228 icompany_id, ibranch_id, igodown_id. 226 is kit phase 1 B2's To Pack grid. Their
+-- 20 / 15 / 15 columns are in Grid_Columns.sql. 228 as 20261130100100_kit_p1_b1_fixes leaves it: the
+-- per-lot stock is the CTE lot_stock (WITH lot_stock AS (...) SELECT ... FROM lot_stock b), because the
+-- grid runner anchors a grid on the first top-level FROM of its main SELECT and refuses a FROM (SELECT ...).
+--
 -- grid_sql is user-configurable SQL executed by the grid "run" endpoint through the
 -- read-only pool, with p_* named tokens bound as parameters (bindGridParams). It is
 -- dollar-quoted below ($seed$...$seed$) so quotes and newlines survive verbatim --
@@ -2538,6 +2547,148 @@ SELECT COALESCE(s.refno, '') AS refno,
         OR ('ishow' = 'DONE' AND s.state_code = 'DONE')
         OR ('ishow' NOT IN ('ALL', 'NOT', 'PART', 'DONE') AND s.state_code IN ('NOT', 'PART')))
  ORDER BY s.doc_date DESC, s.refno DESC$seed$)
+    ,(225, 'MAIN LIST - STOCK CONVERSION', 'Stock Conversion (menu 43) list, TxnMainView: one row per Make / Break of this branch and year, newest first. Tokens (send every one; compared as text): icompany_id, ibranch_id, iacc_year, ifrom_date, ito_date (yyyy-MM-dd on scv_doc_date; '''' = no bound), istatus ('''' / DRAFT / POSTED / CANCELLED), imode ('''' / MAKE / BREAK / REPACK; MAKE lists the repacks too). Title = Repack when every line is a pack, else Make; Break. Godown = the To godown of a Make, the From godown of a Break. Values w/o GST. Hidden: scv_id, scv_company_id, scv_branch_id, scv_acc_year, scv_mode, title_code, scv_device_id.', 'scv_doc_date', 'Descending', 'Desktop', true , false, 'system', $seed$SELECT h.scv_refno,
+       h.scv_doc_date,
+       CASE t.title_code WHEN 'REPACK' THEN 'Repack' WHEN 'BREAK' THEN 'Break' ELSE 'Make' END AS title_text,
+       h.scv_status,
+       COALESCE(g.gdl_name, '') AS godown_name,
+       h.scv_line_count,
+       h.scv_made_qty,
+       h.scv_made_value,
+       h.scv_written_off_value,
+       COALESCE(e.emp_name, '') AS packed_by_name,
+       COALESCE(NULLIF(d.dev_device_name, ''), d.dev_code, '') AS device_name,
+       COALESCE(NULLIF(u.usr_display_name, ''), u.usr_login_name, h.scv_created_by, '') AS created_by_name,
+       COALESCE(h.scv_remarks, '') AS scv_remarks,
+       h.scv_id,
+       h.scv_company_id,
+       h.scv_branch_id,
+       h.scv_acc_year,
+       h.scv_mode,
+       t.title_code,
+       h.scv_device_id
+  FROM stock.stock_conversion h
+  CROSS JOIN LATERAL (
+    SELECT CASE
+             WHEN h.scv_mode = 'BREAK' THEN 'BREAK'
+             WHEN EXISTS (SELECT 1
+                            FROM stock.stock_conversion_item i
+                           WHERE i.scvi_conversion_id = h.scv_id
+                             AND i.scvi_acc_year = h.scv_acc_year
+                             AND i.scvi_is_deleted = false)
+              AND NOT EXISTS (SELECT 1
+                                FROM stock.stock_conversion_item i
+                                JOIN inventory.item_master m ON m.item_id = i.scvi_item_id
+                               WHERE i.scvi_conversion_id = h.scv_id
+                                 AND i.scvi_acc_year = h.scv_acc_year
+                                 AND i.scvi_is_deleted = false
+                                 AND m.item_is_pack_of_input = false) THEN 'REPACK'
+             ELSE 'MAKE' END AS title_code
+  ) t
+  LEFT JOIN inventory.godown_locations g
+         ON g.gdl_id = CASE WHEN h.scv_mode = 'BREAK' THEN h.scv_from_godown_id ELSE h.scv_to_godown_id END
+  LEFT JOIN public.employee_master e ON e.emp_id = h.scv_packed_by_emp_id
+  LEFT JOIN fixed.device_master d ON d.dev_id = h.scv_device_id
+  LEFT JOIN public.user_master u ON u.usr_id::text = h.scv_created_by
+ WHERE h.scv_company_id::text = 'icompany_id'
+   AND h.scv_branch_id::text = 'ibranch_id'
+   AND h.scv_acc_year = 'iacc_year'
+   AND h.scv_is_deleted = false
+   AND (NULLIF('ifrom_date', '') IS NULL OR h.scv_doc_date::text >= 'ifrom_date')
+   AND (NULLIF('ito_date', '') IS NULL OR h.scv_doc_date::text <= 'ito_date')
+   AND ('istatus' = '' OR h.scv_status = 'istatus')
+   AND ('imode' = '' OR h.scv_mode = 'imode' OR t.title_code = 'imode')
+ ORDER BY h.scv_doc_date DESC, h.scv_doc_datetime DESC, h.scv_id DESC$seed$)
+    ,(227, 'POPUP - ITEMS MADE FROM AN INPUT', 'Stock Conversion (menu 43) Quick fill: the live, active items whose Made from names this input (first choice or an "or" row), "No stock of its own" items left out (SCV_ITEM_NO_STOCK). Tokens (send every one; compared as text): icompany_id, iinput_item_id (ibranch_id may be sent, it is not used). Packs first. Hidden: item_id, base_uom_id (the made item''s base unit row), iri_line_no, iri_choice_no, item_is_pack_of_input, item_stock_policy.', 'item_name_en', 'Ascending', 'Desktop', true , false, 'system', $seed$SELECT i.item_name_en,
+       COALESCE(i.item_code, '') AS item_code,
+       COALESCE(u.unit_name, '') AS unit_name,
+       r.iri_qty AS qty_per_1,
+       COALESCE(iu.unit_name, '') AS input_unit_name,
+       i.item_packing_charge,
+       CASE WHEN i.item_is_pack_of_input THEN 'Yes' ELSE '' END AS pack_text,
+       CASE i.item_stock_policy WHEN 'MAKE_WHEN_SHORT' THEN 'Make when short' ELSE 'Normal' END AS policy_text,
+       CASE WHEN r.iri_choice_no > 1 THEN 'or' ELSE '' END AS choice_text,
+       i.item_id,
+       bu.iuc_id AS base_uom_id,
+       r.iri_line_no,
+       r.iri_choice_no,
+       i.item_is_pack_of_input,
+       i.item_stock_policy
+  FROM inventory.item_recipe_input r
+  JOIN inventory.item_master i ON i.item_id = r.iri_item_id
+  LEFT JOIN inventory.item_unit_master u ON u.unit_id = i.item_base_unit_id
+  LEFT JOIN inventory.item_master ii ON ii.item_id = r.iri_input_item_id
+  LEFT JOIN inventory.item_unit_master iu ON iu.unit_id = ii.item_base_unit_id
+  LEFT JOIN inventory.item_unit_conversion bu ON bu.iuc_item_id = i.item_id
+                                             AND bu.iuc_is_base_unit = true
+                                             AND bu.iuc_is_active = true
+                                             AND bu.iuc_is_deleted = false
+ WHERE r.iri_input_item_id::text = 'iinput_item_id'
+   AND r.iri_is_deleted = false
+   AND r.iri_is_active = true
+   AND i.item_is_deleted = false
+   AND i.item_is_active = true
+   AND (i.item_company_id IS NULL OR i.item_company_id::text = 'icompany_id')
+   AND i.item_stock_policy <> 'NO_STOCK'
+ ORDER BY i.item_is_pack_of_input DESC, r.iri_qty DESC, i.item_name_en$seed$)
+    ,(228, 'POPUP - MADE STOCK TO BREAK', 'Stock Conversion (menu 43) Break batch picker (F3): the SALEABLE lots in this godown of items with a live Made from, stock > 0. Made by = the latest POSTED Make of THIS branch that made the lot (refno · date), its cost per 1 (w/o GST); a lot no Make of this branch made shows Made by blank and is refused by the Break (SCV_BREAK_NOT_MADE_HERE), listed last. Tokens (send every one; compared as text): icompany_id, ibranch_id, igodown_id. Hidden: item_id, lot_id, base_uom_id, src_conversion_id, src_acc_year, src_line_id, made_here (1 / 0).', 'item_name_en', 'Ascending', 'Desktop', true , false, 'system', $seed$WITH lot_stock AS (
+    SELECT s.sbl_item_id,
+           s.sbl_lot_id,
+           SUM(s.sbl_on_hand_qty) AS on_hand
+      FROM stock.stock_balance s
+     WHERE s.sbl_is_deleted = false
+       AND s.sbl_bucket = 'SALEABLE'
+       AND s.sbl_lot_id IS NOT NULL
+       AND s.sbl_company_id::text = 'icompany_id'
+       AND s.sbl_branch_id::text = 'ibranch_id'
+       AND s.sbl_godown_id::text = 'igodown_id'
+     GROUP BY s.sbl_item_id, s.sbl_lot_id
+    HAVING SUM(s.sbl_on_hand_qty) > 0
+)
+SELECT i.item_name_en,
+       COALESCE(i.item_code, '') AS item_code,
+       COALESCE(u.unit_name, '') AS unit_name,
+       COALESCE(l.slt_batch_no, '') AS batch_no,
+       CASE WHEN l.slt_expiry_date IS NULL THEN '' ELSE to_char(l.slt_expiry_date, 'DD-MM-YYYY') END AS expiry_text,
+       b.on_hand AS stock_qty,
+       CASE WHEN mk.scv_id IS NULL THEN ''
+            ELSE mk.scv_refno || ' · ' || to_char(mk.scv_doc_date, 'DD-MM-YYYY') END AS made_by_text,
+       COALESCE(mk.scvi_cost_rate, 0) AS cost_rate,
+       i.item_id,
+       b.sbl_lot_id AS lot_id,
+       bu.iuc_id AS base_uom_id,
+       mk.scv_id AS src_conversion_id,
+       mk.scv_acc_year AS src_acc_year,
+       mk.scvi_id AS src_line_id,
+       CASE WHEN mk.scv_id IS NULL THEN 0 ELSE 1 END AS made_here
+  FROM lot_stock b
+  JOIN inventory.item_master i ON i.item_id = b.sbl_item_id
+  LEFT JOIN inventory.item_unit_master u ON u.unit_id = i.item_base_unit_id
+  LEFT JOIN stock.stock_lot l ON l.slt_id = b.sbl_lot_id
+  LEFT JOIN inventory.item_unit_conversion bu ON bu.iuc_item_id = i.item_id
+                                             AND bu.iuc_is_base_unit = true
+                                             AND bu.iuc_is_active = true
+                                             AND bu.iuc_is_deleted = false
+  LEFT JOIN LATERAL (SELECT h.scv_id, h.scv_acc_year, h.scv_refno, h.scv_doc_date, x.scvi_id, x.scvi_cost_rate
+                       FROM stock.stock_conversion_item x
+                       JOIN stock.stock_conversion h ON h.scv_id = x.scvi_conversion_id
+                                                    AND h.scv_acc_year = x.scvi_acc_year
+                      WHERE x.scvi_lot_id = b.sbl_lot_id
+                        AND x.scvi_item_id = b.sbl_item_id
+                        AND x.scvi_is_deleted = false
+                        AND h.scv_mode = 'MAKE'
+                        AND h.scv_status = 'POSTED'
+                        AND h.scv_is_deleted = false
+                        AND h.scv_branch_id::text = 'ibranch_id'
+                      ORDER BY h.scv_doc_date DESC, h.scv_doc_datetime DESC
+                      LIMIT 1) mk ON true
+ WHERE i.item_is_deleted = false
+   AND EXISTS (SELECT 1
+                 FROM inventory.item_recipe_input r
+                WHERE r.iri_item_id = i.item_id
+                  AND r.iri_is_deleted = false
+                  AND r.iri_is_active = true)
+ ORDER BY CASE WHEN mk.scv_id IS NULL THEN 1 ELSE 0 END, i.item_name_en, l.slt_expiry_date NULLS LAST, COALESCE(l.slt_batch_no, '')$seed$)
 ON CONFLICT (grid_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

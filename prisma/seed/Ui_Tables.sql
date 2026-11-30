@@ -19,6 +19,8 @@
 --        (migration 20261126100000_sticker_printing_sp1).
 -- 91-93: the item card's Made from tab (menu 29) Inputs / Used in / Bulk godowns grids
 --        (migration 20261129100000_kit_p1_made_from).
+-- 94-98: Stock Conversion (menu 43) Items made / What goes in / Scrap / Break items / What comes
+--        back grids (migration 20261130100000_kit_p1_b1_stock_conversion).
 -- 51-55, 60, 61, 63, 64 were registered through the API and are not carried here yet.
 --
 -- Every "Quotation-item"/"Sale bill item" style grid the entry screens render is a
@@ -122,6 +124,11 @@ VALUES
     ,(91, 'ITEM MADE FROM - INPUTS'          , true , 'Desktop', true , false, 'system')
     ,(92, 'ITEM MADE FROM - USED IN'         , false, 'Desktop', true , false, 'system')
     ,(93, 'ITEM MADE FROM - BULK GODOWNS'    , true , 'Desktop', true , false, 'system')
+    ,(94, 'STOCK CONVERSION - ITEMS MADE'       , true , 'Desktop', true , false, 'system')
+    ,(95, 'STOCK CONVERSION - WHAT GOES IN'     , true , 'Desktop', true , false, 'system')
+    ,(96, 'STOCK CONVERSION - SCRAP'            , true , 'Desktop', true , false, 'system')
+    ,(97, 'STOCK CONVERSION - BREAK ITEMS'      , true , 'Desktop', true , false, 'system')
+    ,(98, 'STOCK CONVERSION - WHAT COMES BACK'  , true , 'Desktop', true , false, 'system')
 ON CONFLICT (ui_tbl_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

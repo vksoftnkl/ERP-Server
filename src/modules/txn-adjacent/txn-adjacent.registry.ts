@@ -47,6 +47,7 @@ export const TXN_DOC_TYPES = [
   'PURCHASE_BILL',
   'PURCHASE_RETURN',
   'SHORTAGE_RECEIPT',
+  'STOCK_CONVERSION',
 ] as const;
 
 export type TxnDocType = (typeof TXN_DOC_TYPES)[number];
@@ -148,6 +149,7 @@ const STOCK_MENU_ID = {
   PHYSICAL: 45,
   TRANSFER: 41,
   ADJUSTMENT: 264,
+  CONVERSION: 43,
 } as const;
 /** Quotation's menu: SALES_MENU_ID has no entry for it. */
 const QUOTATION_MENU_ID = 14;
@@ -405,4 +407,25 @@ export const TXN_DOC_REGISTRY: Readonly<Record<TxnDocType, TxnDocSpec>> = {
   PURCHASE_BILL: purchaseDoc('purchase bill', 'purchase.pur_invoice', 'pi', 'pi_mode', PURCHASE_MENU_ID.INVOICE),
   PURCHASE_RETURN: purchaseDoc('purchase return', 'purchase.pur_return', 'pr', 'pr_kind', PURCHASE_MENU_ID.RETURN),
   SHORTAGE_RECEIPT: purchaseDoc('shortage receipt', 'purchase.pur_shortage_receipt', 'psr', 'psr_status', PURCHASE_MENU_ID.SHORTAGE_RECEIPT),
+
+  // Kit phase 1 B1 — Stock Conversion (menu 43): its own header table. scv_slno is counted per
+  // DEVICE (ux_scv_slno; the refno carries the device code), so the walk is (date, created_on,
+  // id); `type` is the mode (MAKE / BREAK).
+  STOCK_CONVERSION: {
+    label: 'stock conversion',
+    table: 'stock.stock_conversion',
+    id: 'scv_id',
+    company: 'scv_company_id',
+    branch: 'scv_branch_id',
+    year: 'scv_acc_year',
+    date: 'scv_doc_date',
+    serial: null,
+    createdOn: 'scv_created_on',
+    status: 'scv_status',
+    deleted: 'scv_is_deleted',
+    refno: 'scv_refno',
+    type: 'h.scv_mode',
+    statuses: POSTING_STATUSES,
+    menu: STOCK_MENU_ID.CONVERSION,
+  },
 };

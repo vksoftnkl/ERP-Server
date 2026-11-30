@@ -20,6 +20,9 @@
 -- 20261126100000_sticker_printing_sp1 inserts them.
 -- 84 ITEMS - RECIPE INPUTS: its six columns (pinned uuids 01a2129c-8400-...0840 - ...0845) as migration
 -- 20261129100000_kit_p1_made_from inserts them.
+-- 85 ITEMS - SCRAP (eight columns, pinned uuids 01a2129c-8500-...0850 - ...0857), 86 ITEMS - MADE FROM
+-- (...8600-...0860 - ...0867) and 87 ITEMS - USED AS INPUT (...8700-...0870 - ...0876) as migration
+-- 20261130100000_kit_p1_b1_stock_conversion inserts them.
 -- 48 PRINT PURPOSES - DESKTOP: column 2 Company (ppo_company_id, hidden; pinned uuid ...0482) as
 -- migration 20261116130000_print_purpose_dropdown_company inserts it.
 --
@@ -351,6 +354,32 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-8400-7000-8000-000000000843', 84, 3, 'Unit'              , 'unit_name'           , NULL                  , 'Text'   , 15.00 , 'Left' , true , false, 'system')
     ,('01a2129c-8400-7000-8000-000000000844', 84, 4, 'Stock'             , 'stock_qty'           , NULL                  , 'Numeric', 20.00 , 'Right', true , false, 'system')
     ,('01a2129c-8400-7000-8000-000000000845', 84, 5, 'Barcode'           , 'item_default_barcode', NULL                  , 'Text'   , 10.00 , 'Left' , false, true , 'system')
+    -- ============ ITEMS - SCRAP (id 85) ============
+    ,('01a2129c-8500-7000-8000-000000000850', 85, 0, '#'                , 'item_id'               , NULL                  , 'Text'   , 10.00 , 'Left' , false, false, 'system')
+    ,('01a2129c-8500-7000-8000-000000000851', 85, 1, 'Code'             , 'item_code'             , NULL                  , 'Text'   , 15.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8500-7000-8000-000000000852', 85, 2, 'Item'             , 'item_name_en'          , NULL                  , 'Text'   , 40.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8500-7000-8000-000000000853', 85, 3, 'Unit'             , 'unit_name'             , NULL                  , 'Text'   , 10.00 , 'Left' , true , false, 'system')
+    ,('01a2129c-8500-7000-8000-000000000854', 85, 4, 'Scrap rate'       , 'scrap_rate'            , NULL                  , 'Numeric', 15.00 , 'Right', true , false, 'system')
+    ,('01a2129c-8500-7000-8000-000000000855', 85, 5, 'Scrap of'         , 'scrap_of_name'         , NULL                  , 'Text'   , 20.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8500-7000-8000-000000000856', 85, 6, 'Barcode'          , 'item_default_barcode'  , NULL                  , 'Text'   , 10.00 , 'Left' , false, true , 'system')
+    ,('01a2129c-8500-7000-8000-000000000857', 85, 7, 'Scrap of id'      , 'item_scrap_of_item_id' , NULL                  , 'Text'   , 0.00  , 'Left' , false, false, 'system')
+    -- ============ ITEMS - MADE FROM (id 86) ============
+    ,('01a2129c-8600-7000-8000-000000000860', 86, 0, '#'                , 'item_id'               , NULL                  , 'Text'   , 10.00 , 'Left' , false, false, 'system')
+    ,('01a2129c-8600-7000-8000-000000000861', 86, 1, 'Code'             , 'item_code'             , NULL                  , 'Text'   , 12.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8600-7000-8000-000000000862', 86, 2, 'Item'             , 'item_name_en'          , NULL                  , 'Text'   , 40.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8600-7000-8000-000000000863', 86, 3, 'Unit'             , 'unit_name'             , NULL                  , 'Text'   , 10.00 , 'Left' , true , false, 'system')
+    ,('01a2129c-8600-7000-8000-000000000864', 86, 4, 'Made from'        , 'inputs_text'           , NULL                  , 'Text'   , 20.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8600-7000-8000-000000000865', 86, 5, 'A pack'           , 'pack_text'             , NULL                  , 'Text'   , 6.00  , 'Center', true , false, 'system')
+    ,('01a2129c-8600-7000-8000-000000000866', 86, 6, 'Stock'            , 'stock_qty'             , NULL                  , 'Numeric', 12.00 , 'Right', true , false, 'system')
+    ,('01a2129c-8600-7000-8000-000000000867', 86, 7, 'Barcode'          , 'item_default_barcode'  , NULL                  , 'Text'   , 10.00 , 'Left' , false, true , 'system')
+    -- ============ ITEMS - USED AS INPUT (id 87) ============
+    ,('01a2129c-8700-7000-8000-000000000870', 87, 0, '#'                , 'item_id'               , NULL                  , 'Text'   , 10.00 , 'Left' , false, false, 'system')
+    ,('01a2129c-8700-7000-8000-000000000871', 87, 1, 'Code'             , 'item_code'             , NULL                  , 'Text'   , 15.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8700-7000-8000-000000000872', 87, 2, 'Item'             , 'item_name_en'          , NULL                  , 'Text'   , 45.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8700-7000-8000-000000000873', 87, 3, 'Unit'             , 'unit_name'             , NULL                  , 'Text'   , 10.00 , 'Left' , true , false, 'system')
+    ,('01a2129c-8700-7000-8000-000000000874', 87, 4, 'Goes into'        , 'made_text'             , NULL                  , 'Text'   , 15.00 , 'Left' , true , false, 'system')
+    ,('01a2129c-8700-7000-8000-000000000875', 87, 5, 'Stock'            , 'stock_qty'             , NULL                  , 'Numeric', 15.00 , 'Right', true , false, 'system')
+    ,('01a2129c-8700-7000-8000-000000000876', 87, 6, 'Barcode'          , 'item_default_barcode'  , NULL                  , 'Text'   , 10.00 , 'Left' , false, true , 'system')
 ) AS v(dropdown_columns_id, dropdown_columns_dropdown_id, dropdown_columns_no, dropdown_columns_name, dropdown_columns_sql_name, dropdown_columns_alias, dropdown_columns_data_type, dropdown_columns_width, dropdown_columns_allignment, dropdown_columns_visiblity, dropdown_columns_filter, dropdown_columns_created_by)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.dropdown_columns existing

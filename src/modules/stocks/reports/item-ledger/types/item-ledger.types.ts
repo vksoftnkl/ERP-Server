@@ -47,7 +47,9 @@ export type DocKind =
   | 'BRANCH_OUTWARD'
   | 'BRANCH_INWARD'
   // Delivery tracking: a Delivery Note's book correction (menu 305).
-  | 'DELIVERY_NOTE';
+  | 'DELIVERY_NOTE'
+  // Kit phase 1 B1: a Stock Conversion Make / Break (menu 43), through its REPACK shadows.
+  | 'STOCK_CONVERSION';
 
 export interface UnitRef {
   /** inventory.item_unit_conversion.iuc_id; null only when the item has no base row. */

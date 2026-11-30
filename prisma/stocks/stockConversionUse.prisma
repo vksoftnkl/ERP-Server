@@ -1,0 +1,64 @@
+/// stock.stock_conversion_use — Make only: one row per made line x recipe
+/// line, the recipe FROZEN at save (kit phase 1 B1, plan section 9.1,
+/// migration 20261130100000_kit_p1_b1_stock_conversion).
+///
+/// The choice used (first choice or the "or" pick, Q19), qty per 1 and the
+/// allowed loss % are copied from inventory.item_recipe_input at save, so a
+/// later card edit never changes a saved entry. Each use has its own line on
+/// the REPACK_OUT shadow voucher (scvuOutLineNo), which holds its lots and
+/// ledger value, so a later Break knows each made line's own lots and costs.
+///
+/// Values (w/o GST, written at post, plan 4.3): scvuValue = what this use puts
+/// into its made line (its share, by needed qty, of the input's out value
+/// less written off less scrap); scvuScrapValue / scvuWrittenOffValue its
+/// shares of the scrap and written-off values. The made line's value = the
+/// sum over its uses + packing.
+///
+/// LIST-partitioned by scvuAccYear, PK (scvuId, scvuAccYear). NO UNIQUE.
+/// CHECK constraints (DB-only): ck_scvu_acc_year, ck_scvu_line_nos (>= 1),
+/// ck_scvu_qty_per_1 (> 0), ck_scvu_loss_pct (0 to below 100),
+/// ck_scvu_needed_qty (> 0), ck_scvu_amounts (>= 0).
+/// Partial indexes (DB-only): ix_scvu_doc, ix_sync_pending_stock_conversion_use.
+model StockConversionUse {
+  scvuId                String    @default(dbgenerated("uuidv7()")) @db.Uuid @map("scvu_id")
+  /// THE PARTITION KEY: the entry's year.
+  scvuAccYear           String    @db.Char(9)                          @map("scvu_acc_year")
+  scvuConversionId      String    @db.Uuid                             @map("scvu_conversion_id")
+  scvuCompanyId         String    @db.Uuid                             @map("scvu_company_id")
+  scvuBranchId          String    @db.Uuid                             @map("scvu_branch_id")
+  /// The made line (StockConversionItem.scviLineNo).
+  scvuItemLineNo        Int                                            @map("scvu_item_line_no")
+  /// The recipe line (item_recipe_input.iri_line_no).
+  scvuRecipeLineNo      Int                                            @map("scvu_recipe_line_no")
+  /// 1 = first choice; 2.. = the "or" row used.
+  scvuChoiceNo          Int       @default(1) @db.SmallInt             @map("scvu_choice_no")
+  /// The input actually used.
+  scvuInputItemId       String    @db.Uuid                             @map("scvu_input_item_id")
+  /// Input base units per 1 base unit of the made item.
+  scvuQtyPer1           Decimal   @db.Decimal(18, 6)                   @map("scvu_qty_per_1")
+  scvuLossPct           Decimal   @default(0) @db.Decimal(7, 4)        @map("scvu_loss_pct")
+  /// qty made x qty per 1.
+  scvuNeededQty         Decimal   @db.Decimal(18, 6)                   @map("scvu_needed_qty")
+  /// At post: its share of the input's actual used (its REPACK_OUT qty).
+  scvuUsedQty           Decimal   @default(0) @db.Decimal(18, 6)       @map("scvu_used_qty")
+  scvuValue             Decimal   @default(0) @db.Decimal(18, 2)       @map("scvu_value")
+  scvuScrapValue        Decimal   @default(0) @db.Decimal(18, 2)       @map("scvu_scrap_value")
+  scvuWrittenOffValue   Decimal   @default(0) @db.Decimal(18, 2)       @map("scvu_written_off_value")
+  /// Its line on the REPACK_OUT shadow voucher (svi_line_no).
+  scvuOutLineNo         Int?                                           @map("scvu_out_line_no")
+  scvuIsDeleted         Boolean   @default(false)                      @map("scvu_is_deleted")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  scvuSyncDate          DateTime? @db.Timestamptz(6)                   @map("scvu_sync_date")
+  scvuCreatedOn         DateTime  @default(now()) @db.Timestamptz(6)   @map("scvu_created_on")
+  scvuCreatedBy         String?   @db.Text                             @map("scvu_created_by")
+  scvuModifiedOn        DateTime? @db.Timestamptz(6)                   @map("scvu_modified_on")
+  scvuModifiedBy        String?   @db.Text                             @map("scvu_modified_by")
+
+  // ── Relations ───────────────────────────────────────────────────────
+  conversion            StockConversion @relation("StockConversionUses",         fields: [scvuConversionId, scvuAccYear], references: [scvId, scvAccYear], onUpdate: Cascade, onDelete: Cascade,  map: "fk_scvu_conversion")
+  inputItem             ItemMaster      @relation("StockConversionUseInputItem", fields: [scvuInputItemId],              references: [itemId],            onUpdate: Cascade, onDelete: Restrict, map: "fk_scvu_input_item")
+
+  @@id([scvuId, scvuAccYear], map: "pk_stock_conversion_use")
+  @@map("stock_conversion_use")
+  @@schema("stock")
+}

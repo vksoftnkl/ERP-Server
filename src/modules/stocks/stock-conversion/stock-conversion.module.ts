@@ -1,0 +1,51 @@
+import { Module } from '@nestjs/common';
+import { CommonPostingModule } from 'src/common/posting/posting.module';
+import { AuditLogModule } from 'src/modules/audit-log/audit-log.module';
+import { ItemPriceLogModule } from 'src/modules/Inventory/item-price-log/item-price-log.module';
+import { ItemRecipeModule } from 'src/modules/Inventory/item-recipe/item-recipe.module';
+import { AppSettingsModule } from 'src/modules/settings/appSettings/app-settings.module';
+import { StockCogsModeService } from '../posting/stock-cogs-mode.service';
+import { StockPostingModule } from '../posting/stock-posting.module';
+import { SellingPriceBulkModule } from '../selling-price-bulk/selling-price-bulk.module';
+import { StockVoucherExceptionFilter } from '../stock-voucher/stock-voucher-exception.filter';
+import { StockConversionController } from './stock-conversion.controller';
+import { StockConversionGateway } from './stock-conversion.gateway';
+import { StockConversionPrices } from './stock-conversion.prices';
+import { StockConversionService } from './stock-conversion.service';
+import { StockConversionStore } from './stock-conversion.store';
+import { StockConversionWorker } from './stock-conversion.worker';
+
+/**
+ * Kit phase 1 B1 — Stock Conversion, menu 43 (plan inventory/kit-repack/
+ * plan-kit-phase-1-2026-11-27.md §9–§11): /stock/conversion/save · validate · post · get · cancel.
+ *
+ * StockPostingModule: the one stock engine (REPACK_OUT / REPACK_IN shadow vouchers).
+ * CommonPostingModule: VoucherPostingService, the SCV accounts voucher. AppSettingsModule: the
+ * bulk godown, the empty-bag item, inventory.below_cost_price and accounts.cogs_mode (its own
+ * StockCogsModeService: the posting module does not export it). ItemRecipeModule: the recipes,
+ * their users and bulk godown rows (ItemRecipeGateway). SellingPriceBulkModule + ItemPriceLogModule:
+ * Q4 prices through applyBucketPrice, N5's put-back. AuditLogModule: revisions.
+ */
+@Module({
+  imports: [
+    StockPostingModule,
+    CommonPostingModule,
+    AppSettingsModule,
+    ItemRecipeModule,
+    SellingPriceBulkModule,
+    ItemPriceLogModule,
+    AuditLogModule,
+  ],
+  controllers: [StockConversionController],
+  providers: [
+    StockConversionService,
+    StockConversionWorker,
+    StockConversionGateway,
+    StockConversionStore,
+    StockConversionPrices,
+    StockCogsModeService,
+    StockVoucherExceptionFilter,
+  ],
+  exports: [StockConversionService],
+})
+export class StockConversionModule {}

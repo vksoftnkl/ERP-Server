@@ -1,0 +1,73 @@
+/// stock.stock_conversion_item — the lines of a Stock Conversion (kit phase 1
+/// B1, plan section 9.1, migration 20261130100000_kit_p1_b1_stock_conversion).
+///
+/// Make: one row per item made (What comes out). Break: one row per made lot
+/// broken (What goes out). One item once per entry (SCV_ITEM_TWICE, app-side):
+/// NO UNIQUE (offline; line numbers are the service's).
+///
+/// LIST-partitioned by scviAccYear (= its entry's year), PK (scviId,
+/// scviAccYear). Every figure w/o GST.
+///
+/// CHECK constraints (DB-only): ck_scvi_acc_year, ck_scvi_line_no (>= 1),
+/// ck_scvi_qty (> 0), ck_scvi_packing_rate (>= 0), ck_scvi_new_prices (NULL or
+/// > 0), ck_scvi_stickers (>= 0), ck_scvi_expiry_order (expiry >= packed on),
+/// ck_scvi_src (Break source pair both or none), ck_scvi_amounts (>= 0).
+/// Partial indexes (DB-only): ix_scvi_doc, ix_scvi_lot, ix_scvi_src,
+/// ix_sync_pending_stock_conversion_item.
+model StockConversionItem {
+  scviId                String    @default(dbgenerated("uuidv7()")) @db.Uuid @map("scvi_id")
+  /// THE PARTITION KEY: the entry's year.
+  scviAccYear           String    @db.Char(9)                          @map("scvi_acc_year")
+  scviConversionId      String    @db.Uuid                             @map("scvi_conversion_id")
+  scviCompanyId         String    @db.Uuid                             @map("scvi_company_id")
+  scviBranchId          String    @db.Uuid                             @map("scvi_branch_id")
+  scviLineNo            Int                                            @map("scvi_line_no")
+  scviItemId            String    @db.Uuid                             @map("scvi_item_id")
+  /// The item's base unit row (item_unit_conversion); qty in base units.
+  scviUomId             String    @db.Uuid                             @map("scvi_uom_id")
+  scviQty               Decimal   @db.Decimal(18, 6)                   @map("scvi_qty")
+  /// Make: the To godown. Break: the From godown.
+  scviGodownId          String    @db.Uuid                             @map("scvi_godown_id")
+  /// Make: the lot made, written at post. Break: the lot broken (required).
+  scviLotId             String?   @db.Uuid                             @map("scvi_lot_id")
+  /// Blank on a Make line = the entry's number (D14-00012) at post.
+  scviBatchNo           String?   @db.VarChar(100)                     @map("scvi_batch_no")
+  /// Packed on.
+  scviMfgDate           DateTime? @db.Date                             @map("scvi_mfg_date")
+  /// Never later than the earliest input lot taken (SCV_EXPIRY_AFTER_INPUT).
+  scviExpiryDate        DateTime? @db.Date                             @map("scvi_expiry_date")
+  /// Packing per 1 base unit, w/o GST.
+  scviPackingRate       Decimal   @default(0) @db.Decimal(18, 4)       @map("scvi_packing_rate")
+  /// Q4: a typed MRP; becomes the item's MRP line from the post day.
+  scviNewMrp            Decimal?  @db.Decimal(18, 6)                   @map("scvi_new_mrp")
+  /// Q4: a typed RET (level 2); becomes the price from the post day.
+  scviNewPrice          Decimal?  @db.Decimal(18, 6)                   @map("scvi_new_price")
+  /// N5: the figures a Q4 change replaced, for a cancel to put back.
+  scviOldPrices         Json?                                          @map("scvi_old_prices")
+  /// Pack labels to print (B2's Sticker Printing reads it).
+  scviStickers          Int       @default(0)                          @map("scvi_stickers")
+  /// Break: the posted Make of this branch that made the lot. No FK.
+  scviSrcConversionId   String?   @db.Uuid                             @map("scvi_src_conversion_id")
+  scviSrcAccYear        String?   @db.Char(9)                          @map("scvi_src_acc_year")
+  /// w/o GST per base unit.
+  scviCostRate          Decimal   @default(0) @db.Decimal(18, 6)       @map("scvi_cost_rate")
+  scviValue             Decimal   @default(0) @db.Decimal(18, 2)       @map("scvi_value")
+  scviIsDeleted         Boolean   @default(false)                      @map("scvi_is_deleted")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  scviSyncDate          DateTime? @db.Timestamptz(6)                   @map("scvi_sync_date")
+  scviCreatedOn         DateTime  @default(now()) @db.Timestamptz(6)   @map("scvi_created_on")
+  scviCreatedBy         String?   @db.Text                             @map("scvi_created_by")
+  scviModifiedOn        DateTime? @db.Timestamptz(6)                   @map("scvi_modified_on")
+  scviModifiedBy        String?   @db.Text                             @map("scvi_modified_by")
+
+  // ── Relations ───────────────────────────────────────────────────────
+  conversion            StockConversion    @relation("StockConversionItems",      fields: [scviConversionId, scviAccYear], references: [scvId, scvAccYear], onUpdate: Cascade, onDelete: Cascade,  map: "fk_scvi_conversion")
+  item                  ItemMaster         @relation("StockConversionItemItem",   fields: [scviItemId],                    references: [itemId],            onUpdate: Cascade, onDelete: Restrict, map: "fk_scvi_item")
+  uom                   ItemUnitConversion @relation("StockConversionItemUom",    fields: [scviUomId],                     references: [iucId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_scvi_uom")
+  godown                GodownLocation     @relation("StockConversionItemGodown", fields: [scviGodownId],                  references: [gdlId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_scvi_godown")
+  lot                   StockLot?          @relation("StockConversionItemLot",    fields: [scviLotId],                     references: [sltId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_scvi_lot")
+
+  @@id([scviId, scviAccYear], map: "pk_stock_conversion_item")
+  @@map("stock_conversion_item")
+  @@schema("stock")
+}

@@ -129,6 +129,21 @@
 -- (editable): 0..2 shown (Branch, Own bulk godown, Taken from; ids 2912-2914), Own bulk godown takes focus,
 -- 3 BranchId / 4 GodownId hidden (2920 / 2921). Shown widths are the mockup PNGs' pixel widths in
 -- proportion, 100.00 per table (the rounding rest to the widest).
+-- 94-98 Stock Conversion (menu 43) as 20261130100000_kit_p1_b1_stock_conversion created them (plan-kit-phase-1
+-- §9.3 item 3, pictures 4 / 5; ids 2940-3012): numbers are the screen's column enums, the shown ones first, then
+-- the hidden ids. 94 Items made: 0..17 shown (#, Item made, Input, Unit, Input per 1, Qty to make, Input needed,
+-- Batch, Packed on, Expiry, Packing ₹ / 1, Cost ₹ / 1, MRP, RET price, On shelf, Shelf min, Stickers, Value), focus
+-- on Item made, Qty to make, Batch, Expiry, Packing, MRP, RET price, Stickers, 18..20 hidden (LineId, ItemId,
+-- UnitId); 95 What goes in: 0..11 shown, focus on From godown and Actual used, 12 InputItemId / 13 GodownId
+-- hidden; 96 Scrap: 0..8 shown, focus on Scrap item, From input, Qty, Rate, Into godown, 9..12 hidden (ItemId,
+-- FromInputItemId, UnitId, GodownId); 97 Break items: 0..8 shown, focus on Item, Qty to break, Batch, 9..12
+-- hidden (LineId, ItemId, UnitId, LotId); 98 What comes back: 0..8 shown, focus on Back, 9..11 hidden
+-- (InputItemId, UnitId, LotId). Shown widths: the pictures' pixel widths in proportion, 100.00 per table.
+-- 94-96 titles and widths as 20261130100200_kit_p1_b1_fixes_2 left them (the user's answer U4, 2026-11-30: titles the
+-- one-line headers cut, shortened; widened only where a short title would not fit; each new title fits down to a
+-- 1600 px wide screen): 94 5 To make, 10 Packing / 1 (5.20), 15 Shelf min (4.65), from 1 Item made (12.16) and 17
+-- Value (6.52); 95 7 Same-mat. scrap; 96 3 Same mat. (10.50), from 1 Scrap item (19.56) and 2 From input (20.47).
+-- Each table's shown widths still add up to 100.00.
 -- 51-55, 60, 61, 63, 64 were registered through the API and are not carried here yet.
 --
 -- A grid column exists for the client only if it has a row here: the entry screens
@@ -2499,6 +2514,84 @@ SELECT v.* FROM (VALUES
     ,(2914, 93  , 2  , 'Taken from'         , 41.59            , true , false, 2  , false, NULL, NULL, true , false, 'system')
     ,(2920, 93  , 3  , 'BranchId'           , 0.00             , false, false, 3  , false, NULL, NULL, true , false, 'system')
     ,(2921, 93  , 4  , 'GodownId'           , 0.00             , false, false, 4  , false, NULL, NULL, true , false, 'system')
+    -- ============ STOCK CONVERSION - ITEMS MADE (id 94) ============
+    ,(2940, 94  , 0  , '#'                       , 1.74             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(2941, 94  , 1  , 'Item made'               , 12.16            , true , true , 1  , false, NULL, NULL, true , false, 'system')
+    ,(2942, 94  , 2  , 'Input'                   , 9.17             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(2943, 94  , 3  , 'Unit'                    , 3.95             , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(2944, 94  , 4  , 'Input per 1'             , 5.06             , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(2945, 94  , 5  , 'To make'                 , 4.43             , true , true , 5  , false, NULL, NULL, true , false, 'system')
+    ,(2946, 94  , 6  , 'Input needed'            , 5.93             , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(2947, 94  , 7  , 'Batch'                   , 6.17             , true , true , 7  , false, NULL, NULL, true , false, 'system')
+    ,(2948, 94  , 8  , 'Packed on'               , 5.93             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(2949, 94  , 9  , 'Expiry'                  , 6.09             , true , true , 9  , false, NULL, NULL, true , false, 'system')
+    ,(2950, 94  , 10 , 'Packing / 1'             , 5.20             , true , true , 10 , false, NULL, NULL, true , false, 'system')
+    ,(2951, 94  , 11 , 'Cost ₹ / 1'              , 4.98             , true , false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(2952, 94  , 12 , 'MRP'                     , 4.35             , true , true , 12 , false, NULL, NULL, true , false, 'system')
+    ,(2953, 94  , 13 , 'RET price'               , 4.58             , true , true , 13 , false, NULL, NULL, true , false, 'system')
+    ,(2954, 94  , 14 , 'On shelf'                , 4.03             , true , false, 14 , false, NULL, NULL, true , false, 'system')
+    ,(2955, 94  , 15 , 'Shelf min'               , 4.65             , true , false, 15 , false, NULL, NULL, true , false, 'system')
+    ,(2956, 94  , 16 , 'Stickers'                , 5.06             , true , true , 16 , false, NULL, NULL, true , false, 'system')
+    ,(2957, 94  , 17 , 'Value'                   , 6.52             , true , false, 17 , false, NULL, NULL, true , false, 'system')
+    ,(2958, 94  , 18 , 'LineId'                  , 0.00             , false, false, 18 , false, NULL, NULL, true , false, 'system')
+    ,(2959, 94  , 19 , 'ItemId'                  , 0.00             , false, false, 19 , false, NULL, NULL, true , false, 'system')
+    ,(2960, 94  , 20 , 'UnitId'                  , 0.00             , false, false, 20 , false, NULL, NULL, true , false, 'system')
+    -- ============ STOCK CONVERSION - WHAT GOES IN (id 95) ============
+    ,(2961, 95  , 0  , '#'                       , 1.94             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(2962, 95  , 1  , 'Input item'              , 17.58            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(2963, 95  , 2  , 'For'                     , 8.39             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(2964, 95  , 3  , 'From godown'             , 9.04             , true , true , 3  , false, NULL, NULL, true , false, 'system')
+    ,(2965, 95  , 4  , 'In stock'                , 6.30             , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(2966, 95  , 5  , 'Needed'                  , 6.78             , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(2967, 95  , 6  , 'Actual used'             , 5.89             , true , true , 6  , false, NULL, NULL, true , false, 'system')
+    ,(2968, 95  , 7  , 'Same-mat. scrap'         , 7.51             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(2969, 95  , 8  , 'Loss'                    , 9.12             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(2970, 95  , 9  , 'Allowed'                 , 8.72             , true , false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(2971, 95  , 10 , 'Check'                   , 5.65             , true , false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(2972, 95  , 11 , 'Lot · expiry used'       , 13.08            , true , false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(2973, 95  , 12 , 'InputItemId'             , 0.00             , false, false, 12 , false, NULL, NULL, true , false, 'system')
+    ,(2974, 95  , 13 , 'GodownId'                , 0.00             , false, false, 13 , false, NULL, NULL, true , false, 'system')
+    -- ============ STOCK CONVERSION - SCRAP (id 96) ============
+    ,(2975, 96  , 0  , '#'                       , 3.35             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(2976, 96  , 1  , 'Scrap item'              , 19.56            , true , true , 1  , false, NULL, NULL, true , false, 'system')
+    ,(2977, 96  , 2  , 'From input'              , 20.47            , true , true , 2  , false, NULL, NULL, true , false, 'system')
+    ,(2978, 96  , 3  , 'Same mat.'               , 10.50            , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(2979, 96  , 4  , 'Unit'                    , 9.74             , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(2980, 96  , 5  , 'Qty'                     , 6.39             , true , true , 5  , false, NULL, NULL, true , false, 'system')
+    ,(2981, 96  , 6  , 'Rate'                    , 6.85             , true , true , 6  , false, NULL, NULL, true , false, 'system')
+    ,(2982, 96  , 7  , 'Value'                   , 8.68             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(2983, 96  , 8  , 'Into godown'             , 14.46            , true , true , 8  , false, NULL, NULL, true , false, 'system')
+    ,(2984, 96  , 9  , 'ItemId'                  , 0.00             , false, false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(2985, 96  , 10 , 'FromInputItemId'         , 0.00             , false, false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(2986, 96  , 11 , 'UnitId'                  , 0.00             , false, false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(2987, 96  , 12 , 'GodownId'                , 0.00             , false, false, 12 , false, NULL, NULL, true , false, 'system')
+    -- ============ STOCK CONVERSION - BREAK ITEMS (id 97) ============
+    ,(2988, 97  , 0  , '#'                       , 2.44             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(2989, 97  , 1  , 'Item'                    , 25.06            , true , true , 1  , false, NULL, NULL, true , false, 'system')
+    ,(2990, 97  , 2  , 'Unit'                    , 5.87             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(2991, 97  , 3  , 'Qty to break'            , 6.36             , true , true , 3  , false, NULL, NULL, true , false, 'system')
+    ,(2992, 97  , 4  , 'In stock'                , 6.72             , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(2993, 97  , 5  , 'Batch'                   , 9.78             , true , true , 5  , false, NULL, NULL, true , false, 'system')
+    ,(2994, 97  , 6  , 'Made by'                 , 24.69            , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(2995, 97  , 7  , 'Cost ₹ / 1'              , 9.54             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(2996, 97  , 8  , 'Value'                   , 9.54             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(2997, 97  , 9  , 'LineId'                  , 0.00             , false, false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(2998, 97  , 10 , 'ItemId'                  , 0.00             , false, false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(2999, 97  , 11 , 'UnitId'                  , 0.00             , false, false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(3000, 97  , 12 , 'LotId'                   , 0.00             , false, false, 12 , false, NULL, NULL, true , false, 'system')
+    -- ============ STOCK CONVERSION - WHAT COMES BACK (id 98) ============
+    ,(3001, 98  , 0  , '#'                       , 2.44             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3002, 98  , 1  , 'Input item'              , 29.09            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3003, 98  , 2  , 'Unit'                    , 6.85             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3004, 98  , 3  , 'Per 1'                   , 5.87             , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3005, 98  , 4  , 'Back'                    , 5.87             , true , true , 4  , false, NULL, NULL, true , false, 'system')
+    ,(3006, 98  , 5  , 'Lot · expiry'            , 20.42            , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3007, 98  , 6  , 'Bucket'                  , 11.00            , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3008, 98  , 7  , 'Cost back'               , 8.80             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(3009, 98  , 8  , 'Value'                   , 9.66             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(3010, 98  , 9  , 'InputItemId'             , 0.00             , false, false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(3011, 98  , 10 , 'UnitId'                  , 0.00             , false, false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(3012, 98  , 11 , 'LotId'                   , 0.00             , false, false, 11 , false, NULL, NULL, true , false, 'system')
     -- ============ (unnamed) (id null) ============
     ,(879 , NULL, 0  , '#'                     , 48               , false, false, 0  , false, NULL, NULL, true , false, 'system')
     ,(1   , NULL, 1  , 'Unit'                  , 325              , true , false, 1  , false, NULL, NULL, true , false, 'system')

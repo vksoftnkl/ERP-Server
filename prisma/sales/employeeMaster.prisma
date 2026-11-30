@@ -116,6 +116,8 @@ model EmployeeMaster {
   stockVouchersDriven   StockVoucher[]            @relation("StockVoucherDriver")
   stockVouchersSupervised StockVoucher[]          @relation("StockVoucherSupervisor")
   stockVouchersUnloadSupervised StockVoucher[]    @relation("StockVoucherUnloadSupervisor")
+  // ── Stock Conversion packed by (kit phase 1 B1, 20261130100000) ───────
+  stockConversionsPacked StockConversion[]        @relation("StockConversionPackedBy")
 
   @@map("employee_master")
   @@schema("public")

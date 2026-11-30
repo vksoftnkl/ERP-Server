@@ -1,0 +1,122 @@
+/// stock.stock_conversion — Stock Conversion (menu 43): one Make or Break
+/// (kit phase 1 B1, plan inventory/kit-repack/plan-kit-phase-1-2026-11-27.md
+/// section 9.1, migration 20261130100000_kit_p1_b1_stock_conversion).
+///
+/// MAKE: inputs -> packs / hampers (titled "Repack" when every line is a pack,
+/// derived, not stored). BREAK: a made lot -> its inputs back. scvMode is
+/// fixed at the first save (SCV_MODE_LOCKED).
+///
+/// LIST-partitioned by scvAccYear, PK (scvId, scvAccYear). Partitions come
+/// from public.ensure_acc_year_partitions, which 20261130100000 taught about
+/// this table and its four children.
+///
+/// NUMBERED PER DEVICE (offline): scvSlno per company + branch + year +
+/// device (ux_scv_slno), scvRefno SCV/2026-2027/D14/00012 per branch
+/// (ux_scv_refno; it carries the device code). Both indexes are partial
+/// (WHERE scv_is_deleted = false), so they are DB-only and uniqueness is
+/// app-side; a P2002 names the PARTITION-local index.
+///
+/// POSTING (StockPostingService, plan 11): two shadow stock vouchers, REPACK_OUT
+/// then REPACK_IN (svh_link_src_* = STOCK / STOCK_CONVERSION / scvId / year),
+/// and under PERPETUAL one accounts voucher of type SCV (DR INVENTORY / CR
+/// PACKING_CHARGES = packing; DR PACKING_LOSS / CR INVENTORY = written off).
+/// scvOutSvhId / scvInSvhId / scvAccVoucherId carry NO foreign key (as
+/// pi_posted_voucher_id): rows may reach the cloud in either order.
+/// Every figure is w/o GST (the stock ledger's footing).
+///
+/// CHECK constraints (DB-only):
+///   ck_scv_acc_year            YYYY-YYYY, second = first + 1
+///   ck_scv_mode                MAKE | BREAK
+///   ck_scv_status              DRAFT | POSTED | CANCELLED
+///   ck_scv_slno                > 0
+///   ck_scv_version_no          >= 1
+///   ck_scv_break_from_godown   a BREAK names its From godown
+///   ck_scv_totals              counts and values >= 0, except packing
+///                              (signed since 20261130100300)
+///   ck_scv_link                the phase C source triple all or none
+///   ck_scv_cancel_reason       CANCELLED needs a reason
+/// Partial indexes (DB-only): ux_scv_slno, ux_scv_refno, ix_scv_list,
+/// ix_scv_link, ix_sync_pending_stock_conversion.
+model StockConversion {
+  scvId                 String    @default(dbgenerated("uuidv7()")) @db.Uuid @map("scv_id")
+  /// THE PARTITION KEY; its shadow vouchers and accounts voucher share it.
+  scvAccYear            String    @db.Char(9)                          @map("scv_acc_year")
+  scvCompanyId          String    @db.Uuid                             @map("scv_company_id")
+  scvBranchId           String    @db.Uuid                             @map("scv_branch_id")
+  scvTenantId           String?   @db.Uuid                             @map("scv_tenant_id")
+  /// The counter; it owns the number series.
+  scvDeviceId           String    @db.Uuid                             @map("scv_device_id")
+  scvSessionId          String?   @db.Uuid                             @map("scv_session_id")
+  /// MAKE | BREAK (ck_scv_mode).
+  scvMode               String    @db.VarChar(10)                      @map("scv_mode")
+  /// Per company + branch + year + device (ux_scv_slno, DB-only).
+  scvSlno               BigInt                                         @map("scv_slno")
+  /// SCV/{accYear}/{deviceCode}/{00000} (ux_scv_refno, DB-only).
+  scvRefno              String    @db.VarChar(100)                     @map("scv_refno")
+  scvDocDate            DateTime  @db.Date                             @map("scv_doc_date")
+  scvDocDatetime        DateTime  @default(now()) @db.Timestamptz(6)   @map("scv_doc_datetime")
+  /// Make: where the items made go. Break: where the inputs come back to.
+  scvToGodownId         String    @db.Uuid                             @map("scv_to_godown_id")
+  /// Break: where the items broken are (required). Make: NULL.
+  scvFromGodownId       String?   @db.Uuid                             @map("scv_from_godown_id")
+  scvPackedByEmpId      String?   @db.Uuid                             @map("scv_packed_by_emp_id")
+  scvRemarks            String?   @db.VarChar(250)                     @map("scv_remarks")
+  /// DRAFT | POSTED | CANCELLED (ck_scv_status).
+  scvStatus             String    @default("DRAFT") @db.VarChar(20)    @map("scv_status")
+
+  // ── Totals (w/o GST) ────────────────────────────────────────────────
+  scvLineCount          Int       @default(0)                          @map("scv_line_count")
+  scvMadeQty            Decimal   @default(0) @db.Decimal(18, 6)       @map("scv_made_qty")
+  scvInputValue         Decimal   @default(0) @db.Decimal(18, 2)       @map("scv_input_value")
+  /// SIGNED: the lines' packing; the 6 dp cost rate's rounding past a qty of
+  /// 10,000 can leave it at -0.01 (ck_scv_totals has no floor on it).
+  scvPackingValue       Decimal   @default(0) @db.Decimal(18, 2)       @map("scv_packing_value")
+  scvScrapValue         Decimal   @default(0) @db.Decimal(18, 2)       @map("scv_scrap_value")
+  scvWrittenOffValue    Decimal   @default(0) @db.Decimal(18, 2)       @map("scv_written_off_value")
+  scvMadeValue          Decimal   @default(0) @db.Decimal(18, 2)       @map("scv_made_value")
+
+  // ── What posting raised (same acc year; no FK) ──────────────────────
+  /// The REPACK_OUT shadow stock voucher.
+  scvOutSvhId           String?   @db.Uuid                             @map("scv_out_svh_id")
+  /// The REPACK_IN shadow stock voucher.
+  scvInSvhId            String?   @db.Uuid                             @map("scv_in_svh_id")
+  /// The accounts voucher (type SCV, PERPETUAL only).
+  scvAccVoucherId       String?   @db.Uuid                             @map("scv_acc_voucher_id")
+
+  // ── Kit phase C: the bill that made this entry (all or none) ────────
+  scvLinkSrcModule      String?   @db.VarChar(20)                      @map("scv_link_src_module")
+  scvLinkSrcDocType     String?   @db.VarChar(30)                      @map("scv_link_src_doc_type")
+  scvLinkSrcDocId       String?   @db.Uuid                             @map("scv_link_src_doc_id")
+  scvLinkSrcAccYear     String?   @db.Char(9)                          @map("scv_link_src_acc_year")
+
+  scvVersionNo          Int       @default(1)                          @map("scv_version_no")
+  scvPostedOn           DateTime? @db.Timestamptz(6)                   @map("scv_posted_on")
+  scvPostedBy           String?   @db.Text                             @map("scv_posted_by")
+  scvCancelledOn        DateTime? @db.Timestamptz(6)                   @map("scv_cancelled_on")
+  scvCancelledBy        String?   @db.Text                             @map("scv_cancelled_by")
+  /// Required when CANCELLED (ck_scv_cancel_reason).
+  scvCancelReason       String?   @db.VarChar(250)                     @map("scv_cancel_reason")
+  scvIsDeleted          Boolean   @default(false)                      @map("scv_is_deleted")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  scvSyncDate           DateTime? @db.Timestamptz(6)                   @map("scv_sync_date")
+  scvCreatedOn          DateTime  @default(now()) @db.Timestamptz(6)   @map("scv_created_on")
+  scvCreatedBy          String?   @db.Text                             @map("scv_created_by")
+  scvModifiedOn         DateTime? @db.Timestamptz(6)                   @map("scv_modified_on")
+  scvModifiedBy         String?   @db.Text                             @map("scv_modified_by")
+
+  // ── Relations ───────────────────────────────────────────────────────
+  company               Company                @relation("StockConversionCompany",    fields: [scvCompanyId],     references: [compId], onUpdate: Cascade, onDelete: Restrict, map: "fk_scv_company")
+  branch                BranchMaster           @relation("StockConversionBranch",     fields: [scvBranchId],      references: [brId],   onUpdate: Cascade, onDelete: Restrict, map: "fk_scv_branch")
+  device                DeviceMaster           @relation("StockConversionDevice",     fields: [scvDeviceId],      references: [devId],  onUpdate: Cascade, onDelete: Restrict, map: "fk_scv_device")
+  toGodown              GodownLocation         @relation("StockConversionToGodown",   fields: [scvToGodownId],    references: [gdlId],  onUpdate: Cascade, onDelete: Restrict, map: "fk_scv_to_godown")
+  fromGodown            GodownLocation?        @relation("StockConversionFromGodown", fields: [scvFromGodownId],  references: [gdlId],  onUpdate: Cascade, onDelete: Restrict, map: "fk_scv_from_godown")
+  packedBy              EmployeeMaster?        @relation("StockConversionPackedBy",   fields: [scvPackedByEmpId], references: [empId],  onUpdate: Cascade, onDelete: Restrict, map: "fk_scv_packed_by")
+  items                 StockConversionItem[]  @relation("StockConversionItems")
+  uses                  StockConversionUse[]   @relation("StockConversionUses")
+  inputs                StockConversionInput[] @relation("StockConversionInputs")
+  scraps                StockConversionScrap[] @relation("StockConversionScraps")
+
+  @@id([scvId, scvAccYear], map: "pk_stock_conversion")
+  @@map("stock_conversion")
+  @@schema("stock")
+}

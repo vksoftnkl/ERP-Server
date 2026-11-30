@@ -45,6 +45,8 @@ model DeviceMaster {
   printLogs        PrintLog[]                @relation("PrintLogDevice")
   /// Sticker jobs; the counter owns their number series (20261126100000).
   labelJobs        LabelJob[]                @relation("LabelJobDevice")
+  /// Stock Conversion entries; the counter owns their number series (20261130100000).
+  stockConversions StockConversion[]         @relation("StockConversionDevice")
 
   @@index([devDeviceUid], name: "idx_device_uid")
   // ── Loyalty points engine (20260921140000) ─────────────────────────────
