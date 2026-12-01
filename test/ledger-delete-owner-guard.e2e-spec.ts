@@ -91,10 +91,11 @@ describe('The ledger delete refuses a ledger a master owns, notes 82 (e2e — on
     const [user] = await tx.$queryRaw<Array<{ usr_id: string }>>`
       SELECT u.usr_id FROM public.user_master u
        WHERE u.usr_is_deleted = false
-         -- Party rules D1-6: the customer / supplier deletes need the menu 10 / 22 delete right.
+         -- Party rules D1-6: the customer / supplier deletes need the menu 10 / 22 delete right;
+         -- since 12-01 the ledger delete needs the menu 53 (Ledgers) one too.
          AND (SELECT count(*) FROM public.user_menus m
-               WHERE m.um_user_id = u.usr_id AND m.um_menu_id IN (10, 22)
-                 AND m.um_can_delete AND NOT m.um_is_deleted) = 2
+               WHERE m.um_user_id = u.usr_id AND m.um_menu_id IN (10, 22, 53)
+                 AND m.um_can_delete AND NOT m.um_is_deleted) = 3
        LIMIT 1`;
     userId = user.usr_id;
     // Two live areas that are mirrored as account groups, so a customer's ledger can hang
@@ -188,6 +189,9 @@ describe('The ledger delete refuses a ledger a master owns, notes 82 (e2e — on
     cusGstNo: '33ZTABC1234Z1Z5',
     cusGstType: 'REGULAR',
     cusPanNo: 'ZTABC1234Z',
+    // Masters batch 12-01: the fixtures share one GSTIN across parties on purpose; say yes
+    // to the duplicate-GSTIN warning (PARTY_GSTIN_IN_USE), which is not what these test.
+    cusGstinConfirmed: true,
     ...extra,
   });
   const supplierBody = (what: string, extra: Record<string, unknown> = {}) => ({
@@ -201,6 +205,7 @@ describe('The ledger delete refuses a ledger a master owns, notes 82 (e2e — on
     supCity: 'Salem',
     supGstNo: '33ZTSUP1234Z1Z9',
     supPanNo: 'ZTSUP1234Z',
+    supGstinConfirmed: true,
     ...extra,
   });
   const ledgerOf = (ledId: string) => tx.accLedgerMaster.findUniqueOrThrow({ where: { ledId } });

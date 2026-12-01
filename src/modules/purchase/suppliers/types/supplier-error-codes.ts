@@ -50,4 +50,12 @@ export enum SupplierErrorCode {
   GSTIN_STATE_MISMATCH = 'PURCHASE_SUPPLIER_GSTIN_STATE_MISMATCH',
   /** A company change on a party with books in its current company (Q7 = a). */
   COMPANY_HAS_BOOKS = 'PURCHASE_SUPPLIER_COMPANY_HAS_BOOKS',
+  /**
+   * Masters batch 12-01: delete refused (409) — a document, voucher or master uses the
+   * supplier (or its ledger, when the ledger would go too). `uses[]` on the detail says what.
+   */
+  IN_USE = 'PURCHASE_SUPPLIER_IN_USE',
 }
+
+/** assertMenuRight's prefix: PURCHASE_SUPPLIER_RIGHT_CREATE / _EDIT / _DELETE (menu 22). */
+export const SUPPLIER_RIGHT_PREFIX = 'PURCHASE_SUPPLIER';

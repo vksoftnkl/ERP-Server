@@ -6,6 +6,7 @@ import {
   openingSetSql,
 } from 'src/modules/reports/common/voucher-books.sql';
 import type { PartyRole } from './party-detail.map';
+import { describeUses, partyUses, type PartyUse, type PartyUseScope } from './party-usage';
 
 type PartyClient = Prisma.TransactionClient;
 
@@ -30,6 +31,11 @@ export interface PartyDeleteCheck {
   /** Each company whose balance is not 0 (empty when every company is 0). */
   balances: { companyId: string; companyName: string | null; amount: string; drCr: 'DR' | 'CR' }[];
   warnings: { draftDocs: number; openBills: number; chequesInHand: number };
+  /**
+   * Masters batch 12-01: what uses the party, by kind (empty = unused). With the other role
+   * live, the role's own documents; otherwise every use of the ledger (party-usage.ts).
+   */
+  uses: PartyUse[];
   /** The refusal as DELETE would send it (field, code, message, user with real figures). */
   refusals: PartyRefusal[];
 }
@@ -39,12 +45,31 @@ export interface PartyRefusal {
   code: string;
   message: string;
   user?: UserWording;
+  /** On an *_IN_USE refusal: what uses it. */
+  uses?: PartyUse[];
 }
 
 /** The codes each master refuses a delete with. */
 export interface PartyDeleteCodes {
   hasBalance: string;
   hasChequeInHand: string;
+  /** Masters batch 12-01: something uses the party (PURCHASE_SUPPLIER_IN_USE, CUSTOMER_IN_USE). */
+  inUse: string;
+}
+
+/**
+ * The *_IN_USE refusal (masters batch 12-01): "Cannot delete — it is in use." with the
+ * counts on the line, and the uses on the detail for the screen.
+ */
+export function inUseRefusal(field: string, code: string, subject: string, uses: PartyUse[]): PartyRefusal {
+  const what = describeUses(uses);
+  return {
+    ...withFigures(
+      { field, code, message: `The ${subject} is in use: ${what}; a used ${subject} is deactivated, not deleted` },
+      `It is in use: ${what}.`,
+    ),
+    uses,
+  };
 }
 
 const FAR_FUTURE = '9999-12-31';
@@ -215,23 +240,46 @@ export class PartyBalanceService {
     return { companyId: hit.company_id, companyName: company?.compName ?? null };
   }
 
+  /** What uses the ledger / party (party-usage.ts); a method so specs can stand it in. */
+  uses(tx: PartyClient, ledId: string, scope: PartyUseScope, withOwners = false): Promise<PartyUse[]> {
+    return partyUses(tx, ledId, scope, withOwners);
+  }
+
   /**
    * The delete guard (plan §3.1 delete flow, steps 2–3) as a question: what DELETE would
    * answer. With the other role live the ledger stays, its balance with it, so only the
-   * role row goes (Q2): no balance or cheque refusal then.
+   * role row goes (Q2): no balance or cheque refusal then, and only the role's own documents
+   * count as uses. Masters batch 12-01: a used party is refused first (*_IN_USE), whatever
+   * its balance; the balance and cheque refusals follow it in the same list.
+   *
+   * `ledgerLive` = the party has a live ledger row (legacy rows may not): without one there
+   * is no balance to check and nothing but the role's documents can use it.
    */
   async deleteCheck(
     tx: PartyClient,
-    input: { partyId: string; role: PartyRole; otherRoleLive: boolean; codes: PartyDeleteCodes },
+    input: {
+      partyId: string;
+      role: PartyRole;
+      otherRoleLive: boolean;
+      codes: PartyDeleteCodes;
+      ledgerLive?: boolean;
+    },
   ): Promise<PartyDeleteCheck> {
     const { partyId, role, otherRoleLive, codes } = input;
-    const [balances, chequesInHand, warnings] = await Promise.all([
-      otherRoleLive ? Promise.resolve([] as PartyCompanyBalance[]) : this.balances(tx, partyId),
+    const ledgerGoes = !otherRoleLive && input.ledgerLive !== false;
+    const [balances, chequesInHand, warnings, uses] = await Promise.all([
+      ledgerGoes ? this.balances(tx, partyId) : Promise.resolve([] as PartyCompanyBalance[]),
       this.chequesInHand(tx, partyId),
       this.warnings(tx, partyId),
+      this.uses(tx, partyId, ledgerGoes ? 'LEDGER' : role, ledgerGoes),
     ]);
     const refusals: PartyRefusal[] = [];
-    if (!otherRoleLive && balances.length > 0) {
+    if (uses.length > 0) {
+      refusals.push(
+        inUseRefusal(role === 'CUSTOMER' ? 'cusId' : 'supId', codes.inUse, ROLE_WORD[role], uses),
+      );
+    }
+    if (ledgerGoes && balances.length > 0) {
       const first = balances[0];
       const amount = formatRupees(first.amount.abs());
       const side = first.amount.isNegative() ? 'Cr' : 'Dr';
@@ -247,7 +295,7 @@ export class PartyBalanceService {
         ),
       );
     }
-    if (!otherRoleLive && chequesInHand > 0) {
+    if (ledgerGoes && chequesInHand > 0) {
       refusals.push(
         withFigures(
           {
@@ -273,6 +321,7 @@ export class PartyBalanceService {
         drCr: b.amount.isNegative() ? 'CR' : 'DR',
       })),
       warnings: { ...warnings, chequesInHand },
+      uses,
       refusals,
     };
   }

@@ -12,7 +12,11 @@ import {
   LedItcEligibility,
   LedObType,
 } from './types/account-ledger-master-api.types';
-import { AccountLedgerErrorCode } from './types/account-ledger-master-error-codes';
+import type { LedgerOwner } from './types/account-ledger-master-api.types';
+import {
+  AccountLedgerErrorCode,
+  LEDGER_RIGHT_PREFIX,
+} from './types/account-ledger-master-error-codes';
 import {
   DEFAULT_ACTOR,
   hasOwnProperty,
@@ -20,11 +24,17 @@ import {
   normalizeRequiredText,
   throwAccountsBadRequest,
   throwAccountsConflict,
+  throwAccountsForbidden,
   throwAccountsNotFound,
   throwOnUniqueConstraintError,
   toNullableNumber,
   toNumber,
 } from 'src/common/utils/module-service.utils';
+import { throwUnprocessable } from 'src/common/utils/module-shared.utils';
+import { assertMenuRight, type MenuRight } from 'src/common/posting/rights';
+import { partyUses } from 'src/common/party/party-usage';
+import { inUseRefusal } from 'src/common/party/party-balance.service';
+import { assertGstinFree, gstinCheckNeeded } from 'src/common/party/party-gstin-duplicate';
 import type { AccountsWriteClient } from 'src/common/utils/module-service.utils';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { assertTaxRateRefs } from '../../Inventory/tax-rate-master/utils/tax-rate-reference.helper';
@@ -33,6 +43,13 @@ const ACCOUNT_LEDGER_MASTER_TABLE_NAME = 'acc_ledger_master';
 const ACCOUNT_LEDGER_MASTER_AUDIT_SCREEN_NAME = 'Account Ledger Master';
 const LEDGER_BANK_ACCOUNT_TABLE_NAME = 'acc_ledger_bank_accounts';
 const LEDGER_BANK_ACCOUNT_AUDIT_SCREEN_NAME = 'Ledger Bank Account';
+// fixed.menu_master 53 = Ledgers. Masters batch 12-01 (user decision 4): the ledger route's
+// create / update need its `create` / `edit` right. The masters that own a ledger write it
+// through createLedgerWithinTx / updateLedgerWithinTx under their own menus' rights.
+const LEDGER_MENU_ID = 53;
+/** "customer "A"", "customer "A" and employee "B"". */
+const joinWords = (parts: string[]): string =>
+  parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 // Default-first, then oldest-first, so the response order is stable.
 const LEDGER_BANK_ACCOUNT_ORDER_BY: Prisma.AccLedgerBankAccountOrderByWithRelationInput[] = [
   { lbaIsDefault: 'desc' },
@@ -60,9 +77,12 @@ export class AccountLedgerMastersService {
     private readonly auditLogService: AuditLogService,
     private readonly requestContextService: RequestContextService,
   ) {}
+  // The ledger route (POST /account-ledger-masters/create). Only the route comes through
+  // save / saveMany: the owning masters call the *WithinTx methods directly.
   async save(
     saveAccountLedgerMasterDto: SaveAccountLedgerMasterDto,
   ): Promise<AccountLedgerMasterPayload> {
+    await this.assertRight(saveAccountLedgerMasterDto.ledId ? 'edit' : 'create');
     if (saveAccountLedgerMasterDto.ledId) {
       return this.updateLedger(saveAccountLedgerMasterDto);
     }
@@ -73,10 +93,17 @@ export class AccountLedgerMastersService {
   async saveMany(
     saveAccountLedgerMasterDtos: SaveAccountLedgerMasterDto[],
   ): Promise<AccountLedgerMasterPayload[]> {
+    if (saveAccountLedgerMasterDtos.some((dto) => !dto.ledId)) {
+      await this.assertRight('create');
+    }
+    if (saveAccountLedgerMasterDtos.some((dto) => dto.ledId)) {
+      await this.assertRight('edit');
+    }
     try {
       return await this.prisma.$transaction(async (tx) => {
         const results: AccountLedgerMasterPayload[] = [];
         for (const dto of saveAccountLedgerMasterDtos) {
+          await this.routeSaveGuards(tx, dto);
           const payload = dto.ledId
             ? await this.updateLedgerWithinTx(dto, tx)
             : await this.createLedgerWithinTx(dto, tx);
@@ -122,7 +149,9 @@ export class AccountLedgerMastersService {
           AccountLedgerErrorCode.NOT_FOUND,
         );
       }
-      return this.toPayload(record);
+      // Masters batch 12-01: who owns it, so the card opens read-only for any owner.
+      const owners = await this.findLedgerOwners(this.prisma, ledId, record.ledName);
+      return { ...this.toPayload(record), ledOwners: owners };
     }
     // --- list branch ---
     const where: Prisma.AccLedgerMasterWhereInput = { ledIsDeleted: false };
@@ -137,6 +166,9 @@ export class AccountLedgerMastersService {
     return { data: records.map((r) => this.toPayload(r)), total };
   }
   async softDelete(ledId: string): Promise<{ ledId: string; deleted: true }> {
+    // User 12-01 (masters batch point 4): the ledger delete needs the Ledgers (menu 53)
+    // delete right, as the supplier and customer deletes need theirs (403 LEDGER_RIGHT_DELETE).
+    await this.assertRight('delete');
     return this.prisma.$transaction(async (tx) => {
       const existing = await tx.accLedgerMaster.findFirst({
         where: {
@@ -154,6 +186,16 @@ export class AccountLedgerMastersService {
         );
       }
       await this.ensureLedgerHasNoOwner(tx, ledId, existing.ledName);
+      // Masters batch 12-01 (user decision 1, LED-I08 / I09): a used ledger is not deleted —
+      // vouchers, documents, opening balances, the posting map, masters that point at it.
+      // The row is locked first, so nothing posts to it between the count and the delete.
+      await tx.$queryRaw`SELECT led_id FROM accounts.acc_ledger_master WHERE led_id = ${ledId}::uuid FOR UPDATE`;
+      const uses = await partyUses(tx, ledId, 'LEDGER');
+      if (uses.length > 0) {
+        throwAccountsConflict<AccountLedgerMasterErrorDetail>('Cannot delete a ledger that is in use', [
+          inUseRefusal('ledId', AccountLedgerErrorCode.IN_USE, 'ledger', uses),
+        ]);
+      }
       const modifiedOn = new Date();
       const result = await tx.accLedgerMaster.updateMany({
         where: {
@@ -219,10 +261,8 @@ export class AccountLedgerMastersService {
     if (owners.length === 0) {
       return;
     }
-    const joined = (parts: string[]) =>
-      parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
-    const roles = joined(owners.map((owner) => `${owner.role} "${owner.name}"`));
-    const masters = joined(owners.map((owner) => owner.master));
+    const roles = joinWords(owners.map((owner) => `${owner.role} "${owner.name}"`));
+    const masters = joinWords(owners.map((owner) => owner.master));
     throwAccountsBadRequest<AccountLedgerMasterErrorDetail>(
       'Cannot delete a ledger that belongs to a master',
       [
@@ -237,13 +277,14 @@ export class AccountLedgerMastersService {
     );
   }
   // The live masters that own a ledger. Public so a master retiring its ledger (the employee
-  // delete, notes 95) can tell whether anything else still stands on it.
+  // delete, notes 95) can tell whether anything else still stands on it. Masters batch 12-01
+  // (LED-I07) adds the purchase agent (pag_id = led_id) and the transporter (trn_ledger_id).
   async findLedgerOwners(
     tx: AccountLedgerWriteClient,
     ledId: string,
     ledName: string,
-  ): Promise<Array<{ role: string; name: string; master: string }>> {
-    const [customer, supplier, saleAgent, employee] = await Promise.all([
+  ): Promise<LedgerOwner[]> {
+    const [customer, supplier, saleAgent, employee, purchaseAgent, transporter] = await Promise.all([
       tx.customer.findFirst({
         where: { cusId: ledId, cusIsDeleted: false },
         select: { cusName: true },
@@ -260,8 +301,16 @@ export class AccountLedgerMastersService {
         where: { empLoanLedgerId: ledId, empIsDeleted: false },
         select: { empName: true },
       }),
+      tx.purAgent.findFirst({
+        where: { pagId: ledId, pagIsDeleted: false },
+        select: { pagName: true },
+      }),
+      tx.transporterMaster.findFirst({
+        where: { trnLedgerId: ledId, trnIsDeleted: false },
+        select: { trnName: true },
+      }),
     ]);
-    const owners: Array<{ role: string; name: string; master: string }> = [];
+    const owners: LedgerOwner[] = [];
     if (customer) {
       owners.push({ role: 'customer', name: customer.cusName || ledName, master: 'Customer' });
     }
@@ -274,15 +323,123 @@ export class AccountLedgerMastersService {
     if (employee) {
       owners.push({ role: 'employee', name: employee.empName, master: 'Employee' });
     }
+    if (purchaseAgent) {
+      owners.push({ role: 'purchase agent', name: purchaseAgent.pagName, master: 'Purchase Agent' });
+    }
+    if (transporter) {
+      owners.push({ role: 'transporter', name: transporter.trnName, master: 'Transporter' });
+    }
     return owners;
+  }
+  // Masters batch 12-01 (user decision 4): the ledger route's create / edit / delete right.
+  private assertRight(right: MenuRight): Promise<unknown> {
+    return assertMenuRight(this.prisma, {
+      userId: this.requestContextService.getUserId() ?? null,
+      menuId: LEDGER_MENU_ID,
+      right,
+      codePrefix: LEDGER_RIGHT_PREFIX,
+      action: right === 'create' ? 'add ledgers' : right === 'delete' ? 'delete ledgers' : 'change ledgers',
+    });
+  }
+  /**
+   * The ledger route's own refusals before a save (masters batch 12-01):
+   * - decision 2 (SUP-I03, LED-I06): a ledger a master owns is changed only from that master
+   *   — 403 LEDGER_OWNED_BY_MASTER (the masters write through updateLedgerWithinTx, not here);
+   * - decision 3 (LED-E05): a GSTIN another supplier / customer / ledger of the company holds
+   *   warns once — 409 PARTY_GSTIN_IN_USE, confirmable with ledGstinConfirmed. Asked on a
+   *   create, or when the GSTIN or the company changes.
+   * A missing ledger is left to updateLedgerWithinTx's 404.
+   */
+  private async routeSaveGuards(
+    tx: AccountLedgerWriteClient,
+    dto: SaveAccountLedgerMasterDto,
+  ): Promise<void> {
+    if (!dto.ledId) {
+      await assertGstinFree(tx, {
+        gstin: dto.ledGstinNo,
+        companyId: dto.ledCompanyId ?? null,
+        field: 'ledGstinNo',
+        confirmed: dto.ledGstinConfirmed,
+      });
+      return;
+    }
+    const existing = await tx.accLedgerMaster.findFirst({
+      where: { ledId: dto.ledId, ledIsDeleted: false },
+      select: { ledName: true, ledGstinNo: true, ledCompanyId: true },
+    });
+    if (!existing) {
+      return;
+    }
+    const owners = await this.findLedgerOwners(tx, dto.ledId, existing.ledName);
+    if (owners.length > 0) {
+      const roles = joinWords(owners.map((owner) => `${owner.role} "${owner.name}"`));
+      const masters = joinWords(owners.map((owner) => owner.master));
+      throwAccountsForbidden<AccountLedgerMasterErrorDetail>(
+        'A ledger that belongs to a master is changed in that master',
+        [
+          {
+            field: 'ledId',
+            message: `This ledger belongs to ${roles}. Change it in the ${masters} ${
+              owners.length === 1 ? 'master' : 'masters'
+            }.`,
+            code: AccountLedgerErrorCode.OWNED_BY_MASTER,
+            owners,
+          } as AccountLedgerMasterErrorDetail,
+        ],
+      );
+    }
+    const nextCompanyId = isPresentField(dto, 'ledCompanyId')
+      ? (dto.ledCompanyId ?? null)
+      : existing.ledCompanyId;
+    const nextGstin = isPresentField(dto, 'ledGstinNo') ? dto.ledGstinNo : existing.ledGstinNo;
+    if (
+      gstinCheckNeeded(
+        false,
+        { gstin: nextGstin, companyId: nextCompanyId },
+        { gstin: existing.ledGstinNo, companyId: existing.ledCompanyId },
+      )
+    ) {
+      await assertGstinFree(tx, {
+        gstin: nextGstin,
+        companyId: nextCompanyId,
+        excludeId: dto.ledId,
+        field: 'ledGstinNo',
+        confirmed: dto.ledGstinConfirmed,
+      });
+    }
+  }
+  /**
+   * LED-E07 (masters batch 12-01): Is SEZ only on a REGULAR party with a GSTIN — the rule of
+   * chk_led_sez_consistency, said first as a 422 instead of the DB's 500. Checked on the
+   * values the row will hold (a left-out field keeps the stored one).
+   */
+  private assertSezConsistent(
+    isSez: boolean | null | undefined,
+    regType: string | null | undefined,
+    gstin: string | null | undefined,
+  ): void {
+    if (isSez !== true) {
+      return;
+    }
+    if (regType === 'REGULAR' && (gstin ?? '').trim() !== '') {
+      return;
+    }
+    const message =
+      regType === 'REGULAR'
+        ? 'Is SEZ needs a GSTIN; type the GSTIN or untick Is SEZ'
+        : `Is SEZ needs Registration Type REGULAR (not ${regType ?? 'blank'}) and a GSTIN; untick Is SEZ or make it Regular`;
+    throwUnprocessable<AccountLedgerMasterErrorDetail>('Is SEZ needs a Regular registration', [
+      { field: 'ledIsSez', message, code: AccountLedgerErrorCode.SEZ_NEEDS_REGULAR },
+    ]);
   }
   private async createLedger(
     saveAccountLedgerMasterDto: SaveAccountLedgerMasterDto,
   ): Promise<AccountLedgerMasterPayload> {
     try {
-      return await this.prisma.$transaction((tx) =>
-        this.createLedgerWithinTx(saveAccountLedgerMasterDto, tx),
-      );
+      return await this.prisma.$transaction(async (tx) => {
+        await this.routeSaveGuards(tx, saveAccountLedgerMasterDto);
+        return this.createLedgerWithinTx(saveAccountLedgerMasterDto, tx);
+      });
     } catch (error: unknown) {
       throwOnUniqueConstraintError<AccountLedgerMasterErrorDetail>(
         error,
@@ -315,6 +472,11 @@ export class AccountLedgerMastersService {
     const branchId = saveAccountLedgerMasterDto.ledBranchId ?? null;
     const groupId = saveAccountLedgerMasterDto.ledGroupId;
     await this.ensureNameIsUnique(tx, normalizedName, companyId);
+    this.assertSezConsistent(
+      saveAccountLedgerMasterDto.ledIsSez,
+      saveAccountLedgerMasterDto.ledGstPartyRegType,
+      saveAccountLedgerMasterDto.ledGstinNo,
+    );
     const now = new Date();
     const createdBy = this.requestContextService.getUserId() ?? DEFAULT_ACTOR;
     const data: Prisma.AccLedgerMasterUncheckedCreateInput = {
@@ -363,9 +525,10 @@ export class AccountLedgerMastersService {
     saveAccountLedgerMasterDto: SaveAccountLedgerMasterDto,
   ): Promise<AccountLedgerMasterPayload> {
     try {
-      return await this.prisma.$transaction((tx) =>
-        this.updateLedgerWithinTx(saveAccountLedgerMasterDto, tx),
-      );
+      return await this.prisma.$transaction(async (tx) => {
+        await this.routeSaveGuards(tx, saveAccountLedgerMasterDto);
+        return this.updateLedgerWithinTx(saveAccountLedgerMasterDto, tx);
+      });
     } catch (error: unknown) {
       throwOnUniqueConstraintError<AccountLedgerMasterErrorDetail>(
         error,
@@ -420,6 +583,17 @@ export class AccountLedgerMastersService {
       ledName: existing.ledName,
       ledCompanyId: existing.ledCompanyId,
     });
+    this.assertSezConsistent(
+      isPresentField(saveAccountLedgerMasterDto, 'ledIsSez')
+        ? saveAccountLedgerMasterDto.ledIsSez
+        : existing.ledIsSez,
+      isPresentField(saveAccountLedgerMasterDto, 'ledGstPartyRegType')
+        ? saveAccountLedgerMasterDto.ledGstPartyRegType
+        : existing.ledGstPartyRegType,
+      isPresentField(saveAccountLedgerMasterDto, 'ledGstinNo')
+        ? saveAccountLedgerMasterDto.ledGstinNo
+        : existing.ledGstinNo,
+    );
     const data: Prisma.AccLedgerMasterUncheckedUpdateInput = {
       ledBranchId: saveAccountLedgerMasterDto.ledBranchId,
       ledGroupId: nextGroupId,

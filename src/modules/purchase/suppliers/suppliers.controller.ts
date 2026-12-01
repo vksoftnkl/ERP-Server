@@ -58,15 +58,23 @@ export class SuppliersController {
 
   @Post('create')
   @Version(API_VERSION)
-  @ApiOperation({ summary: 'Create or update supplier (by supId presence)' })
+  @ApiOperation({
+    summary: 'Create or update supplier (by supId presence)',
+    description:
+      'Menu-22 right: create (no supId) or edit (supId) — 403 PURCHASE_SUPPLIER_RIGHT_CREATE / _EDIT. ' +
+      '409 PARTY_GSTIN_IN_USE (confirmable) when the GST No is new or changed and another supplier / ' +
+      'customer / ledger of the company holds it; re-post with supGstinConfirmed: true to save anyway.',
+  })
   @ApiCreatedResponse({ type: SupplierSuccessSaveDto })
   @ApiBadRequestResponse({ type: SupplierErrorResponseDto })
   @ApiConflictResponse({ type: SupplierErrorResponseDto })
+  @ApiForbiddenResponse({ type: SupplierErrorResponseDto })
   @ApiNotFoundResponse({ type: SupplierErrorResponseDto })
   async save(
     @Body() saveSupplierDto: SaveSupplierDto,
     @Req() request: { user?: { sid?: string | null } },
   ): Promise<SupplierSuccessResponse<SupplierSavePayload>> {
+    await this.suppliersService.assertSaveRight(!saveSupplierDto.supId);
     const data = await this.suppliersService.save(saveSupplierDto);
     // D4-8: the customer row changed too, so open customer lists re-read.
     if (data.partySync?.otherRoleUpdated) {
@@ -109,9 +117,9 @@ export class SuppliersController {
   @Get('delete-check')
   @Version(API_VERSION)
   @ApiOperation({
-    summary: 'Would DELETE /suppliers/delete go through? (balance per company, cheques, drafts)',
+    summary: 'Would DELETE /suppliers/delete go through? (uses, balance per company, cheques, drafts)',
     description:
-      'Party rules D1-4. 200 even when the delete would be refused: canDelete / refusalCode / refusals[] say why. Needs the menu-22 delete right.',
+      'Party rules D1-4. 200 even when the delete would be refused: canDelete / refusalCode / refusals[] say why; uses[] lists what uses the supplier. Needs the menu-22 delete right.',
   })
   @ApiQuery({ name: 'supId', schema: { type: 'string', format: 'uuid' } })
   @ApiOkResponse({ type: PartyDeleteCheckSuccessDto })
@@ -129,7 +137,8 @@ export class SuppliersController {
   @ApiOperation({
     summary: 'Soft delete supplier by id',
     description:
-      'Menu-22 delete right. 409 PURCHASE_SUPPLIER_HAS_BALANCE / _HAS_CHEQUE_IN_HAND when the ledger goes with the supplier and is not settled.',
+      'Menu-22 delete right. 409 PURCHASE_SUPPLIER_IN_USE (first, with uses[]) when any document but a cancelled one, a voucher or a master uses it; ' +
+      '409 PURCHASE_SUPPLIER_HAS_BALANCE / _HAS_CHEQUE_IN_HAND when the ledger goes with the supplier and is not settled.',
   })
   @ApiConflictResponse({ type: SupplierErrorResponseDto })
   @ApiForbiddenResponse({ type: SupplierErrorResponseDto })

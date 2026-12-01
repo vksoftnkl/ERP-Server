@@ -9,6 +9,7 @@ import {
   NullableUpperMaxString,
   NullableUuid,
   OptionalBoolean,
+  OptionalNotNullBoolean,
   OptionalIntegerArray,
   OptionalUuid,
   RequiredUuid,
@@ -124,6 +125,16 @@ export class SaveSupplierDto {
   })
   @NullableUpperPattern(15, 'isGstin', PARTY_GSTIN_PATTERN, 'a 15-character GSTIN')
   supGstNo?: string | null;
+  @ApiPropertyOptional({
+    description:
+      'Masters batch 12-01: the operator saw PARTY_GSTIN_IN_USE (409, confirmable: true — the GST No ' +
+      'is already on another supplier / customer / ledger of the company) and chose to save anyway. ' +
+      'Never stored.',
+    example: true,
+  })
+  // The house yes/no decorator: a plain @IsBoolean() under implicit conversion reads "false" as true.
+  @OptionalNotNullBoolean()
+  supGstinConfirmed?: boolean;
   @ApiProperty({
     minLength: 2,
     maxLength: 2,

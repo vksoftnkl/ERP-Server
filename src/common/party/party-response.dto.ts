@@ -43,12 +43,25 @@ export class PartyUserWordingDto {
   @ApiProperty() todo!: string;
 }
 
+export class PartyUseDto {
+  @ApiProperty({ example: 'PURCHASE_ORDER', description: 'What uses it (party-usage.ts PARTY_USE_KINDS).' })
+  kind!: string;
+
+  @ApiProperty({ example: 'purchase orders', description: 'Singular for 1, plural otherwise.' })
+  label!: string;
+
+  @ApiProperty({ example: 12 })
+  count!: number;
+}
+
 export class PartyRefusalDto {
   @ApiProperty() field!: string;
   @ApiProperty() code!: string;
   @ApiProperty() message!: string;
   @ApiPropertyOptional({ type: PartyUserWordingDto, description: 'Plain words with the real figures.' })
   user?: PartyUserWordingDto;
+  @ApiPropertyOptional({ type: PartyUseDto, isArray: true, description: 'On *_IN_USE: what uses it.' })
+  uses?: PartyUseDto[];
 }
 
 export class PartyDeleteCheckDto {
@@ -60,6 +73,13 @@ export class PartyDeleteCheckDto {
   @ApiPropertyOptional({ nullable: true, example: 'CUSTOMER_HAS_BALANCE' }) refusalCode!: string | null;
   @ApiProperty({ type: PartyDeleteBalanceDto, isArray: true }) balances!: PartyDeleteBalanceDto[];
   @ApiProperty({ type: PartyDeleteWarningsDto }) warnings!: PartyDeleteWarningsDto;
+  @ApiProperty({
+    type: PartyUseDto,
+    isArray: true,
+    description:
+      'What uses the party (empty = unused): the role documents, and every other use of the ledger when the ledger goes too. Not empty = refused with *_IN_USE.',
+  })
+  uses!: PartyUseDto[];
   @ApiProperty({ type: PartyRefusalDto, isArray: true, description: 'What DELETE would refuse with.' })
   refusals!: PartyRefusalDto[];
 }

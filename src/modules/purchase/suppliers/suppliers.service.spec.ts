@@ -950,4 +950,159 @@ describe('SuppliersService', () => {
       expect(auditLogService.logEntityChange).not.toHaveBeenCalled();
     });
   });
+  describe('masters batch 12-01', () => {
+    const OTHER_ID = '019c6f6c-be87-7a11-8905-36092c46f5ee';
+    const GSTIN = '33ABCDE1234F1Z5';
+    const isGstinLookup = (strings: TemplateStringsArray) => strings.join('?').includes('purchase.suppliers s');
+    /** $queryRaw: the GSTIN lookup answers `holders`; the rights read answers every right. */
+    const gstinHolders = (holders: unknown[]) =>
+      prisma.$queryRaw.mockImplementation((strings: TemplateStringsArray) =>
+        Promise.resolve(isGstinLookup(strings) ? holders : [{ um_can_delete: true }]),
+      );
+    const gstinLookups = () =>
+      prisma.$queryRaw.mock.calls.filter((call: unknown[]) => isGstinLookup(call[0] as TemplateStringsArray));
+
+    describe('assertSaveRight (decision 4)', () => {
+      it.each([
+        [true, 'PURCHASE_SUPPLIER_RIGHT_CREATE'],
+        [false, 'PURCHASE_SUPPLIER_RIGHT_EDIT'],
+      ])('isCreate %s without the right is a 403 %s', async (isCreate, code) => {
+        prisma.$queryRaw.mockResolvedValue([{ um_can_create: !isCreate, um_can_edit: isCreate }]);
+
+        const body = await bodyOf(service.assertSaveRight(isCreate));
+
+        expect(body).toMatchObject({ errors: [{ code, field: 'userId' }] });
+      });
+    });
+
+    describe('delete guard (decision 1)', () => {
+      beforeEach(() => {
+        prisma.supplier.findFirst.mockResolvedValue(makeSupplier());
+      });
+
+      it('asks the delete check with the IN_USE code and whether the ledger goes', async () => {
+        await service.softDelete(SUP_ID);
+
+        expect(party.deleteCheck).toHaveBeenCalledWith(prisma, {
+          partyId: SUP_ID,
+          role: 'SUPPLIER',
+          otherRoleLive: false,
+          ledgerLive: true,
+          codes: {
+            hasBalance: 'PURCHASE_SUPPLIER_HAS_BALANCE',
+            hasChequeInHand: 'PURCHASE_SUPPLIER_HAS_CHEQUE_IN_HAND',
+            inUse: 'PURCHASE_SUPPLIER_IN_USE',
+          },
+        });
+      });
+
+      it('refuses a used supplier with 409 PURCHASE_SUPPLIER_IN_USE and writes nothing', async () => {
+        const inUse = {
+          field: 'supId',
+          code: SupplierErrorCode.IN_USE,
+          message: 'The supplier is in use: 12 purchase orders, 1 purchase bill',
+          uses: [
+            { kind: 'PURCHASE_ORDER', label: 'purchase orders', count: 12 },
+            { kind: 'PURCHASE_BILL', label: 'purchase bill', count: 1 },
+          ],
+        };
+        party.deleteCheck.mockResolvedValue({ canDelete: false, refusals: [inUse] });
+
+        await expect(service.softDelete(SUP_ID)).rejects.toBeInstanceOf(ConflictException);
+        await expect(bodyOf(service.softDelete(SUP_ID))).resolves.toMatchObject({ errors: [inUse] });
+        expect(prisma.supplier.updateMany).not.toHaveBeenCalled();
+        expect(prisma.accLedgerMaster.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('still asks while a live customer keeps the ledger (only the supplier documents count)', async () => {
+        prisma.customer.findFirst.mockResolvedValue({ cusIsActive: true });
+
+        await service.softDelete(SUP_ID);
+
+        expect(party.deleteCheck.mock.calls[0][1]).toMatchObject({ otherRoleLive: true });
+      });
+
+      it('passes ledgerLive false when the supplier has no live ledger', async () => {
+        party.lockLedger.mockResolvedValue({ ledCompanyId: null, ledIsDeleted: true });
+
+        await service.softDelete(SUP_ID);
+
+        expect(party.deleteCheck.mock.calls[0][1]).toMatchObject({ ledgerLive: false });
+      });
+    });
+
+    describe('duplicate GSTIN (decision 3)', () => {
+      it('refuses a create once with 409 PARTY_GSTIN_IN_USE, confirmable, naming the other party', async () => {
+        gstinHolders([{ id: OTHER_ID, name: 'GOOGLE INDIA', kind: 'CUSTOMER', company_id: COMPANY_ID }]);
+
+        const body = await bodyOf(
+          service.save(createDto({ supGstType: 'REGULAR', supGstNo: GSTIN, supCompanyId: COMPANY_ID })),
+        );
+
+        expect(body).toMatchObject({
+          errors: [
+            {
+              field: 'supGstNo',
+              code: 'PARTY_GSTIN_IN_USE',
+              confirmable: true,
+              holders: [{ id: OTHER_ID, name: 'GOOGLE INDIA', kind: 'CUSTOMER', companyId: COMPANY_ID }],
+              message: expect.stringContaining('customer "GOOGLE INDIA"') as string,
+            },
+          ],
+        });
+        expect(ledgers.createLedgerWithinTx).not.toHaveBeenCalled();
+        expect(gstinLookups()[0]).toContain(COMPANY_ID);
+      });
+
+      it('saves anyway with supGstinConfirmed', async () => {
+        gstinHolders([{ id: OTHER_ID, name: 'GOOGLE INDIA', kind: 'CUSTOMER', company_id: null }]);
+
+        await service.save(createDto({ supGstType: 'REGULAR', supGstNo: GSTIN, supGstinConfirmed: true }));
+
+        expect(prisma.supplier.create).toHaveBeenCalled();
+        expect(gstinLookups()).toHaveLength(0);
+      });
+
+      it('leaves out its own ledger on a link create (the customer of the same party)', async () => {
+        prisma.accLedgerMaster.findFirst.mockResolvedValue(linkLedger({ ledGstinNo: '29ABCDE1234F1Z5' }));
+        prisma.customer.findFirst.mockResolvedValue({ cusIsActive: true });
+        gstinHolders([]);
+
+        await service.save(createDto({ supLinkLedId: LINK_LED_ID, supGstType: 'REGULAR', supStateCode: '29', supStateName: 'Karnataka' }));
+
+        expect(gstinLookups()[0]).toContain(LINK_LED_ID);
+      });
+
+      it('does not ask on an update that keeps the GSTIN and company', async () => {
+        prisma.supplier.findFirst.mockImplementation(({ where }) =>
+          Promise.resolve(
+            where.supId === SUP_ID
+              ? makeSupplier({ supGstNo: GSTIN, supGstType: 'REGULAR' })
+              : null,
+          ),
+        );
+        gstinHolders([{ id: OTHER_ID, name: 'X', kind: 'SUPPLIER', company_id: null }]);
+
+        await service.save(createDto({ supId: SUP_ID, supGstType: 'REGULAR', supGstNo: GSTIN }));
+
+        expect(gstinLookups()).toHaveLength(0);
+        expect(prisma.supplier.update).toHaveBeenCalled();
+      });
+
+      it('asks on an update that changes the GSTIN, leaving out the supplier itself', async () => {
+        prisma.supplier.findFirst.mockImplementation(({ where }) =>
+          Promise.resolve(where.supId === SUP_ID ? makeSupplier() : null),
+        );
+        gstinHolders([{ id: OTHER_ID, name: 'X', kind: 'SUPPLIER', company_id: null }]);
+
+        const body = await bodyOf(
+          service.save(createDto({ supId: SUP_ID, supGstType: 'REGULAR', supGstNo: GSTIN })),
+        );
+
+        expect(body).toMatchObject({ errors: [{ code: 'PARTY_GSTIN_IN_USE', field: 'supGstNo' }] });
+        expect(gstinLookups()[0]).toContain(SUP_ID);
+        expect(prisma.supplier.update).not.toHaveBeenCalled();
+      });
+    });
+  });
 });

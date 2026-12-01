@@ -6,9 +6,10 @@ import { AccountLedgerMastersService } from '../../accountsModule/accountLedgerM
 import { SaveAccountLedgerMasterDto } from '../../accountsModule/accountLedgerMasters/dto/save-account-ledger-master.dto';
 import { SaveSupplierDto } from './dto/save-supplier.dto';
 import { LedgerBankAccountPayload, SupplierPayload } from './types/supplier-api.types';
-import { SupplierErrorCode } from './types/supplier-error-codes';
+import { SUPPLIER_RIGHT_PREFIX, SupplierErrorCode } from './types/supplier-error-codes';
 import type { SupplierErrorDetail, SupplierSavePayload } from './types/supplier-api.types';
 import { assertMenuRight } from '../../../common/posting/rights';
+import { assertGstinFree, gstinCheckNeeded } from '../../../common/party/party-gstin-duplicate';
 import {
   PartyBalanceService,
   withFigures,
@@ -43,7 +44,8 @@ import {
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 const SUPPLIER_TABLE_NAME = 'suppliers';
 const SUPPLIER_AUDIT_SCREEN_NAME = 'Supplier Master';
-// fixed.menu_master 22 = Suppliers: delete and delete-check need its `delete` right (D1-6).
+// fixed.menu_master 22 = Suppliers: delete and delete-check need its `delete` right (D1-6);
+// since the masters batch (12-01) /suppliers/create needs `create` (new) or `edit` (supId).
 const SUPPLIER_MENU_ID = 22;
 // Every supplier is provisioned with a linked account ledger under this fixed
 // account group, and the supplier reuses that ledger's id as its own primary key.
@@ -76,6 +78,12 @@ const SUPPLIER_LINK_MAX_LENGTH: Partial<Record<keyof SaveSupplierDto, number>> =
   supRegionName: 200,
 };
 type SupplierWriteClient = PurchaseWriteClient;
+// D1 + masters batch 12-01: the codes the supplier delete refuses with.
+const SUPPLIER_DELETE_CODES = {
+  hasBalance: SupplierErrorCode.HAS_BALANCE,
+  hasChequeInHand: SupplierErrorCode.HAS_CHEQUE_IN_HAND,
+  inUse: SupplierErrorCode.IN_USE,
+};
 @Injectable()
 export class SuppliersService {
   constructor(
@@ -130,15 +138,31 @@ export class SuppliersService {
     return this.prisma.$transaction(async (tx) => {
       await this.assertDeleteRight(tx);
       await this.loadLiveSupplier(tx, supId);
+      const ledger = await tx.accLedgerMaster.findFirst({
+        where: { ledId: supId, ledIsDeleted: false },
+        select: { ledId: true },
+      });
       return this.partyBalanceService.deleteCheck(tx, {
         partyId: supId,
         role: 'SUPPLIER',
         otherRoleLive: (await this.findCustomerRole(tx, supId)) !== null,
-        codes: {
-          hasBalance: SupplierErrorCode.HAS_BALANCE,
-          hasChequeInHand: SupplierErrorCode.HAS_CHEQUE_IN_HAND,
-        },
+        ledgerLive: ledger !== null,
+        codes: SUPPLIER_DELETE_CODES,
       });
+    });
+  }
+  /**
+   * Masters batch 12-01 (user decision 4): /suppliers/create needs the menu-22 `create`
+   * right for a new supplier and `edit` for a change. Called by the desktop route only; the
+   * rights are separate (an Edit right does not let a user add, nor the reverse).
+   */
+  assertSaveRight(isCreate: boolean): Promise<unknown> {
+    return assertMenuRight(this.prisma, {
+      userId: this.requestContextService.getUserId() ?? null,
+      menuId: SUPPLIER_MENU_ID,
+      right: isCreate ? 'create' : 'edit',
+      codePrefix: SUPPLIER_RIGHT_PREFIX,
+      action: isCreate ? 'add suppliers' : 'change suppliers',
     });
   }
   private assertDeleteRight(tx: Prisma.TransactionClient): Promise<unknown> {
@@ -146,7 +170,7 @@ export class SuppliersService {
       userId: this.requestContextService.getUserId() ?? null,
       menuId: SUPPLIER_MENU_ID,
       right: 'delete',
-      codePrefix: 'PURCHASE_SUPPLIER',
+      codePrefix: SUPPLIER_RIGHT_PREFIX,
       action: 'delete suppliers',
     });
   }
@@ -164,25 +188,23 @@ export class SuppliersService {
   }
   async softDelete(supId: string): Promise<{ supId: string; deleted: true }> {
     return this.prisma.$transaction(async (tx) => {
-      // D1 (plan §3.1 delete flow): the menu-22 delete right; the ledger row locked; then —
-      // only when the ledger goes with this role — the balance and the cheques in hand.
+      // D1 (plan §3.1 delete flow): the menu-22 delete right; the ledger row locked; then
+      // the uses (masters batch 12-01: any document but a cancelled one, the supplier's own
+      // with a live customer on the ledger, every use of the ledger otherwise) and — only
+      // when the ledger goes with this role — the balance and the cheques in hand.
       await this.assertDeleteRight(tx);
       const existing = await this.loadLiveSupplier(tx, supId);
       const ledger = await this.partyBalanceService.lockLedger(tx, supId);
       const otherRoleLive = (await this.findCustomerRole(tx, supId)) !== null;
-      if (ledger && !ledger.ledIsDeleted && !otherRoleLive) {
-        const check = await this.partyBalanceService.deleteCheck(tx, {
-          partyId: supId,
-          role: 'SUPPLIER',
-          otherRoleLive,
-          codes: {
-            hasBalance: SupplierErrorCode.HAS_BALANCE,
-            hasChequeInHand: SupplierErrorCode.HAS_CHEQUE_IN_HAND,
-          },
-        });
-        if (!check.canDelete) {
-          throwConflict('Supplier cannot be deleted', check.refusals);
-        }
+      const check = await this.partyBalanceService.deleteCheck(tx, {
+        partyId: supId,
+        role: 'SUPPLIER',
+        otherRoleLive,
+        ledgerLive: ledger !== undefined && !ledger.ledIsDeleted,
+        codes: SUPPLIER_DELETE_CODES,
+      });
+      if (!check.canDelete) {
+        throwConflict('Supplier cannot be deleted', check.refusals);
       }
       const modifiedOn = new Date();
       const result = await tx.supplier.updateMany({
@@ -309,6 +331,16 @@ export class SuppliersService {
         await this.ensureSupplierGroupExists(tx, data.supGroupId);
         const companyId = isPresentField(dto, 'supCompanyId') ? (dto.supCompanyId ?? null) : null;
         await this.ensureNameIsUnique(tx, normalizedName, companyId, linkLedger?.ledId);
+        // Masters batch 12-01 (decision 3): a GST No on another party of the company warns
+        // once (409 PARTY_GSTIN_IN_USE, confirmable); supGstinConfirmed saves anyway. A link
+        // create skips its own ledger (and so the customer of the same party).
+        await assertGstinFree(tx, {
+          gstin: dto.supGstNo,
+          companyId,
+          excludeId: linkLedger?.ledId ?? null,
+          field: 'supGstNo',
+          confirmed: dto.supGstinConfirmed,
+        });
         if (linkLedger) {
           const linked = await this.createSupplierOnLedger(tx, data, linkLedger);
           const customerLive = (await this.findCustomerRole(tx, linkLedger.ledId)) !== null;
@@ -488,6 +520,25 @@ export class SuppliersService {
           ? (saveSupplierDto.supCompanyId ?? null)
           : existing.supCompanyId;
         await this.ensureNameIsUnique(tx, normalizedName, nextCompanyId, supId);
+        // Masters batch 12-01 (decision 3): asked only when the GST No or the company changes.
+        const nextGstNo = isPresentField(saveSupplierDto, 'supGstNo')
+          ? saveSupplierDto.supGstNo
+          : existing.supGstNo;
+        if (
+          gstinCheckNeeded(
+            false,
+            { gstin: nextGstNo, companyId: nextCompanyId },
+            { gstin: existing.supGstNo, companyId: existing.supCompanyId },
+          )
+        ) {
+          await assertGstinFree(tx, {
+            gstin: nextGstNo,
+            companyId: nextCompanyId,
+            excludeId: supId,
+            field: 'supGstNo',
+            confirmed: saveSupplierDto.supGstinConfirmed,
+          });
+        }
         const linkedLedger =
           lockedLedger && !lockedLedger.ledIsDeleted
             ? await tx.accLedgerMaster.findFirst({

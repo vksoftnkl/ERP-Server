@@ -118,4 +118,19 @@ export interface AccountLedgerMasterPayload {
   ledModifiedOn: string;
   ledModifiedBy: string | null;
   ledgerBankAccount: LedgerBankAccountPayload[];
+  /**
+   * GET /account-ledger-masters/get?ledId= only (masters batch 12-01): the live masters that
+   * own this ledger. Not empty = the ledger route refuses a save (403) or a delete (400) with
+   * LEDGER_OWNED_BY_MASTER: change it in that master.
+   */
+  ledOwners?: LedgerOwner[];
+}
+
+/** A live master standing on a ledger (findLedgerOwners). */
+export interface LedgerOwner {
+  /** customer · supplier · sale agent · employee · purchase agent · transporter */
+  role: string;
+  name: string;
+  /** The master's screen name: Customer · Supplier · Sale Agent · Employee · Purchase Agent · Transporter */
+  master: string;
 }

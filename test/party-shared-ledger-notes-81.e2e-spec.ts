@@ -177,6 +177,9 @@ describe('One party as customer and supplier on one ledger, notes 81 (e2e — on
     cusGstNo: '33ZTABC1234Z1Z5',
     cusGstType: 'REGULAR',
     cusPanNo: 'ZTABC1234Z',
+    // Masters batch 12-01: the fixtures share one GSTIN across parties on purpose; say yes
+    // to the duplicate-GSTIN warning (PARTY_GSTIN_IN_USE), which is not what these test.
+    cusGstinConfirmed: true,
     ...extra,
   });
   const supplierBody = (what: string, extra: Record<string, unknown> = {}) => ({
@@ -190,6 +193,7 @@ describe('One party as customer and supplier on one ledger, notes 81 (e2e — on
     supCity: 'Salem',
     supGstNo: '33ZTSUP1234Z1Z9',
     supPanNo: 'ZTSUP1234Z',
+    supGstinConfirmed: true,
     ...extra,
   });
   const ledgerOf = (ledId: string) => tx.accLedgerMaster.findUniqueOrThrow({ where: { ledId } });
@@ -341,6 +345,8 @@ describe('One party as customer and supplier on one ledger, notes 81 (e2e — on
       cusAreaId: areaIds[0],
       cusGroupId: custGroupId,
       cusPriceLevelId: priceLevelId,
+      // The earlier tests' suppliers share this fixture GSTIN (masters batch 12-01 warning).
+      cusGstinConfirmed: true,
     });
     expect(customer).toMatchObject({
       cusId: supplier.supId,

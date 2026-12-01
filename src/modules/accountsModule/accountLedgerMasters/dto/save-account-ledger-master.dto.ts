@@ -18,6 +18,7 @@ import {
   NullableUuid,
   OptionalBoolean,
   OptionalInteger,
+  OptionalNotNullBoolean,
   OptionalUuid,
   RequiredUuid,
   SkipOnNullish,
@@ -61,9 +62,15 @@ export class SaveAccountLedgerMasterDto {
   @OptionalUuid()
   ledId?: string;
 
-  @ApiPropertyOptional({ format: 'uuid' })
-  @OptionalUuid()
-  ledCompanyId?: string;
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description:
+      'Left out = keep the stored company; null (or "") = a shared ledger, seen by every company ' +
+      '(LED-H05, masters batch 12-01: null used to be dropped, so a ledger could not be made shared).',
+  })
+  @NullableUuid()
+  ledCompanyId?: string | null;
 
   @ApiPropertyOptional({ format: 'uuid', nullable: true })
   @OptionalUuid()
@@ -252,6 +259,17 @@ export class SaveAccountLedgerMasterDto {
   @SkipOnNullish()
   @TrimmedString(15)
   ledGstinNo?: string | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Masters batch 12-01: the operator saw PARTY_GSTIN_IN_USE (409, confirmable: true — the GSTIN ' +
+      'is already on another supplier / customer / ledger of the company) and chose to save anyway. ' +
+      'Never stored.',
+    example: true,
+  })
+  // The house yes/no decorator: a plain @IsBoolean() under implicit conversion reads "false" as true.
+  @OptionalNotNullBoolean()
+  ledGstinConfirmed?: boolean;
 
   @ApiPropertyOptional({ maxLength: 10, nullable: true })
   @IsOptional()

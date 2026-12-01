@@ -56,15 +56,23 @@ export class CustomerController {
   ) {}
   @Post('create')
   @Version(API_VERSION)
-  @ApiOperation({ summary: 'Create or update customer (by cusId presence)' })
+  @ApiOperation({
+    summary: 'Create or update customer (by cusId presence)',
+    description:
+      'Menu-10 right: create (no cusId) or edit (cusId) — 403 CUSTOMER_RIGHT_CREATE / _EDIT. ' +
+      '409 PARTY_GSTIN_IN_USE (confirmable) when the GST No is new or changed and another supplier / ' +
+      'customer / ledger of the company holds it; re-post with cusGstinConfirmed: true to save anyway.',
+  })
   @ApiCreatedResponse({ type: CustomerSuccessSaveDto })
   @ApiBadRequestResponse({ type: CustomerErrorResponseDto })
   @ApiConflictResponse({ type: CustomerErrorResponseDto })
+  @ApiForbiddenResponse({ type: CustomerErrorResponseDto })
   @ApiNotFoundResponse({ type: CustomerErrorResponseDto })
   async save(
     @Body() saveCustomerDto: SaveCustomerDto,
     @Req() request: { user?: { sid?: string | null } },
   ): Promise<CustomerSuccessResponse<CustomerSavePayload>> {
+    await this.customerService.assertSaveRight(!saveCustomerDto.cusId);
     const data = await this.customerService.save(saveCustomerDto);
     // D4-8: the supplier row changed too, so open supplier lists re-read (the
     // interceptor already announces `customers`).
@@ -104,9 +112,9 @@ export class CustomerController {
   @Get('delete-check')
   @Version(API_VERSION)
   @ApiOperation({
-    summary: 'Would DELETE /customers/delete go through? (balance per company, cheques, drafts)',
+    summary: 'Would DELETE /customers/delete go through? (uses, balance per company, cheques, drafts)',
     description:
-      'Party rules D1-4. 200 even when the delete would be refused: canDelete / refusalCode / refusals[] say why. Needs the menu-10 delete right.',
+      'Party rules D1-4. 200 even when the delete would be refused: canDelete / refusalCode / refusals[] say why; uses[] lists what uses the customer. Needs the menu-10 delete right.',
   })
   @ApiQuery({ name: 'cusId', schema: { type: 'string', format: 'uuid' } })
   @ApiOkResponse({ type: PartyDeleteCheckSuccessDto })
@@ -123,7 +131,8 @@ export class CustomerController {
   @ApiOperation({
     summary: 'Soft delete customer by id',
     description:
-      'Menu-10 delete right. 409 CUSTOMER_HAS_BALANCE / CUSTOMER_HAS_CHEQUE_IN_HAND when the ledger goes with the customer and is not settled.',
+      'Menu-10 delete right. 409 CUSTOMER_IN_USE (first, with uses[]) when any document but a cancelled one, a voucher or a master uses it; ' +
+      '409 CUSTOMER_HAS_BALANCE / CUSTOMER_HAS_CHEQUE_IN_HAND when the ledger goes with the customer and is not settled.',
   })
   @ApiConflictResponse({ type: CustomerErrorResponseDto })
   @ApiForbiddenResponse({ type: CustomerErrorResponseDto })

@@ -10,6 +10,7 @@ import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { TokenService, type AccessTokenPayload } from '../src/modules/auth/token.service';
 import { AuthSessionService } from '../src/modules/auth/auth-session.service';
+import { grantMenuRights, restoreMenuRights, type MenuRightsMemo } from './helpers/menu-rights';
 
 /**
  * The acceptance criteria from the 2026-09-17 acc_group_master / acc_ledger_master
@@ -45,14 +46,19 @@ const GROUP_SUPPLIERS = '019f081c-98cc-757a-9346-4cfba810c47f';
 const ACTOR = '019e4f64-1d3f-7717-b252-cbe2b6ce0f8d';
 
 const prisma = new PrismaClient();
+// Masters batch 12-01: the ledger route checks the Ledgers (menu 53) create / edit rights.
+// tester1 holds no row there; the shared fixture grants it and puts back what was there.
+const LEDGERS_MENU = 53;
 const NAME = (suffix: string): string => `ZZ-E2E-${suffix}-${Date.now()}`;
 
 describe('account masters — 2026-09-17 review acceptance (e2e, live DB)', () => {
   let app: INestApplication;
   const createdGroupIds: string[] = [];
   const createdLedgerIds: string[] = [];
+  let rights: MenuRightsMemo | null = null;
 
   beforeAll(async () => {
+    rights = await grantMenuRights(prisma, [LEDGERS_MENU], ACTOR);
     const claims: AccessTokenPayload = {
       sub: ACTOR,
       user_name: 'tester1',
@@ -91,6 +97,7 @@ describe('account masters — 2026-09-17 review acceptance (e2e, live DB)', () =
   });
 
   afterAll(async () => {
+    await restoreMenuRights(prisma, rights);
     // Soft-delete what this suite made, so a rerun does not trip the new
     // uniqueness rules on its own leftovers.
     if (createdLedgerIds.length > 0) {

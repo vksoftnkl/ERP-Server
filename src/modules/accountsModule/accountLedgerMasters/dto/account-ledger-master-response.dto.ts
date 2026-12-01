@@ -293,6 +293,26 @@ export class AccountLedgerMasterPayloadDto {
 
   @ApiProperty({ type: LedgerBankAccountPayloadDto, isArray: true })
   ledgerBankAccount!: LedgerBankAccountPayloadDto[];
+
+  @ApiPropertyOptional({
+    type: () => LedgerOwnerDto,
+    isArray: true,
+    description:
+      'Single get only: the live masters owning the ledger. Not empty = edit / delete it in that master ' +
+      '(the ledger route answers LEDGER_OWNED_BY_MASTER).',
+  })
+  ledOwners?: LedgerOwnerDto[];
+}
+
+export class LedgerOwnerDto {
+  @ApiProperty({ example: 'employee' })
+  role!: string;
+
+  @ApiProperty({ example: 'Suresh Krishna' })
+  name!: string;
+
+  @ApiProperty({ example: 'Employee' })
+  master!: string;
 }
 
 export class AccountLedgerMasterDeleteResultDto {

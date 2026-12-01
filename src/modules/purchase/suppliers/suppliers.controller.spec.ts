@@ -14,7 +14,7 @@ const BODY = {
 };
 
 describe('SuppliersController', () => {
-  let service: { save: jest.Mock; getById: jest.Mock; softDelete: jest.Mock };
+  let service: { save: jest.Mock; getById: jest.Mock; softDelete: jest.Mock; assertSaveRight: jest.Mock };
   let controller: SuppliersController;
 
   beforeEach(() => {
@@ -22,6 +22,7 @@ describe('SuppliersController', () => {
       save: jest.fn().mockResolvedValue(SUPPLIER),
       getById: jest.fn().mockResolvedValue(SUPPLIER),
       softDelete: jest.fn().mockResolvedValue({ supId: SUP_ID, deleted: true }),
+      assertSaveRight: jest.fn().mockResolvedValue(undefined),
     };
     controller = new SuppliersController(service as unknown as SuppliersService, { publish: jest.fn() } as never);
   });
@@ -32,6 +33,23 @@ describe('SuppliersController', () => {
   ])('save says %s by whether the body names a supId', async (_label, dto, message) => {
     await expect(controller.save(dto, {})).resolves.toEqual({ success: true, message, data: SUPPLIER });
     expect(service.save).toHaveBeenCalledWith(dto);
+  });
+
+  it.each([
+    ['create', BODY, true],
+    ['edit', { ...BODY, supId: SUP_ID }, false],
+  ])('save checks the menu-22 %s right before saving (masters batch 12-01)', async (_r, dto, isCreate) => {
+    await controller.save(dto, {});
+    expect(service.assertSaveRight).toHaveBeenCalledWith(isCreate);
+    expect(service.assertSaveRight.mock.invocationCallOrder[0]).toBeLessThan(
+      service.save.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('save writes nothing when the right is refused', async () => {
+    service.assertSaveRight.mockRejectedValue(new Error('403'));
+    await expect(controller.save(BODY, {})).rejects.toThrow('403');
+    expect(service.save).not.toHaveBeenCalled();
   });
 
   it('getById fetches by id and wraps the supplier', async () => {

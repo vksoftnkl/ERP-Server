@@ -29,7 +29,8 @@ import {
   CustomerPayload,
   CustomerSavePayload,
 } from './types/customer-api.types';
-import { CustomerErrorCode } from './types/customer-error-codes';
+import { CUSTOMER_RIGHT_PREFIX, CustomerErrorCode } from './types/customer-error-codes';
+import { assertGstinFree, gstinCheckNeeded } from '../../../common/party/party-gstin-duplicate';
 import {
   DEFAULT_ACTOR,
   SalesWriteClient,
@@ -49,8 +50,15 @@ import {
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 const CUSTOMER_TABLE_NAME = 'customers';
 const CUSTOMER_AUDIT_SCREEN_NAME = 'Customer Master';
-// fixed.menu_master 10 = Customers: delete and delete-check need its `delete` right (D1-6).
+// fixed.menu_master 10 = Customers: delete and delete-check need its `delete` right (D1-6);
+// since the masters batch (12-01) /customers/create needs `create` (new) or `edit` (cusId).
 const CUSTOMER_MENU_ID = 10;
+// D1 + masters batch 12-01: the codes the customer delete refuses with.
+const CUSTOMER_DELETE_CODES = {
+  hasBalance: CustomerErrorCode.HAS_BALANCE,
+  hasChequeInHand: CustomerErrorCode.HAS_CHEQUE_IN_HAND,
+  inUse: CustomerErrorCode.IN_USE,
+};
 // NOT NULL DEFAULT 0 columns (checked in the catalog): an explicit null is "cleared" and
 // stores the default instead of failing the write with a 500 (F3).
 const CUSTOMER_ZERO_WHEN_CLEARED_FIELDS = [
@@ -292,14 +300,16 @@ export class CustomerService {
     return this.prisma.$transaction(async (tx) => {
       await this.assertDeleteRight(tx);
       await this.loadLiveCustomer(tx, cusId);
+      const ledger = await tx.accLedgerMaster.findFirst({
+        where: { ledId: cusId, ledIsDeleted: false },
+        select: { ledId: true },
+      });
       return this.partyBalanceService.deleteCheck(tx, {
         partyId: cusId,
         role: 'CUSTOMER',
         otherRoleLive: (await this.findSupplierRole(tx, cusId)) !== null,
-        codes: {
-          hasBalance: CustomerErrorCode.HAS_BALANCE,
-          hasChequeInHand: CustomerErrorCode.HAS_CHEQUE_IN_HAND,
-        },
+        ledgerLive: ledger !== null,
+        codes: CUSTOMER_DELETE_CODES,
       });
     });
   }
@@ -308,8 +318,23 @@ export class CustomerService {
       userId: this.requestContextService.getUserId() ?? null,
       menuId: CUSTOMER_MENU_ID,
       right: 'delete',
-      codePrefix: 'CUSTOMER',
+      codePrefix: CUSTOMER_RIGHT_PREFIX,
       action: 'delete customers',
+    });
+  }
+  /**
+   * Masters batch 12-01 (user decision 4): /customers/create needs the menu-10 `create`
+   * right for a new customer and `edit` for a change. Called by the desktop route (the Sale
+   * Bill quick add goes through it too); /mobile/customers keeps its own rules. The rights
+   * are separate: Edit does not let a user add, nor the reverse.
+   */
+  assertSaveRight(isCreate: boolean): Promise<unknown> {
+    return assertMenuRight(this.prisma, {
+      userId: this.requestContextService.getUserId() ?? null,
+      menuId: CUSTOMER_MENU_ID,
+      right: isCreate ? 'create' : 'edit',
+      codePrefix: CUSTOMER_RIGHT_PREFIX,
+      action: isCreate ? 'add customers' : 'change customers',
     });
   }
   private async loadLiveCustomer(tx: CustomerWriteClient, cusId: string): Promise<Customer> {
@@ -327,25 +352,23 @@ export class CustomerService {
   async softDelete(cusId: string): Promise<{ cusId: string; deleted: true }> {
     return this.prisma.$transaction(async (tx) => {
       // D1 (plan §3.1 delete flow): the menu-10 delete right; the ledger row locked so no
-      // bill posts in between; then — only when the ledger goes with this role — the
-      // lifetime balance in every company and the cheques in hand.
+      // bill posts in between; then the uses (masters batch 12-01: any document but a
+      // cancelled one, the customer's own with a live supplier on the ledger, every use of
+      // the ledger otherwise) and — only when the ledger goes with this role — the lifetime
+      // balance in every company and the cheques in hand.
       await this.assertDeleteRight(tx);
       const existing = await this.loadLiveCustomer(tx, cusId);
       const ledger = await this.partyBalanceService.lockLedger(tx, cusId);
       const otherRoleLive = (await this.findSupplierRole(tx, cusId)) !== null;
-      if (ledger && !ledger.ledIsDeleted && !otherRoleLive) {
-        const check = await this.partyBalanceService.deleteCheck(tx, {
-          partyId: cusId,
-          role: 'CUSTOMER',
-          otherRoleLive,
-          codes: {
-            hasBalance: CustomerErrorCode.HAS_BALANCE,
-            hasChequeInHand: CustomerErrorCode.HAS_CHEQUE_IN_HAND,
-          },
-        });
-        if (!check.canDelete) {
-          throwConflict('Customer cannot be deleted', check.refusals);
-        }
+      const check = await this.partyBalanceService.deleteCheck(tx, {
+        partyId: cusId,
+        role: 'CUSTOMER',
+        otherRoleLive,
+        ledgerLive: ledger !== undefined && !ledger.ledIsDeleted,
+        codes: CUSTOMER_DELETE_CODES,
+      });
+      if (!check.canDelete) {
+        throwConflict('Customer cannot be deleted', check.refusals);
       }
       const modifiedOn = new Date();
       const result = await tx.customer.updateMany({
@@ -470,6 +493,16 @@ export class CustomerService {
         // D2: one of the five codes, with the GSTIN and state rules (F10's state check too).
         const gstType = this.resolveGstType(dto.cusGstType, dto.cusGstNo, normalizedStateCode);
         data.cusGstType = gstType;
+        // Masters batch 12-01 (decision 3): a GST No on another party of the company warns
+        // once (409 PARTY_GSTIN_IN_USE, confirmable); cusGstinConfirmed saves anyway. A link
+        // create skips its own ledger (and so the supplier of the same party).
+        await assertGstinFree(tx, {
+          gstin: dto.cusGstNo,
+          companyId: data.cusCompanyId ?? null,
+          excludeId: linkLedger?.ledId ?? null,
+          field: 'cusGstNo',
+          confirmed: dto.cusGstinConfirmed,
+        });
         if (linkLedger) {
           const linked = await this.createCustomerOnLedger(tx, data, linkLedger);
           const supplierLive = (await this.findSupplierRole(tx, linkLedger.ledId)) !== null;
@@ -734,6 +767,25 @@ export class CustomerService {
           isPresentField(saveCustomerDto, 'cusGstNo') ? saveCustomerDto.cusGstNo : existing.cusGstNo,
           normalizedStateCode,
         );
+        // Masters batch 12-01 (decision 3): asked only when the GST No or the company changes.
+        const nextGstNo = isPresentField(saveCustomerDto, 'cusGstNo')
+          ? saveCustomerDto.cusGstNo
+          : existing.cusGstNo;
+        if (
+          gstinCheckNeeded(
+            false,
+            { gstin: nextGstNo, companyId: nextCompanyId },
+            { gstin: existing.cusGstNo, companyId: existing.cusCompanyId },
+          )
+        ) {
+          await assertGstinFree(tx, {
+            gstin: nextGstNo,
+            companyId: nextCompanyId,
+            excludeId: cusId,
+            field: 'cusGstNo',
+            confirmed: saveCustomerDto.cusGstinConfirmed,
+          });
+        }
         const linkedLedger =
           lockedLedger && !lockedLedger.ledIsDeleted
             ? await tx.accLedgerMaster.findFirst({
