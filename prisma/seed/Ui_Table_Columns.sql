@@ -129,6 +129,11 @@
 -- (editable): 0..2 shown (Branch, Own bulk godown, Taken from; ids 2912-2914), Own bulk godown takes focus,
 -- 3 BranchId / 4 GodownId hidden (2920 / 2921). Shown widths are the mockup PNGs' pixel widths in
 -- proportion, 100.00 per table (the rounding rest to the widest).
+-- 91 as 20261201150000_item_card_sticker_expiry_scrap leaves it (the user, 2026-12-01: the card's Made from tab
+-- no longer shows them; Stock Conversion, menu 43, does): 5 Taken from, 9 Stock there and 10 Can make hidden,
+-- width 0 (rows kept, so the screen's 15 columns still match), the eight shown x 100 / 74.09, the rounding rest
+-- to Input item (# 4.20, Input item 37.76, Unit 9.79, Qty per 1 10.49, Allowed loss % 9.79, Line cost 10.91,
+-- Cost per 1 10.49, GST 6.57 = 100.00).
 -- 94-98 Stock Conversion (menu 43) as 20261130100000_kit_p1_b1_stock_conversion created them (plan-kit-phase-1
 -- §9.3 item 3, pictures 4 / 5; ids 2940-3012): numbers are the screen's column enums, the shown ones first, then
 -- the hidden ids. 94 Items made: 0..17 shown (#, Item made, Input, Unit, Input per 1, Qty to make, Input needed,
@@ -2490,17 +2495,17 @@ SELECT v.* FROM (VALUES
     ,(2881, 90  , 5  , 'Reprint now'         , 15.36            , true , true , 5  , false, NULL, NULL, true , false, 'system')
     ,(2882, 90  , 6  , 'LineId'              , 0.00             , false, false, 6  , false, NULL, NULL, true , false, 'system')
     -- ============ ITEM MADE FROM - INPUTS (id 91) ============
-    ,(2895, 91  , 0  , '#'                  , 3.11             , true , false, 0  , false, NULL, NULL, true , false, 'system')
-    ,(2896, 91  , 1  , 'Input item'         , 27.99            , true , true , 1  , false, NULL, NULL, true , false, 'system')
-    ,(2897, 91  , 2  , 'Unit'               , 7.25             , true , false, 2  , false, NULL, NULL, true , false, 'system')
-    ,(2898, 91  , 3  , 'Qty per 1'          , 7.77             , true , true , 3  , false, NULL, NULL, true , false, 'system')
-    ,(2899, 91  , 4  , 'Allowed loss %'     , 7.25             , true , true , 4  , false, NULL, NULL, true , false, 'system')
-    ,(2900, 91  , 5  , 'Taken from'         , 11.09            , true , false, 5  , false, NULL, NULL, true , false, 'system')
-    ,(2901, 91  , 6  , 'Line cost (w/o GST)', 8.08             , true , false, 6  , false, NULL, NULL, true , false, 'system')
-    ,(2902, 91  , 7  , 'Cost per 1'         , 7.77             , true , false, 7  , false, NULL, NULL, true , false, 'system')
-    ,(2903, 91  , 8  , 'GST'                , 4.87             , true , false, 8  , false, NULL, NULL, true , false, 'system')
-    ,(2904, 91  , 9  , 'Stock there'        , 7.88             , true , false, 9  , false, NULL, NULL, true , false, 'system')
-    ,(2905, 91  , 10 , 'Can make'           , 6.94             , true , false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(2895, 91  , 0  , '#'                  , 4.20             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(2896, 91  , 1  , 'Input item'         , 37.76            , true , true , 1  , false, NULL, NULL, true , false, 'system')
+    ,(2897, 91  , 2  , 'Unit'               , 9.79             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(2898, 91  , 3  , 'Qty per 1'          , 10.49            , true , true , 3  , false, NULL, NULL, true , false, 'system')
+    ,(2899, 91  , 4  , 'Allowed loss %'     , 9.79             , true , true , 4  , false, NULL, NULL, true , false, 'system')
+    ,(2900, 91  , 5  , 'Taken from'         , 0.00             , false, false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(2901, 91  , 6  , 'Line cost (w/o GST)', 10.91            , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(2902, 91  , 7  , 'Cost per 1'         , 10.49            , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(2903, 91  , 8  , 'GST'                , 6.57             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(2904, 91  , 9  , 'Stock there'        , 0.00             , false, false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(2905, 91  , 10 , 'Can make'           , 0.00             , false, false, 10 , false, NULL, NULL, true , false, 'system')
     ,(2915, 91  , 11 , 'IriId'              , 0.00             , false, false, 11 , false, NULL, NULL, true , false, 'system')
     ,(2916, 91  , 12 , 'InputItemId'        , 0.00             , false, false, 12 , false, NULL, NULL, true , false, 'system')
     ,(2917, 91  , 13 , 'LineNo'             , 0.00             , false, false, 13 , false, NULL, NULL, true , false, 'system')

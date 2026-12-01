@@ -23,6 +23,14 @@
 -- "Ean table" section and to the Desktop "attributes" section (the Qt card's Visible Settings; that section
 -- is made by the widget master, so the block below only adds to it where it exists). field_secondary_text ''
 -- and created_by 'system', as the migration writes them.
+--
+-- Item card section "Sticker, expiry and scrap" (migration 20261201150000_item_card_sticker_expiry_scrap, the
+-- user 2026-12-01): the Desktop block between the >>> / <<< lines below is the migration's own text, so a boot
+-- before or after the apply gives the same rows. It makes the Desktop section 'sticker_expiry_scrap' (position 3;
+-- unit_conversion / tabs / attributes move to 4 / 5 / 6) and moves Sticker, Has Expiry, Shelf life (days), Alert
+-- before (days), Scrap, Scrap rate and Scrap of out of 'attributes' into it, + "Sticker design"
+-- (item_barcode_sticker_id). The 'attributes' insert above it therefore lists only the five Made from fields now:
+-- with the three Scrap fields still listed it would add them back to 'attributes' on every boot.
 BEGIN;
 
 -- ── Sections (create if absent) ─────────────────────────────────────────────
@@ -129,8 +137,9 @@ WHERE NOT EXISTS (
   WHERE f.field_section_id = sec.section_id AND f.field_name = v.field_name
 );
 
--- ── Desktop "attributes" section (Qt item card): Made from / Scrap fields ────
+-- ── Desktop "attributes" section (Qt item card): Made from fields ──────────
 -- Same rows as migration 20261129100000_kit_p1_made_from; skipped where the section is absent.
+-- Its three Scrap fields (31-33 there) live in 'sticker_expiry_scrap' since 20261201150000: the block below.
 WITH sec AS (
   SELECT section_id FROM fixed.form_section
   WHERE section_menu_id = 29 AND section_name = 'attributes' AND section_platform = 'Desktop'
@@ -142,15 +151,138 @@ FROM sec CROSS JOIN (VALUES
   ('item_is_pack_of_input',   'A pack of its input',   27),
   ('item_packing_charge',     'Packing charge',        28),
   ('item_food_type',          'Food type',             29),
-  ('item_label_note',         'Label note',            30),
-  ('item_is_scrap',           'Scrap',                 31),
-  ('item_scrap_rate',         'Scrap rate',            32),
-  ('item_scrap_of_item_id',   'Scrap of',              33)
+  ('item_label_note',         'Label note',            30)
 ) AS v(field_name, gui_name, pos)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.form_field f
   WHERE f.field_section_id = sec.section_id AND f.field_name = v.field_name
 );
+
+-- ── Desktop "sticker_expiry_scrap" section (Qt item card) ───────────────────
+-- >>> item card section "sticker_expiry_scrap" (this block is the same text in migration
+-- >>> 20261201150000_item_card_sticker_expiry_scrap and in Item_Master_Widget_Config_Menu29.sql)
+-- Menu 29 Desktop only; the Web sections are not touched. Matched by NAME (menu 29 +
+-- 'Desktop' + section_name / field_name): the Desktop rows were made through the API on
+-- dev and are in no other seed, so ids differ or rows are missing elsewhere.
+--   1. Where the card's Desktop layout exists (its 'attributes' section) and the new
+--      section does not: section 'sticker_expiry_scrap' "Sticker, expiry and scrap",
+--      visible, position 3 (id 176 where free, else the sequence), and, in the same
+--      step only, unit_conversion 3 -> 4, tabs 4 -> 5, attributes 5 -> 6, each only from
+--      that old position (a NOTICE otherwise).
+--   2. The 8 fields into it, positions 1-8: a row still in 'attributes' moves (its
+--      label, hide and secondary text kept); a row already in the new section stays; a
+--      row in another Desktop section is left there with a NOTICE; a name with no Desktop
+--      row at all is added (item_barcode_sticker_id "Sticker design": id 1287 where free).
+--   Nothing is deleted. Re-running changes nothing.
+DO $ics$
+DECLARE
+    v_attr  integer;
+    v_new   integer;
+    v_id    integer;
+    v_where text;
+    r       record;
+BEGIN
+    SELECT s.section_id INTO v_attr
+      FROM fixed.form_section s
+     WHERE s.section_menu_id = 29 AND s.section_platform = 'Desktop' AND s.section_name = 'attributes'
+     ORDER BY s.section_id
+     LIMIT 1;
+    IF v_attr IS NULL THEN
+        RAISE NOTICE 'item card sections: menu 29 has no Desktop "attributes" section here. Nothing to do.';
+        RETURN;
+    END IF;
+
+    SELECT s.section_id INTO v_new
+      FROM fixed.form_section s
+     WHERE s.section_menu_id = 29 AND s.section_platform = 'Desktop' AND s.section_name = 'sticker_expiry_scrap'
+     ORDER BY s.section_id
+     LIMIT 1;
+
+    IF v_new IS NULL THEN
+        INSERT INTO fixed.form_section
+               (section_id, section_menu_id, section_name, section_gui_name, section_position,
+                section_visibility, section_platform, section_created_by)
+        VALUES (CASE WHEN EXISTS (SELECT 1 FROM fixed.form_section x WHERE x.section_id = 176)
+                     THEN nextval(pg_get_serial_sequence('fixed.form_section', 'section_id'))::integer
+                     ELSE 176 END,
+                29, 'sticker_expiry_scrap', 'Sticker, expiry and scrap', 3,
+                true, 'Desktop', 'system')
+        RETURNING section_id INTO v_new;
+        PERFORM setval(pg_get_serial_sequence('fixed.form_section', 'section_id'),
+                       GREATEST((SELECT last_value FROM fixed.form_section_section_id_seq),
+                                (SELECT max(section_id) FROM fixed.form_section)), true);
+
+        FOR r IN SELECT * FROM (VALUES ('unit_conversion'::text, 3, 4),
+                                       ('tabs',                  4, 5),
+                                       ('attributes',            5, 6)) v(name, old_pos, new_pos)
+        LOOP
+            UPDATE fixed.form_section s
+               SET section_position   = r.new_pos,
+                   section_updated_on = CURRENT_TIMESTAMP,
+                   section_updated_by = 'system'
+             WHERE s.section_menu_id = 29 AND s.section_platform = 'Desktop'
+               AND s.section_name = r.name AND s.section_position = r.old_pos;
+            IF NOT FOUND THEN
+                RAISE NOTICE 'item card sections: Desktop section "%" is not at position % here. Left where it is.',
+                             r.name, r.old_pos;
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOR r IN SELECT * FROM (VALUES ('item_barcode_sticker'::text,  'Sticker'::text,        1),
+                                   ('item_barcode_sticker_id',     'Sticker design',       2),
+                                   ('item_is_expiry_item',         'Has Expiry',           3),
+                                   ('item_expiry_days',            'Shelf life (days)',    4),
+                                   ('item_intimate_before_days',   'Alert before (days)',  5),
+                                   ('item_is_scrap',               'Scrap',                6),
+                                   ('item_scrap_rate',             'Scrap rate',           7),
+                                   ('item_scrap_of_item_id',       'Scrap of',             8)) v(name, gui, pos)
+    LOOP
+        IF EXISTS (SELECT 1 FROM fixed.form_field f WHERE f.field_section_id = v_new AND f.field_name = r.name) THEN
+            IF EXISTS (SELECT 1 FROM fixed.form_field f WHERE f.field_section_id = v_attr AND f.field_name = r.name) THEN
+                RAISE NOTICE 'item card sections: a second "%" row is still in attributes. Left there.', r.name;
+            END IF;
+            CONTINUE;
+        END IF;
+
+        SELECT min(f.field_id) INTO v_id
+          FROM fixed.form_field f
+         WHERE f.field_section_id = v_attr AND f.field_name = r.name;
+        IF v_id IS NOT NULL THEN
+            UPDATE fixed.form_field
+               SET field_section_id = v_new,
+                   field_position   = r.pos,
+                   field_updated_on = CURRENT_TIMESTAMP,
+                   field_updated_by = 'system'
+             WHERE field_id = v_id;
+            CONTINUE;
+        END IF;
+
+        SELECT string_agg(DISTINCT s.section_name, ', ') INTO v_where
+          FROM fixed.form_field f
+          JOIN fixed.form_section s ON s.section_id = f.field_section_id
+         WHERE s.section_menu_id = 29 AND s.section_platform = 'Desktop' AND f.field_name = r.name;
+        IF v_where IS NOT NULL THEN
+            RAISE NOTICE 'item card sections: "%" is in Desktop section(s) %, not in attributes. Left there.', r.name, v_where;
+            CONTINUE;
+        END IF;
+
+        INSERT INTO fixed.form_field
+               (field_id, field_section_id, field_name, field_gui_name, field_secondary_text,
+                field_position, field_visibility, field_created_by)
+        VALUES (CASE WHEN r.name = 'item_barcode_sticker_id'
+                          AND NOT EXISTS (SELECT 1 FROM fixed.form_field x WHERE x.field_id = 1287)
+                     THEN 1287
+                     ELSE nextval(pg_get_serial_sequence('fixed.form_field', 'field_id'))::integer END,
+                v_new, r.name, r.gui, '', r.pos, true, 'system');
+    END LOOP;
+
+    PERFORM setval(pg_get_serial_sequence('fixed.form_field', 'field_id'),
+                   GREATEST((SELECT last_value FROM fixed.form_field_field_id_seq),
+                            (SELECT max(field_id) FROM fixed.form_field)), true);
+END
+$ics$;
+-- <<< item card section "sticker_expiry_scrap"
 
 -- ── Inventory & Notes fields ────────────────────────────────────────────────
 WITH sec AS (
