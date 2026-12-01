@@ -13,7 +13,9 @@
 -- ...2270-...227001, ...2280-...228001 onwards, as migration 20261130100000_kit_p1_b1_stock_conversion inserts them.
 -- 229 POPUP - PO TIMELINE (9 columns, 5 shown), 230 POPUP - PO RECEIVED AGAINST (12, 9 shown) and 231 POPUP -
 -- ITEM SUPPLIER RATES (14, 10 shown), Purchase Order rework (menu 23): pinned uuids 01a2129c-2290-...-000000229001,
--- ...2300-...230001, ...2310-...231001 onwards, as migration 20261130100400_po_rework_p2a_seeds inserts them.
+-- ...2300-...230001, ...2310-...231001 onwards, as migration 20261130100400_po_rework_p2a_seeds inserts them;
+-- 231's Last rate (last_rate) and Lowest (12 m) (min_rate_12m) as 20261201100000_po_rework_p3_grid_fixes leaves
+-- them: NumericDecimal (2 places shown; the grid SQL returns 6 places and Take reads the raw value).
 --
 -- grid_column_id is the primary key (uuidv7 by default) and is exported as-is, so a
 -- re-run conflicts on it and does nothing. On top of that, a grid that ALREADY HAS
@@ -1868,12 +1870,12 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-2310-7000-8000-000000231001', 231, 1  , 'Supplier'       , 'supplier_name'            , 'Text'     , 25.00 , 1.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'supplier_name'       , false, 'system')
     ,('01a2129c-2310-7000-8000-000000231002', 231, 2  , 'Last bill'      , 'last_date'                , 'Date'     , 8.00  , 2.00  , 'Center', true , false, false, false, NULL, NULL, NULL, 'last_date'           , false, 'system')
     ,('01a2129c-2310-7000-8000-000000231003', 231, 3  , 'Bill no'        , 'last_refno'               , 'Text'     , 14.00 , 3.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'last_refno'          , false, 'system')
-    ,('01a2129c-2310-7000-8000-000000231004', 231, 4  , 'Last rate'      , 'last_rate'                , 'Currency' , 8.00  , 4.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'last_rate'           , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231004', 231, 4  , 'Last rate'      , 'last_rate'                , 'NumericDecimal', 8.00  , 4.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'last_rate'           , false, 'system')
     ,('01a2129c-2310-7000-8000-000000231005', 231, 5  , 'Disc %'         , 'disc_pct'                 , 'Number'   , 6.00  , 5.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'disc_pct'            , false, 'system')
     ,('01a2129c-2310-7000-8000-000000231006', 231, 6  , 'Sch %'          , 'sch_pct'                  , 'Number'   , 6.00  , 6.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'sch_pct'             , false, 'system')
     ,('01a2129c-2310-7000-8000-000000231007', 231, 7  , 'Landed / unit'  , 'landed_cost'              , 'Currency' , 9.00  , 7.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'landed_cost'         , false, 'system')
     ,('01a2129c-2310-7000-8000-000000231008', 231, 8  , 'Bills (12 m)'   , 'bills_12m'                , 'Number'   , 7.00  , 8.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'bills_12m'           , false, 'system')
-    ,('01a2129c-2310-7000-8000-000000231009', 231, 9  , 'Lowest (12 m)'  , 'min_rate_12m'             , 'Currency' , 9.00  , 9.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'min_rate_12m'        , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231009', 231, 9  , 'Lowest (12 m)'  , 'min_rate_12m'             , 'NumericDecimal', 9.00  , 9.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'min_rate_12m'        , false, 'system')
     ,('01a2129c-2310-7000-8000-000000231010', 231, 10 , 'Qty (12 m)'     , 'qty_12m'                  , 'Number'   , 8.00  , 10.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, 'qty_12m'             , false, 'system')
     ,('01a2129c-2310-7000-8000-000000231011', 231, 11 , 'Cheapest'       , 'is_cheapest'              , 'Boolean'  , 0.00  , 11.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'is_cheapest'         , false, 'system')
     ,('01a2129c-2310-7000-8000-000000231012', 231, 12 , 'Supplier id'    , 'supplier_id'              , 'Text'     , 0.00  , 12.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'supplier_id'         , false, 'system')

@@ -43,6 +43,10 @@
 -- moves 199 POPUP - ITEM PURCHASE HISTORY (born in 20261104130000_purchase_entry_v2, which also makes its 19
 -- columns; this row was not seeded before) to Landed / unit per the line's unit:
 -- round(pii_landed_cost_wot x pii_to_base_factor, 6), the output name unchanged.
+-- 231 and 199 as migration 20261201100000_po_rework_p3_grid_fixes leaves them (PO P3 review, 2026-12-01): 231's
+-- last_rate and min_rate_12m to 6 places (landed_cost stays at 2, shown only); in both, a scheme billed as an amount
+-- or per qty (pii_sch_pct 0, pii_sch_amt > 0) reads as the % it came to, round(pii_sch_amt / (pii_gross_amt -
+-- pii_disc_amt) x 100, 4), under the same output name (231: pii_sch_pct inside bill_lines, shown as sch_pct).
 --
 -- grid_sql is user-configurable SQL executed by the grid "run" endpoint through the
 -- read-only pool, with p_* named tokens bound as parameters (bindGridParams). It is
@@ -2850,7 +2854,7 @@ SELECT to_char(h.txh_converted_on AT TIME ZONE 'Asia/Kolkata', 'YYYYMMDDHH24MISS
    AND poi.poi_acc_year = 'iacc_year'
    AND NOT poi.poi_is_deleted
  ORDER BY poi.poi_line_no, r.doc_date, r.refno$seed$)
-    ,(231, 'POPUP - ITEM SUPPLIER RATES', 'Last purchases (F11) top list, Rate by supplier: per supplier, the newest POSTED purchase bill line of the item in this company, its rate, disc %, sch % and landed cost per unit w/o GST, all in the asked unit; bills, lowest rate and qty of the last 365 days; is_cheapest marks the lowest landed. Tokens (send every one; compared as text): icompany_id, iitem_id, iuom_id (the unit the figures are shown in), ibranch_id ('''' = every branch). Hidden: is_cheapest, supplier_id, pi_id, acc_year.', 'landed_cost', 'Ascending' , 'Desktop', true , false, 'system', $seed$WITH asked AS (
+    ,(231, 'POPUP - ITEM SUPPLIER RATES', 'Last purchases (F11) top list, Rate by supplier: per supplier, the newest POSTED purchase bill line of the item in this company, its rate, disc %, sch % and landed cost per unit w/o GST, all in the asked unit; bills, lowest rate and qty of the last 365 days; is_cheapest marks the lowest landed. Rates to 6 places (Take copies them; landed to 2, shown only). A scheme billed as an amount or per qty (sch % 0) reads as the % it came to: scheme / (gross - discount) x 100, 4 places. Tokens (send every one; compared as text): icompany_id, iitem_id, iuom_id (the unit the figures are shown in), ibranch_id ('''' = every branch). Hidden: is_cheapest, supplier_id, pi_id, acc_year.', 'landed_cost', 'Ascending' , 'Desktop', true , false, 'system', $seed$WITH asked AS (
   SELECT iuc.iuc_to_base_factor AS f
     FROM inventory.item_unit_conversion iuc
    WHERE iuc.iuc_id::text = 'iuom_id'
@@ -2858,7 +2862,11 @@ SELECT to_char(h.txh_converted_on AT TIME ZONE 'Asia/Kolkata', 'YYYYMMDDHH24MISS
   SELECT pi.pi_supplier_id, s.sup_name, pi.pi_id, pi.pi_acc_year, pi.pi_refno, pi.pi_doc_date, pi.pi_created_on, pii.pii_line_no,
          pii.pii_rate / NULLIF(pii.pii_to_base_factor, 0) AS rate_base,
          pii.pii_landed_cost_wot AS landed_base,
-         pii.pii_disc_pct, pii.pii_sch_pct,
+         pii.pii_disc_pct,
+         CASE WHEN pii.pii_sch_pct > 0 THEN pii.pii_sch_pct
+              WHEN pii.pii_sch_amt > 0 AND pii.pii_gross_amt - pii.pii_disc_amt > 0
+                   THEN round(pii.pii_sch_amt / (pii.pii_gross_amt - pii.pii_disc_amt) * 100, 4)
+              ELSE pii.pii_sch_pct END AS pii_sch_pct,
          pii.pii_billed_qty * pii.pii_to_base_factor AS qty_base
     FROM purchase.pur_invoice_item pii
     JOIN purchase.pur_invoice pi ON pi.pi_id = pii.pii_pi_id AND pi.pi_acc_year = pii.pii_acc_year
@@ -2883,12 +2891,12 @@ SELECT to_char(h.txh_converted_on AT TIME ZONE 'Asia/Kolkata', 'YYYYMMDDHH24MISS
 SELECT l.sup_name AS supplier_name,
        l.pi_doc_date AS last_date,
        l.pi_refno AS last_refno,
-       round(l.rate_base * a.f, 2) AS last_rate,
+       round(l.rate_base * a.f, 6) AS last_rate,
        l.pii_disc_pct AS disc_pct,
        l.pii_sch_pct AS sch_pct,
        round(l.landed_base * a.f, 2) AS landed_cost,
        COALESCE(y.bills, 0) AS bills_12m,
-       round(y.min_rate_base * a.f, 2) AS min_rate_12m,
+       round(y.min_rate_base * a.f, 6) AS min_rate_12m,
        round(y.qty_base / NULLIF(a.f, 0), 3) AS qty_12m,
        (rank() OVER (ORDER BY l.landed_base) = 1) AS is_cheapest,
        l.pi_supplier_id::text AS supplier_id,
@@ -2898,8 +2906,12 @@ SELECT l.sup_name AS supplier_name,
  CROSS JOIN asked a
   LEFT JOIN last_12m y ON y.pi_supplier_id = l.pi_supplier_id
  ORDER BY l.landed_base, l.sup_name$seed$)
-    ,(199, 'POPUP - ITEM PURCHASE HISTORY', 'Last purchases of one item (COM-04: Purchase Entry 24, PO 23, GRN): its last 50 POSTED bill lines, newest first, with unit, qty, free, rate, disc %, sch %, landed cost per unit of the line (w/o GST, in the line''s unit, as the rate), MRP and GST %. Tokens (send every one; '''' = all): icompany_id, iitem_id, isupplier_id, ibranch_id.', 'pi_doc_date'     , 'Descending', 'Desktop', true , false, 'system', $seed$SELECT pi.pi_id, pi.pi_company_id, pi.pi_branch_id, pi.pi_acc_year, pi.pi_doc_date, pi.pi_refno, s.sup_name, pi.pi_supplier_inv_no,
-       um.unit_name, pii.pii_billed_qty, pii.pii_free_qty, pii.pii_rate, pii.pii_disc_pct, pii.pii_sch_pct,
+    ,(199, 'POPUP - ITEM PURCHASE HISTORY', 'Last purchases of one item (COM-04: Purchase Entry 24, PO 23, GRN): its last 50 POSTED bill lines, newest first, with unit, qty, free, rate, disc %, sch %, landed cost per unit of the line (w/o GST, in the line''s unit, as the rate), MRP and GST %. A scheme billed as an amount or per qty (sch % 0) reads as the % it came to: scheme / (gross - discount) x 100, 4 places. Tokens (send every one; '''' = all): icompany_id, iitem_id, isupplier_id, ibranch_id.', 'pi_doc_date'     , 'Descending', 'Desktop', true , false, 'system', $seed$SELECT pi.pi_id, pi.pi_company_id, pi.pi_branch_id, pi.pi_acc_year, pi.pi_doc_date, pi.pi_refno, s.sup_name, pi.pi_supplier_inv_no,
+       um.unit_name, pii.pii_billed_qty, pii.pii_free_qty, pii.pii_rate, pii.pii_disc_pct,
+       CASE WHEN pii.pii_sch_pct > 0 THEN pii.pii_sch_pct
+            WHEN pii.pii_sch_amt > 0 AND pii.pii_gross_amt - pii.pii_disc_amt > 0
+                 THEN round(pii.pii_sch_amt / (pii.pii_gross_amt - pii.pii_disc_amt) * 100, 4)
+            ELSE pii.pii_sch_pct END AS pii_sch_pct,
        round(pii.pii_landed_cost_wot * pii.pii_to_base_factor, 6) AS pii_landed_cost_wot, pii.pii_mrp, pii.pii_gst_pct, pii.pii_uom_id, pi.pi_supplier_id
   FROM purchase.pur_invoice_item pii
   JOIN purchase.pur_invoice pi ON pi.pi_id = pii.pii_pi_id AND pi.pi_acc_year = pii.pii_acc_year
