@@ -10,3 +10,8 @@ export declare function isCastableToDataType(value: string, dataType: AppSetting
 export declare function validateSettingValue(value: string | null | undefined, rules: AppSettingValueRules, field: string): AppSettingsErrorDetail[];
 export declare function toAllowedValues(raw: unknown): string[] | null;
 export declare function isScopeWithinMax(scope: AppSettingScope, maxScope: AppSettingScope): boolean;
+export declare const LABEL_COST_CODE_KEY = "inventory.label_cost_code";
+export declare const BULK_GODOWN_SETTING_KEY = "inventory.bulk_godown";
+export declare const EMPTY_BAG_ITEM_SETTING_KEY = "inventory.empty_bag_item";
+export declare function normalizeKeyedValue(key: string, value: string | null): string | null;
+export declare function keyRuleErrors(key: string, value: string | null | undefined, field: string): AppSettingsErrorDetail[];

@@ -16,8 +16,13 @@ const PdfDocument = require("pdfkit");
 const font_registry_1 = require("../fonts/font.registry");
 const script_runs_1 = require("../fonts/script-runs");
 const units_1 = require("../units/units");
+const bar_snap_1 = require("../label/bar-snap");
 const barcode_factory_1 = require("./barcode.factory");
 const image_cache_1 = require("./image.cache");
+const TWO_DIMENSIONAL_BARCODES = new Set(['pdf417', 'datamatrix', 'azteccode']);
+const isDotBarcode = (primitive) => primitive.k === 'barcode' &&
+    primitive.moduleDots !== undefined &&
+    !TWO_DIMENSIONAL_BARCODES.has(primitive.symbology);
 const OVERFLOW_TOLERANCE_MM = 0.5;
 const DASH_PATTERNS = {
     DASH: [4, 2],
@@ -82,6 +87,143 @@ let PdfKitRenderer = PdfKitRenderer_1 = class PdfKitRenderer {
             warnings,
         };
     }
+    async renderLabelSheet(sheet, options = {}) {
+        const startedAt = Date.now();
+        const warnings = [...sheet.warnings];
+        const document = new PdfDocument({
+            size: [sheet.pageWidthPt, sheet.pageHeightPt],
+            margin: 0,
+            autoFirstPage: false,
+            compress: true,
+            info: {
+                Producer: 'VK Nex ERP',
+                Creator: 'VK Nex ERP label engine',
+                CreationDate: options.creationDate ?? new Date(),
+            },
+        });
+        const chunks = [];
+        document.on('data', (chunk) => chunks.push(chunk));
+        const finished = new Promise((resolveFinished, rejectFinished) => {
+            document.on('end', () => resolveFinished());
+            document.on('error', rejectFinished);
+        });
+        this.registerFonts(document);
+        const assetsByLabel = new Map();
+        for (const page of sheet.pages) {
+            for (const cell of page) {
+                if (!assetsByLabel.has(cell.label)) {
+                    assetsByLabel.set(cell.label, await this.prepareAssets(cell.label, options, isDotBarcode));
+                }
+            }
+        }
+        sheet.pages.forEach((page, pageIndex) => {
+            document.addPage({ size: [sheet.pageWidthPt, sheet.pageHeightPt], margin: 0 });
+            for (const cell of page) {
+                document.save();
+                document.translate((0, units_1.mmToPoints)(cell.translateXMm), (0, units_1.mmToPoints)(cell.translateYMm));
+                if (cell.rotate) {
+                    document.rotate(cell.rotate);
+                }
+                document
+                    .rect(0, 0, (0, units_1.mmToPoints)(sheet.labelWidthMm), (0, units_1.mmToPoints)(sheet.labelHeightMm))
+                    .clip();
+                this.drawLabel(document, cell.label, assetsByLabel.get(cell.label) ?? new Map(), sheet, pageIndex, warnings);
+                document.restore();
+            }
+        });
+        document.end();
+        await finished;
+        for (const message of [...this.barcodes.drainWarnings(), ...this.images.drainWarnings()]) {
+            if (!warnings.includes(message)) {
+                warnings.push(message);
+            }
+        }
+        const bytes = Buffer.concat(chunks);
+        const durationMs = Date.now() - startedAt;
+        this.logger.log(`Label PDF rendered: ${sheet.pages.length} page(s) at ${sheet.dpi} dpi, ` +
+            `${(bytes.length / 1024).toFixed(0)}KB, ${durationMs}ms`);
+        return {
+            bytes,
+            contentType: 'application/pdf',
+            extension: 'pdf',
+            pageCount: sheet.pages.length,
+            durationMs,
+            warnings,
+        };
+    }
+    drawLabel(document, label, assets, sheet, pageIndex, warnings) {
+        label.primitives.forEach((primitive, index) => {
+            this.reportOverflow(primitive, pageIndex, sheet.labelWidthMm, sheet.labelHeightMm, warnings);
+            if (primitive.k === 'barcode' && isDotBarcode(primitive)) {
+                this.drawDotBarcode(document, primitive, sheet.dpi, warnings);
+                return;
+            }
+            switch (primitive.k) {
+                case 'rect':
+                    this.drawRect(document, primitive);
+                    break;
+                case 'line':
+                    this.drawLine(document, primitive);
+                    break;
+                case 'path':
+                    this.drawPath(document, primitive);
+                    break;
+                case 'text':
+                    this.drawText(document, primitive);
+                    break;
+                case 'image':
+                    this.drawImage(document, primitive, assets.get(index));
+                    break;
+                case 'barcode':
+                    this.drawBarcode(document, primitive, assets.get(index));
+                    break;
+                case 'qrcode':
+                    this.drawQrCode(document, primitive, assets.get(index));
+                    break;
+                default:
+                    break;
+            }
+        });
+    }
+    drawDotBarcode(document, primitive, dpi, warnings) {
+        const raw = this.barcodes.rawBars(primitive.symbology, primitive.value);
+        if (!raw) {
+            return;
+        }
+        const moduleDots = primitive.moduleDots ?? 2;
+        const bars = (0, bar_snap_1.layoutBars)(raw.sbs, moduleDots, dpi, primitive.x);
+        if (bars.widthMm > primitive.w + 0.05) {
+            const message = `Barcode wider than its box at ${moduleDots} dot${moduleDots === 1 ? '' : 's'}: ` +
+                (moduleDots > 1 ? `use ${moduleDots - 1} dot${moduleDots - 1 === 1 ? '' : 's'} or a wider box` : 'use a wider box');
+            if (!warnings.includes(message)) {
+                warnings.push(message);
+            }
+        }
+        const digitsPt = Math.min(8, Math.max(5, (0, units_1.mmToPoints)(primitive.h * 0.26)));
+        const digitsMm = primitive.showText ? (digitsPt / (0, units_1.mmToPoints)(1)) * 1.15 : 0;
+        const topMm = (0, bar_snap_1.snapMmToDot)(primitive.y, dpi);
+        const barHeightMm = Math.max(1, primitive.h - digitsMm);
+        for (const bar of bars.bars) {
+            document.rect((0, units_1.mmToPoints)(bar.xMm), (0, units_1.mmToPoints)(topMm), (0, units_1.mmToPoints)(bar.widthMm), (0, units_1.mmToPoints)(barHeightMm));
+        }
+        document.fillColor('#000000').fill();
+        if (primitive.showText) {
+            this.drawText(document, {
+                k: 'text',
+                x: bars.leftMm,
+                y: topMm + barHeightMm,
+                w: bars.widthMm,
+                h: digitsMm,
+                text: primitive.value,
+                font: { family: 'NotoSans', sizePt: digitsPt, bold: false, italic: false, underline: false },
+                align: 'center',
+                vAlign: 'top',
+                color: '#000000',
+                lines: [primitive.value],
+                lineHeightMm: digitsMm,
+            });
+        }
+    }
     registerFonts(document) {
         for (const face of this.fonts.all()) {
             document.registerFont(face.id, face.filePath);
@@ -109,10 +251,13 @@ let PdfKitRenderer = PdfKitRenderer_1 = class PdfKitRenderer {
         }
         return Math.max(20, lowest + 5);
     }
-    async prepareAssets(page, options) {
+    async prepareAssets(page, options, skip) {
         const assets = new Map();
         const resolveImage = options.resolveImage ?? ((source) => this.images.resolveImage(source));
         await Promise.all(page.primitives.map(async (primitive, index) => {
+            if (skip?.(primitive)) {
+                return;
+            }
             switch (primitive.k) {
                 case 'image': {
                     const bytes = await resolveImage(primitive.src);

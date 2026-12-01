@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PrintRenderLogSuccessDto = exports.PrintLogIdsDto = exports.PrintRenderProvidersSuccessDto = exports.PrintDataProviderDto = exports.PrintRenderInspectSuccessDto = exports.RenderInspectionDto = exports.RenderWarningDto = exports.ResolvedDatasetDto = exports.PrintRenderErrorResponseDto = exports.PrintRenderErrorDetailDto = void 0;
+exports.PrintRenderLogSuccessDto = exports.PrintLogIdsDto = exports.PrintRenderProvidersSuccessDto = exports.PrintDataProviderDto = exports.PrintDataProviderFieldDto = exports.PrintRenderInspectSuccessDto = exports.RenderInspectionDto = exports.RenderWarningDto = exports.ResolvedDatasetDto = exports.PrintRenderErrorResponseDto = exports.PrintRenderErrorDetailDto = void 0;
 const swagger_1 = require("@nestjs/swagger");
 class PrintRenderErrorDetailDto {
     field;
@@ -230,10 +230,29 @@ __decorate([
     (0, swagger_1.ApiProperty)({ type: RenderInspectionDto }),
     __metadata("design:type", RenderInspectionDto)
 ], PrintRenderInspectSuccessDto.prototype, "data", void 0);
+class PrintDataProviderFieldDto {
+    name;
+    group;
+    label;
+}
+exports.PrintDataProviderFieldDto = PrintDataProviderFieldDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'item_name' }),
+    __metadata("design:type", String)
+], PrintDataProviderFieldDto.prototype, "name", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'Item' }),
+    __metadata("design:type", String)
+], PrintDataProviderFieldDto.prototype, "group", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'Item name' }),
+    __metadata("design:type", String)
+], PrintDataProviderFieldDto.prototype, "label", void 0);
 class PrintDataProviderDto {
     code;
     label;
     cardinality;
+    fields;
 }
 exports.PrintDataProviderDto = PrintDataProviderDto;
 __decorate([
@@ -248,6 +267,14 @@ __decorate([
     (0, swagger_1.ApiProperty)({ enum: ['one', 'many'] }),
     __metadata("design:type", String)
 ], PrintDataProviderDto.prototype, "cardinality", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        type: [PrintDataProviderFieldDto],
+        description: 'Only for a provider that publishes its fields (stickers.label, sticker printing S-P1): ' +
+            'what the designer’s Data panel lists. Absent for every other provider.',
+    }),
+    __metadata("design:type", Array)
+], PrintDataProviderDto.prototype, "fields", void 0);
 class PrintRenderProvidersSuccessDto {
     success;
     message;

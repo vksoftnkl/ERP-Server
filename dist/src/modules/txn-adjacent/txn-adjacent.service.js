@@ -127,6 +127,55 @@ let TxnAdjacentService = class TxnAdjacentService {
                 : null,
         };
     }
+    async find(q) {
+        const spec = txn_adjacent_registry_1.TXN_DOC_REGISTRY[q.docType];
+        const userId = this.requestContext.getUserId();
+        await this.assertCanView(spec, undefined, userId);
+        const table = client_1.Prisma.raw(spec.table);
+        const join = spec.join ? client_1.Prisma.raw(spec.join) : client_1.Prisma.empty;
+        const h = (column) => client_1.Prisma.raw(`h.${column}`);
+        const rightsJoin = spec.menu === 'VOUCHER_TYPE'
+            ? client_1.Prisma.sql `JOIN public.user_menus um ON um.um_menu_id = vt.vchr_menu_id
+                                             AND um.um_user_id = ${userId}::uuid
+                                             AND um.um_is_deleted = false
+                                             AND um.um_can_view = true`
+            : client_1.Prisma.empty;
+        const newestFirst = client_1.Prisma.join(walkKey(spec, 'h').map((k) => client_1.Prisma.sql `${k} DESC`));
+        const number = q.number.trim();
+        const search = (match) => this.prisma.$queryRaw `
+      SELECT ${h(spec.id)}    AS doc_id,
+             ${h(spec.year)}  AS acc_year,
+             ${h(spec.refno)} AS refno,
+             to_char(${h(spec.date)}, 'YYYY-MM-DD') AS doc_date,
+             ${h(spec.status)} AS status
+        FROM ${table} h
+        ${join}
+        ${rightsJoin}
+       WHERE ${h(spec.company)} = ${q.companyId}::uuid
+         AND ${h(spec.branch)}  = ${q.branchId}::uuid
+         AND ${h(spec.year)}    = ${q.accYear}::bpchar
+         AND ${h(spec.deleted)} = false
+         ${ownRowsSql(spec)}
+         AND ${match}
+       ORDER BY ${newestFirst}
+       LIMIT 10`;
+        let rows = await search(client_1.Prisma.sql `upper(${h(spec.refno)}) = upper(${number})`);
+        if (rows.length === 0 && /^\d+$/.test(number) && number.replace(/^0+/, '') !== '') {
+            rows = await search(client_1.Prisma.sql `ltrim(substring(${h(spec.refno)} from '([0-9]+)$'), '0') = ltrim(${number}, '0')`);
+        }
+        if (rows.length === 0) {
+            (0, module_shared_utils_1.throwNotFound)(`No ${spec.label} has the number ${number}`, 'number', `No ${spec.label} numbered ${number} in ${q.accYear} for this company and branch`, txn_adjacent_errors_1.TXN_ADJ.FIND_NOT_FOUND);
+        }
+        return {
+            matches: rows.map((r) => ({
+                docId: r.doc_id,
+                accYear: r.acc_year.trim(),
+                refno: r.refno,
+                docDate: r.doc_date,
+                status: r.status,
+            })),
+        };
+    }
     async assertCanView(spec, typeCode, userId) {
         if (typeCode && spec.types && !spec.types.includes(typeCode)) {
             refuse(`No ${spec.label} has the type '${typeCode}' (${spec.types.join(', ')})`, 'typeCode', txn_adjacent_errors_1.TXN_ADJ.TYPE_NOT_IN_DOC);

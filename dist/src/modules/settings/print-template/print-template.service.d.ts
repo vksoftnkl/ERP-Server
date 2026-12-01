@@ -17,10 +17,13 @@ export declare class PrintTemplateService {
     private planHeader;
     private assertCodeIsFree;
     private assertNotAssigned;
+    private isLabelPurpose;
     private planVersions;
     private planFrozenVersion;
     private planVersionDelete;
     private designKeysPresent;
+    private effectiveLabelSheet;
+    private workedOutPageOf;
     private effectiveVersion;
     private planDatasets;
     private effectiveDataset;
@@ -28,6 +31,7 @@ export declare class PrintTemplateService {
     private applyVersionPlans;
     private createVersion;
     private updateVersion;
+    private labelSheetData;
     private deleteVersion;
     private applyDatasetPlan;
     private createDataset;

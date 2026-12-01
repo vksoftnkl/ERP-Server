@@ -85,6 +85,7 @@ export interface BarcodePrimitive {
     readonly symbology: BarcodeSymbology;
     readonly value: string;
     readonly showText: boolean;
+    readonly moduleDots?: number;
 }
 export interface QrCodePrimitive {
     readonly k: 'qrcode';

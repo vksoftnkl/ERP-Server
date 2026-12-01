@@ -75,6 +75,14 @@ let TxnHoldController = class TxnHoldController {
             data,
         };
     }
+    async renew(txhId, deviceId, lockDto) {
+        const data = await this.txnHoldService.renewHold(txhId, deviceId, lockDto);
+        return {
+            success: true,
+            message: 'Hold lease renewed successfully',
+            data,
+        };
+    }
     async release(txhId, deviceId, lockDto) {
         const data = await this.txnHoldService.releaseHold(txhId, deviceId, lockDto);
         return {
@@ -196,6 +204,33 @@ __decorate([
     __metadata("design:paramtypes", [String, Object, lock_txn_hold_dto_1.LockTxnHoldDto]),
     __metadata("design:returntype", Promise)
 ], TxnHoldController.prototype, "resume", null);
+__decorate([
+    (0, common_1.Post)(':id/renew'),
+    (0, common_1.Version)(api_version_1.API_VERSION),
+    (0, common_1.HttpCode)(common_1.HttpStatus.OK),
+    (0, swagger_1.ApiOperation)({
+        summary: 'Extend the lease this device holds',
+        description: 'LOCKED stays LOCKED; txhLockExpiresOn moves to now + lockTtlSeconds. For a screen that ' +
+            'keeps a recalled document open longer than one lease (resume never extends a live lease). ' +
+            'Only the device holding the lease may renew it, and when txhLockToken is sent it must be ' +
+            'the one resume answered with. A lapsed lease nobody else has taken is still renewed. ' +
+            'Refused: 404 gone, 409 HOLD_CLOSED (converted / cancelled), 403 HOLD_NOT_LEASED_HERE ' +
+            '(HELD, or leased by another device). No resume count, no audit entry.',
+    }),
+    (0, swagger_1.ApiParam)({ name: 'id', schema: { type: 'string', format: 'uuid' }, description: 'txhId' }),
+    (0, swagger_1.ApiHeader)(DEVICE_ID_HEADER_DOC),
+    (0, swagger_1.ApiOkResponse)({ type: txn_hold_response_dto_1.TxnHoldSuccessSingleDto }),
+    (0, swagger_1.ApiBadRequestResponse)({ type: txn_hold_response_dto_1.TxnHoldErrorResponseDto }),
+    (0, swagger_1.ApiForbiddenResponse)({ type: txn_hold_response_dto_1.TxnHoldErrorResponseDto }),
+    (0, swagger_1.ApiNotFoundResponse)({ type: txn_hold_response_dto_1.TxnHoldErrorResponseDto }),
+    (0, swagger_1.ApiConflictResponse)({ type: txn_hold_response_dto_1.TxnHoldErrorResponseDto }),
+    __param(0, (0, common_1.Param)('id', new common_1.ParseUUIDPipe())),
+    __param(1, (0, common_1.Headers)(DEVICE_ID_HEADER)),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object, lock_txn_hold_dto_1.LockTxnHoldDto]),
+    __metadata("design:returntype", Promise)
+], TxnHoldController.prototype, "renew", null);
 __decorate([
     (0, common_1.Post)(':id/release'),
     (0, common_1.Version)(api_version_1.API_VERSION),

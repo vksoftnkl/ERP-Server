@@ -17,6 +17,7 @@ const company_profile_provider_1 = require("./data/providers/company-profile.pro
 const sale_bill_header_provider_1 = require("./data/providers/sale-bill-header.provider");
 const sale_bill_items_provider_1 = require("./data/providers/sale-bill-items.provider");
 const sale_bill_tax_summary_provider_1 = require("./data/providers/sale-bill-tax-summary.provider");
+const sticker_label_provider_1 = require("./data/providers/sticker-label.provider");
 const sale_return_providers_1 = require("./data/providers/sale-return.providers");
 const till_providers_1 = require("./data/providers/till.providers");
 const till_module_1 = require("../../till/till.module");
@@ -29,6 +30,8 @@ const stock_summary_module_1 = require("../../stocks/reports/stock-summary/stock
 const delivery_providers_1 = require("./data/providers/delivery.providers");
 const godown_position_providers_1 = require("./data/providers/godown-position.providers");
 const delivery_challan_providers_1 = require("./data/providers/delivery-challan.providers");
+const stock_conversion_providers_1 = require("./data/providers/stock-conversion.providers");
+const stock_conversion_module_1 = require("../../stocks/stock-conversion/stock-conversion.module");
 const delivery_core_module_1 = require("../../sales/delivery/core/delivery-core.module");
 const delivery_module_1 = require("../../sales/delivery/delivery.module");
 const posting_module_1 = require("../../sales/posting/posting.module");
@@ -63,6 +66,7 @@ exports.PrintRenderModule = PrintRenderModule = __decorate([
             delivery_module_1.DeliveryModule,
             posting_module_1.SalesPostingModule,
             godown_position_module_1.GodownPositionModule,
+            stock_conversion_module_1.StockConversionModule,
         ],
         controllers: [print_render_controller_1.PrintRenderController, print_share_controller_1.PrintShareController],
         providers: [
@@ -79,6 +83,7 @@ exports.PrintRenderModule = PrintRenderModule = __decorate([
             sale_bill_header_provider_1.SaleBillHeaderProvider,
             sale_bill_items_provider_1.SaleBillItemsProvider,
             sale_bill_tax_summary_provider_1.SaleBillTaxSummaryProvider,
+            sticker_label_provider_1.StickerLabelProvider,
             ...sale_return_providers_1.SALE_RETURN_PRINT_PROVIDERS,
             ...till_providers_1.TILL_PRINT_PROVIDERS,
             party_outstanding_providers_1.PartyOutstandingPrintSource,
@@ -93,6 +98,8 @@ exports.PrintRenderModule = PrintRenderModule = __decorate([
             ...godown_position_providers_1.GODOWN_POSITION_PRINT_PROVIDERS,
             delivery_challan_providers_1.DcPrintSource,
             ...delivery_challan_providers_1.DC_PRINT_PROVIDERS,
+            stock_conversion_providers_1.ScvPrintSource,
+            ...stock_conversion_providers_1.SCV_PRINT_PROVIDERS,
             {
                 provide: print_data_provider_registry_1.PRINT_DATA_PROVIDERS,
                 useFactory: (...providers) => providers,
@@ -102,6 +109,7 @@ exports.PrintRenderModule = PrintRenderModule = __decorate([
                     sale_bill_header_provider_1.SaleBillHeaderProvider,
                     sale_bill_items_provider_1.SaleBillItemsProvider,
                     sale_bill_tax_summary_provider_1.SaleBillTaxSummaryProvider,
+                    sticker_label_provider_1.StickerLabelProvider,
                     ...sale_return_providers_1.SALE_RETURN_PRINT_PROVIDERS,
                     ...till_providers_1.TILL_PRINT_PROVIDERS,
                     ...party_outstanding_providers_1.PARTY_OUTSTANDING_PRINT_PROVIDERS,
@@ -110,6 +118,7 @@ exports.PrintRenderModule = PrintRenderModule = __decorate([
                     ...delivery_providers_1.DELIVERY_PRINT_PROVIDERS,
                     ...godown_position_providers_1.GODOWN_POSITION_PRINT_PROVIDERS,
                     ...delivery_challan_providers_1.DC_PRINT_PROVIDERS,
+                    ...stock_conversion_providers_1.SCV_PRINT_PROVIDERS,
                 ],
             },
             print_data_provider_registry_1.PrintDataProviderRegistry,

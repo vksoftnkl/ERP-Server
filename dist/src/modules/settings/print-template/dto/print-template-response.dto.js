@@ -151,6 +151,14 @@ class PrintTemplateVersionPayloadDto {
     ptvMarginLeftMm;
     ptvMarginRightMm;
     ptvColumns;
+    ptvLabelWidthMm;
+    ptvLabelHeightMm;
+    ptvLabelAcross;
+    ptvLabelDown;
+    ptvLabelGapXMm;
+    ptvLabelGapYMm;
+    ptvLabelRotate;
+    ptvLabelDpi;
     ptvLang;
     ptvFontFamily;
     ptvParams;
@@ -235,6 +243,38 @@ __decorate([
     (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, example: 48 }),
     __metadata("design:type", Object)
 ], PrintTemplateVersionPayloadDto.prototype, "ptvColumns", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, example: 50, description: 'Label sheet: one label’s width (mm); null on a non-label design' }),
+    __metadata("design:type", Object)
+], PrintTemplateVersionPayloadDto.prototype, "ptvLabelWidthMm", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, example: 25 }),
+    __metadata("design:type", Object)
+], PrintTemplateVersionPayloadDto.prototype, "ptvLabelHeightMm", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, example: 2 }),
+    __metadata("design:type", Object)
+], PrintTemplateVersionPayloadDto.prototype, "ptvLabelAcross", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, example: 1, description: '1 = a roll, more = a sheet' }),
+    __metadata("design:type", Object)
+], PrintTemplateVersionPayloadDto.prototype, "ptvLabelDown", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 2 }),
+    __metadata("design:type", Number)
+], PrintTemplateVersionPayloadDto.prototype, "ptvLabelGapXMm", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 0 }),
+    __metadata("design:type", Number)
+], PrintTemplateVersionPayloadDto.prototype, "ptvLabelGapYMm", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 0, enum: [0, 90, 180, 270] }),
+    __metadata("design:type", Number)
+], PrintTemplateVersionPayloadDto.prototype, "ptvLabelRotate", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, example: 203, enum: [203, 300, 600] }),
+    __metadata("design:type", Object)
+], PrintTemplateVersionPayloadDto.prototype, "ptvLabelDpi", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ example: 'en-IN' }),
     __metadata("design:type", String)

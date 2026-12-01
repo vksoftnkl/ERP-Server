@@ -23,6 +23,10 @@ export declare const PUR: {
     readonly GRN_LINE_BILLED: "PUR_GRN_LINE_BILLED";
     readonly GRN_NOT_BUILT: "PUR_GRN_NOT_BUILT";
     readonly GRN_OFFBILL_REFUSED: "PUR_GRN_OFFBILL_REFUSED";
+    readonly PO_LINE_NO_QTY: "PUR_PO_LINE_NO_QTY";
+    readonly PO_DISC_OVER_100: "PUR_PO_DISC_OVER_100";
+    readonly PO_EXPECTED_BEFORE_DATE: "PUR_PO_EXPECTED_BEFORE_DATE";
+    readonly PO_CREDIT_DAYS_MAX: "PUR_PO_CREDIT_DAYS_MAX";
 };
 export interface PurErrorDetail {
     field: string;

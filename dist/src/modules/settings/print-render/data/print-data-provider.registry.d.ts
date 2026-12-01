@@ -1,4 +1,4 @@
-import { PrintDataProvider } from './print-data-provider.types';
+import { PrintDataProvider, PrintDataProviderField } from './print-data-provider.types';
 export declare const PRINT_DATA_PROVIDERS: unique symbol;
 export declare class PrintDataProviderRegistry {
     private readonly logger;
@@ -11,5 +11,6 @@ export declare class PrintDataProviderRegistry {
         code: string;
         label: string;
         cardinality: 'one' | 'many';
+        fields?: PrintDataProviderField[];
     }>;
 }

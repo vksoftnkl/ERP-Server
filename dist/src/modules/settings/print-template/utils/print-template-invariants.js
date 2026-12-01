@@ -2,6 +2,9 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.collectTemplateInvariantErrors = collectTemplateInvariantErrors;
 exports.collectVersionInvariantErrors = collectVersionInvariantErrors;
+exports.hasLabelSheet = hasLabelSheet;
+exports.collectLabelSheetErrors = collectLabelSheetErrors;
+exports.collectLabelBodyErrors = collectLabelBodyErrors;
 exports.collectDatasetInvariantErrors = collectDatasetInvariantErrors;
 exports.collectDatasetSetInvariantErrors = collectDatasetSetInvariantErrors;
 const print_template_error_codes_1 = require("../types/print-template-error-codes");
@@ -265,6 +268,119 @@ function collectVersionInvariantErrors(version, path = '') {
     checkVersionLang(version, path, errors);
     checkVersionParams(version, path, errors);
     return errors;
+}
+const SHEET_CORE_KEYS = [
+    'ptvLabelWidthMm',
+    'ptvLabelHeightMm',
+    'ptvLabelAcross',
+    'ptvLabelDown',
+    'ptvLabelDpi',
+];
+function hasLabelSheet(sheet) {
+    return SHEET_CORE_KEYS.some((key) => sheet[key] !== null);
+}
+function collectLabelSheetErrors(version, isLabelPurpose, path = '') {
+    const errors = [];
+    const where = path ? `${path}: ` : '';
+    if (!isLabelPurpose) {
+        const carried = SHEET_CORE_KEYS.find((key) => version[key] !== null) ??
+            (version.ptvLabelGapXMm !== 0
+                ? 'ptvLabelGapXMm'
+                : version.ptvLabelGapYMm !== 0
+                    ? 'ptvLabelGapYMm'
+                    : version.ptvLabelRotate !== 0
+                        ? 'ptvLabelRotate'
+                        : null);
+        if (carried) {
+            errors.push({
+                field: carried,
+                code: print_template_error_codes_1.PrintTemplateErrorCode.LABEL_SHEET_NOT_LABEL,
+                message: `${where}only Item, Pack and Shelf label designs take a label sheet — clear ${carried}, ` +
+                    'or give the template a label purpose',
+            });
+        }
+        return errors;
+    }
+    const missing = SHEET_CORE_KEYS.filter((key) => version[key] === null);
+    if (missing.length > 0) {
+        errors.push({
+            field: missing[0],
+            code: print_template_error_codes_1.PrintTemplateErrorCode.LABEL_SHEET_REQUIRED,
+            message: `${where}a label design needs its label size, labels across and down, and dpi (missing: ${missing.join(', ')})`,
+        });
+    }
+    const invalid = (field, message) => {
+        errors.push({ field, code: print_template_error_codes_1.PrintTemplateErrorCode.LABEL_SHEET_INVALID, message: `${where}${message}` });
+    };
+    for (const key of ['ptvLabelWidthMm', 'ptvLabelHeightMm']) {
+        const value = version[key];
+        if (value !== null && !(value > 0 && value <= print_template_constants_1.PTV_LABEL_SIZE_MAX_MM)) {
+            invalid(key, `${key} must be more than 0 and at most ${print_template_constants_1.PTV_LABEL_SIZE_MAX_MM} mm`);
+        }
+    }
+    const across = version.ptvLabelAcross;
+    if (across !== null && !(Number.isInteger(across) && across >= print_template_constants_1.PTV_LABEL_ACROSS_MIN && across <= print_template_constants_1.PTV_LABEL_ACROSS_MAX)) {
+        invalid('ptvLabelAcross', `ptvLabelAcross must be ${print_template_constants_1.PTV_LABEL_ACROSS_MIN} to ${print_template_constants_1.PTV_LABEL_ACROSS_MAX}`);
+    }
+    const down = version.ptvLabelDown;
+    if (down !== null && !(Number.isInteger(down) && down >= print_template_constants_1.PTV_LABEL_DOWN_MIN && down <= print_template_constants_1.PTV_LABEL_DOWN_MAX)) {
+        invalid('ptvLabelDown', `ptvLabelDown must be ${print_template_constants_1.PTV_LABEL_DOWN_MIN} to ${print_template_constants_1.PTV_LABEL_DOWN_MAX} (1 = a roll)`);
+    }
+    for (const key of ['ptvLabelGapXMm', 'ptvLabelGapYMm']) {
+        const value = version[key];
+        if (!(value >= 0 && value <= print_template_constants_1.PTV_LABEL_GAP_MAX_MM)) {
+            invalid(key, `${key} must be 0 or more (at most ${print_template_constants_1.PTV_LABEL_GAP_MAX_MM} mm)`);
+        }
+    }
+    if (!print_template_constants_1.PTV_LABEL_ROTATES.includes(version.ptvLabelRotate)) {
+        invalid('ptvLabelRotate', `ptvLabelRotate must be one of ${print_template_constants_1.PTV_LABEL_ROTATES.join(', ')}`);
+    }
+    const dpi = version.ptvLabelDpi;
+    if (dpi !== null && !print_template_constants_1.PTV_LABEL_DPIS.includes(dpi)) {
+        invalid('ptvLabelDpi', `ptvLabelDpi must be one of ${print_template_constants_1.PTV_LABEL_DPIS.join(', ')}`);
+    }
+    if (!print_template_constants_1.PTV_LABEL_PAPER_CODES.includes(version.ptvPaperCode.trim().toUpperCase())) {
+        invalid('ptvPaperCode', `a label design prints on ${print_template_constants_1.PTV_LABEL_PAPER_CODES.join(' (a roll) or ')} (a sheet), not ${version.ptvPaperCode}`);
+    }
+    if (version.ptvEngine !== print_template_constants_1.PTV_JSON_ENGINE) {
+        invalid('ptvEngine', `a label design uses the ${print_template_constants_1.PTV_JSON_ENGINE} engine, not ${version.ptvEngine}`);
+    }
+    return errors;
+}
+function collectLabelBodyErrors(body, datasets, path = '') {
+    const where = path ? `${path}: ` : '';
+    const refuse = (why) => [
+        {
+            field: 'ptvBody',
+            code: print_template_error_codes_1.PrintTemplateErrorCode.LABEL_BODY_INVALID,
+            message: `${where}a label design must have one Report header band reading the label fields — ${why}`,
+        },
+    ];
+    let parsed;
+    try {
+        parsed = JSON.parse(body);
+    }
+    catch {
+        return refuse('the body is not JSON');
+    }
+    const bands = parsed?.bands;
+    if (!Array.isArray(bands) || bands.length !== 1) {
+        return refuse(`it has ${Array.isArray(bands) ? bands.length : 0} bands`);
+    }
+    const band = bands[0];
+    if (!band || band.type !== 'REPORT_HEADER') {
+        return refuse(`its band is ${String(band?.type ?? 'of no type')}`);
+    }
+    if (band.dataset !== undefined && band.dataset !== null && band.dataset !== '') {
+        return refuse('the band must not repeat over a dataset');
+    }
+    const readsLabel = datasets.some((dataset) => dataset.ptdRole === 'MASTER' &&
+        dataset.ptdSourceKind === 'PROVIDER' &&
+        (dataset.ptdProviderCode ?? '').toLowerCase() === print_template_constants_1.PTD_LABEL_PROVIDER_CODE);
+    if (!readsLabel) {
+        return refuse(`no MASTER dataset reads the ${print_template_constants_1.PTD_LABEL_PROVIDER_CODE} provider`);
+    }
+    return [];
 }
 function checkDatasetRole(dataset, path, errors) {
     if (!print_template_constants_1.PTD_ROLES.includes(dataset.ptdRole)) {

@@ -53,9 +53,15 @@ class ItemPayloadDto {
     item_price_list;
     item_weigh_scale;
     item_retail_item;
-    item_is_kit;
-    item_auto_break;
-    item_auto_make;
+    item_stock_policy;
+    item_stock_policy_at_bill;
+    item_is_pack_of_input;
+    item_packing_charge;
+    item_food_type;
+    item_label_note;
+    item_is_scrap;
+    item_scrap_rate;
+    item_scrap_of_item_id;
     item_allow_loyalty;
     item_allow_promo;
     item_has_offer;
@@ -94,6 +100,8 @@ class ItemPayloadDto {
     item_cust_group_name;
     item_base_unit_name;
     item_default_tax_name;
+    item_barcode_sticker_name;
+    item_scrap_of_item_name;
     item_units_in_use;
 }
 exports.ItemPayloadDto = ItemPayloadDto;
@@ -250,17 +258,44 @@ __decorate([
     __metadata("design:type", Boolean)
 ], ItemPayloadDto.prototype, "item_retail_item", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)(),
+    (0, swagger_1.ApiProperty)({ enum: ['NORMAL', 'MAKE_WHEN_SHORT', 'NO_STOCK'] }),
+    __metadata("design:type", String)
+], ItemPayloadDto.prototype, "item_stock_policy", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        description: 'N3: true when the bill honours the Stock policy today (NORMAL). False for MAKE_WHEN_SHORT / ' +
+            'NO_STOCK until kit phase C: the bill still sells from stock — the card shows its amber line.',
+    }),
     __metadata("design:type", Boolean)
-], ItemPayloadDto.prototype, "item_is_kit", void 0);
+], ItemPayloadDto.prototype, "item_stock_policy_at_bill", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)(),
     __metadata("design:type", Boolean)
-], ItemPayloadDto.prototype, "item_auto_break", void 0);
+], ItemPayloadDto.prototype, "item_is_pack_of_input", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ description: 'Per 1 base unit, w/o GST.' }),
+    __metadata("design:type", Number)
+], ItemPayloadDto.prototype, "item_packing_charge", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ nullable: true, type: String, enum: ['VEG', 'NON_VEG', 'NOT_FOOD'] }),
+    __metadata("design:type", Object)
+], ItemPayloadDto.prototype, "item_food_type", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ nullable: true, type: String }),
+    __metadata("design:type", Object)
+], ItemPayloadDto.prototype, "item_label_note", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)(),
     __metadata("design:type", Boolean)
-], ItemPayloadDto.prototype, "item_auto_make", void 0);
+], ItemPayloadDto.prototype, "item_is_scrap", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ nullable: true, type: Number, description: 'w/o GST per base unit.' }),
+    __metadata("design:type", Object)
+], ItemPayloadDto.prototype, "item_scrap_rate", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ nullable: true, type: String, format: 'uuid' }),
+    __metadata("design:type", Object)
+], ItemPayloadDto.prototype, "item_scrap_of_item_id", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)(),
     __metadata("design:type", Boolean)
@@ -464,11 +499,28 @@ __decorate([
 ], ItemPayloadDto.prototype, "item_default_tax_name", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
+        type: String,
+        nullable: true,
+        description: 'Sticker printing S-P1: the Sticker design (print_template ptl_name of item_barcode_sticker_id), ' +
+            'resolved on the composite get endpoint',
+    }),
+    __metadata("design:type", Object)
+], ItemPayloadDto.prototype, "item_barcode_sticker_name", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        type: String,
+        nullable: true,
+        description: 'Kit phase 1 A: the name of item_scrap_of_item_id (composite get and save).',
+    }),
+    __metadata("design:type", Object)
+], ItemPayloadDto.prototype, "item_scrap_of_item_name", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
         type: Boolean,
         description: 'Composite get only (item master review 11-20 Q2): true once any unit row of the item, ' +
-            'live or removed, is on a document line or a stock row. While false the base row\'s unit ' +
-            'may still be re-picked on the same row (iuc_id kept); once true that save is a 409 ' +
-            'ITEM_UNIT_IN_USE.',
+            'live or removed, is on a document line or a stock row. Information for the card\'s confirm: ' +
+            'since 2026-11-21 the base row\'s unit may be re-picked either way (iuc_id kept), and every ' +
+            'document and stock row then reads the new unit.',
     }),
     __metadata("design:type", Boolean)
 ], ItemPayloadDto.prototype, "item_units_in_use", void 0);

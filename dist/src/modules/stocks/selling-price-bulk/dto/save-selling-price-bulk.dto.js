@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SaveSellingPriceBulkDto = exports.SaveSellingPriceRowDto = exports.SaveSellingPriceLevelDto = exports.SELLING_PROFIT_TYPES = exports.MAX_SAVE_ROWS = void 0;
+exports.SaveSellingPriceBulkDto = exports.SaveFromPurchaseDto = exports.SaveSellingPriceRowDto = exports.SaveSellingPriceLevelDto = exports.SELLING_PROFIT_TYPES = exports.MAX_SAVE_ROWS = void 0;
 const swagger_1 = require("@nestjs/swagger");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -71,6 +71,8 @@ class SaveSellingPriceRowDto {
     minPrice;
     roundOff;
     profitType;
+    scope;
+    isNew;
     maxPrice;
 }
 exports.SaveSellingPriceRowDto = SaveSellingPriceRowDto;
@@ -188,6 +190,31 @@ __decorate([
 ], SaveSellingPriceRowDto.prototype, "profitType", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
+        enum: selling_price_bulk_types_1.PRICE_SCOPES,
+        nullable: true,
+        description: "Change Selling Price P1 (plan 2026-11-23 §4.6) — THIS line's scope, decided per line by " +
+            'menu 30: CHAIN = the All branches line (head office), BRANCH = the branch on screen. ' +
+            "Absent or null: the body's scope (default BRANCH), as before. CHAIN from a caller who is " +
+            'not head office is a 403 STOCK_PRICE_CHAIN_HQ_ONLY (field rows.<lineNo>.scope), never a ' +
+            "silent downgrade. With priceScope it is §5.5's table, per line.",
+    }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)(selling_price_bulk_types_1.PRICE_SCOPES),
+    __metadata("design:type", Object)
+], SaveSellingPriceRowDto.prototype, "scope", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        default: false,
+        description: 'P1 §4.8 — a + Line (Ctrl+D) line: a NEW key at its scope. A live line of the same item, ' +
+            'unit and MRP / sale price already at the target scope on the day is a 422 ' +
+            'STOCK_PRICE_LINE_EXISTS (params unit, mrp, branch, n; existingIpmId names the line). ' +
+            'An MRP of 0 on an MRP-tracked item is still STOCK_PRICE_BUCKET_MRP_ZERO.',
+    }),
+    (0, dtoDecorators_1.OptionalBoolean)(),
+    __metadata("design:type", Boolean)
+], SaveSellingPriceRowDto.prototype, "isNew", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
         type: Number,
         nullable: true,
         example: 4600,
@@ -199,6 +226,21 @@ __decorate([
     (0, dtoDecorators_1.NullableNumber)(0),
     __metadata("design:type", Object)
 ], SaveSellingPriceRowDto.prototype, "maxPrice", void 0);
+class SaveFromPurchaseDto {
+    piId;
+    accYear;
+}
+exports.SaveFromPurchaseDto = SaveFromPurchaseDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ format: 'uuid', description: 'purchase.pur_invoice.pi_id of the POSTED bill the view was opened from.' }),
+    (0, dtoDecorators_1.RequiredUuid)(),
+    __metadata("design:type", String)
+], SaveFromPurchaseDto.prototype, "piId", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: '2026-2027', description: "The bill's acc year (pi_acc_year)." }),
+    (0, class_validator_1.Matches)(/^\d{4}-\d{4}$/, { message: 'fromPurchase.accYear must look like 2026-2027' }),
+    __metadata("design:type", String)
+], SaveFromPurchaseDto.prototype, "accYear", void 0);
 class SaveSellingPriceBulkDto {
     companyId;
     branchId;
@@ -208,6 +250,7 @@ class SaveSellingPriceBulkDto {
     rows;
     userId;
     originMenuId;
+    fromPurchase;
 }
 exports.SaveSellingPriceBulkDto = SaveSellingPriceBulkDto;
 __decorate([
@@ -221,13 +264,16 @@ __decorate([
     __metadata("design:type", String)
 ], SaveSellingPriceBulkDto.prototype, "branchId", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({
+    (0, swagger_1.ApiPropertyOptional)({
         enum: selling_price_bulk_types_1.PRICE_SCOPES,
-        description: 'The header radio. BRANCH = This branch, CHAIN = All branches. It is not a filter on ' +
+        default: 'BRANCH',
+        description: 'The old header radio, now the DEFAULT for rows that send no scope of their own ' +
+            '(rows[].scope, P1 §4.6). BRANCH = This branch, CHAIN = All branches. It is not a filter on ' +
             'what was displayed: it decides which row S1 looks for, and therefore whether the save ' +
             'updates a row or creates one. CHAIN from a non-HQ caller is a 403, never a silent ' +
-            'downgrade to BRANCH.',
+            'downgrade to BRANCH. Absent: BRANCH (menu 244 and older callers).',
     }),
+    (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsIn)(selling_price_bulk_types_1.PRICE_SCOPES),
     __metadata("design:type", Object)
 ], SaveSellingPriceBulkDto.prototype, "scope", void 0);
@@ -289,4 +335,21 @@ __decorate([
     (0, dtoDecorators_1.OptionalInteger)(1),
     __metadata("design:type", Number)
 ], SaveSellingPriceBulkDto.prototype, "originMenuId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        type: SaveFromPurchaseDto,
+        description: 'Change Selling Price P2 (plan 2026-11-24 §7.3) — a save from menu 30 opened after a purchase ' +
+            '(GET /stock/price-bulk/purchase-lines). After P1\'s checks: the bill must be POSTED at this ' +
+            'company and branch (404 STOCK_PRICE_BILL_NOT_FOUND / 422 STOCK_PRICE_BILL_NOT_POSTED); in the ' +
+            "transaction, after S1 locks the rows, a row of the bill's item and key that a LATER posted bill " +
+            'bought refuses the save (409 STOCK_PRICE_LATER_PURCHASE, field rows.<n>, params bill / date / ' +
+            'item / unit / cost) — nothing is written. Every row is logged "From purchase PI-… (dd-MM-yyyy)", ' +
+            'and one PRICES_REVIEWED step goes on the bill when a row is written. The confirm round trip ' +
+            '(needsConfirm → confirmed: true) re-sends it. Absent: P1 exactly.',
+    }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.ValidateNested)(),
+    (0, class_transformer_1.Type)(() => SaveFromPurchaseDto),
+    __metadata("design:type", SaveFromPurchaseDto)
+], SaveSellingPriceBulkDto.prototype, "fromPurchase", void 0);
 //# sourceMappingURL=save-selling-price-bulk.dto.js.map

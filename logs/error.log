@@ -22321,3 +22321,216 @@ Foreign key constraint violated on the constraint: `fk_so_device`
     at async SaleOrderController.save (/home/vk/Dev/erp/ERP server/src/modules/sales/sale-order/sale-order.controller.ts:111:18)
 2026-11-19T12:26:26.666Z ERROR [HttpError] 500 POST /api/v1/sale-orders/create code=INTERNAL_ERROR platform=- build=- version=- device=- company=019cc7fc-3547-74a6-b65b-179b9db989a6 user=VIJAY
 2026-11-20T06:13:28.933Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-26T12:38:25.586Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=- company=- user=VKPOS
+2026-11-26T13:58:15.081Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/invoices/save
+Error: PURCHASE_BILL 01a21826-54da-7cb9-8b03-6e6b370e4a9a produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:68:13)
+    at PurchaseInvoiceService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:1546:40)
+    at async piId.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:296:25)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseInvoiceService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:262:18)
+    at async PurchaseInvoiceController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.controller.ts:30:18)
+2026-11-26T13:58:15.081Z ERROR [HttpError] 500 POST /api/v1/purchase/invoices/save code=INTERNAL_ERROR platform=- build=- version=- device=- company=- user=VKPOS
+2026-11-26T13:58:39.297Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/invoices/save
+Error: PURCHASE_BILL 01a21826-b38f-77c7-a72e-81aea4ba5bf1 produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:68:13)
+    at PurchaseInvoiceService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:1546:40)
+    at async piId.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:296:25)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseInvoiceService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:262:18)
+    at async PurchaseInvoiceController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.controller.ts:30:18)
+2026-11-26T13:58:39.297Z ERROR [HttpError] 500 POST /api/v1/purchase/invoices/save code=INTERNAL_ERROR platform=- build=- version=- device=- company=- user=VKPOS
+2026-11-26T13:58:39.361Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/invoices/save
+Error: PURCHASE_BILL 01a21826-b3d8-75d8-ac88-52319892f8b8 produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:68:13)
+    at PurchaseInvoiceService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:1546:40)
+    at async piId.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:296:25)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseInvoiceService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:262:18)
+    at async PurchaseInvoiceController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.controller.ts:30:18)
+2026-11-26T13:58:39.362Z ERROR [HttpError] 500 POST /api/v1/purchase/invoices/save code=INTERNAL_ERROR platform=- build=- version=- device=- company=- user=VKPOS
+2026-11-26T13:58:49.231Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/invoices/save
+Error: PURCHASE_BILL 01a21826-da65-7bb6-a95c-5618b98b3f91 produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:68:13)
+    at PurchaseInvoiceService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:1546:40)
+    at async piId.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:296:25)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseInvoiceService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:262:18)
+    at async PurchaseInvoiceController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.controller.ts:30:18)
+2026-11-26T13:58:49.231Z ERROR [HttpError] 500 POST /api/v1/purchase/invoices/save code=INTERNAL_ERROR platform=- build=- version=- device=- company=- user=VKPOS
+2026-11-26T13:58:49.294Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/invoices/save
+Error: PURCHASE_BILL 01a21826-daa5-7d89-9c33-77940f416a47 produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:68:13)
+    at PurchaseInvoiceService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:1546:40)
+    at async piId.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:296:25)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseInvoiceService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:262:18)
+    at async PurchaseInvoiceController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.controller.ts:30:18)
+2026-11-26T13:58:49.294Z ERROR [HttpError] 500 POST /api/v1/purchase/invoices/save code=INTERNAL_ERROR platform=- build=- version=- device=- company=- user=VKPOS
+2026-11-27T05:55:05.838Z ERROR [ModuleExceptionFilter] GET /api/v1/stock/price-bulk/purchase-lines?companyId=019c8ea6-19e9-78a8-b15f-749e1cde7292&branchId=019c8ea7-b0f5-72d5-96a5-1abfc80cc8ab&accYear=2026-2027&piId=01a21b92-547a-7518-a1d6-5339d7f8cfe7
+PrismaClientKnownRequestError: 
+Invalid `prisma.$queryRaw()` invocation:
+
+
+Raw query failed. Code: `42883`. Message: `ERROR: function left(character varying, bigint) does not exist
+HINT: No function matches the given name and argument types. You might need to add explicit type casts.`
+    at ei.handleRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:228:13)
+    at ei.handleAndLogRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:174:12)
+    at ei.request (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:143:12)
+    at async a (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:833:24)
+    at async Promise.all (index 0)
+    at async PurchasePriceStepService.changesSince (/home/vk/Dev/erp/ERP server/src/modules/stocks/selling-price-bulk/purchase-price-step.service.ts:572:32)
+    at async PurchasePriceStepService.purchaseLines (/home/vk/Dev/erp/ERP server/src/modules/stocks/selling-price-bulk/purchase-price-step.service.ts:520:21)
+    at async SellingPriceBulkController.purchaseLines (/home/vk/Dev/erp/ERP server/src/modules/stocks/selling-price-bulk/selling-price-bulk.controller.ts:163:18)
+2026-11-27T05:55:05.839Z ERROR [HttpError] 500 GET /api/v1/stock/price-bulk/purchase-lines code=INTERNAL_ERROR platform=- build=- version=- device=- company=- user=VKPOS
+2026-11-27T08:28:49.198Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/invoices/cancel
+PrismaClientKnownRequestError: 
+Invalid `prisma.$queryRaw()` invocation:
+
+
+Raw query failed. Code: `40P01`. Message: `ERROR: deadlock detected
+DETAIL: Process 29923 waits for ExclusiveLock on advisory lock [28928,4122165332,2026906032,2]; blocked by process 27938.
+Process 27938 waits for ExclusiveLock on advisory lock [28928,536731239,1079163831,1]; blocked by process 29923.
+HINT: See server log for query details.`
+    at ei.handleRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:228:13)
+    at ei.handleAndLogRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:174:12)
+    at ei.request (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:143:12)
+    at async a (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:833:24)
+    at async acquireVoucherScopeLock (/home/vk/Dev/erp/ERP server/src/common/Sequence/voucher-sequence.helper.ts:1024:3)
+    at async <anonymous> (/home/vk/Dev/erp/ERP server/src/common/Sequence/voucher-sequence.helper.ts:204:9)
+    at async allocateVoucherNumber (/home/vk/Dev/erp/ERP server/src/common/Sequence/voucher-sequence.helper.ts:203:7)
+    at async VoucherPostingService.reverseLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:503:20)
+    at async prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:541:9)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+2026-11-27T08:28:49.199Z ERROR [HttpError] 500 POST /api/v1/purchase/invoices/cancel code=INTERNAL_ERROR platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-28T05:21:40.290Z ERROR [ModuleExceptionFilter] POST /api/v1/account-ledger-masters/create
+PrismaClientUnknownRequestError: 
+Invalid `tx.accLedgerMaster.create()` invocation in
+/home/vk/Dev/erp/ERP server/src/modules/accountsModule/accountLedgerMasters/account-ledger-masters.service.ts:333:46
+
+  330   ledCreatedBy: createdBy,
+  331 };
+  332 this.applyOptionalFields(data, saveAccountLedgerMasterDto);
+→ 333 const created = await tx.accLedgerMaster.create(
+Error occurred during query execution:
+ConnectorError(ConnectorError { user_facing_error: None, kind: QueryError(PostgresError { code: "23514", message: "new row for relation \"acc_ledger_master\" violates check constraint \"chk_led_sez_consistency\"", severity: "ERROR", detail: Some("Failing row contains (01a2209a-1bab-7454-b46c-4459f0a706b7, 019eee86-f34b-7ddc-91e2-efca49e5e8e8, ZT-LED-14, null, null, null, Sundry Debtors, null, , f, f, f, null, null, null, null, null, null, null, null, null, null, null, null, Tamil Nadu, 33, null, India, null, null, null, null, null, null, null, null, null, null, null, t, 0, null, t, f, f, f, f, null, null, 2026-11-28 10:51:40.265+05:30, 019e441b-6e48-7918-b246-b857ffb35db1, 2026-11-28 10:51:40.266+05:30, null, null, null, null, 0, 0, 0, UNREGISTERED, DR, null, null, PARTY, null, null, null, null, null, null, null, f, null, null, f, null, null, null, null, 0, null, null, f, null, null, null)."), column: None, hint: None }), transient: false })
+    at ei.handleRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:237:13)
+    at ei.handleAndLogRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:174:12)
+    at ei.request (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:143:12)
+    at async a (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:833:24)
+    at async AccountLedgerMastersService.createLedgerWithinTx (/home/vk/Dev/erp/ERP server/src/modules/accountsModule/accountLedgerMasters/account-ledger-masters.service.ts:333:21)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async AccountLedgerMastersService.createLedger (/home/vk/Dev/erp/ERP server/src/modules/accountsModule/accountLedgerMasters/account-ledger-masters.service.ts:283:14)
+    at async AccountLedgerMastersController.save (/home/vk/Dev/erp/ERP server/src/modules/accountsModule/accountLedgerMasters/account-ledger-masters.controller.ts:117:18)
+2026-11-28T05:21:40.291Z ERROR [HttpError] 500 POST /api/v1/account-ledger-masters/create code=INTERNAL_ERROR platform=- build=- version=- device=019e4e4c-9f08-7211-afe0-409b88a62180 company=- user=VKPOS
+2026-11-28T05:30:20.060Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019e4e4c-9f08-7211-afe0-409b88a62180 company=- user=VKPOS
+2026-11-28T07:22:07.647Z ERROR [AllExceptionsFilter] GET /api/v1/reports/ledger-statement/vouchers?companyId=019c8ea6-19e9-78a8-b15f-749e1cde7292&accYear=2026-2027&branchId=019c8ea7-b0f5-72d5-96a5-1abfc80cc8ab&ledgerId=01a0a4c5-c5b1-7bb4-ae1a-b852289d8449&fromDate=2026-04-01&toDate=2026-11-28&includeCancelled=true&withBillRefs=true&withLegs=false&page=1&pageSize=500
+PrismaClientKnownRequestError: 
+Invalid `prisma.$queryRaw()` invocation:
+
+
+Raw query failed. Code: `22P02`. Message: `ERROR: invalid input syntax for type uuid: "VKPOS"`
+    at ei.handleRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:228:13)
+    at ei.handleAndLogRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:174:12)
+    at ei.request (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:143:12)
+    at async a (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:833:24)
+    at async Promise.all (index 1)
+    at async LedgerStatementService.vouchers (/home/vk/Dev/erp/ERP server/src/modules/reports/ledger-statement/ledger-statement.service.ts:195:28)
+    at async LedgerStatementController.vouchers (/home/vk/Dev/erp/ERP server/src/modules/reports/ledger-statement/ledger-statement.controller.ts:110:18)
+2026-11-28T07:22:07.647Z ERROR [HttpError] 500 GET /api/v1/reports/ledger-statement/vouchers code=INTERNAL_ERROR platform=- build=- version=- device=019e4e4c-9f08-7211-afe0-409b88a62180 company=- user=VKPOS
+2026-11-28T07:22:15.108Z ERROR [AllExceptionsFilter] GET /api/v1/reports/ledger-statement/vouchers?companyId=019c8ea6-19e9-78a8-b15f-749e1cde7292&accYear=2026-2027&branchId=019c8ea7-b0f5-72d5-96a5-1abfc80cc8ab&ledgerId=01a0a4c5-c5b1-7bb4-ae1a-b852289d8449&fromDate=2026-04-01&toDate=2026-11-28&includeCancelled=true&withBillRefs=true&withLegs=false&page=1&pageSize=500
+PrismaClientKnownRequestError: 
+Invalid `prisma.$queryRaw()` invocation:
+
+
+Raw query failed. Code: `22P02`. Message: `ERROR: invalid input syntax for type uuid: "VKPOS"`
+    at ei.handleRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:228:13)
+    at ei.handleAndLogRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:174:12)
+    at ei.request (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:143:12)
+    at async a (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:833:24)
+    at async Promise.all (index 1)
+    at async LedgerStatementService.vouchers (/home/vk/Dev/erp/ERP server/src/modules/reports/ledger-statement/ledger-statement.service.ts:195:28)
+    at async LedgerStatementController.vouchers (/home/vk/Dev/erp/ERP server/src/modules/reports/ledger-statement/ledger-statement.controller.ts:110:18)
+2026-11-28T07:22:15.108Z ERROR [HttpError] 500 GET /api/v1/reports/ledger-statement/vouchers code=INTERNAL_ERROR platform=- build=- version=- device=019e4e4c-9f08-7211-afe0-409b88a62180 company=- user=VKPOS
+2026-11-28T07:22:19.924Z ERROR [AllExceptionsFilter] GET /api/v1/reports/ledger-statement/vouchers?companyId=019c8ea6-19e9-78a8-b15f-749e1cde7292&accYear=2026-2027&branchId=019c8ea7-b0f5-72d5-96a5-1abfc80cc8ab&ledgerId=01a0a4c5-c5b1-7bb4-ae1a-b852289d8449&fromDate=2026-04-01&toDate=2026-11-28&includeCancelled=true&withBillRefs=true&withLegs=false&page=1&pageSize=500
+PrismaClientKnownRequestError: 
+Invalid `prisma.$queryRaw()` invocation:
+
+
+Raw query failed. Code: `22P02`. Message: `ERROR: invalid input syntax for type uuid: "VKPOS"`
+    at ei.handleRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:228:13)
+    at ei.handleAndLogRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:174:12)
+    at ei.request (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:143:12)
+    at async a (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:833:24)
+    at async Promise.all (index 1)
+    at async LedgerStatementService.vouchers (/home/vk/Dev/erp/ERP server/src/modules/reports/ledger-statement/ledger-statement.service.ts:195:28)
+    at async LedgerStatementController.vouchers (/home/vk/Dev/erp/ERP server/src/modules/reports/ledger-statement/ledger-statement.controller.ts:110:18)
+2026-11-28T07:22:19.924Z ERROR [HttpError] 500 GET /api/v1/reports/ledger-statement/vouchers code=INTERNAL_ERROR platform=- build=- version=- device=019e4e4c-9f08-7211-afe0-409b88a62180 company=- user=VKPOS
+2026-11-30T05:49:04.317Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/grns/save
+Error: GRN 01a22aff-18d5-7102-b550-a895756a3ec1 produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:68:13)
+    at PurchaseGrnService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:718:40)
+    at async id.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:445:23)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseGrnService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:351:16)
+    at async PurchaseGrnController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:880:18)
+2026-11-30T05:49:04.317Z ERROR [HttpError] 500 POST /api/v1/purchase/grns/save code=INTERNAL_ERROR platform=- build=- version=- device=019e4e4c-9f08-7211-afe0-409b88a62180 company=- user=VKPOS
+2026-11-30T05:49:12.326Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/grns/save
+Error: GRN 01a22aff-18d5-7102-b550-a895756a3ec1 produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:68:13)
+    at PurchaseGrnService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:718:40)
+    at async id.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:445:23)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseGrnService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:351:16)
+    at async PurchaseGrnController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:880:18)
+2026-11-30T05:49:12.326Z ERROR [HttpError] 500 POST /api/v1/purchase/grns/save code=INTERNAL_ERROR platform=- build=- version=- device=019e4e4c-9f08-7211-afe0-409b88a62180 company=- user=VKPOS
+2026-11-30T05:49:21.269Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/grns/save
+Error: GRN 01a22aff-18d5-7102-b550-a895756a3ec1 produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:68:13)
+    at PurchaseGrnService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:718:40)
+    at async id.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:445:23)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseGrnService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:351:16)
+    at async PurchaseGrnController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:880:18)
+2026-11-30T05:49:21.269Z ERROR [HttpError] 500 POST /api/v1/purchase/grns/save code=INTERNAL_ERROR platform=- build=- version=- device=019e4e4c-9f08-7211-afe0-409b88a62180 company=- user=VKPOS
+2026-11-30T05:49:32.601Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/grns/save
+Error: GRN 01a22aff-18d5-7102-b550-a895756a3ec1 produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:68:13)
+    at PurchaseGrnService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:718:40)
+    at async id.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:445:23)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseGrnService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:351:16)
+    at async PurchaseGrnController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/grn/purchase-grn.ts:880:18)
+2026-11-30T05:49:32.601Z ERROR [HttpError] 500 POST /api/v1/purchase/grns/save code=INTERNAL_ERROR platform=- build=- version=- device=019e4e4c-9f08-7211-afe0-409b88a62180 company=- user=VKPOS
+2026-11-30T05:55:01.986Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011
+2026-11-30T08:37:40.666Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-30T08:37:51.591Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-30T08:41:10.535Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-30T08:41:23.360Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-30T08:42:10.453Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-30T12:50:11.127Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-30T12:52:43.334Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-30T12:53:20.017Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-30T12:53:29.901Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-11-30T12:54:00.005Z ERROR [HttpError] 503 POST /api/v1/gst/company-credentials/verify code=GST_SWITCHED_OFF platform=- build=- version=- device=019e4e4c-9f08-7211-afe0-409b88a62180 company=- user=VKPOS
+2026-11-30T12:57:49.938Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-12-01T04:29:53.738Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/invoices/save
+PrismaClientKnownRequestError: 
+Invalid `prisma.$queryRaw()` invocation:
+
+
+Raw query failed. Code: `23505`. Message: `Key (avh_company_id, avh_branch_id, avh_voucher_type_id, avh_acc_year, avh_voucher_no)=(019cc885-d0f4-771b-a7d1-7c98f9ff3ac1, 019d9b39-3dbd-702a-8c7a-90aa1bee679a, 53, 2026-2027, 19) already exists.`
+    at ei.handleRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:228:13)
+    at ei.handleAndLogRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:174:12)
+    at ei.request (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:143:12)
+    at async a (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:833:24)
+    at async VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:97:22)
+    at async PurchaseInvoiceService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:1553:20)
+    at async piId.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:297:25)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseInvoiceService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:263:18)
+    at async PurchaseInvoiceController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.controller.ts:30:18)
+2026-12-01T04:29:53.738Z ERROR [HttpError] 500 POST /api/v1/purchase/invoices/save code=INTERNAL_ERROR platform=- build=- version=- device=01a14a14-a211-7f53-a5f4-668222f3dc44 company=- user=VKPOS
+2026-12-01T05:14:12.798Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-12-01T06:35:25.002Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-12-01T08:03:51.102Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011

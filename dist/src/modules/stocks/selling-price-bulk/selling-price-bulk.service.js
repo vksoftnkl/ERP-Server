@@ -8,9 +8,13 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SellingPriceBulkService = void 0;
 const common_1 = require("@nestjs/common");
+const item_recipe_service_1 = require("../../Inventory/item-recipe/item-recipe.service");
 const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
@@ -23,12 +27,14 @@ const list_selling_price_query_dto_1 = require("./dto/list-selling-price-query.d
 const below_cost_policy_helper_1 = require("./below-cost-policy.helper");
 const selling_price_math_helper_1 = require("./selling-price-math.helper");
 const selling_price_scope_helper_1 = require("./selling-price-scope.helper");
+const stock_cost_reader_1 = require("./stock-cost.reader");
 const price_bucket_gateway_1 = require("./price-bucket.gateway");
 const selling_price_bulk_types_1 = require("./types/selling-price-bulk.types");
 const stock_error_codes_1 = require("../types/stock-error-codes");
 const price_master_writer_service_1 = require("../../Inventory/item-price-log/price-master-writer.service");
 const price_change_log_types_1 = require("../../Inventory/item-price-log/types/price-change-log.types");
 const rights_1 = require("../../../common/posting/rights");
+const error_wording_1 = require("../../../common/error-wording/error-wording");
 const PRICE_VERDICT_CODES = {
     ABOVE_MRP: stock_error_codes_1.StockErrorCode.PRICE_ABOVE_MRP,
     BELOW_MIN: stock_error_codes_1.StockErrorCode.PRICE_BELOW_MIN,
@@ -50,13 +56,15 @@ let SellingPriceBulkService = class SellingPriceBulkService {
     appSettingValueService;
     gateway;
     writer;
-    constructor(prisma, auditLogService, requestContext, appSettingValueService, gateway, writer) {
+    itemRecipe;
+    constructor(prisma, auditLogService, requestContext, appSettingValueService, gateway, writer, itemRecipe) {
         this.prisma = prisma;
         this.auditLogService = auditLogService;
         this.requestContext = requestContext;
         this.appSettingValueService = appSettingValueService;
         this.gateway = gateway;
         this.writer = writer;
+        this.itemRecipe = itemRecipe;
     }
     async listPrices(queryDto) {
         const limit = Math.min(queryDto.limit ?? list_selling_price_query_dto_1.DEFAULT_PRICE_GRID_LIMIT, list_selling_price_query_dto_1.MAX_PRICE_GRID_LIMIT);
@@ -79,25 +87,162 @@ let SellingPriceBulkService = class SellingPriceBulkService {
         });
         return { items: await this.toGridRows(page.items, offset), meta: page.meta };
     }
+    async listPriceLines(queryDto) {
+        await this.assertCanEditPrices();
+        await this.assertBranchAllowed(queryDto.branchId);
+        const limit = Math.min(queryDto.limit ?? list_selling_price_query_dto_1.DEFAULT_PRICE_GRID_LIMIT, list_selling_price_query_dto_1.MAX_PRICE_GRID_LIMIT);
+        const offset = Math.max(queryDto.offset ?? 0, 0);
+        const page = await this.gateway.listPriceLines({
+            companyId: queryDto.companyId,
+            branchId: queryDto.branchId,
+            itemGroupId: queryDto.itemGroupId,
+            itemBrandId: queryDto.itemBrandId,
+            itemSectionId: queryDto.itemSectionId,
+            supplierId: queryDto.supplierId,
+            itemId: queryDto.itemId,
+            search: queryDto.search,
+            itemCategoryId: queryDto.itemCategoryId,
+            trackPresetId: queryDto.trackPresetId,
+            taxId: queryDto.taxId,
+            madeFromItemId: queryDto.madeFromItemId,
+            activeOnly: queryDto.activeOnly ?? true,
+            unpricedOnly: queryDto.unpricedOnly === true,
+            limit,
+            offset,
+        });
+        const lines = await this.decorateLines(this.prisma, page.items, {
+            companyId: queryDto.companyId,
+            branchId: queryDto.branchId,
+            withSpread: true,
+        });
+        const items = this.itemRecipe
+            ? await this.itemRecipe.lineKeys(this.prisma, { companyId: queryDto.companyId, branchId: queryDto.branchId }, lines)
+            : lines.map((line) => ({
+                ...line,
+                recipeCostWot: null,
+                recipeCost: null,
+                recipeText: null,
+                recipeMissing: null,
+            }));
+        return { items, meta: page.meta };
+    }
+    async linesOfItems(client, args) {
+        const itemIds = [...new Set(args.itemIds)];
+        if (!itemIds.length) {
+            return [];
+        }
+        const page = await this.gateway.listPriceLines({
+            companyId: args.companyId,
+            branchId: args.branchId,
+            itemIds,
+            activeOnly: false,
+            limit: itemIds.length,
+            offset: 0,
+        }, client);
+        return this.decorateLines(client, page.items, {
+            companyId: args.companyId,
+            branchId: args.branchId,
+            withSpread: args.withSpread === true,
+        });
+    }
+    async decorateLines(client, records, ctx) {
+        const taxRates = await this.resolveItemTaxRates(client, [
+            ...new Set(records.map((record) => record.itemId)),
+        ]);
+        const taxNames = await this.gateway.taxNames(client, [
+            ...new Set([...taxRates.values()].map((tax) => tax.taxId).filter((id) => !!id)),
+        ]);
+        const chainAt = ctx.withSpread
+            ? records
+                .map((record, index) => ({ record, index }))
+                .filter(({ record }) => record.lineKind !== 'NO_PRICE' &&
+                record.bucketId !== null &&
+                record.priceScope === 'CHAIN' &&
+                !(record.trackMrp && record.mrp === null))
+            : [];
+        const spread = chainAt.length
+            ? await this.gateway.otherBranchStockCosts(client, {
+                companyId: ctx.companyId,
+                excludeBranchId: ctx.branchId,
+                probes: chainAt.map(({ record }) => ({
+                    itemId: record.itemId,
+                    uomId: record.uomId,
+                    mrp: record.mrp,
+                    salePrice: record.salePrice,
+                    taxPerc: taxRates.get(record.itemId)?.taxPerc ?? 0,
+                })),
+            })
+            : [];
+        const spreadAt = new Map(chainAt.map(({ index }, at) => [index, spread[at] ?? []]));
+        return records.map((record, index) => {
+            const tax = taxRates.get(record.itemId);
+            return this.toLineRow(record, index + 1, tax, tax?.taxId ? (taxNames.get(tax.taxId.toLowerCase()) ?? null) : null, spreadOf(spreadAt.get(index) ?? []));
+        });
+    }
     async listBuckets(itemId, queryDto) {
+        await this.assertCanEditPrices();
+        await this.assertBranchAllowed(queryDto.branchId);
         const records = await this.gateway.listBuckets(itemId, queryDto.companyId, queryDto.branchId);
         return this.toGridRows(records, 0);
     }
-    async saveBulk(dto) {
+    async saveBulk(dto, purchase) {
         await this.assertCanEditPrices();
-        this.assertScopeAllowed(dto.scope);
+        await this.assertBranchAllowed(dto.branchId);
+        this.assertScopeAllowed(dto.scope ?? 'BRANCH');
+        this.assertRowScopesAllowed(dto.rows);
         const via = dto.originMenuId ? await this.describeOriginMenu(dto.originMenuId) : null;
         const confirmed = dto.confirmed === true;
         const policy = await this.resolveBelowCostPolicy(dto);
         const actor = (0, module_service_utils_1.resolveActor)(dto.userId, this.requestContext.getUserId());
         return this.prisma.$transaction(async (tx) => {
-            const prepared = await this.prepareBulk(tx, dto, { actor, policy });
+            if (purchase?.beforePrepare) {
+                await purchase.beforePrepare(tx);
+            }
+            const prepared = await this.prepareBulk(tx, dto, {
+                actor,
+                policy,
+                keepLineCost: true,
+                ...(purchase?.ownCostOnly ? { ownCostOnly: purchase.ownCostOnly } : {}),
+            });
+            if (purchase) {
+                await this.lockTargets(tx, prepared, { future: purchase.lockFuture === true });
+                await purchase.afterPrepare(tx, prepared);
+            }
+            const fromPurchase = purchase ? { fromPurchase: purchase.fromPurchase } : {};
             if (prepared.belowCost.length &&
                 (0, below_cost_policy_helper_1.resolveBelowCostAction)(policy, confirmed) === 'CONFIRM') {
-                return this.confirmResult(prepared, policy);
+                return { ...this.confirmResult(prepared, policy), ...fromPurchase };
             }
-            return this.writeBulkInTx(tx, prepared, { confirmed, via, policy });
+            const result = await this.writeBulkInTx(tx, prepared, {
+                confirmed,
+                via,
+                policy,
+                reason: purchase?.reason ?? null,
+            });
+            if (purchase) {
+                await purchase.afterWrite(tx, result, prepared);
+            }
+            return { ...result, ...fromPurchase };
         });
+    }
+    async lockTargets(tx, prepared, opts = {}) {
+        if (prepared.locked) {
+            return;
+        }
+        const probes = prepared.candidates.map((candidate, index) => ({
+            companyId: candidate.companyId,
+            branchId: prepared.resolutions[index].targetBranchId,
+            itemId: candidate.itemId,
+            uomId: candidate.uomId,
+            mrp: candidate.mrp,
+            salePrice: candidate.salePrice,
+        }));
+        const found = await this.gateway.findPriceRows(tx, probes, prepared.scheduledFrom, { future: opts.future === true });
+        const lined = new Set(found.filter((row) => !row.future).map((row) => row.index));
+        await this.gateway.lockPriceKeys(tx, probes.filter((_, index) => !lined.has(index)).map((probe) => (0, price_bucket_gateway_1.priceKeyLockId)(probe)));
+        await this.gateway.lockPriceRows(tx, found.map((row) => row.ipmId));
+        prepared.locked = true;
+        prepared.futureRows = found.filter((row) => row.future);
     }
     async prepareBulk(tx, dto, ctx) {
         const { from, scheduledFrom } = await this.resolveStartDay(tx, dto.effectiveFrom);
@@ -110,12 +255,37 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             uomId: row.uomId,
             mrp: row.mrp ?? null,
             salePrice: row.salePrice ?? null,
-        })), dto.companyId, dto.branchId, scheduledFrom);
+        })), dto.companyId, dto.branchId, scheduledFrom, taxRates);
         this.assertUnitsBelong(dto.rows, costs);
-        const candidates = dto.rows.map((row, index) => this.toCandidate(row, index, dto.companyId, ctx.actor, taxRates, costs[index], ctx.keepCost));
-        const resolutions = dto.rows.map((row) => (0, selling_price_scope_helper_1.resolveTargetScope)(dto.scope, this.rowScopeOf(row), dto.branchId));
+        const candidates = dto.rows.map((row, index) => this.toCandidate(row, index, dto.companyId, ctx.actor, taxRates, costs[index], ctx));
+        const resolutions = dto.rows.map((row) => (0, selling_price_scope_helper_1.resolveTargetScope)(row.scope ?? dto.scope ?? 'BRANCH', this.rowScopeOf(row), dto.branchId));
         this.assertOneRowPerBucket(candidates, resolutions);
-        const problems = this.gateway.validateRows(candidates, costs.map((cost) => cost.minPrice), ctx.activeLevels ? { activeLevels: ctx.activeLevels } : {});
+        await this.assertNewLines(tx, dto, candidates, resolutions, costs, scheduledFrom);
+        const levels = await this.gateway.priceLevels(tx);
+        const levelNames = new Map(levels.map((level) => [level.level, level.name]));
+        const activeLevels = ctx.activeLevels ?? levels.filter((level) => level.active).map((level) => level.level);
+        const problems = this.gateway.validateRows(candidates, costs.map((cost) => cost.minPrice), { activeLevels, levelNames });
+        const chainAt = resolutions
+            .map((resolution, index) => ({ resolution, index }))
+            .filter(({ resolution, index }) => resolution.targetScope === 'CHAIN' &&
+            !(costs[index].trackMrp && candidates[index].mrp === null) &&
+            candidates[index].ownCostOnly !== true)
+            .map(({ index }) => index);
+        if (chainAt.length) {
+            const branches = await this.gateway.otherBranchStockCosts(tx, {
+                companyId: dto.companyId,
+                excludeBranchId: dto.branchId,
+                onDate: from,
+                probes: chainAt.map((index) => ({
+                    itemId: candidates[index].itemId,
+                    uomId: candidates[index].uomId,
+                    mrp: candidates[index].mrp,
+                    salePrice: candidates[index].salePrice,
+                    taxPerc: taxRates.get(candidates[index].itemId)?.taxPerc ?? 0,
+                })),
+            });
+            problems.push(...this.gateway.branchProblems(chainAt.map((index) => candidates[index]), branches, { activeLevels, levelNames }));
+        }
         const blocking = problems.filter((problem) => !selling_price_bulk_types_1.CONFIRMABLE_VERDICTS.includes(problem.verdict));
         if (blocking.length) {
             this.throwProblems(blocking, 'These prices cannot be saved');
@@ -130,6 +300,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             from,
             scheduledFrom,
             costs,
+            taxRates,
             candidates,
             resolutions,
             problems,
@@ -144,19 +315,21 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             masterRowsSaved: 0,
             noStock: [],
             needsConfirm: true,
-            problems: prepared.belowCost,
+            problems: worded(prepared.belowCost),
             belowCostPolicy: policy,
         };
     }
     async writeBulkInTx(tx, prepared, opts) {
         const { dto, candidates, resolutions, scheduledFrom, belowCost, actor } = prepared;
         const { confirmed, via, policy } = opts;
+        await this.lockTargets(tx, prepared);
         const applied = [];
         for (let index = 0; index < candidates.length; index += 1) {
             const confirmedHere = confirmed
                 ? belowCost.filter((problem) => problem.lineNo === candidates[index].lineNo)
                 : [];
             const reason = [
+                opts.reason ?? null,
                 confirmedHere.length
                     ? `Confirmed below cost: ${confirmedHere.map((p) => p.message).join('; ')}`
                     : null,
@@ -174,12 +347,13 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             uomId: row.uomId,
             mrp: row.mrp ?? null,
             salePrice: row.salePrice ?? null,
-        })), dto.companyId, dto.branchId, scheduledFrom);
+        })), dto.companyId, dto.branchId, scheduledFrom, prepared.taxRates);
         const noStock = await this.gateway.listNoStock(tx, ipmIds, dto.companyId, dto.branchId);
-        const after = await this.auditWrites(tx, dto, applied, {
+        const after = await this.auditWrites(tx, applied, {
             actor,
             confirmedBelowCost: confirmed ? belowCost : [],
             scheduledFrom,
+            scopes: resolutions.map((resolution) => resolution.targetScope),
         });
         return {
             saved: ipmIds.length,
@@ -188,78 +362,9 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             masterRowsSaved: 0,
             noStock,
             needsConfirm: false,
-            problems: prepared.problems,
+            problems: worded(prepared.problems),
             belowCostPolicy: policy,
         };
-    }
-    async applyPurchasePrices(tx, args) {
-        const out = new Map();
-        const hasMsp = (r) => r.minPrice !== null && r.minPrice !== undefined && r.minPrice >= 0;
-        const live = args.rows.filter((r) => r.levels.some((l) => l.price > 0) || hasMsp(r));
-        for (const r of args.rows)
-            if (!live.includes(r))
-                out.set(r.key, { result: 'NONE', note: null });
-        if (!live.length)
-            return out;
-        const newer = await tx.$queryRaw `
-      SELECT DISTINCT ON (l.ipcl_item_id, l.ipcl_unit_id) l.ipcl_item_id AS item_id, l.ipcl_unit_id AS unit_id, l.ipcl_changed_on AS at,
-             l.ipcl_user_name AS who, l.ipcl_source AS source
-        FROM inventory.item_price_change_log l
-       WHERE l.ipcl_company_id = ${args.companyId}::uuid
-         AND (l.ipcl_branch_id IS NULL OR l.ipcl_branch_id = ${args.branchId}::uuid)
-         AND l.ipcl_price_table = 'IPM'
-         AND l.ipcl_item_id = ANY(${live.map((r) => r.itemId)}::uuid[])
-         AND l.ipcl_changed_on > ${args.businessTime}
-       ORDER BY l.ipcl_item_id, l.ipcl_unit_id, l.ipcl_changed_on DESC`;
-        const newerOf = new Map(newer.map((n) => [`${n.item_id}|${n.unit_id}`, n]));
-        const writable = live.filter((r) => {
-            const n = newerOf.get(`${r.itemId}|${r.uomId}`);
-            if (!n)
-                return true;
-            const when = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true })
-                .format(n.at).replace(/\//g, '-').replace(',', '').toUpperCase();
-            out.set(r.key, { result: 'KEPT_NEWER', note: `Price not updated — changed later on ${when} (${n.source}${n.who ? `, ${n.who}` : ''}); the bill keeps its own price as history.` });
-            return false;
-        });
-        if (!writable.length)
-            return out;
-        const costs = await this.gateway.loadRowCosts(tx, writable.map((r) => ({ itemId: r.itemId, uomId: r.uomId, mrp: r.mrp ?? null, salePrice: null })), args.companyId, args.branchId, undefined);
-        const plans = writable.map((r, i) => {
-            const msp = hasMsp(r) && !new client_1.Prisma.Decimal(r.minPrice).equals(new client_1.Prisma.Decimal(costs[i].minPrice)) ? r.minPrice : null;
-            const own = r.levels.filter((l) => l.price > 0).map((l) => ({ level: l.level, price: l.price }));
-            if (own.length)
-                return { r, cost: costs[i], msp, levels: own, skip: null };
-            if (msp === null)
-                return { r, cost: costs[i], msp, levels: own, skip: '' };
-            const inForce = costs[i].prices;
-            if (!inForce)
-                return { r, cost: costs[i], msp, levels: own, skip: `MSP ${msp} not written — the item has no selling price for this unit here; set its prices first.` };
-            return { r, cost: costs[i], msp, levels: inForce.map((price, k) => ({ level: k + 1, price })).filter((l) => l.price > 0), skip: null };
-        });
-        for (const x of plans)
-            if (x.skip !== null)
-                out.set(x.r.key, { result: 'NONE', note: x.skip || null });
-        const todo = plans.filter((x) => x.skip === null);
-        if (!todo.length)
-            return out;
-        const rows = todo.map((x, i) => ({
-            lineNo: i + 1, itemId: x.r.itemId, uomId: x.r.uomId, mrp: x.r.mrp, salePrice: null, minPrice: x.msp, levels: x.levels,
-        }));
-        const taxRates = await this.resolveItemTaxRates(tx, rows.map((r) => r.itemId));
-        const candidates = rows.map((row, i) => this.toCandidate(row, i, args.companyId, args.actor, taxRates, todo[i].cost));
-        const problems = this.gateway.validateRows(candidates, todo.map((x) => x.cost.minPrice));
-        const origin = { source: 'PURCHASE', menuId: price_change_log_types_1.PRICE_MENU_ID.PURCHASE_ENTRY, reason: `Purchase ${args.billRef}` };
-        for (let i = 0; i < candidates.length; i += 1) {
-            const mine = problems.filter((p) => p.lineNo === candidates[i].lineNo);
-            if (mine.length) {
-                const msp = todo[i].msp !== null ? ` The MSP ${todo[i].msp} is not written either.` : '';
-                out.set(todo[i].r.key, { result: 'NONE', note: `Price not updated — ${mine.map((p) => p.message).join('; ')}${msp}` });
-                continue;
-            }
-            await this.applyBucketPrice(tx, candidates[i], (0, selling_price_scope_helper_1.resolveTargetScope)('BRANCH', null, args.branchId), undefined, origin);
-            out.set(todo[i].r.key, { result: 'UPDATED', note: null });
-        }
-        return out;
     }
     async currentMinPrices(tx, companyId, branchId, rows) {
         if (!rows.length)
@@ -314,6 +419,8 @@ let SellingPriceBulkService = class SellingPriceBulkService {
         };
     }
     async listSchedule(queryDto) {
+        await this.assertCanEditPrices();
+        await this.assertBranchAllowed(queryDto.branchId);
         const records = await this.gateway.listScheduled(queryDto.companyId, queryDto.branchId, queryDto.itemId);
         const taxByDay = new Map();
         for (const day of new Set(records.map((record) => record.effectiveFrom))) {
@@ -329,7 +436,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
                 previous: record.previous && {
                     bucketId: record.previous.bucketId,
                     priceScope: record.previous.priceScope,
-                    levels: selling_price_bulk_types_1.PRICE_LEVELS.map((level) => (0, selling_price_math_helper_1.recomputeLevel)(level, record.previous.prices[level - 1], row.taxPerc, record.costRate)),
+                    levels: selling_price_bulk_types_1.PRICE_LEVELS.map((level) => (0, selling_price_math_helper_1.recomputeLevel)(level, record.previous.prices[level - 1], row.taxPerc, row.costRate)),
                 },
             };
         });
@@ -354,6 +461,9 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             }
             if (row.branchId === null) {
                 this.assertScopeAllowed('CHAIN');
+            }
+            else {
+                await this.assertBranchAllowed(row.branchId, 'ipmId');
             }
             const previous = await this.gateway.findRowBeforeForUpdate(tx, ipmId);
             const ids = previous ? [ipmId, previous.ipmId] : [ipmId];
@@ -403,14 +513,15 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             };
         });
     }
-    async auditWrites(tx, dto, applied, context) {
+    async auditWrites(tx, applied, context) {
         const after = await this.gateway.snapshotRows(tx, [
             ...applied.map((row) => row.ipmId),
             ...applied.flatMap((row) => (row.closed ? [row.closed.ipmId] : [])),
         ]);
-        const scopeLabel = dto.scope === 'CHAIN' ? 'all branches' : 'this branch';
         const fromLabel = context.scheduledFrom ? `, from ${displayDay(context.scheduledFrom)}` : '';
-        for (const row of applied) {
+        const writer = context.writer ?? `${AUDIT_SCREEN_NAME} (menu 30)`;
+        for (const [index, row] of applied.entries()) {
+            const scopeLabel = context.scopeLabels?.[index] ?? (context.scopes[index] === 'CHAIN' ? 'all branches' : 'this branch');
             const modified = after.get(row.ipmId) ?? null;
             const confirmed = context.confirmedBelowCost.filter((p) => p.lineNo === row.lineNo);
             const displayName = `${row.itemName} · ${this.describeBucket(modified)}`;
@@ -425,7 +536,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
                     originalRecord: row.closed.before,
                     modifiedRecord: after.get(row.closed.ipmId) ?? null,
                     userId: context.actor,
-                    notes: `${AUDIT_SCREEN_NAME} (menu 30), ${scopeLabel} — ends the day before the new price${fromLabel}`,
+                    notes: `${writer}, ${scopeLabel} — ends the day before the new price${fromLabel}`,
                 }, tx);
             }
             await this.auditLogService.logEntityChange({
@@ -438,7 +549,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
                 originalRecord: row.before,
                 modifiedRecord: modified,
                 userId: context.actor,
-                notes: `${AUDIT_SCREEN_NAME} (menu 30), ${scopeLabel}${fromLabel}` +
+                notes: `${writer}, ${scopeLabel}${fromLabel}` +
                     (confirmed.length
                         ? ` — confirmed below cost: ${confirmed.map((p) => p.message).join('; ')}`
                         : ''),
@@ -512,6 +623,198 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             },
         ]);
     }
+    assertRowScopesAllowed(rows) {
+        if ((0, selling_price_bulk_types_1.isHqUserType)(this.requestContext.getUserType())) {
+            return;
+        }
+        const wrong = rows
+            .map((row, index) => ({ row, index }))
+            .filter(({ row }) => row.scope === 'CHAIN');
+        if (!wrong.length) {
+            return;
+        }
+        (0, module_service_utils_1.throwStockForbidden)('These prices cannot be saved', wrong.map(({ row, index }) => ({
+            field: `rows.${row.lineNo ?? index + 1}.scope`,
+            code: stock_error_codes_1.StockErrorCode.PRICE_CHAIN_HQ_ONLY,
+            message: `Line ${row.lineNo ?? index + 1}: only an HQ user may save prices for all branches. ` +
+                "Save it as this branch's own line instead.",
+        })));
+    }
+    async assertBranchAllowed(branchId, field = 'branchId') {
+        if ((0, selling_price_bulk_types_1.isHqUserType)(this.requestContext.getUserType())) {
+            return;
+        }
+        const own = await this.ownBranchId();
+        if (own !== null && own === branchId.toLowerCase()) {
+            return;
+        }
+        (0, module_service_utils_1.throwStockForbidden)("Another branch's prices need head office", [
+            {
+                field,
+                code: stock_error_codes_1.StockErrorCode.PRICE_BRANCH_HQ_ONLY,
+                message: own
+                    ? `Only head office may see or change another branch's prices (branch ${branchId}). Work on your own branch.`
+                    : 'This login has no branch of its own (no device branch, no branch on the user), so only head office may work on prices.',
+            },
+        ]);
+    }
+    async ownBranchId() {
+        const loggedIn = this.requestContext.getBranchId();
+        if (loggedIn) {
+            return loggedIn.toLowerCase();
+        }
+        const userId = this.requestContext.getUserId();
+        const own = userId ? await this.gateway.userBranchId(this.prisma, userId) : null;
+        return own ? own.toLowerCase() : null;
+    }
+    async assertNewLines(tx, dto, candidates, resolutions, costs, scheduledFrom) {
+        const fresh = dto.rows
+            .map((row, index) => ({ row, index }))
+            .filter(({ row }) => row.isNew === true);
+        if (!fresh.length) {
+            return;
+        }
+        const noMrp = fresh.filter(({ row, index }) => costs[index].trackMrp && !(row.mrp !== undefined && row.mrp !== null && row.mrp > 0));
+        if (noMrp.length) {
+            (0, module_service_utils_1.throwStockUnprocessable)('These prices cannot be saved', noMrp.map(({ index }) => ({
+                field: `rows.${candidates[index].lineNo}.mrp`,
+                code: stock_error_codes_1.StockErrorCode.PRICE_BUCKET_MRP_ZERO,
+                message: `Line ${candidates[index].lineNo}: ${candidates[index].itemName} is tracked by MRP, so a ` +
+                    'new line needs the MRP printed on its stock (above 0).',
+            })));
+        }
+        const labels = await this.gateway.branchLabels(tx, [dto.branchId]);
+        const errors = [];
+        for (const { index } of fresh) {
+            const candidate = candidates[index];
+            const found = await this.gateway.findBucketRowForUpdate(tx, candidate, resolutions[index], scheduledFrom);
+            if (!found) {
+                continue;
+            }
+            const branch = resolutions[index].targetBranchId === null
+                ? 'All branches'
+                : (labels.get(dto.branchId.toLowerCase()) ?? 'this branch');
+            const mrp = candidate.mrp !== null
+                ? `MRP ${candidate.mrp.toFixed(2)}`
+                : candidate.salePrice !== null
+                    ? `sold at ${candidate.salePrice.toFixed(2)}`
+                    : '';
+            const unit = candidate.unitName ?? '';
+            errors.push({
+                field: `rows.${candidate.lineNo}`,
+                code: stock_error_codes_1.StockErrorCode.PRICE_LINE_EXISTS,
+                message: (`Line ${candidate.lineNo}: ${candidate.itemName} ${unit} ${mrp} already has a price line ` +
+                    `for ${branch} (${found.ipmId}). Type the prices on that line.`).replace(/\s+/g, ' '),
+                params: { unit, mrp, branch, n: candidate.lineNo, item: candidate.itemName },
+                existingIpmId: found.ipmId,
+            });
+        }
+        if (errors.length) {
+            (0, module_service_utils_1.throwStockUnprocessable)('These prices cannot be saved', errors);
+        }
+    }
+    async backToAllBranches(dto) {
+        await this.assertCanEditPrices();
+        await (0, rights_1.assertMenuRight)(this.prisma, {
+            userId: this.requestContext.getUserId(),
+            menuId: price_change_log_types_1.PRICE_MENU_ID.CHANGE_SELLING_PRICE,
+            right: 'delete',
+            codePrefix: 'STOCK_PRICE',
+            action: "remove a branch's own price (Back to all branches)",
+        });
+        await this.assertBranchAllowed(dto.branchId);
+        const actor = (0, module_service_utils_1.resolveActor)(undefined, this.requestContext.getUserId());
+        return this.prisma.$transaction(async (tx) => {
+            const named = await this.gateway.lockPriceRow(tx, dto.ipmId);
+            if (!named ||
+                (named.companyId !== null && named.companyId.toLowerCase() !== dto.companyId.toLowerCase())) {
+                (0, module_service_utils_1.throwStockNotFound)('Price line not found', 'ipmId', `No price line ${dto.ipmId} of this company. Load the item again.`, stock_error_codes_1.StockErrorCode.ITEM_PRICE_NOT_FOUND);
+            }
+            if (named.branchId === null) {
+                (0, module_service_utils_1.throwStockUnprocessable)('This line is the price for all branches', [
+                    {
+                        field: 'ipmId',
+                        code: stock_error_codes_1.StockErrorCode.PRICE_BACK_NOT_OWN,
+                        message: 'This line is the price for all branches, so there is nothing to go back to. Pick a ' +
+                            "branch's own line.",
+                    },
+                ]);
+            }
+            await this.assertBranchAllowed(named.branchId, 'ipmId');
+            if (named.branchId.toLowerCase() !== dto.branchId.toLowerCase()) {
+                (0, module_service_utils_1.throwStockUnprocessable)("This line is another branch's own price", [
+                    {
+                        field: 'ipmId',
+                        code: stock_error_codes_1.StockErrorCode.PRICE_BACK_NOT_OWN,
+                        rule: 'OTHER_BRANCH',
+                        message: `Line ${dto.ipmId} is the own price of branch ${named.branchId}, not of branch ${dto.branchId}.`,
+                    },
+                ]);
+            }
+            const rows = await this.gateway.liveOwnRowsOfKey(tx, named);
+            if (!rows.length) {
+                (0, module_service_utils_1.throwStockNotFound)('Price line not found', 'ipmId', `Branch ${dto.branchId} has no live own line of that key any more. Load the item again.`, stock_error_codes_1.StockErrorCode.ITEM_PRICE_NOT_FOUND);
+            }
+            const ids = rows.map((row) => row.ipmId);
+            const after = await this.gateway.priceAfterRemoval(tx, {
+                companyId: dto.companyId,
+                branchId: named.branchId,
+                itemId: named.itemId,
+                uomId: named.uomId,
+                keyMrp: named.keyMrp,
+                keySp: named.keySp,
+                excludeIds: ids,
+            });
+            const labels = await this.gateway.branchLabels(tx, [named.branchId]);
+            const branch = labels.get(named.branchId.toLowerCase()) ?? named.branchId;
+            if (!after) {
+                (0, module_service_utils_1.throwStockUnprocessable)('No price would be left', [
+                    {
+                        field: 'ipmId',
+                        code: stock_error_codes_1.StockErrorCode.PRICE_BACK_NOTHING_LEFT,
+                        message: `Without this line, ${named.itemName} ${named.unitName ?? ''} would have no price at ` +
+                            `${branch}. Set an All branches price first, or keep this line.`,
+                        params: { item: named.itemName, unit: named.unitName ?? '', branch },
+                    },
+                ]);
+            }
+            const before = await this.gateway.snapshotRows(tx, ids);
+            const origin = {
+                ...price_change_log_types_1.PRICE_ORIGIN.CHANGE_SELLING_PRICE,
+                reason: 'Back to all branches',
+            };
+            for (const id of ids) {
+                await this.writer.softDeletePriceRow(tx, id, actor, origin);
+            }
+            const snapshot = await this.gateway.snapshotRows(tx, ids);
+            for (const id of ids) {
+                const stored = snapshot.get(id) ?? null;
+                await this.auditLogService.logEntityChange({
+                    action: 'cancel',
+                    tableName: ITEM_PRICE_TABLE_NAME,
+                    screenName: ITEM_PRICE_AUDIT_SCREEN_NAME,
+                    screenType: 'master',
+                    pk: id,
+                    displayName: `${named.itemName} · ${this.describeBucket(stored)}`,
+                    originalRecord: before.get(id) ?? null,
+                    modifiedRecord: stored,
+                    userId: actor,
+                    notes: `${AUDIT_SCREEN_NAME} (menu 30) — back to all branches: ${branch} reads the ` +
+                        'All branches price again',
+                }, tx);
+            }
+            return {
+                removed: ids.length,
+                removedIds: ids,
+                nowPricedBy: {
+                    lineKind: lineKindOfKey(after.keyMrp, after.keySp),
+                    branchId: after.branchId,
+                    ipmId: after.ipmId,
+                    prices: after.prices,
+                },
+            };
+        });
+    }
     async assertCanEditPrices() {
         await (0, rights_1.assertMenuRight)(this.prisma, {
             userId: this.requestContext.getUserId(),
@@ -576,19 +879,50 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             firstAt.set(key, index);
         });
     }
-    toCandidate(row, index, companyId, actor, taxRates, cost, keepCost) {
+    toCandidate(row, index, companyId, actor, taxRates, cost, ctx) {
         const taxPerc = taxRates.get(row.itemId)?.taxPerc ?? 0;
         const key = (0, stock_voucher_posting_helper_1.bucketKeyFor)(cost, { mrp: row.mrp ?? null, salePrice: row.salePrice ?? null });
-        const kept = keepCost && row.costPrice !== undefined && row.costPrice !== null
-            ? keepCost(index, row, key)
+        const kept = ctx?.keepCost && row.costPrice !== undefined && row.costPrice !== null
+            ? ctx.keepCost(index, row, key)
             : null;
         const keyedCost = kept ? kept.costRate : (row.costPrice ?? null);
-        const costRate = keyedCost ?? cost.costRate;
+        const lineCost = keyedCost === null &&
+            ctx?.keepLineCost &&
+            cost.lineCost !== undefined &&
+            cost.lineCost !== null &&
+            cost.lineCost > 0
+            ? cost.lineCost
+            : null;
+        const ownCostOnly = keyedCost !== null && ctx?.ownCostOnly?.(index, row, key, cost) === true;
+        const stockCost = ownCostOnly ? null : (0, stock_cost_reader_1.stockCostWithGst)(cost.stockCostWot, taxPerc);
+        const fromStock = keyedCost === null && lineCost === null && ctx?.keepLineCost === true;
+        const costRate = keyedCost ?? lineCost ?? (fromStock ? (stockCost ?? 0) : cost.costRate);
         const costWot = kept
             ? kept.costWot
             : keyedCost !== null
                 ? (0, selling_price_math_helper_1.exclusiveOfTax)(keyedCost, taxPerc)
-                : cost.costWot;
+                : lineCost !== null
+                    ? cost.lineCostWot !== undefined && cost.lineCostWot !== null && cost.lineCostWot > 0
+                        ? cost.lineCostWot
+                        : (0, selling_price_math_helper_1.exclusiveOfTax)(lineCost, taxPerc)
+                    : fromStock
+                        ? stockCost === null
+                            ? 0
+                            : cost.stockCostWot !== undefined && cost.stockCostWot !== null && cost.stockCostWot > 0
+                                ? cost.stockCostWot
+                                : (0, selling_price_math_helper_1.exclusiveOfTax)(stockCost, taxPerc)
+                        : cost.costWot;
+        const ownCost = keyedCost !== null
+            ? keyedCost
+            : ctx !== undefined && cost.lineCost !== undefined && cost.lineCost !== null && cost.lineCost > 0
+                ? cost.lineCost
+                : null;
+        const judgeCost = ownCost !== null || stockCost !== null
+            ? Math.max(ownCost ?? 0, stockCost ?? 0)
+            : cost.trackMrp
+                ? 0
+                : costRate;
+        const step = row.roundOff ?? cost.lineRoundOff ?? 0;
         return {
             lineNo: row.lineNo ?? index + 1,
             companyId,
@@ -604,19 +938,61 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             costRate,
             costWot,
             actor,
+            judgeCost,
+            ownCost,
+            stockCost,
+            ...(ownCostOnly ? { ownCostOnly: true } : {}),
+            unitName: cost.unitName ?? null,
             ...(row.profitType !== undefined && row.profitType !== null
                 ? { profitType: row.profitType }
                 : {}),
             ...(row.maxPrice !== undefined && row.maxPrice !== null ? { maxPrice: row.maxPrice } : {}),
             levels: row.levels.map((level) => {
                 const value = (0, selling_price_math_helper_1.recomputeLevel)(level.level, level.price, taxPerc, costRate);
+                const sent = level.markupPerc;
+                const keep = sent !== undefined &&
+                    sent !== null &&
+                    (0, selling_price_math_helper_1.markupReproduces)(costRate, sent, step, value.price);
                 return {
                     level: value.level,
                     price: value.price,
                     priceWot: value.priceWot,
-                    markupPerc: value.markupPerc,
+                    markupPerc: keep ? Math.round(sent * 1e6) / 1e6 : value.markupPerc,
                 };
             }),
+        };
+    }
+    toLineRow(record, lineNo, tax, taxName, otherBranchesStockCost) {
+        const row = this.toGridRow(record, lineNo, tax);
+        return {
+            ...row,
+            levels: row.levels.map((level, index) => ({
+                ...level,
+                storedMarkupPerc: record.storedMarkups[index] ?? null,
+            })),
+            lineKind: record.lineKind,
+            lineCost: record.lineCost,
+            lineCostWot: record.lineCostWot,
+            stockCost: (0, stock_cost_reader_1.stockCostWithGst)(record.stockCostWot, tax?.taxPerc ?? 0),
+            stockCostWot: record.stockCostWot,
+            stockCostBasis: record.stockCostBasis,
+            otherBranchesStockCost,
+            profitType: record.profitType,
+            companyId: record.companyId,
+            companyName: record.companyName,
+            branchId: record.branchId,
+            branchName: record.branchName,
+            unitFactor: record.unitFactor,
+            unitSlNo: record.unitSlNo,
+            isDefaultUnit: record.isDefaultUnit,
+            itemGroupName: record.itemGroupName,
+            taxName,
+            trackPresetName: record.trackPresetName,
+            trackMrp: record.trackMrp,
+            trackSalePrice: record.trackSalePrice,
+            itemCompanyId: record.itemCompanyId,
+            itemStockQty: record.itemStockQty,
+            itemStockUnit: record.itemStockUnit,
         };
     }
     async toGridRows(records, offset) {
@@ -625,6 +1001,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
     }
     toGridRow(record, lineNo, tax) {
         const taxPerc = tax?.taxPerc ?? 0;
+        const costRate = (0, stock_cost_reader_1.stockFirstCostRate)(record, taxPerc);
         return {
             lineNo,
             itemId: record.itemId,
@@ -640,7 +1017,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             priceSource: record.priceSource,
             priceScope: record.priceScope,
             bucketId: record.bucketId,
-            costRate: record.costRate,
+            costRate,
             costWot: record.costWot,
             costBasis: record.costBasis,
             minPrice: record.minPrice,
@@ -648,7 +1025,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             taxPerc,
             inclTax: tax?.inclTax ?? false,
             hasCess: tax?.hasCess ?? false,
-            levels: selling_price_bulk_types_1.PRICE_LEVELS.map((level) => (0, selling_price_math_helper_1.recomputeLevel)(level, record.prices[level - 1], taxPerc, record.costRate)),
+            levels: selling_price_bulk_types_1.PRICE_LEVELS.map((level) => (0, selling_price_math_helper_1.recomputeLevel)(level, record.prices[level - 1], taxPerc, costRate)),
         };
     }
     throwProblems(problems, message) {
@@ -656,6 +1033,10 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             field: `rows.${problem.lineNo}`,
             code: PRICE_VERDICT_CODES[problem.verdict],
             message: `Line ${problem.lineNo}: ${problem.message}`,
+            ...(problem.rule ? { rule: problem.rule } : {}),
+            ...(problem.params ? { params: problem.params } : {}),
+            ...(problem.branchId ? { branchId: problem.branchId, branchName: problem.branchName } : {}),
+            ...(problem.level !== null ? { level: problem.level } : {}),
         })));
     }
     async resolveItemTaxRates(tx, itemIds, asOf = new Date()) {
@@ -665,11 +1046,42 @@ let SellingPriceBulkService = class SellingPriceBulkService {
 exports.SellingPriceBulkService = SellingPriceBulkService;
 exports.SellingPriceBulkService = SellingPriceBulkService = __decorate([
     (0, common_1.Injectable)(),
+    __param(6, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         audit_log_service_1.AuditLogService,
         request_context_service_1.RequestContextService,
         app_setting_value_service_1.AppSettingValueService,
         price_bucket_gateway_1.PriceBucketGateway,
-        price_master_writer_service_1.PriceMasterWriter])
+        price_master_writer_service_1.PriceMasterWriter,
+        item_recipe_service_1.ItemRecipeService])
 ], SellingPriceBulkService);
+function worded(problems) {
+    return problems.map((problem) => {
+        if (!problem.code || problem.user) {
+            return problem;
+        }
+        const user = (0, error_wording_1.wordingFor)(problem);
+        return user ? { ...problem, user } : problem;
+    });
+}
+function spreadOf(branches) {
+    if (!branches.length) {
+        return null;
+    }
+    const sorted = [...branches].sort((a, b) => a.stockCost - b.stockCost);
+    const round = (value) => Math.round(value * 1e6) / 1e6;
+    return {
+        low: round(sorted[0].stockCost),
+        high: round(sorted[sorted.length - 1].stockCost),
+        lowBranch: sorted[0].branchName,
+        highBranch: sorted[sorted.length - 1].branchName,
+        branches: sorted.length,
+    };
+}
+function lineKindOfKey(keyMrp, keySp) {
+    if (keyMrp === -1 && keySp === -1) {
+        return 'HEADLINE';
+    }
+    return keySp !== -1 ? 'SOLD_AT' : 'MRP';
+}
 //# sourceMappingURL=selling-price-bulk.service.js.map

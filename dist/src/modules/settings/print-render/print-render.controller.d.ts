@@ -20,6 +20,11 @@ export declare class PrintRenderController {
         code: string;
         label: string;
         cardinality: string;
+        fields?: Array<{
+            name: string;
+            group: string;
+            label: string;
+        }>;
     }>>;
     private contextFrom;
     private batchFrom;

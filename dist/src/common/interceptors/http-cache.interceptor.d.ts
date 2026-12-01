@@ -9,5 +9,6 @@ export declare class HttpCacheInterceptor extends CacheInterceptor {
     constructor(cacheManager: Cache, reflector: Reflector);
     intercept(context: ExecutionContext, next: CallHandler): Promise<Observable<unknown>>;
     trackBy(context: ExecutionContext): string | undefined;
+    private askerOf;
     private setCacheHeader;
 }

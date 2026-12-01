@@ -3,6 +3,7 @@ import { ItemUnitConversionDeleteResultDto, ItemUnitConversionPayloadDto } from 
 import { ItemPriceDeleteResultDto, ItemPricePayloadDto, ScheduledItemPricePayloadDto } from '../../items-price-master/dto/item-price-response.dto';
 import { ItemEanCodeDeleteResultDto, ItemEanCodePayloadDto } from '../../items-ean-code-master/dto/item-ean-code-response.dto';
 import { ItemReorderDeleteResultDto, ItemReorderPayloadDto } from '../../items-reorder-master/dto/item-reorder-response.dto';
+import { ItemBulkGodownPayloadDto, ItemRecipeInputPayloadDto } from '../../item-recipe/dto/recipe-facts-response.dto';
 import { ItemCompositeDeleteResult, ItemCompositePayload, ItemCompositeSuccessResponse } from '../types/item-composite-api.types';
 export declare class ItemCompositePayloadDto {
     item: ItemPayloadDto;
@@ -11,6 +12,8 @@ export declare class ItemCompositePayloadDto {
     scheduled_prices: ScheduledItemPricePayloadDto[];
     ean_codes: ItemEanCodePayloadDto[];
     reorders: ItemReorderPayloadDto[];
+    recipe_inputs: ItemRecipeInputPayloadDto[];
+    bulk_godowns: ItemBulkGodownPayloadDto[];
 }
 export declare class ItemCompositeSuccessSingleDto {
     success: true;

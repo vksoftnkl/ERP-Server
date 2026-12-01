@@ -12,7 +12,7 @@ export declare const IMAGE_FIT: readonly ["CONTAIN", "COVER", "STRETCH"];
 export declare const CARDINALITY: readonly ["one", "many"];
 export declare const AGGREGATE_FUNCTIONS: readonly ["sum", "count", "avg", "min", "max"];
 export declare const AGGREGATE_SCOPES: readonly ["GROUP", "PAGE", "REPORT"];
-export declare const BARCODE_SYMBOLOGIES: readonly ["code128", "ean13", "ean8", "upca", "upce", "code39", "code93", "codabar", "itf14", "interleaved2of5", "gs1_128", "pdf417", "datamatrix", "azteccode"];
+export declare const BARCODE_SYMBOLOGIES: readonly ["code128", "ean13", "ean8", "upca", "upce", "code39", "code93", "codabar", "itf14", "interleaved2of5", "gs1_128", "pdf417", "datamatrix", "azteccode", "auto"];
 export declare const LINE_STYLES: readonly ["SOLID", "DASH", "DOT", "DASH_DOT", "DASH_DOT_DOT", "DOUBLE"];
 export declare const SHAPES: readonly ["RECT", "ELLIPSE", "TRIANGLE", "RHOMBUS"];
 export declare const TEXT_ROTATIONS: readonly [0, 90, 180, 270];
@@ -517,6 +517,7 @@ export declare const barcodeElementSchema: z.ZodObject<{
     w: z.ZodNumber;
     h: z.ZodNumber;
     symbology: z.ZodDefault<z.ZodEnum<{
+        auto: "auto";
         code128: "code128";
         ean13: "ean13";
         ean8: "ean8";
@@ -534,6 +535,7 @@ export declare const barcodeElementSchema: z.ZodObject<{
     }>>;
     value: z.ZodString;
     showText: z.ZodDefault<z.ZodBoolean>;
+    moduleDots: z.ZodOptional<z.ZodNumber>;
 }, z.core.$strip>;
 export declare const qrcodeElementSchema: z.ZodObject<{
     id: z.ZodString;
@@ -1326,6 +1328,7 @@ export declare const elementSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
     w: z.ZodNumber;
     h: z.ZodNumber;
     symbology: z.ZodDefault<z.ZodEnum<{
+        auto: "auto";
         code128: "code128";
         ean13: "ean13";
         ean8: "ean8";
@@ -1343,6 +1346,7 @@ export declare const elementSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
     }>>;
     value: z.ZodString;
     showText: z.ZodDefault<z.ZodBoolean>;
+    moduleDots: z.ZodOptional<z.ZodNumber>;
 }, z.core.$strip>, z.ZodObject<{
     id: z.ZodString;
     x: z.ZodDefault<z.ZodNumber>;
@@ -2166,6 +2170,7 @@ export declare const bandSchema: z.ZodObject<{
         w: z.ZodNumber;
         h: z.ZodNumber;
         symbology: z.ZodDefault<z.ZodEnum<{
+            auto: "auto";
             code128: "code128";
             ean13: "ean13";
             ean8: "ean8";
@@ -2183,6 +2188,7 @@ export declare const bandSchema: z.ZodObject<{
         }>>;
         value: z.ZodString;
         showText: z.ZodDefault<z.ZodBoolean>;
+        moduleDots: z.ZodOptional<z.ZodNumber>;
     }, z.core.$strip>, z.ZodObject<{
         id: z.ZodString;
         x: z.ZodDefault<z.ZodNumber>;
@@ -3040,6 +3046,7 @@ export declare const templateDefinitionSchema: z.ZodObject<{
             w: z.ZodNumber;
             h: z.ZodNumber;
             symbology: z.ZodDefault<z.ZodEnum<{
+                auto: "auto";
                 code128: "code128";
                 ean13: "ean13";
                 ean8: "ean8";
@@ -3057,6 +3064,7 @@ export declare const templateDefinitionSchema: z.ZodObject<{
             }>>;
             value: z.ZodString;
             showText: z.ZodDefault<z.ZodBoolean>;
+            moduleDots: z.ZodOptional<z.ZodNumber>;
         }, z.core.$strip>, z.ZodObject<{
             id: z.ZodString;
             x: z.ZodDefault<z.ZodNumber>;

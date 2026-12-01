@@ -485,7 +485,7 @@ let ItemQtyRatesService = class ItemQtyRatesService {
                 unitName: row?.unitName ?? null,
                 level: problem.level,
                 price,
-                cost: candidate ? candidate.costRate : null,
+                cost: problem.cost ?? (candidate ? candidate.costRate : null),
                 field: `rates.rows.${index < 0 ? 0 : index}.levels`,
                 message: `Line ${problem.lineNo}${row?.unitName ? ` · ${row.unitName}` : ''}: ${problem.message}`,
             };
@@ -506,7 +506,7 @@ let ItemQtyRatesService = class ItemQtyRatesService {
                 uomId: plan.unit.uomId,
                 mrp: plan.key.mrp,
                 salePrice: plan.key.salePrice,
-            })), args.companyId, args.branchId)
+            })), args.companyId, args.branchId, undefined, new Map([[args.itemId, { taxPerc: args.basis.taxPerc.toNumber() }]]))
             : [];
         const cards = new Map();
         plans.forEach((plan) => {

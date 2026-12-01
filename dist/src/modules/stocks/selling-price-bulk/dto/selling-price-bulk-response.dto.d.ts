@@ -54,6 +54,80 @@ export declare class SellingPriceListSuccessDto {
     message: string;
     data: SellingPriceListDataDto;
 }
+export declare class OtherBranchesStockCostDto {
+    low: number;
+    high: number;
+    lowBranch: string;
+    highBranch: string;
+    branches: number;
+}
+export declare class SellingPriceLineLevelDto extends SellingPriceLevelDto {
+    storedMarkupPerc: number | null;
+}
+declare const SellingPriceLineRowDto_base: import("@nestjs/common").Type<Omit<SellingPriceRowDto, "levels">>;
+export declare class SellingPriceLineRowDto extends SellingPriceLineRowDto_base {
+    levels: SellingPriceLineLevelDto[];
+    lineKind: string;
+    lineCost: number | null;
+    lineCostWot: number | null;
+    stockCost: number | null;
+    stockCostWot: number | null;
+    stockCostBasis: 'MRP' | 'ITEM' | null;
+    otherBranchesStockCost: OtherBranchesStockCostDto | null;
+    profitType: string;
+    companyId: string | null;
+    companyName: string | null;
+    branchId: string | null;
+    branchName: string | null;
+    unitFactor: number;
+    unitSlNo: number;
+    isDefaultUnit: boolean;
+    itemGroupName: string | null;
+    taxName: string | null;
+    trackPresetName: string | null;
+    trackMrp: boolean;
+    trackSalePrice: boolean;
+    itemCompanyId: string | null;
+    itemStockQty: number;
+    itemStockUnit: string | null;
+}
+export declare class SellingPriceGridLineRowDto extends SellingPriceLineRowDto {
+    recipeCostWot: number | null;
+    recipeCost: number | null;
+    recipeText: string | null;
+    recipeMissing: string | null;
+}
+export declare class SellingPriceLinesMetaDto {
+    limit: number;
+    offset: number;
+    count: number;
+    lines: number;
+}
+export declare class SellingPriceLinesDataDto {
+    items: SellingPriceGridLineRowDto[];
+    meta: SellingPriceLinesMetaDto;
+}
+export declare class SellingPriceLinesSuccessDto {
+    success: true;
+    message: string;
+    data: SellingPriceLinesDataDto;
+}
+export declare class SellingPriceNowPricedByDto {
+    lineKind: string;
+    branchId: string | null;
+    ipmId: string;
+    prices: number[];
+}
+export declare class SellingPriceBackDataDto {
+    removed: number;
+    removedIds: string[];
+    nowPricedBy: SellingPriceNowPricedByDto;
+}
+export declare class SellingPriceBackSuccessDto {
+    success: true;
+    message: string;
+    data: SellingPriceBackDataDto;
+}
 export declare class SellingPriceBucketsSuccessDto {
     success: true;
     message: string;
@@ -69,6 +143,19 @@ export declare class SellingPriceProblemDto {
     level: number | null;
     verdict: string;
     message: string;
+    code?: string;
+    rule?: string;
+    cost?: number;
+    lineCost?: number | null;
+    stockCost?: number | null;
+    branchId?: string | null;
+    branchName?: string | null;
+    params?: Record<string, string | number>;
+    user?: {
+        title: string;
+        line: string;
+        todo: string;
+    };
 }
 export declare class SellingPriceNoStockRowDto {
     bucketId: string;
@@ -130,3 +217,4 @@ export declare class SellingPriceScheduleCancelSuccessDto {
     message: string;
     data: SellingPriceScheduleCancelDataDto;
 }
+export {};

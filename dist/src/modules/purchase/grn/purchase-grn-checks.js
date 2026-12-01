@@ -82,11 +82,10 @@ function judgeGrnLines(facts, shelf, shelfMode, tracked) {
         }
         if (!chips.some((c) => c.code !== 'SERIALS') && (!serials || (0, purchase_doc_helpers_1.D)(serials.have).equals((0, purchase_doc_helpers_1.D)(serials.need))))
             chips.unshift({ code: 'OK', text: 'OK' });
-        const labels = f.rows.filter((r) => r.bucket === 'SALEABLE').reduce((s, r) => s.plus(r.qty), purchase_doc_helpers_1.ZERO);
         checks.set(f.lineNo, {
             shortQty: (short.isNegative() ? purchase_doc_helpers_1.ZERO : short).toString(), damagedQty: f.damaged.toString(), damageReasonMissing: noReason,
             excessQty: f.excess.toString(), excessAction: f.excessAction, shelfLifePct: sl?.pct ?? null, minShelfLifePct: sl?.min ?? null,
-            labels: Math.ceil(Number(labels)), serials, chips,
+            serials, chips,
         });
     }
     return { issues, checks };

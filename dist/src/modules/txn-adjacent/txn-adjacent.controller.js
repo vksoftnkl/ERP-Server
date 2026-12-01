@@ -19,6 +19,7 @@ const swagger_1 = require("@nestjs/swagger");
 const api_version_1 = require("../../common/constants/api-version");
 const txn_adjacent_query_dto_1 = require("./dto/txn-adjacent-query.dto");
 const txn_adjacent_response_dto_1 = require("./dto/txn-adjacent-response.dto");
+const txn_find_dto_1 = require("./dto/txn-find.dto");
 const txn_adjacent_registry_1 = require("./txn-adjacent.registry");
 const txn_adjacent_service_1 = require("./txn-adjacent.service");
 let TxnAdjacentController = class TxnAdjacentController {
@@ -34,6 +35,16 @@ let TxnAdjacentController = class TxnAdjacentController {
             message: data.doc
                 ? `${data.doc.refno ?? '(draft)'} is the ${q.direction} ${label}`
                 : `No ${q.direction} ${label} — this is the end of the list`,
+            data,
+        };
+    }
+    async find(q) {
+        const data = await this.service.find(q);
+        const label = txn_adjacent_registry_1.TXN_DOC_REGISTRY[q.docType].label;
+        const n = data.matches.length;
+        return {
+            success: true,
+            message: n === 1 ? `${data.matches[0].refno} found` : `${n} ${label}s have the number ${q.number}`,
             data,
         };
     }
@@ -68,6 +79,31 @@ __decorate([
     __metadata("design:paramtypes", [txn_adjacent_query_dto_1.TxnAdjacentQueryDto]),
     __metadata("design:returntype", Promise)
 ], TxnAdjacentController.prototype, "adjacent", null);
+__decorate([
+    (0, common_1.Get)('find'),
+    (0, common_1.Version)(api_version_1.API_VERSION),
+    (0, cache_manager_1.CacheTTL)(0),
+    (0, swagger_1.ApiOperation)({
+        summary: 'Find a document by its number (typed or scanned), for any document type',
+        description: 'PO rework C17 — a number typed or scanned into the number box of an empty screen opens that ' +
+            'document. Returns KEYS; load one with the screen’s own /get.\n\n' +
+            'An exact number (any case) first; else, when only digits are sent, every number whose trailing ' +
+            'serial is those digits (`711` or `00711` → `…/D14/00711` and `…/D8/00711`, never `…/01711`). ' +
+            'This company / branch / year, not deleted, cancelled included, the docType’s own rows (as ' +
+            '/txn/adjacent), newest first, at most 10. Several matches = the same serial on several ' +
+            'devices: the screen offers a pick list.\n\n' +
+            '403 `TXN_RIGHT_VIEW` without VIEW on the docType’s menu (VOUCHER: rows filtered by each ' +
+            'type’s menu). 404 `TXN_FIND_NOT_FOUND` (field `number`) when nothing matches.',
+    }),
+    (0, swagger_1.ApiOkResponse)({ type: txn_find_dto_1.TxnFindSuccessDto }),
+    (0, swagger_1.ApiBadRequestResponse)({ type: txn_adjacent_response_dto_1.TxnAdjacentErrorResponseDto }),
+    (0, swagger_1.ApiNotFoundResponse)({ type: txn_adjacent_response_dto_1.TxnAdjacentErrorResponseDto }),
+    (0, swagger_1.ApiForbiddenResponse)({ type: txn_adjacent_response_dto_1.TxnAdjacentErrorResponseDto }),
+    __param(0, (0, common_1.Query)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [txn_find_dto_1.TxnFindQueryDto]),
+    __metadata("design:returntype", Promise)
+], TxnAdjacentController.prototype, "find", null);
 exports.TxnAdjacentController = TxnAdjacentController = __decorate([
     (0, swagger_1.ApiTags)('Transactions'),
     (0, swagger_1.ApiBearerAuth)('access-token'),

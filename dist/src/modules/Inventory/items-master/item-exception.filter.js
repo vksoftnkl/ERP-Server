@@ -14,7 +14,7 @@ const common_1 = require("@nestjs/common");
 const module_exception_filter_utils_1 = require("../../../common/utils/module-exception-filter.utils");
 let ItemExceptionFilter = class ItemExceptionFilter extends module_exception_filter_utils_1.InventoryExceptionFilter {
     constructor() {
-        super(/\b((?:item|iuc|ipm|ean|ir)_[a-z0-9_]+)\b/i);
+        super(/\b((?:item|iuc|ipm|ean|ir|iri|ibg)_[a-z0-9_]+)\b/i);
     }
 };
 exports.ItemExceptionFilter = ItemExceptionFilter;

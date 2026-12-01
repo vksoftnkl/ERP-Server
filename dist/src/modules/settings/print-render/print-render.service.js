@@ -12,12 +12,16 @@ var PrintRenderService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PrintRenderService = exports.WHATSAPP_ASSIGNMENT_LADDER = void 0;
 const common_1 = require("@nestjs/common");
+const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
 const print_template_assignment_service_1 = require("../print-template-assignment/print-template-assignment.service");
 const dataset_runner_service_1 = require("./data/dataset-runner.service");
 const render_params_1 = require("./data/render-params");
 const definition_from_version_1 = require("./definition/definition-from-version");
+const sticker_label_provider_1 = require("./data/providers/sticker-label.provider");
+const bar_snap_1 = require("./engine/label/bar-snap");
+const label_sheet_1 = require("./engine/label/label-sheet");
 const layout_engine_1 = require("./engine/layout/layout.engine");
 const escp_renderer_1 = require("./engine/renderers/grid/escp.renderer");
 const escpos_renderer_1 = require("./engine/renderers/grid/escpos.renderer");
@@ -37,6 +41,7 @@ let PrintRenderService = PrintRenderService_1 = class PrintRenderService {
     layout;
     logger = new common_1.Logger(PrintRenderService_1.name);
     renderers;
+    pdfRenderer;
     constructor(prisma, datasetRunner, assignments, printLog, layout, pdf, escpos, escp) {
         this.prisma = prisma;
         this.datasetRunner = datasetRunner;
@@ -44,9 +49,18 @@ let PrintRenderService = PrintRenderService_1 = class PrintRenderService {
         this.printLog = printLog;
         this.layout = layout;
         this.renderers = { PDF: pdf, ESCPOS: escpos, ESCP_DOTMATRIX: escp };
+        this.pdfRenderer = pdf;
     }
     async preview(request) {
         const bundle = await this.loadVersion(request.versionId, request.context.companyId);
+        if ((0, definition_from_version_1.labelSheetOf)(bundle.version)) {
+            return this.renderLabelBundle(bundle, {
+                versionId: request.versionId,
+                context: request.context,
+                rows: [],
+                ...(request.body ? { body: request.body } : {}),
+            });
+        }
         const context = await this.withCurrentAccYear(request.context);
         const definition = request.body
             ? this.buildFromUnsavedBody(bundle, request.body)
@@ -63,6 +77,186 @@ let PrintRenderService = PrintRenderService_1 = class PrintRenderService {
             docType: 'PREVIEW',
             ...(request.docIds && request.docIds.length > 0 ? { docIds: request.docIds } : {}),
         });
+    }
+    async renderLabels(request) {
+        const bundle = await this.loadVersion(request.versionId, request.context.companyId);
+        return this.renderLabelBundle(bundle, request);
+    }
+    async renderLabelBundle(bundle, request) {
+        const stored = (0, definition_from_version_1.labelSheetOf)(bundle.version);
+        if (!stored) {
+            (0, module_service_utils_1.throwSettingsBadRequest)('This design has no label sheet', [
+                {
+                    field: 'versionId',
+                    code: print_render_error_codes_1.PrintRenderErrorCode.LABEL_SHEET_MISSING,
+                    message: `Revision ${bundle.version.ptvRevNo} of ${bundle.template.ptlCode} has no label sheet ` +
+                        '(label size, across, down, dpi), so it cannot be printed as labels.',
+                },
+            ]);
+        }
+        const context = await this.withCurrentAccYear(request.context);
+        const dpi = (0, bar_snap_1.isUsableDpi)(request.printDpi) ? Math.round(request.printDpi) : stored.dpi;
+        const sheet = request.singleLabel
+            ? {
+                ...stored,
+                across: 1,
+                down: 1,
+                gapXMm: 0,
+                gapYMm: 0,
+                rotate: 0,
+                paperCode: 'LABEL',
+                marginLeftMm: 0,
+                marginRightMm: 0,
+                marginTopMm: 0,
+                marginBottomMm: 0,
+            }
+            : stored;
+        const zero = new client_1.Prisma.Decimal(0);
+        const onLabel = {
+            ...bundle,
+            version: {
+                ...bundle.version,
+                ptvPaperCode: 'LABEL',
+                ptvOrientation: 'PORTRAIT',
+                ptvWidthMm: new client_1.Prisma.Decimal(stored.labelWidthMm),
+                ptvHeightMm: new client_1.Prisma.Decimal(stored.labelHeightMm),
+                ptvMarginTopMm: zero,
+                ptvMarginBottomMm: zero,
+                ptvMarginLeftMm: zero,
+                ptvMarginRightMm: zero,
+                ...(request.bands ? { ptvBody: JSON.stringify({ bands: request.bands }) } : {}),
+            },
+        };
+        const built = request.body && !request.bands
+            ? this.buildFromUnsavedBody(onLabel, request.body)
+            : this.build(onLabel);
+        if (built.layoutMode !== 'GRAPHIC') {
+            (0, module_service_utils_1.throwSettingsBadRequest)('A label design must be a page design', [
+                {
+                    field: 'ptvEngine',
+                    code: print_render_error_codes_1.PrintRenderErrorCode.LABEL_NOT_PAGE_DESIGN,
+                    message: 'Label designs use the JSON_BANDS engine; this revision lays out in character cells.',
+                },
+            ]);
+        }
+        const definition = built.definition;
+        const labelDataset = bundle.datasets.find((dataset) => dataset.ptdSourceKind === 'PROVIDER' &&
+            (dataset.ptdProviderCode ?? '').toLowerCase() === sticker_label_provider_1.STICKER_LABEL_PROVIDER_CODE);
+        const labelName = labelDataset?.ptdName ?? sticker_label_provider_1.STICKER_LABEL_DATASET_NAME;
+        const others = bundle.datasets.filter((dataset) => dataset !== labelDataset);
+        const params = this.resolveParams(bundle.version, {});
+        const pass = others.length > 0
+            ? await this.runDatasets({ ...bundle, datasets: others }, { ...context, docId: null }, params)
+            : { data: {}, resolved: [], warnings: [] };
+        const rows = request.rows.length > 0 ? request.rows : (0, sticker_label_provider_1.stickerSampleRows)().map((row) => ({ row, labels: 2 }));
+        const perCopy = (request.bands ? JSON.stringify(request.bands) : onLabel.version.ptvBody).includes('copy_no');
+        const started = Date.now();
+        const warnings = [...pass.warnings];
+        const seen = new Set();
+        const note = (kind, message) => {
+            if (!seen.has(message)) {
+                seen.add(message);
+                warnings.push({ kind, message });
+            }
+        };
+        const layouts = rows.map((entry) => {
+            const copies = perCopy ? Math.max(1, Math.trunc(entry.labels)) : 1;
+            return Array.from({ length: copies }, (_unused, copyIndex) => {
+                const row = {
+                    ...entry.row,
+                    copy_no: copyIndex + 1,
+                    copy_count: entry.labels,
+                };
+                const tree = this.layout.render({
+                    definition,
+                    datasets: { ...pass.data, [labelName]: row, [sticker_label_provider_1.STICKER_LABEL_DATASET_NAME]: row },
+                    ctx: {
+                        ...params,
+                        companyId: context.companyId,
+                        branchId: context.branchId,
+                        accYear: context.accYear,
+                        docId: null,
+                        docType: 'LABEL_JOB',
+                        userId: context.userId,
+                        deviceId: context.deviceId,
+                        lang: bundle.version.ptvLang,
+                        copyNo: copyIndex + 1,
+                        copyLabel: '',
+                        copies: entry.labels,
+                        params,
+                    },
+                    sys: {
+                        now: new Date().toISOString(),
+                        template: bundle.template.ptlName,
+                        templateCode: bundle.template.ptlCode,
+                        revNo: bundle.version.ptvRevNo,
+                    },
+                });
+                for (const warning of tree.warnings) {
+                    note(warning.kind, warning.message);
+                }
+                if (tree.pageCount > 1) {
+                    note('overflow', `The label for "${typeof entry.row.item_name === 'string' ? entry.row.item_name : ''}" needs ` +
+                        "more than one label's height; " +
+                        'only the first part is printed.');
+                }
+                return tree.pages[0] ?? { index: 0, primitives: [] };
+            });
+        });
+        const layoutMs = Date.now() - started;
+        const run = (0, label_sheet_1.impose)(sheet, rows.map((entry) => entry.labels), { startAt: request.startAt ?? 1, dpi });
+        const pages = run.pages.map((page) => page.map((placed) => ({
+            ...(0, label_sheet_1.cellTransform)(sheet, placed, dpi),
+            label: layouts[placed.rowIndex][perCopy ? placed.copyIndex : 0],
+        })));
+        const renderStarted = Date.now();
+        const label = `${bundle.template.ptlCode} rev ${bundle.version.ptvRevNo} (${run.labelCount} labels)`;
+        const rendered = await this.withTimeout(this.pdfRenderer.renderLabelSheet({
+            pageWidthPt: run.page.widthPt,
+            pageHeightPt: run.page.heightPt,
+            dpi,
+            labelWidthMm: stored.labelWidthMm,
+            labelHeightMm: stored.labelHeightMm,
+            pages,
+            warnings: [],
+        }, { creationDate: new Date() }), print_render_constants_1.RENDER_TIMEOUT_MS * Math.max(1, Math.ceil(run.pages.length / 200)), label);
+        for (const message of rendered.warnings) {
+            note('renderer', message);
+        }
+        if (warnings.length > 0) {
+            this.logger.warn(`Label render of ${label} produced ${warnings.length} warning(s): ${warnings
+                .slice(0, 5)
+                .map((warning) => warning.message)
+                .join(' | ')}`);
+        }
+        this.logger.log(`Rendered labels ${label} · ${run.pages.length}p · ${dpi} dpi · layout ${layoutMs}ms · ` +
+            `render ${rendered.durationMs}ms · ${(rendered.bytes.length / 1024).toFixed(0)}KB`);
+        return {
+            bytes: rendered.bytes,
+            contentType: rendered.contentType,
+            extension: rendered.extension,
+            outputMode: 'PDF',
+            pageCount: run.pages.length,
+            pagesPerCopy: [run.pages.length],
+            copies: 1,
+            copyLabels: [''],
+            templateId: bundle.template.ptlId,
+            templateName: bundle.template.ptlName,
+            versionId: bundle.version.ptvId,
+            revNo: bundle.version.ptvRevNo,
+            status: bundle.version.ptvStatus,
+            engine: bundle.version.ptvEngine,
+            paperCode: sheet.paperCode,
+            layoutMs,
+            renderMs: Date.now() - renderStarted,
+            detailRows: rows.length,
+            datasets: pass.resolved,
+            warnings,
+            labelCount: run.labelCount,
+            printDpi: dpi,
+            startAt: run.startAt,
+            sheet,
+        };
     }
     async print(request) {
         const context = await this.withCurrentAccYear(request.context);

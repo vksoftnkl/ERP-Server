@@ -13,6 +13,13 @@ exports.PAPER_PRESETS = [
         layoutMode: 'GRAPHIC',
     },
     {
+        code: 'LABEL',
+        label: 'Label roll (size from the label sheet)',
+        widthMm: 50,
+        heightMm: 25,
+        layoutMode: 'GRAPHIC',
+    },
+    {
         code: 'T58',
         label: 'Thermal 58 mm roll',
         widthMm: 58,

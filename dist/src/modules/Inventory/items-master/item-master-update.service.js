@@ -19,7 +19,6 @@ const items_reorder_master_service_1 = require("../items-reorder-master/items-re
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
 const item_error_codes_1 = require("./types/item-error-codes");
 const item_base_unit_helper_1 = require("../utils/item-base-unit.helper");
-const item_unit_in_use_helper_1 = require("../utils/item-unit-in-use.helper");
 const EAN_IGNORED_FIELDS = new Set(['ean_id', 'ean_item_id', 'ean_created_by', 'ean_modified_by']);
 const IUC_IGNORED_FIELDS = new Set([
     'iuc_id',
@@ -126,7 +125,6 @@ let ItemMasterUpdateService = class ItemMasterUpdateService {
         const matches = children.map((child) => child.iuc_id
             ? existing.find((row) => row.iuc_id === child.iuc_id)
             : existingByKey.get(child.iuc_unit_id));
-        await this.refuseUsedUnitRePicks(itemId, children, matches, tx);
         const newBaseUnitId = storedBase ? (0, item_base_unit_helper_1.baseRowRePick)(storedBase, children) : null;
         const base = storedBase && newBaseUnitId ? { ...storedBase, iuc_unit_id: newBaseUnitId } : storedBase;
         const toSave = [];
@@ -165,35 +163,6 @@ let ItemMasterUpdateService = class ItemMasterUpdateService {
             await this.itemUnitConversionService.save(toSave, tx, base && newBaseUnitId ? { baseRePick: { iucId: base.iuc_id, unitId: newBaseUnitId } } : {});
         }
         return this.itemUnitConversionService.findByItemId(itemId, tx);
-    }
-    async refuseUsedUnitRePicks(itemId, children, matches, tx) {
-        const rePicks = children
-            .map((child, index) => ({ child, index, match: matches[index] }))
-            .filter((entry) => entry.match !== undefined && entry.child.iuc_unit_id !== entry.match.iuc_unit_id);
-        if (rePicks.length === 0) {
-            return;
-        }
-        const inUse = await (0, item_unit_in_use_helper_1.unitRowsInUse)(tx, itemId);
-        for (const { child, index, match } of rePicks) {
-            const lock = (0, item_unit_in_use_helper_1.rowUnitLock)(inUse, match);
-            if (!lock.locked) {
-                continue;
-            }
-            const usedBy = lock.usedBy.join(', ');
-            (0, module_service_utils_1.throwInventoryConflict)('This unit is already used', [
-                {
-                    field: `unit_conversions.${index}.iuc_unit_id`,
-                    code: item_error_codes_1.ItemErrorCode.UNIT_IN_USE,
-                    message: match.iuc_is_base_unit
-                        ? `Unit conversion ${match.iuc_id} is the item's base row and the item is already ` +
-                            `used (${usedBy}); its unit stays ${match.iuc_unit_id}. To count stock in another ` +
-                            'unit, make this item inactive and create a new one.'
-                        : `Unit conversion ${match.iuc_id} (unit ${match.iuc_unit_id}) is already used ` +
-                            `(${usedBy}); its unit cannot change to ${child.iuc_unit_id}, or those documents ` +
-                            'would read the new unit. Add the new unit as another row instead.',
-                },
-            ]);
-        }
     }
     async syncPrices(itemId, children, conversions, tx) {
         if (children === undefined) {

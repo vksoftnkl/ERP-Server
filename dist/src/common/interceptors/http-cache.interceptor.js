@@ -91,7 +91,17 @@ let HttpCacheInterceptor = HttpCacheInterceptor_1 = class HttpCacheInterceptor e
         }
         url.searchParams.sort();
         const searchParams = url.searchParams.toString();
-        return searchParams ? `${url.pathname}?${searchParams}` : url.pathname;
+        const path = searchParams ? `${url.pathname}?${searchParams}` : url.pathname;
+        const who = this.askerOf(request);
+        return who ? `${path}|${who}` : path;
+    }
+    askerOf(request) {
+        const user = request.user;
+        if (user && typeof user.sub === 'string' && user.sub) {
+            return `u=${user.sub};c=${user.company_id ?? ''};b=${user.branch_id ?? ''};d=${user.device_id ?? ''}`;
+        }
+        const header = request.headers?.['x-user-id'];
+        return typeof header === 'string' && header.trim() ? `x=${header.trim()}` : '';
     }
     setCacheHeader(context, value) {
         const response = context

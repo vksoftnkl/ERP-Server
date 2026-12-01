@@ -242,6 +242,31 @@ let TxnHoldService = class TxnHoldService {
             return this.toPayload(free);
         });
     }
+    async renewHold(txhId, deviceId, scope) {
+        const device = this.requireDeviceId(deviceId);
+        const actor = this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR;
+        return this.prisma.$transaction(async (tx) => {
+            const now = new Date();
+            const renewed = await tx.txnHold.updateMany({
+                where: {
+                    ...this.lockWhere(txhId, scope),
+                    txhStatus: txn_hold_api_types_1.TxnHoldStatus.LOCKED,
+                    txhLockedDeviceId: device,
+                    ...(scope.txhLockToken ? { txhLockToken: scope.txhLockToken } : {}),
+                },
+                data: {
+                    txhLockExpiresOn: this.leaseExpiry(now, scope.lockTtlSeconds),
+                    txhModifiedOn: now,
+                    txhModifiedBy: actor,
+                },
+            });
+            if (renewed.count === 0) {
+                const current = await this.readLocked(tx, txhId, scope);
+                this.throwLockOwnershipFailure(current, 'renewed');
+            }
+            return this.toPayload(await this.readLocked(tx, txhId, scope));
+        });
+    }
     async forceReleaseHold(txhId, deviceId, scope) {
         const device = this.requireDeviceId(deviceId);
         const actor = this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR;

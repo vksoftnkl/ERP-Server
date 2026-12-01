@@ -40,9 +40,15 @@ export declare class ItemPayloadDto {
     item_price_list: boolean;
     item_weigh_scale: boolean;
     item_retail_item: boolean;
-    item_is_kit: boolean;
-    item_auto_break: boolean;
-    item_auto_make: boolean;
+    item_stock_policy: string;
+    item_stock_policy_at_bill: boolean;
+    item_is_pack_of_input: boolean;
+    item_packing_charge: number;
+    item_food_type: string | null;
+    item_label_note: string | null;
+    item_is_scrap: boolean;
+    item_scrap_rate: number | null;
+    item_scrap_of_item_id: string | null;
     item_allow_loyalty: boolean;
     item_allow_promo: boolean;
     item_has_offer: boolean;
@@ -81,6 +87,8 @@ export declare class ItemPayloadDto {
     item_cust_group_name?: string | null;
     item_base_unit_name?: string | null;
     item_default_tax_name?: string | null;
+    item_barcode_sticker_name?: string | null;
+    item_scrap_of_item_name?: string | null;
     item_units_in_use?: boolean;
 }
 export declare class ItemDeleteResultDto {

@@ -4,9 +4,11 @@ exports.PrintRenderDefinitionError = void 0;
 exports.assertRenderableEngine = assertRenderableEngine;
 exports.buildDefinition = buildDefinition;
 exports.buildDefinitionFromBody = buildDefinitionFromBody;
+exports.labelSheetOf = labelSheetOf;
 const print_render_error_codes_1 = require("../types/print-render-error-codes");
 const print_render_constants_1 = require("../print-render.constants");
 const paper_presets_1 = require("./paper-presets");
+const label_sheet_1 = require("../engine/label/label-sheet");
 const template_definition_schema_1 = require("./template-definition.schema");
 class PrintRenderDefinitionError extends Error {
     details;
@@ -145,5 +147,36 @@ function buildDefinition(version, datasets) {
 }
 function buildDefinitionFromBody(version, datasets, body) {
     return buildDefinition({ ...version, ptvBody: JSON.stringify(body) }, datasets);
+}
+function labelSheetOf(version) {
+    const width = toMm(version.ptvLabelWidthMm);
+    const height = toMm(version.ptvLabelHeightMm);
+    if (width === null ||
+        height === null ||
+        version.ptvLabelAcross === null ||
+        version.ptvLabelDown === null ||
+        version.ptvLabelDpi === null) {
+        return null;
+    }
+    const rotate = label_sheet_1.LABEL_ROTATES.includes(version.ptvLabelRotate)
+        ? version.ptvLabelRotate
+        : 0;
+    const paperCode = (version.ptvPaperCode || 'LABEL').trim().toUpperCase();
+    const side = toMmOrZero(version.ptvMarginLeftMm);
+    return {
+        labelWidthMm: width,
+        labelHeightMm: height,
+        across: version.ptvLabelAcross,
+        down: version.ptvLabelDown,
+        gapXMm: toMmOrZero(version.ptvLabelGapXMm),
+        gapYMm: toMmOrZero(version.ptvLabelGapYMm),
+        rotate,
+        paperCode,
+        marginLeftMm: side,
+        marginTopMm: toMmOrZero(version.ptvMarginTopMm),
+        marginRightMm: paperCode === 'LABEL' ? side : toMmOrZero(version.ptvMarginRightMm),
+        marginBottomMm: toMmOrZero(version.ptvMarginBottomMm),
+        dpi: version.ptvLabelDpi,
+    };
 }
 //# sourceMappingURL=definition-from-version.js.map

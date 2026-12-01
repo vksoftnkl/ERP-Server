@@ -1,3 +1,4 @@
+import type { RecipeCostLineKeys } from '../../../Inventory/item-recipe/types/item-recipe.types';
 import type { StockErrorDetail, StockErrorResponse } from "../../../../common/utils/module-service.utils";
 export type { StockErrorDetail, StockErrorResponse };
 export type { PagedResult } from '../../stock-voucher/types/stock-voucher.types';
@@ -53,6 +54,65 @@ export interface SellingPriceRow {
     hasCess: boolean;
     levels: SellingPriceLevelValue[];
 }
+export declare const PRICE_LINE_KINDS: readonly ["HEADLINE", "MRP", "SOLD_AT", "NO_PRICE"];
+export type PriceLineKind = (typeof PRICE_LINE_KINDS)[number];
+export declare const BELOW_COST_RULES: readonly ["LINE_COST", "STOCK_COST", "BRANCHES"];
+export type BelowCostRule = (typeof BELOW_COST_RULES)[number];
+export interface OtherBranchesStockCost {
+    low: number;
+    high: number;
+    lowBranch: string;
+    highBranch: string;
+    branches: number;
+}
+export interface SellingPriceLineFields {
+    lineKind: PriceLineKind;
+    lineCost: number | null;
+    lineCostWot: number | null;
+    stockCost: number | null;
+    stockCostWot: number | null;
+    stockCostBasis: 'MRP' | 'ITEM' | null;
+    otherBranchesStockCost: OtherBranchesStockCost | null;
+    profitType: string;
+    companyId: string | null;
+    companyName: string | null;
+    branchId: string | null;
+    branchName: string | null;
+    unitFactor: number;
+    unitSlNo: number;
+    isDefaultUnit: boolean;
+    itemGroupName: string | null;
+    taxName: string | null;
+    trackPresetName: string | null;
+    trackMrp: boolean;
+    trackSalePrice: boolean;
+    itemCompanyId: string | null;
+    itemStockQty: number;
+    itemStockUnit: string | null;
+}
+export interface SellingPriceLineLevel extends SellingPriceLevelValue {
+    storedMarkupPerc: number | null;
+}
+export type SellingPriceLineRow = Omit<SellingPriceRow, 'levels'> & SellingPriceLineFields & {
+    levels: SellingPriceLineLevel[];
+};
+export type SellingPriceGridLineRow = SellingPriceLineRow & RecipeCostLineKeys;
+export interface SellingPriceLinePageMeta {
+    limit: number;
+    offset: number;
+    count: number;
+    lines: number;
+}
+export interface SellingPriceBackResult {
+    removed: number;
+    removedIds: string[];
+    nowPricedBy: {
+        lineKind: PriceLineKind;
+        branchId: string | null;
+        ipmId: string;
+        prices: [number, number, number, number];
+    };
+}
 export type { ItemTaxRate } from '../../../Inventory/utils/item-tax-rate.helper';
 export interface SellingPriceProblem {
     lineNo: number;
@@ -64,6 +124,19 @@ export interface SellingPriceProblem {
     level: PriceLevel | null;
     verdict: PriceVerdict;
     message: string;
+    code?: string;
+    rule?: BelowCostRule;
+    cost?: number;
+    lineCost?: number | null;
+    stockCost?: number | null;
+    branchId?: string | null;
+    branchName?: string | null;
+    params?: Record<string, string | number>;
+    user?: {
+        title: string;
+        line: string;
+        todo: string;
+    };
 }
 export interface SellingPriceNoStockRow {
     bucketId: string;
@@ -94,6 +167,11 @@ export interface SellingPriceSaveResult {
     needsConfirm: boolean;
     problems: SellingPriceProblem[];
     belowCostPolicy: BelowCostPolicy;
+    fromPurchase?: {
+        piId: string;
+        accYear: string;
+        refno: string;
+    };
 }
 export interface SellingPriceSchedulePrevious {
     bucketId: string | null;
@@ -109,4 +187,131 @@ export interface SellingPriceScheduleCancelResult {
     bucketId: string;
     restoredId: string | null;
     restoredTo: string | null;
+}
+export declare const PURCHASE_PRICE_MODES: readonly ["NONE", "COST_ONLY", "UPDATE_PRICES", "OPEN_CHANGE_SELLING"];
+export type PurchasePriceMode = (typeof PURCHASE_PRICE_MODES)[number];
+export declare const PURCHASE_PRICE_RESULTS: readonly ["UPDATED", "COST_ONLY", "LATER_BILL", "KEPT_NEWER", "NO_LINE", "TO_REVIEW", "NONE", "OFF"];
+export type PurchasePriceResult = (typeof PURCHASE_PRICE_RESULTS)[number];
+export type FromBillKind = 'BOUGHT' | 'CHAIN' | 'LATER_BILL' | 'NO_PRICE';
+export type FromBillLevelSource = 'BILL' | 'RULE' | 'KEPT';
+export interface FromBillLevel {
+    level: PriceLevel;
+    price: number;
+    from: FromBillLevelSource;
+}
+export interface FromBillProposal {
+    cost: number;
+    costWot: number;
+    levels: FromBillLevel[];
+    minPrice: number | null;
+    maxPrice: number | null;
+}
+export interface FromBillChain {
+    uomId: string;
+    unitName: string | null;
+    factor: number;
+    way: 'SMALLER' | 'BIGGER';
+}
+export interface FromBillLaterBill {
+    piId: string;
+    accYear: string;
+    refno: string;
+    docDate: string;
+    branchName: string | null;
+    cost: number;
+}
+export interface FromBillChange {
+    at: string;
+    who: string | null;
+    source: string;
+}
+export interface FromBill {
+    kind: FromBillKind;
+    billLines: number[];
+    qty: number;
+    freeQty: number;
+    unitName: string | null;
+    rate: number;
+    landedCostWot: number;
+    landedCost: number;
+    chainFrom: FromBillChain | null;
+    laterBill: FromBillLaterBill | null;
+    proposed: FromBillProposal | null;
+    sameAsNow: boolean;
+    changedSince: FromBillChange | null;
+    words: string;
+}
+export type PurchaseViewRow = SellingPriceLineRow & {
+    fromBill: FromBill;
+};
+export interface PurchaseViewBill {
+    piId: string;
+    accYear: string;
+    refno: string;
+    docDate: string;
+    supplierInvNo: string | null;
+    supplierName: string | null;
+    branchId: string;
+    branchName: string | null;
+    postedOn: string | null;
+    postedBy: string | null;
+    afterPurchase: PurchasePriceMode;
+    reviewedOn: string | null;
+    reviewedBy: string | null;
+}
+export interface PurchaseViewMeta {
+    items: number;
+    lines: number;
+    bought: number;
+    chain: number;
+    laterBill: number;
+    noPrice: number;
+    toChange: number;
+    latestLines: number;
+}
+export interface PurchaseViewResult {
+    bill: PurchaseViewBill;
+    items: PurchaseViewRow[];
+    meta: PurchaseViewMeta;
+}
+export interface AfterPurchaseState {
+    mode: PurchasePriceMode;
+    results: Record<PurchasePriceResult, number>;
+    toReview: number;
+    latestLines: number;
+    canOpen: boolean;
+    reviewedOn: string | null;
+    reviewedBy: string | null;
+    pricesPending: boolean;
+    moved: {
+        rows: number;
+        chain: number;
+        created: number;
+        scheduled: number;
+    };
+    laterBill: {
+        piId: string;
+        refno: string;
+        docDate: string;
+    } | null;
+}
+export interface PurchaseOldPriceEntry {
+    ipmId: string;
+    kind: 'BOUGHT' | 'CHAIN';
+    action: 'UPDATE' | 'CREATE';
+    before: {
+        cost: string;
+        costWot: string;
+        prices: [string, string, string, string];
+        pricesWot: [string, string, string, string];
+        markups: [string, string, string, string];
+        min: string;
+        max: string;
+        profitType: string;
+        roundOff: string;
+    } | null;
+    afterToken: string;
+    scheduledFrom?: string;
+    itemName: string;
+    unitName: string | null;
 }

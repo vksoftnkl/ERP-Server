@@ -8,6 +8,8 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var BarcodeFactory_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.BarcodeFactory = void 0;
+exports.resolveAutoSymbology = resolveAutoSymbology;
+exports.isValidEan13 = isValidEan13;
 const common_1 = require("@nestjs/common");
 const bwipjs = require("bwip-js");
 const QRCode = require("qrcode");
@@ -26,7 +28,22 @@ const BWIPP_NAMES = {
     pdf417: 'pdf417',
     datamatrix: 'datamatrix',
     azteccode: 'azteccode',
+    auto: 'code128',
 };
+function resolveAutoSymbology(value) {
+    return isValidEan13(value.trim()) ? 'ean13' : 'code128';
+}
+function isValidEan13(value) {
+    if (!/^\d{13}$/.test(value)) {
+        return false;
+    }
+    let sum = 0;
+    for (let index = 0; index < 12; index += 1) {
+        const digit = value.charCodeAt(index) - 48;
+        sum += index % 2 === 0 ? digit : digit * 3;
+    }
+    return (10 - (sum % 10)) % 10 === value.charCodeAt(12) - 48;
+}
 const TWO_DIMENSIONAL = new Set([
     'pdf417',
     'datamatrix',
@@ -44,6 +61,7 @@ const RASTER_SCALE = 8;
 let BarcodeFactory = BarcodeFactory_1 = class BarcodeFactory {
     logger = new common_1.Logger(BarcodeFactory_1.name);
     cache = new Map();
+    rawCache = new Map();
     warnings = new Set();
     drainWarnings() {
         const drained = [...this.warnings];
@@ -55,20 +73,21 @@ let BarcodeFactory = BarcodeFactory_1 = class BarcodeFactory {
         if (!trimmed) {
             return null;
         }
-        const problem = this.validate(symbology, trimmed);
+        const kind = symbology === 'auto' ? resolveAutoSymbology(trimmed) : symbology;
+        const problem = this.validate(kind, trimmed);
         if (problem) {
             this.warnings.add(problem);
             return null;
         }
-        const cacheKey = `bc|${symbology}|${trimmed}|${widthMm.toFixed(2)}|${heightMm.toFixed(2)}|${showText}`;
+        const cacheKey = `bc|${kind}|${trimmed}|${widthMm.toFixed(2)}|${heightMm.toFixed(2)}|${showText}`;
         const cached = this.cache.get(cacheKey);
         if (cached) {
             return cached;
         }
         try {
-            const twoDimensional = TWO_DIMENSIONAL.has(symbology);
+            const twoDimensional = TWO_DIMENSIONAL.has(kind);
             const png = await bwipjs.toBuffer({
-                bcid: BWIPP_NAMES[symbology],
+                bcid: BWIPP_NAMES[kind],
                 text: trimmed,
                 ...(twoDimensional
                     ? {}
@@ -90,7 +109,54 @@ let BarcodeFactory = BarcodeFactory_1 = class BarcodeFactory {
             return generated;
         }
         catch (error) {
-            const message = `Barcode ${symbology} '${trimmed}' could not be generated: ${error instanceof Error ? error.message : String(error)}`;
+            const message = `Barcode ${kind} '${trimmed}' could not be generated: ${error instanceof Error ? error.message : String(error)}`;
+            this.warnings.add(message);
+            this.logger.warn(message);
+            return null;
+        }
+    }
+    rawBars(symbology, value) {
+        const trimmed = value.trim();
+        if (!trimmed) {
+            return null;
+        }
+        const resolved = symbology === 'auto' ? resolveAutoSymbology(trimmed) : symbology;
+        if (TWO_DIMENSIONAL.has(resolved)) {
+            return null;
+        }
+        const problem = this.validate(resolved, trimmed);
+        if (problem) {
+            this.warnings.add(problem);
+            return null;
+        }
+        const cacheKey = `raw|${resolved}|${trimmed}`;
+        const cached = this.rawCache.get(cacheKey);
+        if (cached) {
+            return cached;
+        }
+        try {
+            const raw = bwipjs.raw(BWIPP_NAMES[resolved], trimmed, {});
+            const first = raw[0];
+            if (!first || !Array.isArray(first.sbs) || first.sbs.length === 0) {
+                throw new Error('no bar pattern');
+            }
+            const sbs = first.sbs.map((width) => Math.max(1, Math.round(width)));
+            const bars = {
+                symbology: resolved,
+                sbs,
+                modules: sbs.reduce((total, width) => total + width, 0),
+            };
+            if (this.rawCache.size >= MAX_CACHE_ENTRIES) {
+                const oldest = this.rawCache.keys().next().value;
+                if (oldest !== undefined) {
+                    this.rawCache.delete(oldest);
+                }
+            }
+            this.rawCache.set(cacheKey, bars);
+            return bars;
+        }
+        catch (error) {
+            const message = `Barcode ${resolved} '${trimmed}' could not be generated: ${error instanceof Error ? error.message : String(error)}`;
             this.warnings.add(message);
             this.logger.warn(message);
             return null;

@@ -77,6 +77,7 @@ const opening_stock_voucher_module_1 = require("../modules/stocks/opening-stock-
 const physical_stock_voucher_module_1 = require("../modules/stocks/physical-stock-voucher/physical-stock-voucher.module");
 const stock_transfer_module_1 = require("../modules/stocks/stock-transfer/stock-transfer.module");
 const selling_price_bulk_module_1 = require("../modules/stocks/selling-price-bulk/selling-price-bulk.module");
+const item_recipe_module_1 = require("../modules/Inventory/item-recipe/item-recipe.module");
 const promotion_loyalty_points_module_1 = require("../modules/sales/loyalty/promotion-loyalty-points.module");
 const promotion_scheme_module_1 = require("../modules/sales/promotion-scheme/promotion-scheme.module");
 const items_group_master_module_1 = require("../modules/Inventory/items-group-master/items-group-master.module");
@@ -246,7 +247,7 @@ exports.swaggerModuleDocuments = [
         path: 'items',
         title: 'Items API',
         description: 'Items module endpoints',
-        include: [items_master_module_1.ItemsMasterModule],
+        include: [items_master_module_1.ItemsMasterModule, item_recipe_module_1.ItemRecipeModule],
     },
     {
         path: 'accounts-group',

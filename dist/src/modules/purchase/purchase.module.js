@@ -34,7 +34,7 @@ exports.PurchaseModule = PurchaseModule;
 exports.PurchaseModule = PurchaseModule = __decorate([
     (0, common_1.Module)({
         imports: [audit_log_module_1.AuditLogModule, posting_module_1.CommonPostingModule, stock_posting_module_1.StockPostingModule, account_ledger_masters_module_1.AccountLedgerMastersModule, selling_price_bulk_module_1.SellingPriceBulkModule],
-        controllers: [purchase_reorder_1.PurchaseReorderController, purchase_invoice_controller_1.PurchaseInvoiceController, purchase_order_1.PurchaseOrderController, purchase_grn_1.PurchaseGrnController, purchase_grn_1.PurchaseLabelsController, purchase_return_1.PurchaseReturnController, purchase_shortage_1.PurchaseShortageController,
+        controllers: [purchase_reorder_1.PurchaseReorderController, purchase_invoice_controller_1.PurchaseInvoiceController, purchase_order_1.PurchaseOrderController, purchase_grn_1.PurchaseGrnController, purchase_return_1.PurchaseReturnController, purchase_shortage_1.PurchaseShortageController,
             purchase_agent_1.PurchaseAgentController, purchase_supplier_item_1.PurchaseSupplierItemController, purchase_lookup_1.PurchaseLookupController, purchase_sister_1.PurchaseSisterController, purchase_attachment_1.PurchaseAttachmentController, purchase_supplier_dues_1.PurchaseSupplierDuesController,
             purchase_terms_1.PurchaseTermsController],
         providers: [purchase_reorder_1.PurchaseReorderService, purchase_invoice_service_1.PurchaseInvoiceService, purchase_order_1.PurchaseOrderService, purchase_grn_1.PurchaseGrnService, purchase_return_1.PurchaseReturnService, purchase_shortage_1.PurchaseShortageService,

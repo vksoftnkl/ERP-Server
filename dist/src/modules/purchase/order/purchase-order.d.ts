@@ -3,6 +3,7 @@ import { RequestContextService } from "../../../common/request-context/request-c
 import { PrismaService } from "../../../database/prisma/prisma.service";
 import { AuditLogService } from "../../audit-log/audit-log.service";
 import { PurchaseChargeDto } from '../invoice/dto/save-purchase-invoice.dto';
+import { type PurErrorDetail } from '../common/purchase.errors';
 export declare const PURCHASE_ORDER_MENU_ID = 23;
 export declare class PurchaseOrderLineDto {
     lineNo: number;
@@ -77,7 +78,7 @@ export declare class PendingPoLinesQueryDto {
 }
 type Db = Prisma.TransactionClient | PrismaService;
 export declare function poLineStatus(qty: Prisma.Decimal, received: Prisma.Decimal, shortClosed: Prisma.Decimal): "OPEN" | "DONE" | "SHORT_CLOSED" | "PART";
-export declare function poDocStatus(status: string, approval: string, lineStatuses: string[]): "DRAFT" | "CANCELLED" | "CLOSED" | "RECEIVED" | "AWAITING_APPROVAL" | "NOT_APPROVED" | "PART_RECEIVED" | "CONFIRMED";
+export declare function poDocStatus(status: string, approval: string, lineStatuses: string[]): "CLOSED" | "DRAFT" | "CANCELLED" | "CONFIRMED" | "RECEIVED" | "AWAITING_APPROVAL" | "NOT_APPROVED" | "PART_RECEIVED";
 export declare function poApprovalStatus(a: {
     limit: Prisma.Decimal;
     goods: {
@@ -96,6 +97,8 @@ export declare function poApprovalStatus(a: {
     status: string;
     value: Prisma.Decimal;
 };
+export declare const PO_CREDIT_DAYS_MAX = 3650;
+export declare function poSaveProblems(dto: Pick<SavePurchaseOrderDto, 'header' | 'lines'>): PurErrorDetail[];
 export declare function poUsedQty(tx: Db, poId: string): Promise<Map<string, Prisma.Decimal>>;
 export declare function poConversions(tx: Db, poId: string): Promise<string[]>;
 export declare function conversionList(refnos: string[], max?: number): string;
@@ -125,6 +128,7 @@ export declare class PurchaseOrderService {
         header: {
             agentId: string | null;
             agentName: string | null;
+            taxMode: import("./purchase-order-figures").PoTaxMode;
         };
         lines: {
             key: string;
@@ -165,6 +169,10 @@ export declare class PurchaseOrderService {
             taxable: Prisma.Decimal;
             tax: Prisma.Decimal;
             net: Prisma.Decimal;
+            cgst: string;
+            sgst: string;
+            igst: string;
+            cess: string;
             lines: number;
             orderedValue: string;
             chargesEstimate: string;
@@ -184,6 +192,12 @@ export declare class PurchaseOrderService {
         lines: {
             [x: string]: unknown;
         }[];
+        totals: {
+            cgst: string;
+            sgst: string;
+            igst: string;
+            cess: string;
+        };
     }>;
     saveIn(tx: Prisma.TransactionClient, dto: SavePurchaseOrderDto, actor: string, opts?: {
         auditNote?: string;
@@ -193,6 +207,12 @@ export declare class PurchaseOrderService {
         lines: {
             [x: string]: unknown;
         }[];
+        totals: {
+            cgst: string;
+            sgst: string;
+            igst: string;
+            cess: string;
+        };
     }>;
     private lineContext;
     private getDoc;
@@ -201,30 +221,60 @@ export declare class PurchaseOrderService {
         lines: {
             [x: string]: unknown;
         }[];
+        totals: {
+            cgst: string;
+            sgst: string;
+            igst: string;
+            cess: string;
+        };
     }>;
     shortClose(dto: PurchaseOrderReasonDto): Promise<{
         header: Record<string, unknown>;
         lines: {
             [x: string]: unknown;
         }[];
+        totals: {
+            cgst: string;
+            sgst: string;
+            igst: string;
+            cess: string;
+        };
     }>;
     approve(dto: PurchaseOrderApproveDto): Promise<{
         header: Record<string, unknown>;
         lines: {
             [x: string]: unknown;
         }[];
+        totals: {
+            cgst: string;
+            sgst: string;
+            igst: string;
+            cess: string;
+        };
     }>;
     clone(dto: ClonePurchaseOrderDto): Promise<{
         header: Record<string, unknown>;
         lines: {
             [x: string]: unknown;
         }[];
+        totals: {
+            cgst: string;
+            sgst: string;
+            igst: string;
+            cess: string;
+        };
     }>;
     merge(dto: MergePurchaseOrdersDto): Promise<{
         header: Record<string, unknown>;
         lines: {
             [x: string]: unknown;
         }[];
+        totals: {
+            cgst: string;
+            sgst: string;
+            igst: string;
+            cess: string;
+        };
     }>;
     revisions(poId: string): Promise<Record<string, unknown>[]>;
     pendingLines(q: PendingPoLinesQueryDto): Promise<Record<string, unknown>[]>;
@@ -243,6 +293,12 @@ export declare class PurchaseOrderController {
             lines: {
                 [x: string]: unknown;
             }[];
+            totals: {
+                cgst: string;
+                sgst: string;
+                igst: string;
+                cess: string;
+            };
         };
     }>;
     validate(dto: SavePurchaseOrderDto): Promise<{
@@ -252,6 +308,7 @@ export declare class PurchaseOrderController {
             header: {
                 agentId: string | null;
                 agentName: string | null;
+                taxMode: import("./purchase-order-figures").PoTaxMode;
             };
             lines: {
                 key: string;
@@ -292,6 +349,10 @@ export declare class PurchaseOrderController {
                 taxable: Prisma.Decimal;
                 tax: Prisma.Decimal;
                 net: Prisma.Decimal;
+                cgst: string;
+                sgst: string;
+                igst: string;
+                cess: string;
                 lines: number;
                 orderedValue: string;
                 chargesEstimate: string;
@@ -315,6 +376,12 @@ export declare class PurchaseOrderController {
             lines: {
                 [x: string]: unknown;
             }[];
+            totals: {
+                cgst: string;
+                sgst: string;
+                igst: string;
+                cess: string;
+            };
         };
     }>;
     pending(q: PendingPoLinesQueryDto): Promise<{
@@ -330,6 +397,12 @@ export declare class PurchaseOrderController {
             lines: {
                 [x: string]: unknown;
             }[];
+            totals: {
+                cgst: string;
+                sgst: string;
+                igst: string;
+                cess: string;
+            };
         };
     }>;
     shortClose(dto: PurchaseOrderReasonDto): Promise<{
@@ -340,6 +413,12 @@ export declare class PurchaseOrderController {
             lines: {
                 [x: string]: unknown;
             }[];
+            totals: {
+                cgst: string;
+                sgst: string;
+                igst: string;
+                cess: string;
+            };
         };
     }>;
     approve(dto: PurchaseOrderApproveDto): Promise<{
@@ -350,6 +429,12 @@ export declare class PurchaseOrderController {
             lines: {
                 [x: string]: unknown;
             }[];
+            totals: {
+                cgst: string;
+                sgst: string;
+                igst: string;
+                cess: string;
+            };
         };
     }>;
     clone(dto: ClonePurchaseOrderDto): Promise<{
@@ -360,6 +445,12 @@ export declare class PurchaseOrderController {
             lines: {
                 [x: string]: unknown;
             }[];
+            totals: {
+                cgst: string;
+                sgst: string;
+                igst: string;
+                cess: string;
+            };
         };
     }>;
     merge(dto: MergePurchaseOrdersDto): Promise<{
@@ -370,6 +461,12 @@ export declare class PurchaseOrderController {
             lines: {
                 [x: string]: unknown;
             }[];
+            totals: {
+                cgst: string;
+                sgst: string;
+                igst: string;
+                cess: string;
+            };
         };
     }>;
     revisions(q: PurchaseOrderRefDto): Promise<{

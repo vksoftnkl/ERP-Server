@@ -21,6 +21,8 @@ export declare class AppSettingValueService {
     private loadWritableDef;
     private ensureScopeIsPermitted;
     private ensureValueIsAllowed;
+    private ensureBulkGodown;
+    private ensureEmptyBagItem;
     private resolveTarget;
     private ensureTargetIsUnchanged;
     private ensureTargetExists;

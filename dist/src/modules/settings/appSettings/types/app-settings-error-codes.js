@@ -17,5 +17,8 @@ var AppSettingsErrorCode;
     AppSettingsErrorCode["VALUE_NOT_ALLOWED"] = "APP_SETTING_VALUE_NOT_ALLOWED";
     AppSettingsErrorCode["VALUE_BELOW_MIN"] = "APP_SETTING_VALUE_BELOW_MIN";
     AppSettingsErrorCode["VALUE_ABOVE_MAX"] = "APP_SETTING_VALUE_ABOVE_MAX";
+    AppSettingsErrorCode["COST_CODE_INVALID"] = "APP_SETTING_COST_CODE_INVALID";
+    AppSettingsErrorCode["BULK_GODOWN_INVALID"] = "APP_SETTING_BULK_GODOWN_INVALID";
+    AppSettingsErrorCode["EMPTY_BAG_ITEM_INVALID"] = "APP_SETTING_EMPTY_BAG_ITEM_INVALID";
 })(AppSettingsErrorCode || (exports.AppSettingsErrorCode = AppSettingsErrorCode = {}));
 //# sourceMappingURL=app-settings-error-codes.js.map

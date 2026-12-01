@@ -3,7 +3,7 @@ export declare const PRICE_TABLES: readonly ["IPM", "IQP"];
 export type PriceTable = (typeof PRICE_TABLES)[number];
 export declare const PRICE_CHANGE_ACTIONS: readonly ["CREATE", "UPDATE", "DELETE", "RESTORE", "REKEY"];
 export type PriceChangeAction = (typeof PRICE_CHANGE_ACTIONS)[number];
-export declare const PRICE_CHANGE_SOURCES: readonly ["ITEM_CARD", "CHANGE_SELLING_PRICE", "QTY_PRICE", "BUCKET_REKEY", "IMPORT", "PURCHASE", "BULK_COST_CHANGE"];
+export declare const PRICE_CHANGE_SOURCES: readonly ["ITEM_CARD", "CHANGE_SELLING_PRICE", "QTY_PRICE", "BUCKET_REKEY", "IMPORT", "PURCHASE", "BULK_COST_CHANGE", "STOCK_CONVERSION"];
 export type PriceChangeSource = (typeof PRICE_CHANGE_SOURCES)[number];
 export type PriceChangeApp = 'DESKTOP' | 'WEB' | 'API' | 'SYSTEM';
 export type PriceRowSnapshot = Prisma.JsonObject;
@@ -19,6 +19,7 @@ export declare const PRICE_MENU_ID: {
     readonly PRICE_CHANGE_LOG: 290;
     readonly PURCHASE_ENTRY: 24;
     readonly COST_PRICE_BULK: 298;
+    readonly STOCK_CONVERSION: 43;
 };
 export declare const PRICE_ORIGIN: {
     readonly ITEM_CARD: {
@@ -40,6 +41,10 @@ export declare const PRICE_ORIGIN: {
     readonly BULK_COST_CHANGE: {
         readonly source: "BULK_COST_CHANGE";
         readonly menuId: 298;
+    };
+    readonly STOCK_CONVERSION: {
+        readonly source: "STOCK_CONVERSION";
+        readonly menuId: 43;
     };
 };
 export interface PriceChangeEntry {

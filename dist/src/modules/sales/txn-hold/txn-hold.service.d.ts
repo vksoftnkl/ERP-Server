@@ -17,6 +17,7 @@ export declare class TxnHoldService {
     softDelete(txhId: string, txhAccYear?: string): Promise<TxnHoldDeleteResult>;
     resumeHold(txhId: string, deviceId: string | undefined | null, scope: TxnHoldLockScope): Promise<TxnHoldPayload>;
     releaseHold(txhId: string, deviceId: string | undefined | null, scope: TxnHoldLockScope): Promise<TxnHoldPayload>;
+    renewHold(txhId: string, deviceId: string | undefined | null, scope: TxnHoldLockScope): Promise<TxnHoldPayload>;
     forceReleaseHold(txhId: string, deviceId: string | undefined | null, scope: TxnHoldLockScope): Promise<TxnHoldPayload>;
     convertHold(txhId: string, deviceId: string | undefined | null, scope: TxnHoldLockScope, conversion: TxnHoldConversion): Promise<TxnHoldPayload>;
     private resolveResumeFailure;

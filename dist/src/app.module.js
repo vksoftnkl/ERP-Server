@@ -121,6 +121,7 @@ const item_inward_history_module_1 = require("./modules/stocks/item-inward-histo
 const lot_by_batch_module_1 = require("./modules/stocks/lot-by-batch/lot-by-batch.module");
 const batch_detail_module_1 = require("./modules/stocks/batch-detail/batch-detail.module");
 const stock_adjustment_module_1 = require("./modules/stocks/stock-adjustment/stock-adjustment.module");
+const stock_conversion_module_1 = require("./modules/stocks/stock-conversion/stock-conversion.module");
 const selling_price_bulk_module_1 = require("./modules/stocks/selling-price-bulk/selling-price-bulk.module");
 const cost_price_bulk_module_1 = require("./modules/stocks/cost-price-bulk/cost-price-bulk.module");
 const item_ledger_module_1 = require("./modules/stocks/reports/item-ledger/item-ledger.module");
@@ -158,6 +159,8 @@ const items_qty_price_master_module_1 = require("./modules/Inventory/items-qty-p
 const item_qty_rates_module_1 = require("./modules/Inventory/item-qty-rates/item-qty-rates.module");
 const items_tax_history_master_module_1 = require("./modules/Inventory/items-tax-history-master/items-tax-history-master.module");
 const items_master_module_1 = require("./modules/Inventory/items-master/items-master.module");
+const item_recipe_module_1 = require("./modules/Inventory/item-recipe/item-recipe.module");
+const stickers_module_1 = require("./modules/Inventory/stickers/stickers.module");
 const parseNumber = (value, fallback) => {
     if (!value) {
         return fallback;
@@ -224,6 +227,8 @@ exports.AppModule = AppModule = __decorate([
             item_qty_rates_module_1.ItemQtyRatesModule,
             items_tax_history_master_module_1.ItemsTaxHistoryMasterModule,
             items_master_module_1.ItemsMasterModule,
+            item_recipe_module_1.ItemRecipeModule,
+            stickers_module_1.StickersModule,
             acc_group_master_module_1.AccGroupMasterModule,
             opening_balance_module_1.OpeningBalanceModule,
             account_ledger_masters_module_1.AccountLedgerMastersModule,
@@ -308,6 +313,7 @@ exports.AppModule = AppModule = __decorate([
             lot_by_batch_module_1.LotByBatchModule,
             batch_detail_module_1.BatchDetailModule,
             stock_adjustment_module_1.StockAdjustmentModule,
+            stock_conversion_module_1.StockConversionModule,
             selling_price_bulk_module_1.SellingPriceBulkModule,
             cost_price_bulk_module_1.CostPriceBulkModule,
             item_ledger_module_1.ItemLedgerModule,

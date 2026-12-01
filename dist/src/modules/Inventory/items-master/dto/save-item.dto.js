@@ -14,6 +14,7 @@ const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
 const swagger_1 = require("@nestjs/swagger");
 const dtoDecorators_1 = require("../../../../common/dto/dtoDecorators");
+const item_recipe_error_codes_1 = require("../../item-recipe/item-recipe-error-codes");
 const toUuidArray = (value) => {
     if (value === undefined) {
         return undefined;
@@ -93,6 +94,14 @@ class SaveItemDto {
     item_is_kit;
     item_auto_break;
     item_auto_make;
+    item_stock_policy;
+    item_is_pack_of_input;
+    item_packing_charge;
+    item_food_type;
+    item_label_note;
+    item_is_scrap;
+    item_scrap_rate;
+    item_scrap_of_item_id;
     item_allow_loyalty;
     item_allow_promo;
     item_has_offer;
@@ -337,20 +346,108 @@ __decorate([
     __metadata("design:type", Boolean)
 ], SaveItemDto.prototype, "item_retail_item", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ default: false }),
+    (0, swagger_1.ApiPropertyOptional)({
+        deprecated: true,
+        description: 'Retired 2026-11-29 (kit phase 1): accepted and ignored. A filled Made from (recipe_inputs) says it.',
+    }),
     (0, dtoDecorators_1.OptionalNotNullBoolean)(),
     __metadata("design:type", Boolean)
 ], SaveItemDto.prototype, "item_is_kit", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ default: false }),
+    (0, swagger_1.ApiPropertyOptional)({
+        deprecated: true,
+        description: 'Retired 2026-11-29 (kit phase 1): accepted and ignored. Auto Break is dropped.',
+    }),
     (0, dtoDecorators_1.OptionalNotNullBoolean)(),
     __metadata("design:type", Boolean)
 ], SaveItemDto.prototype, "item_auto_break", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ default: false }),
+    (0, swagger_1.ApiPropertyOptional)({
+        deprecated: true,
+        description: 'Retired 2026-11-29 (kit phase 1): accepted and ignored. item_stock_policy NO_STOCK replaces it.',
+    }),
     (0, dtoDecorators_1.OptionalNotNullBoolean)(),
     __metadata("design:type", Boolean)
 ], SaveItemDto.prototype, "item_auto_make", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        enum: item_recipe_error_codes_1.STOCK_POLICIES,
+        default: 'NORMAL',
+        description: 'Q20: NORMAL (made ahead) | MAKE_WHEN_SHORT (the bill makes the short qty) | NO_STOCK (no stock ' +
+            'of its own). Not NORMAL needs at least one recipe row (ITEM_RECIPE_POLICY_NEEDS_RECIPE); NO_STOCK ' +
+            'is refused while the item has stock (ITEM_RECIPE_NO_STOCK_HAS_STOCK). The bill honours the two ' +
+            'bill policies from kit phase C (N3): see item_stock_policy_at_bill in the answer. null = NORMAL.',
+    }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)([...item_recipe_error_codes_1.STOCK_POLICIES]),
+    __metadata("design:type", Object)
+], SaveItemDto.prototype, "item_stock_policy", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        default: false,
+        description: 'Q17: "A pack of its input" — exactly one recipe line ("or" rows allowed), its input bought, ' +
+            'not made (ITEM_RECIPE_PACK_NEEDS_ONE_INPUT / _PACK_INPUT_HAS_RECIPE).',
+    }),
+    (0, dtoDecorators_1.OptionalNotNullBoolean)(),
+    __metadata("design:type", Boolean)
+], SaveItemDto.prototype, "item_is_pack_of_input", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        minimum: 0,
+        default: 0,
+        description: 'Packing charge per 1 base unit, w/o GST (film + label; basket + wrap). null = 0.',
+    }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Object)
+], SaveItemDto.prototype, "item_packing_charge", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        enum: item_recipe_error_codes_1.FOOD_TYPES,
+        nullable: true,
+        description: 'Pack label food mark (SM11). null = not set.',
+    }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)([...item_recipe_error_codes_1.FOOD_TYPES]),
+    __metadata("design:type", Object)
+], SaveItemDto.prototype, "item_food_type", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        maxLength: 500,
+        nullable: true,
+        description: 'Pack label note (SM11 / S12).',
+    }),
+    (0, dtoDecorators_1.NullableString)(500),
+    __metadata("design:type", Object)
+], SaveItemDto.prototype, "item_label_note", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        default: false,
+        description: 'Q14: the item comes OUT of a Make or Break as scrap.',
+    }),
+    (0, dtoDecorators_1.OptionalNotNullBoolean)(),
+    __metadata("design:type", Boolean)
+], SaveItemDto.prototype, "item_is_scrap", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        minimum: 0,
+        nullable: true,
+        description: 'Q16 / Q21: w/o GST per base unit. Only on an item ticked item_is_scrap (ITEM_SCRAP_FIELDS_WITHOUT_TICK).',
+    }),
+    (0, dtoDecorators_1.NullableNumber)(0),
+    __metadata("design:type", Object)
+], SaveItemDto.prototype, "item_scrap_rate", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        format: 'uuid',
+        nullable: true,
+        description: 'Q16: the input this scrap is the same material as (null = packing scrap). Only on a Scrap ' +
+            'item; never the item itself.',
+    }),
+    (0, dtoDecorators_1.NullableUuid)(),
+    __metadata("design:type", Object)
+], SaveItemDto.prototype, "item_scrap_of_item_id", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({ default: false }),
     (0, dtoDecorators_1.OptionalNotNullBoolean)(),

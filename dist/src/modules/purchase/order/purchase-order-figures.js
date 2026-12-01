@@ -1,15 +1,35 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.poSupplierTaxMode = poSupplierTaxMode;
 exports.poGoodsValue = poGoodsValue;
+exports.poSavedTaxSplit = poSavedTaxSplit;
+exports.poChargeRate = poChargeRate;
 exports.poFigures = poFigures;
 const client_1 = require("@prisma/client");
 const purchase_calc_1 = require("../common/purchase-calc");
 const D = (v) => new client_1.Prisma.Decimal(v ?? 0);
 const ZERO = D(0);
 const r6 = (v) => v.toDecimalPlaces(6, client_1.Prisma.Decimal.ROUND_HALF_UP);
-function poGoodsValue(lines, interState) {
-    const g = (0, purchase_calc_1.calcPurchase)({ interState, roundOffStep: 0, lines });
+function poSupplierTaxMode(gstType) {
+    const gt = (gstType ?? 'REGULAR').toUpperCase();
+    return gt.startsWith('COMP') ? 'COMPOSITION' : gt.startsWith('UNREG') ? 'UNREGISTERED' : 'REGULAR';
+}
+function poGoodsValue(lines, interState, taxMode = null) {
+    const g = (0, purchase_calc_1.calcPurchase)({ interState, supplierTaxMode: taxMode, roundOffStep: 0, lines });
     return { taxable: g.taxable, cgst: g.cgst, sgst: g.sgst, igst: g.igst, cess: g.cess, value: g.taxable.plus(g.cgst).plus(g.sgst).plus(g.igst).plus(g.cess) };
+}
+function poSavedTaxSplit(lines) {
+    const sum = (f) => lines.reduce((a, l) => a.plus(D(f(l))), ZERO);
+    return {
+        cgst: sum((l) => l.poiCgstAmt).toFixed(2), sgst: sum((l) => l.poiSgstAmt).toFixed(2),
+        igst: sum((l) => l.poiIgstAmt).toFixed(2), cess: sum((l) => l.poiCessAmt).toFixed(2),
+    };
+}
+function poChargeRate(keyed, masterDefault) {
+    if (keyed.rate !== null && keyed.rate !== undefined)
+        return D(keyed.rate);
+    const typedAmount = keyed.amount !== null && keyed.amount !== undefined && !D(keyed.amount).isZero();
+    return typedAmount ? ZERO : D(masterDefault ?? 0);
 }
 function poFigures(calc, lines) {
     const out = calc.lines.map((o, i) => {
@@ -33,6 +53,7 @@ function poFigures(calc, lines) {
         lines: out,
         totals: {
             gross: calc.gross, netGross: sum((l) => l.netGross), chrgBeforeTax, taxable, tax, net,
+            cgst: calc.cgst, sgst: calc.sgst, igst: calc.igst, cess: calc.cess,
             chrgAfterTax: sum((l) => l.chrgAfterTax), chargeTax: calc.chargeTax, offbill: calc.offbillCharges, chargesTotal, chargesEstimate,
             amount: sum((l) => l.amount), landedValue: sum((l) => l.landedValue), poTotal: net.plus(chargesEstimate),
         },

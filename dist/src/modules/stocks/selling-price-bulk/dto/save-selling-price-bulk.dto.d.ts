@@ -20,15 +20,22 @@ export declare class SaveSellingPriceRowDto {
     minPrice?: number | null;
     roundOff?: number | null;
     profitType?: (typeof SELLING_PROFIT_TYPES)[number] | null;
+    scope?: (typeof PRICE_SCOPES)[number] | null;
+    isNew?: boolean;
     maxPrice?: number | null;
+}
+export declare class SaveFromPurchaseDto {
+    piId: string;
+    accYear: string;
 }
 export declare class SaveSellingPriceBulkDto {
     companyId: string;
     branchId: string;
-    scope: (typeof PRICE_SCOPES)[number];
+    scope?: (typeof PRICE_SCOPES)[number];
     confirmed?: boolean;
     effectiveFrom?: string;
     rows: SaveSellingPriceRowDto[];
     userId?: string;
     originMenuId?: number;
+    fromPurchase?: SaveFromPurchaseDto;
 }

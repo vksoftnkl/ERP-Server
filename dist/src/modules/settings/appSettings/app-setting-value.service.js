@@ -142,8 +142,10 @@ let AppSettingValueService = class AppSettingValueService {
         const def = await this.loadWritableDef(tx, asvSettingKey, index);
         this.ensureScopeIsPermitted(asvScope, def, index);
         await this.ensureTargetExists(tx, target, index);
-        const value = (0, module_service_utils_1.normalizeNullableString)(saveDto.asvValue) ?? null;
+        const value = (0, app_settings_validation_1.normalizeKeyedValue)(def.asdKey, (0, module_service_utils_1.normalizeNullableString)(saveDto.asvValue) ?? null);
         this.ensureValueIsAllowed(value, def, index);
+        await this.ensureBulkGodown(tx, def.asdKey, value, asvScope, target.asvBranchId, index);
+        await this.ensureEmptyBagItem(tx, def.asdKey, value, target.asvCompanyId, index);
         const existing = await tx.appSettingValue.findFirst({
             where: { asvSettingKey, asvIsDeleted: false, ...target },
         });
@@ -186,9 +188,11 @@ let AppSettingValueService = class AppSettingValueService {
         const def = await this.loadWritableDef(tx, existing.asvSettingKey, index);
         this.ensureScopeIsPermitted(existing.asvScope, def, index);
         const value = saveDto.asvValue !== undefined
-            ? ((0, module_service_utils_1.normalizeNullableString)(saveDto.asvValue) ?? null)
+            ? (0, app_settings_validation_1.normalizeKeyedValue)(def.asdKey, (0, module_service_utils_1.normalizeNullableString)(saveDto.asvValue) ?? null)
             : existing.asvValue;
         this.ensureValueIsAllowed(value, def, index);
+        await this.ensureBulkGodown(tx, def.asdKey, value, existing.asvScope, existing.asvBranchId, index);
+        await this.ensureEmptyBagItem(tx, def.asdKey, value, existing.asvCompanyId, index);
         return this.applyUpdate(tx, existing, saveDto, value, actor, 'Override updated');
     }
     async applyUpdate(tx, existing, saveDto, value, actor, notes) {
@@ -330,6 +334,65 @@ let AppSettingValueService = class AppSettingValueService {
         if (details.length > 0) {
             (0, module_service_utils_1.throwSettingsBadRequest)('Invalid setting value', details);
         }
+        const keyed = (0, app_settings_validation_1.keyRuleErrors)(def.asdKey, value, this.fieldPath(index, 'asvValue'));
+        if (keyed.length > 0) {
+            (0, module_service_utils_1.throwUnprocessable)('Invalid setting value', keyed);
+        }
+    }
+    async ensureBulkGodown(tx, key, value, scope, branchId, index) {
+        if (key !== app_settings_validation_1.BULK_GODOWN_SETTING_KEY || value === null || value.trim() === '') {
+            return;
+        }
+        const [row] = await tx.$queryRaw `
+      SELECT g.gdl_branch_id                               AS "godownBranchId",
+             (g.gdl_is_deleted = false AND g.gdl_is_active) AS "live",
+             (SELECT br.br_name FROM public.branch_master br
+               WHERE br.br_id = ${branchId}::uuid)           AS "branchName"
+        FROM (SELECT 1) one
+        LEFT JOIN inventory.godown_locations g ON g.gdl_id = ${value.trim()}::uuid`;
+        const ok = scope === app_settings_api_types_1.AppSettingScope.BRANCH &&
+            !!branchId &&
+            row?.live === true &&
+            row.godownBranchId === branchId;
+        if (ok) {
+            return;
+        }
+        const branch = scope === app_settings_api_types_1.AppSettingScope.BRANCH
+            ? (row?.branchName ?? branchId ?? 'this branch')
+            : 'every branch';
+        (0, module_service_utils_1.throwUnprocessable)('Invalid setting value', [
+            {
+                field: this.fieldPath(index, 'asvValue'),
+                code: app_settings_error_codes_1.AppSettingsErrorCode.BULK_GODOWN_INVALID,
+                message: scope === app_settings_api_types_1.AppSettingScope.BRANCH
+                    ? `${value} is not a live godown of ${branch}: ${key} takes one of that branch's godowns.`
+                    : `${key} is set per branch (asvScope BRANCH): a godown belongs to one branch, not ${branch}.`,
+                params: { branch },
+            },
+        ]);
+    }
+    async ensureEmptyBagItem(tx, key, value, companyId, index) {
+        if (key !== app_settings_validation_1.EMPTY_BAG_ITEM_SETTING_KEY || value === null || value.trim() === '') {
+            return;
+        }
+        const [row] = await tx.$queryRaw `
+      SELECT i.item_name_en AS "name",
+             (i.item_is_scrap AND i.item_is_active AND NOT i.item_is_deleted AND NOT i.item_is_service
+              AND (${companyId}::uuid IS NULL OR i.item_company_id IS NULL OR i.item_company_id = ${companyId}::uuid)) AS "ok"
+        FROM (SELECT 1) one
+        LEFT JOIN inventory.item_master i ON i.item_id = ${value.trim()}::uuid`;
+        if (row?.ok === true) {
+            return;
+        }
+        const item = row?.name ?? value.trim();
+        (0, module_service_utils_1.throwUnprocessable)('Invalid setting value', [
+            {
+                field: this.fieldPath(index, 'asvValue'),
+                code: app_settings_error_codes_1.AppSettingsErrorCode.EMPTY_BAG_ITEM_INVALID,
+                message: `${item} is not a live item ticked Scrap of this company: ${key} takes one (dropdown 85).`,
+                params: { item },
+            },
+        ]);
     }
     resolveTarget(asvScope, saveDto, index) {
         const required = app_settings_api_types_1.APP_SETTING_SCOPE_ID_FIELD[asvScope];

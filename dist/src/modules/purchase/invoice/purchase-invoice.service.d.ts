@@ -4,6 +4,7 @@ import { RequestContextService } from "../../../common/request-context/request-c
 import { VoucherPostingService } from "../../../common/posting/voucher-posting.service";
 import { StockPostingService } from "../../stocks/posting/stock-posting.service";
 import { SellingPriceBulkService } from "../../stocks/selling-price-bulk/selling-price-bulk.service";
+import { PurchasePriceStepService } from "../../stocks/selling-price-bulk/purchase-price-step.service";
 import { type PurchaseSettings } from '../common/purchase-settings';
 import type { SavePurchaseInvoiceDto, CancelPurchaseInvoiceDto, GrnLinesQueryDto, PurchaseInvoiceHoldDto } from './dto/save-purchase-invoice.dto';
 import { type LineCheck, type PurIssue } from './purchase-invoice-checks';
@@ -17,7 +18,8 @@ export declare class PurchaseInvoiceService {
     private readonly stockPosting;
     private readonly prices;
     private readonly transportBand;
-    constructor(prisma: PrismaService, requestContext: RequestContextService, vouchers: VoucherPostingService, stockPosting: StockPostingService, prices: SellingPriceBulkService, transportBand: TransportBandService);
+    private readonly priceStep;
+    constructor(prisma: PrismaService, requestContext: RequestContextService, vouchers: VoucherPostingService, stockPosting: StockPostingService, prices: SellingPriceBulkService, transportBand: TransportBandService, priceStep: PurchasePriceStepService);
     preview(dto: SavePurchaseInvoiceDto): Promise<{
         warnings: PurIssue[];
         refusals: PurIssue[];
@@ -221,6 +223,11 @@ export declare class PurchaseInvoiceService {
                 piaModifiedBy: string | null;
             }[];
             check: LineCheck | null;
+            laterBill: {
+                piId: string;
+                refno: string;
+                docDate: string;
+            } | null;
             piiId: string;
             piiPiId: string;
             piiCompanyId: string;
@@ -336,6 +343,7 @@ export declare class PurchaseInvoiceService {
             cess: string;
             total: string;
         }[];
+        afterPurchase: import("src/modules/stocks/selling-price-bulk/types/selling-price-bulk.types").AfterPurchaseState;
     }>;
     settings(companyId: string, branchId: string): Promise<PurchaseSettings>;
     save(dto: SavePurchaseInvoiceDto): Promise<{
@@ -469,6 +477,11 @@ export declare class PurchaseInvoiceService {
                 piaModifiedBy: string | null;
             }[];
             check: LineCheck | null;
+            laterBill: {
+                piId: string;
+                refno: string;
+                docDate: string;
+            } | null;
             piiId: string;
             piiPiId: string;
             piiCompanyId: string;
@@ -584,6 +597,7 @@ export declare class PurchaseInvoiceService {
             cess: string;
             total: string;
         }[];
+        afterPurchase: import("src/modules/stocks/selling-price-bulk/types/selling-price-bulk.types").AfterPurchaseState;
     }>;
     post(piId: string, accYear: string, opts?: {
         override?: boolean;
@@ -719,6 +733,11 @@ export declare class PurchaseInvoiceService {
                 piaModifiedBy: string | null;
             }[];
             check: LineCheck | null;
+            laterBill: {
+                piId: string;
+                refno: string;
+                docDate: string;
+            } | null;
             piiId: string;
             piiPiId: string;
             piiCompanyId: string;
@@ -834,6 +853,7 @@ export declare class PurchaseInvoiceService {
             cess: string;
             total: string;
         }[];
+        afterPurchase: import("src/modules/stocks/selling-price-bulk/types/selling-price-bulk.types").AfterPurchaseState;
     }>;
     private issueOf;
     private collectIssues;
@@ -969,6 +989,11 @@ export declare class PurchaseInvoiceService {
                 piaModifiedBy: string | null;
             }[];
             check: LineCheck | null;
+            laterBill: {
+                piId: string;
+                refno: string;
+                docDate: string;
+            } | null;
             piiId: string;
             piiPiId: string;
             piiCompanyId: string;
@@ -1084,8 +1109,10 @@ export declare class PurchaseInvoiceService {
             cess: string;
             total: string;
         }[];
+        afterPurchase: import("src/modules/stocks/selling-price-bulk/types/selling-price-bulk.types").AfterPurchaseState;
     }>;
     cancel(dto: CancelPurchaseInvoiceDto): Promise<{
+        warnings: PurIssue[];
         header: {
             supplierName: string;
             godownName: string | null;
@@ -1214,6 +1241,11 @@ export declare class PurchaseInvoiceService {
                 piaModifiedBy: string | null;
             }[];
             check: LineCheck | null;
+            laterBill: {
+                piId: string;
+                refno: string;
+                docDate: string;
+            } | null;
             piiId: string;
             piiPiId: string;
             piiCompanyId: string;
@@ -1329,6 +1361,7 @@ export declare class PurchaseInvoiceService {
             cess: string;
             total: string;
         }[];
+        afterPurchase: import("src/modules/stocks/selling-price-bulk/types/selling-price-bulk.types").AfterPurchaseState;
     }>;
     private actor;
     private prepare;

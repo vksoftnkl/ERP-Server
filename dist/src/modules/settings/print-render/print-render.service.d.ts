@@ -1,7 +1,8 @@
 import { PrismaService } from "../../../database/prisma/prisma.service";
 import { PrintTemplateAssignmentService } from '../print-template-assignment/print-template-assignment.service';
 import { DatasetRunnerService } from './data/dataset-runner.service';
-import { OutputMode } from './definition/template-definition.schema';
+import { LabelSheetSpec } from './engine/label/label-sheet';
+import { OutputMode, TemplateDefinition } from './definition/template-definition.schema';
 import { LayoutEngine } from './engine/layout/layout.engine';
 import { EscPRenderer } from './engine/renderers/grid/escp.renderer';
 import { EscPosRenderer } from './engine/renderers/grid/escpos.renderer';
@@ -39,6 +40,26 @@ export interface RecordPrintRequest {
     readonly pageCount?: number;
     readonly byteCount?: number;
 }
+export interface LabelRunRow {
+    readonly row: Record<string, unknown>;
+    readonly labels: number;
+}
+export interface LabelRenderRequest {
+    readonly versionId: string;
+    readonly context: RenderContext;
+    readonly rows: readonly LabelRunRow[];
+    readonly startAt?: number | null;
+    readonly printDpi?: number | null;
+    readonly body?: Record<string, unknown>;
+    readonly singleLabel?: boolean;
+    readonly bands?: TemplateDefinition['bands'];
+}
+export interface LabelRenderOutcome extends RenderOutcome {
+    readonly labelCount: number;
+    readonly printDpi: number;
+    readonly startAt: number;
+    readonly sheet: LabelSheetSpec;
+}
 export interface PrintOutcome extends RenderOutcome {
     readonly printLogIds: readonly string[];
     readonly assignment: {
@@ -57,8 +78,11 @@ export declare class PrintRenderService {
     private readonly layout;
     private readonly logger;
     private readonly renderers;
+    private readonly pdfRenderer;
     constructor(prisma: PrismaService, datasetRunner: DatasetRunnerService, assignments: PrintTemplateAssignmentService, printLog: PrintLogService, layout: LayoutEngine, pdf: PdfKitRenderer, escpos: EscPosRenderer, escp: EscPRenderer);
     preview(request: PreviewRequest): Promise<RenderOutcome>;
+    renderLabels(request: LabelRenderRequest): Promise<LabelRenderOutcome>;
+    private renderLabelBundle;
     print(request: PrintRequest): Promise<PrintOutcome>;
     renderForWhatsApp(request: {
         purposeCode: string;

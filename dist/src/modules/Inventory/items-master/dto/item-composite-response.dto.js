@@ -16,6 +16,7 @@ const item_unit_conversion_response_dto_1 = require("../../item-unit-conversion/
 const item_price_response_dto_1 = require("../../items-price-master/dto/item-price-response.dto");
 const item_ean_code_response_dto_1 = require("../../items-ean-code-master/dto/item-ean-code-response.dto");
 const item_reorder_response_dto_1 = require("../../items-reorder-master/dto/item-reorder-response.dto");
+const recipe_facts_response_dto_1 = require("../../item-recipe/dto/recipe-facts-response.dto");
 class ItemCompositePayloadDto {
     item;
     unit_conversions;
@@ -23,6 +24,8 @@ class ItemCompositePayloadDto {
     scheduled_prices;
     ean_codes;
     reorders;
+    recipe_inputs;
+    bulk_godowns;
 }
 exports.ItemCompositePayloadDto = ItemCompositePayloadDto;
 __decorate([
@@ -58,6 +61,20 @@ __decorate([
     (0, swagger_1.ApiProperty)({ type: [item_reorder_response_dto_1.ItemReorderPayloadDto] }),
     __metadata("design:type", Array)
 ], ItemCompositePayloadDto.prototype, "reorders", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        type: [recipe_facts_response_dto_1.ItemRecipeInputPayloadDto],
+        description: "Kit phase 1 A — the Made from rows (the item's whole live recipe, every answer).",
+    }),
+    __metadata("design:type", Array)
+], ItemCompositePayloadDto.prototype, "recipe_inputs", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        type: [recipe_facts_response_dto_1.ItemBulkGodownPayloadDto],
+        description: "Kit phase 1 A — the item's own bulk godown per branch (all live rows, every answer).",
+    }),
+    __metadata("design:type", Array)
+], ItemCompositePayloadDto.prototype, "bulk_godowns", void 0);
 class ItemCompositeSuccessSingleDto {
     success;
     message;

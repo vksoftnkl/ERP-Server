@@ -9,12 +9,13 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.MenuMasterService = void 0;
+exports.MenuMasterService = exports.MENUS_NEEDING_EDIT = void 0;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const request_context_service_1 = require("../../../common/request-context/request-context.service");
 const menu_master_error_codes_1 = require("./types/menu-master-error-codes");
 const module_shared_utils_1 = require("../../../common/utils/module-shared.utils");
+exports.MENUS_NEEDING_EDIT = new Set([30]);
 let MenuMasterService = class MenuMasterService {
     prisma;
     requestContextService;
@@ -101,8 +102,9 @@ let MenuMasterService = class MenuMasterService {
                 { menu: { menuId: 'asc' } },
             ],
         });
-        const records = userMenus.map((userMenu) => userMenu.menu);
-        const permissionsByMenuId = new Map(userMenus.map((userMenu) => [
+        const shown = userMenus.filter((userMenu) => !exports.MENUS_NEEDING_EDIT.has(userMenu.umMenuId) || userMenu.umCanEdit);
+        const records = shown.map((userMenu) => userMenu.menu);
+        const permissionsByMenuId = new Map(shown.map((userMenu) => [
             userMenu.umMenuId,
             {
                 canCreate: userMenu.umCanCreate,

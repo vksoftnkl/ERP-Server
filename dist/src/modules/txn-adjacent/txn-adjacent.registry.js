@@ -27,6 +27,7 @@ exports.TXN_DOC_TYPES = [
     'PURCHASE_BILL',
     'PURCHASE_RETURN',
     'SHORTAGE_RECEIPT',
+    'STOCK_CONVERSION',
 ];
 const STOCK_STATUSES = ['DRAFT', 'POSTED', 'IN_TRANSIT', 'RECEIVED', 'CANCELLED'];
 const POSTING_STATUSES = ['DRAFT', 'POSTED', 'CANCELLED'];
@@ -54,6 +55,7 @@ const STOCK_MENU_ID = {
     PHYSICAL: 45,
     TRANSFER: 41,
     ADJUSTMENT: 264,
+    CONVERSION: 43,
 };
 const QUOTATION_MENU_ID = 14;
 function stockVoucher(label, types, menu, where) {
@@ -178,5 +180,22 @@ exports.TXN_DOC_REGISTRY = {
     PURCHASE_BILL: purchaseDoc('purchase bill', 'purchase.pur_invoice', 'pi', 'pi_mode', PURCHASE_MENU_ID.INVOICE),
     PURCHASE_RETURN: purchaseDoc('purchase return', 'purchase.pur_return', 'pr', 'pr_kind', PURCHASE_MENU_ID.RETURN),
     SHORTAGE_RECEIPT: purchaseDoc('shortage receipt', 'purchase.pur_shortage_receipt', 'psr', 'psr_status', PURCHASE_MENU_ID.SHORTAGE_RECEIPT),
+    STOCK_CONVERSION: {
+        label: 'stock conversion',
+        table: 'stock.stock_conversion',
+        id: 'scv_id',
+        company: 'scv_company_id',
+        branch: 'scv_branch_id',
+        year: 'scv_acc_year',
+        date: 'scv_doc_date',
+        serial: null,
+        createdOn: 'scv_created_on',
+        status: 'scv_status',
+        deleted: 'scv_is_deleted',
+        refno: 'scv_refno',
+        type: 'h.scv_mode',
+        statuses: POSTING_STATUSES,
+        menu: STOCK_MENU_ID.CONVERSION,
+    },
 };
 //# sourceMappingURL=txn-adjacent.registry.js.map

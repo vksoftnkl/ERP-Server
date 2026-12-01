@@ -24,6 +24,10 @@ export interface PoTotals {
     taxable: Prisma.Decimal;
     tax: Prisma.Decimal;
     net: Prisma.Decimal;
+    cgst: Prisma.Decimal;
+    sgst: Prisma.Decimal;
+    igst: Prisma.Decimal;
+    cess: Prisma.Decimal;
     chrgAfterTax: Prisma.Decimal;
     chargeTax: Prisma.Decimal;
     offbill: Prisma.Decimal;
@@ -33,7 +37,9 @@ export interface PoTotals {
     landedValue: Prisma.Decimal;
     poTotal: Prisma.Decimal;
 }
-export declare function poGoodsValue(lines: CalcLineIn[], interState: boolean): {
+export type PoTaxMode = 'REGULAR' | 'COMPOSITION' | 'UNREGISTERED';
+export declare function poSupplierTaxMode(gstType: string | null | undefined): PoTaxMode;
+export declare function poGoodsValue(lines: CalcLineIn[], interState: boolean, taxMode?: PoTaxMode | null): {
     taxable: Prisma.Decimal;
     cgst: Prisma.Decimal;
     sgst: Prisma.Decimal;
@@ -41,6 +47,21 @@ export declare function poGoodsValue(lines: CalcLineIn[], interState: boolean): 
     cess: Prisma.Decimal;
     value: Prisma.Decimal;
 };
+export declare function poSavedTaxSplit(lines: {
+    poiCgstAmt?: unknown;
+    poiSgstAmt?: unknown;
+    poiIgstAmt?: unknown;
+    poiCessAmt?: unknown;
+}[]): {
+    cgst: string;
+    sgst: string;
+    igst: string;
+    cess: string;
+};
+export declare function poChargeRate(keyed: {
+    rate?: number | null;
+    amount?: number | null;
+}, masterDefault: Prisma.Decimal.Value | null | undefined): Prisma.Decimal;
 export declare function poFigures(calc: CalcOut, lines: {
     qty: Prisma.Decimal.Value;
     freeQty?: Prisma.Decimal.Value | null;

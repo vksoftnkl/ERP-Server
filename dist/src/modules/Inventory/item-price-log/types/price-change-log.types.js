@@ -11,6 +11,7 @@ exports.PRICE_CHANGE_SOURCES = [
     'IMPORT',
     'PURCHASE',
     'BULK_COST_CHANGE',
+    'STOCK_CONVERSION',
 ];
 exports.PRICE_MENU_ID = {
     ITEM_MASTER: 29,
@@ -19,6 +20,7 @@ exports.PRICE_MENU_ID = {
     PRICE_CHANGE_LOG: 290,
     PURCHASE_ENTRY: 24,
     COST_PRICE_BULK: 298,
+    STOCK_CONVERSION: 43,
 };
 exports.PRICE_ORIGIN = {
     ITEM_CARD: { source: 'ITEM_CARD', menuId: exports.PRICE_MENU_ID.ITEM_MASTER },
@@ -29,5 +31,6 @@ exports.PRICE_ORIGIN = {
     QTY_PRICE: { source: 'QTY_PRICE', menuId: exports.PRICE_MENU_ID.QTY_PRICE },
     BUCKET_REKEY: { source: 'BUCKET_REKEY', menuId: exports.PRICE_MENU_ID.ITEM_MASTER },
     BULK_COST_CHANGE: { source: 'BULK_COST_CHANGE', menuId: exports.PRICE_MENU_ID.COST_PRICE_BULK },
+    STOCK_CONVERSION: { source: 'STOCK_CONVERSION', menuId: exports.PRICE_MENU_ID.STOCK_CONVERSION },
 };
 //# sourceMappingURL=price-change-log.types.js.map

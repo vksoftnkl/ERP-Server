@@ -33,7 +33,6 @@ export interface GrnLineCheck {
     excessAction: string | null;
     shelfLifePct: number | null;
     minShelfLifePct: number | null;
-    labels: number;
     serials: {
         have: number;
         need: string;

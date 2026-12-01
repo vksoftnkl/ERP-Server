@@ -154,6 +154,7 @@ async function bootstrap() {
                 'X-Print-Pages',
                 'X-Print-Copies',
                 'X-Print-Warnings',
+                'X-Print-Warning-Texts',
                 'X-Print-Log-Ids',
                 'X-Print-Scope',
                 'X-Cache',

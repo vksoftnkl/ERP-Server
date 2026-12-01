@@ -46,6 +46,7 @@ let PrintDataProviderRegistry = PrintDataProviderRegistry_1 = class PrintDataPro
             code: provider.code,
             label: provider.label,
             cardinality: provider.cardinality,
+            ...(provider.fields ? { fields: provider.fields.map((field) => ({ ...field })) } : {}),
         }))
             .sort((left, right) => left.code.localeCompare(right.code));
     }

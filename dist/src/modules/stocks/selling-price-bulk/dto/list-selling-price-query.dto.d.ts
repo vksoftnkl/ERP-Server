@@ -12,7 +12,9 @@ export declare class ListSellingPriceQueryDto {
     itemCategoryId?: string;
     trackPresetId?: string;
     taxId?: string;
+    madeFromItemId?: string;
     activeOnly?: boolean;
+    unpricedOnly?: boolean;
     limit?: number;
     offset?: number;
 }

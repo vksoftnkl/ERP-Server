@@ -71,6 +71,7 @@ __decorate([
 ], MenuMasterController.prototype, "get", null);
 __decorate([
     (0, common_1.Get)('usermenu'),
+    (0, cache_manager_1.CacheTTL)(0),
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, swagger_1.ApiOperation)({
         summary: 'Get the menus visible to the current user, based on their user-menu assignments (um_visibility = true).',

@@ -40,6 +40,8 @@ var TxnStatusDocType;
     TxnStatusDocType["CHEQUE_ISSUED"] = "CHEQUE_ISSUED";
     TxnStatusDocType["TEMP_CREDIT"] = "TEMP_CREDIT";
     TxnStatusDocType["DELIVERY_NOTE"] = "DELIVERY_NOTE";
+    TxnStatusDocType["LABEL_JOB"] = "LABEL_JOB";
+    TxnStatusDocType["STOCK_CONVERSION"] = "STOCK_CONVERSION";
     TxnStatusDocType["OTHER"] = "OTHER";
 })(TxnStatusDocType || (exports.TxnStatusDocType = TxnStatusDocType = {}));
 var TxnStatusEvent;
@@ -75,6 +77,9 @@ var TxnStatusEvent;
     TxnStatusEvent["DELIVERY_MODE"] = "DELIVERY_MODE";
     TxnStatusEvent["WHATSAPP_SENT"] = "WHATSAPP_SENT";
     TxnStatusEvent["WHATSAPP_FAILED"] = "WHATSAPP_FAILED";
+    TxnStatusEvent["PRINTED"] = "PRINTED";
+    TxnStatusEvent["PRINT_FAILED"] = "PRINT_FAILED";
+    TxnStatusEvent["PRICES_REVIEWED"] = "PRICES_REVIEWED";
 })(TxnStatusEvent || (exports.TxnStatusEvent = TxnStatusEvent = {}));
 var TxnStatusNotifyChannel;
 (function (TxnStatusNotifyChannel) {

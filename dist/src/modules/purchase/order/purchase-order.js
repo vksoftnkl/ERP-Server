@@ -12,10 +12,11 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PurchaseOrderController = exports.PurchaseOrderService = exports.PendingPoLinesQueryDto = exports.MergePurchaseOrdersDto = exports.MergeSourceDto = exports.ClonePurchaseOrderDto = exports.PurchaseOrderApproveDto = exports.PurchaseOrderReasonDto = exports.PurchaseOrderRefDto = exports.SavePurchaseOrderDto = exports.PurchaseOrderHeaderDto = exports.PurchaseOrderLineDto = exports.PURCHASE_ORDER_MENU_ID = void 0;
+exports.PurchaseOrderController = exports.PurchaseOrderService = exports.PO_CREDIT_DAYS_MAX = exports.PendingPoLinesQueryDto = exports.MergePurchaseOrdersDto = exports.MergeSourceDto = exports.ClonePurchaseOrderDto = exports.PurchaseOrderApproveDto = exports.PurchaseOrderReasonDto = exports.PurchaseOrderRefDto = exports.SavePurchaseOrderDto = exports.PurchaseOrderHeaderDto = exports.PurchaseOrderLineDto = exports.PURCHASE_ORDER_MENU_ID = void 0;
 exports.poLineStatus = poLineStatus;
 exports.poDocStatus = poDocStatus;
 exports.poApprovalStatus = poApprovalStatus;
+exports.poSaveProblems = poSaveProblems;
 exports.poUsedQty = poUsedQty;
 exports.poConversions = poConversions;
 exports.conversionList = conversionList;
@@ -470,6 +471,26 @@ function poApprovalStatus(a) {
     return { status, value };
 }
 const PO_AUDIT = { screenName: 'purchase order', tableName: 'pur_order' };
+exports.PO_CREDIT_DAYS_MAX = 3650;
+const ddmmyyyy = (iso) => { const [y, m, d] = iso.slice(0, 10).split('-'); return `${d}/${m}/${y}`; };
+function poSaveProblems(dto) {
+    const problems = [];
+    dto.lines.forEach((l, i) => {
+        if ((0, purchase_doc_helpers_1.D)(l.qty).plus((0, purchase_doc_helpers_1.D)(l.freeQty)).lessThanOrEqualTo(0))
+            problems.push({ field: `lines.${i}.qty`, code: purchase_errors_1.PUR.PO_LINE_NO_QTY, message: `Line ${l.lineNo}: ordered and free are both 0` });
+        if (l.discPct !== null && l.discPct !== undefined && (0, purchase_doc_helpers_1.D)(l.discPct).greaterThan(100))
+            problems.push({ field: `lines.${i}.discPct`, code: purchase_errors_1.PUR.PO_DISC_OVER_100, message: `Line ${l.lineNo}: discount ${l.discPct} % is above 100` });
+        if (l.schPct !== null && l.schPct !== undefined && (0, purchase_doc_helpers_1.D)(l.schPct).greaterThan(100))
+            problems.push({ field: `lines.${i}.schPct`, code: purchase_errors_1.PUR.PO_DISC_OVER_100, message: `Line ${l.lineNo}: scheme ${l.schPct} % is above 100` });
+    });
+    const h = dto.header;
+    if (h.expectedDate && h.docDate && h.expectedDate.slice(0, 10) < h.docDate.slice(0, 10))
+        problems.push({ field: 'header.expectedDate', code: purchase_errors_1.PUR.PO_EXPECTED_BEFORE_DATE,
+            message: `Expected ${ddmmyyyy(h.expectedDate)} is before the PO date ${ddmmyyyy(h.docDate)}` });
+    if (h.creditDays !== null && h.creditDays !== undefined && h.creditDays > exports.PO_CREDIT_DAYS_MAX)
+        problems.push({ field: 'header.creditDays', code: purchase_errors_1.PUR.PO_CREDIT_DAYS_MAX, message: `Credit days ${h.creditDays}: ${exports.PO_CREDIT_DAYS_MAX} at most` });
+    return problems;
+}
 async function poUsedQty(tx, poId) {
     const rows = await tx.$queryRaw `
     SELECT src_item_id AS id, SUM(q) AS q FROM (
@@ -597,12 +618,13 @@ let PurchaseOrderService = class PurchaseOrderService {
         const chgProblems = keyed.flatMap((c, i) => (masters.has(c.chgId) ? [] : [{ field: `charges.${i}.chgId`, code: purchase_errors_1.PUR.CHARGE_NOT_FOUND, message: `Charge ${c.chgId} is not a purchase charge` }]));
         if (chgProblems.length)
             (0, purchase_errors_1.purRefuseMany)(chgProblems[0].message, chgProblems);
-        const calc = (0, purchase_calc_1.calcPurchase)({ interState: inter, roundOffStep: 0, lines: lineIns,
+        const taxMode = (0, purchase_order_figures_1.poSupplierTaxMode)(sup.sup_gst_type);
+        const calc = (0, purchase_calc_1.calcPurchase)({ interState: inter, supplierTaxMode: taxMode, roundOffStep: 0, lines: lineIns,
             charges: keyed.map((c, i) => (0, purchase_charges_1.purchaseChargeInput)(masters.get(c.chgId), { rate: c.rate, amount: c.amount }, String(i))) });
         const figures = (0, purchase_order_figures_1.poFigures)(calc, dto.lines);
         const charges = this.chargeRows(keyed, masters, calc);
         const agent = await this.agentOf(tx, dto.header.agentId, dto.header.companyId);
-        return { sup, units, inter, lineIns, calc, figures, charges, agent };
+        return { sup, units, inter, taxMode, lineIns, calc, figures, charges, agent };
     }
     async agentOf(db, agentId, companyId) {
         if (!agentId)
@@ -622,16 +644,16 @@ let PurchaseOrderService = class PurchaseOrderService {
             const amount = out.amount.abs();
             const signed = m.chg_type === 'DEDUCT' ? amount.negated() : amount;
             const taxed = !out.cgst.plus(out.sgst).plus(out.igst).isZero();
-            return { chgId: c.chgId, chgName: m.chg_name, role: m.chg_role, type: m.chg_type, method: m.chg_method, rate: (0, purchase_doc_helpers_1.D)(c.rate ?? m.chg_default_rate ?? 0),
+            return { chgId: c.chgId, chgName: m.chg_name, role: m.chg_role, type: m.chg_type, method: m.chg_method, rate: (0, purchase_order_figures_1.poChargeRate)(c, m.chg_default_rate),
                 amount, signedAmount: signed, onBill: m.chg_on_bill, ledgerId: m.chg_ledger_code, costAlloc: m.chg_cost_alloc, beforeTax: m.chg_before_tax, landingCost: m.chg_landing_cost,
                 taxApl: m.chg_tax_apl, taxPct: taxed ? (0, purchase_doc_helpers_1.D)(m.tax_rate_perc) : purchase_doc_helpers_1.ZERO, cgst: out.cgst, sgst: out.sgst, igst: out.igst };
         });
     }
     async preview(dto) {
-        const { figures, charges, agent } = await this.compute(this.prisma, dto);
+        const { figures, charges, agent, taxMode } = await this.compute(this.prisma, dto);
         const t = figures.totals;
         return (0, purchase_doc_helpers_1.jsonSafe)({
-            header: { agentId: agent?.id ?? null, agentName: agent?.name ?? null },
+            header: { agentId: agent?.id ?? null, agentName: agent?.name ?? null, taxMode },
             lines: figures.lines.map((o) => ({ key: o.key, gross: o.gross, discAmt: o.discAmt, taxable: o.taxable, gstPct: o.gstPct, tax: o.tax, total: o.total,
                 netGross: o.netGross, chrgBeforeTax: o.chrgBeforeTax, chrgAfterTax: o.chrgAfterTax, offbillShare: o.offbillShare, amount: o.amount,
                 landedValue: o.landedValue, landedCost: o.landedCost, landedCostIncl: o.landedCostIncl })),
@@ -639,6 +661,7 @@ let PurchaseOrderService = class PurchaseOrderService {
                 amount: c.amount.toFixed(2), signedAmount: c.signedAmount.toFixed(2), onBill: c.onBill, ledgerId: c.ledgerId, costAlloc: c.costAlloc,
                 beforeTax: c.beforeTax, landingCost: c.landingCost, taxPct: c.taxPct.toString(), tax: c.cgst.plus(c.sgst).plus(c.igst).toFixed(2) })),
             totals: { gross: t.gross, taxable: t.taxable, tax: t.tax, net: t.net,
+                cgst: t.cgst.toFixed(2), sgst: t.sgst.toFixed(2), igst: t.igst.toFixed(2), cess: t.cess.toFixed(2),
                 lines: dto.lines.length, orderedValue: t.net.toFixed(2), chargesEstimate: t.chargesEstimate.toFixed(2), poTotal: t.poTotal.toFixed(2),
                 netGross: t.netGross.toFixed(2), chrgBeforeTax: t.chrgBeforeTax.toFixed(2), chrgAfterTax: t.chrgAfterTax.toFixed(2), chargeTax: t.chargeTax.toFixed(2),
                 offbill: t.offbill.toFixed(2), chargesTotal: t.chargesTotal.toFixed(2), amount: t.amount.toFixed(2), landedValue: t.landedValue.toFixed(2) },
@@ -646,12 +669,15 @@ let PurchaseOrderService = class PurchaseOrderService {
     }
     async save(dto) {
         const actor = this.actor();
+        const problems = poSaveProblems(dto);
+        if (problems.length)
+            (0, purchase_errors_1.purRefuseMany)(problems[0].message, problems);
         const id = await this.prisma.$transaction(async (tx) => this.saveIn(tx, dto, actor), { timeout: 60000, maxWait: 10000 });
         return this.get(id, dto.header.accYear);
     }
     async saveIn(tx, dto, actor, opts = {}) {
         const h = dto.header;
-        const { sup, units, inter, lineIns, calc, figures, charges, agent } = await this.compute(tx, dto);
+        const { sup, units, inter, taxMode, lineIns, calc, figures, charges, agent } = await this.compute(tx, dto);
         let poId = h.poId ?? null;
         let slno, refno, isNew = false;
         let cur = null;
@@ -683,9 +709,9 @@ let PurchaseOrderService = class PurchaseOrderService {
         const limit = (0, purchase_doc_helpers_1.D)(settings.poApprovalAbove ?? 0);
         const storedGoods = amending
             ? (0, purchase_order_figures_1.poGoodsValue)((await tx.purOrderItem.findMany({ where: { poiPoId: poId, poiAccYear: h.accYear, poiIsDeleted: false } }))
-                .map((l) => ({ key: l.poiId, billedQty: l.poiQty, rate: l.poiRate, discPct: l.poiDiscPct, schPct: l.poiSchPct, gstPct: l.poiGstPct })), inter)
+                .map((l) => ({ key: l.poiId, billedQty: l.poiQty, rate: l.poiRate, discPct: l.poiDiscPct, schPct: l.poiSchPct, gstPct: l.poiGstPct })), inter, taxMode)
             : null;
-        const { status: approval, value: goodsValue } = poApprovalStatus({ limit, goods: (0, purchase_order_figures_1.poGoodsValue)(lineIns, inter), chargesEstimate, confirming, amending,
+        const { status: approval, value: goodsValue } = poApprovalStatus({ limit, goods: (0, purchase_order_figures_1.poGoodsValue)(lineIns, inter, taxMode), chargesEstimate, confirming, amending,
             current: cur?.poApprovalStatus ?? null, currentGoodsValue: storedGoods?.value ?? null });
         const keepTerms = !!cur && !!h.termsId && h.termsId === cur.poTermsId;
         const terms = h.termsId ? await (0, purchase_terms_1.termsOf)(tx, h.termsId, h.companyId, 'header.termsId', { keep: keepTerms }) : null;
@@ -793,13 +819,15 @@ let PurchaseOrderService = class PurchaseOrderService {
     }
     async get(poId, accYear) {
         const doc = await this.getDoc(this.prisma, poId, accYear);
-        const [ctx, conv] = await Promise.all([
+        const [ctx, conv, sup] = await Promise.all([
             this.lineContext(this.prisma, String(doc.header.poCompanyId), String(doc.header.poBranchId), doc.header.poDeliverGodownId ?? null, doc.lines.map((l) => ({ id: String(l.poiId), itemId: String(l.poiItemId), factor: (0, purchase_doc_helpers_1.D)(l.poiToBaseFactor) }))),
             poConversions(this.prisma, poId),
+            this.prisma.$queryRaw `SELECT sup_gst_type FROM purchase.suppliers WHERE sup_id = ${String(doc.header.poSupplierId)}::uuid`,
         ]);
-        const header = { ...doc.header, isConverted: conv.length > 0, convertedBy: conv.slice(0, 3) };
+        const header = { ...doc.header, isConverted: conv.length > 0, convertedBy: conv.slice(0, 3), taxMode: (0, purchase_order_figures_1.poSupplierTaxMode)(sup[0]?.sup_gst_type) };
         return (0, purchase_doc_helpers_1.jsonSafe)({ ...doc, header,
-            lines: doc.lines.map((l) => ({ ...l, ...ctx.get(String(l.poiId)) })) });
+            lines: doc.lines.map((l) => ({ ...l, ...ctx.get(String(l.poiId)) })),
+            totals: { ...doc.totals, ...(0, purchase_order_figures_1.poSavedTaxSplit)(doc.lines) } });
     }
     async lineContext(db, companyId, branchId, godownId, lines) {
         const out = new Map();
@@ -1046,9 +1074,16 @@ let PurchaseOrderService = class PurchaseOrderService {
              poi.poi_id AS "poiId", poi.poi_line_no AS "lineNo", poi.poi_item_id AS "itemId", im.item_name_en AS "itemName",
              poi.poi_uom_id AS "uomId", u.unit_name AS "unitName", poi.poi_rate AS "rate", poi.poi_disc_pct AS "discPct", poi.poi_sch_pct AS "schPct",
              poi.poi_tax_id AS "taxId", poi.poi_mrp AS "mrp", poi.poi_qty AS "orderedQty",
-             poi.poi_qty - COALESCE((SELECT SUM(q) FROM used WHERE used.id = poi.poi_id), 0) / NULLIF(poi.poi_to_base_factor, 0) - poi.poi_short_closed_qty AS "pendingQty"
+             poi.poi_qty - uq.q / NULLIF(poi.poi_to_base_factor, 0) - poi.poi_short_closed_qty AS "pendingQty",
+             po.po_expected_date AS "expectedDate",
+             ROUND(uq.q / NULLIF(poi.poi_to_base_factor, 0), 6) AS "receivedQty",
+             poi.poi_short_closed_qty AS "shortClosedQty",
+             poi.poi_gst_pct AS "gstPct",
+             ROUND((poi.poi_qty - uq.q / NULLIF(poi.poi_to_base_factor, 0) - poi.poi_short_closed_qty) * poi.poi_total_amt / NULLIF(poi.poi_qty, 0), 2) AS "pendingValue",
+             po.po_net_amt AS "poNetAmt"
         FROM purchase.pur_order po
         JOIN purchase.pur_order_item poi ON poi.poi_po_id = po.po_id AND poi.poi_acc_year = po.po_acc_year AND NOT poi.poi_is_deleted
+        CROSS JOIN LATERAL (SELECT COALESCE(SUM(used.q), 0) AS q FROM used WHERE used.id = poi.poi_id) uq
         JOIN inventory.item_master im ON im.item_id = poi.poi_item_id
         JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = poi.poi_uom_id
         JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
@@ -1134,7 +1169,7 @@ exports.PurchaseOrderController = PurchaseOrderController;
 __decorate([
     (0, common_1.Post)('save'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Save a PO draft; header.post = true confirms it (open for GRNs / bills). A confirmed PO is amended in place (right amend) until a GRN or bill names it (409 PUR_PO_CONVERTED).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Save a PO draft; header.post = true confirms it (open for GRNs / bills). A confirmed PO is amended in place (right amend) until a GRN or bill names it (409 PUR_PO_CONVERTED).', description: 'PO rework §5.1: refused 422 with every problem in errors[] (lines first, then the header) — PUR_PO_LINE_NO_QTY (lines.{i}.qty: ordered + free = 0), PUR_PO_DISC_OVER_100 (lines.{i}.discPct / .schPct above 100), PUR_PO_EXPECTED_BEFORE_DATE (header.expectedDate before docDate), PUR_PO_CREDIT_DAYS_MAX (header.creditDays above 3650). B17: a composition / unregistered supplier\'s PO carries no GST (header.taxMode). B18: a charge sent with an amount and no rate is stored with rate 0.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SavePurchaseOrderDto]),
@@ -1143,7 +1178,7 @@ __decorate([
 __decorate([
     (0, common_1.Post)('validate'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'The server\'s figures for a PO being keyed — per line taxable / tax / total with the charges spread on it (before / after tax, off-bill), amount and landed cost (without / with GST, per the line\'s unit); the charge estimate rows and the totals. Writes nothing.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'The server\'s figures for a PO being keyed — per line taxable / tax / total with the charges spread on it (before / after tax, off-bill), amount and landed cost (without / with GST, per the line\'s unit); the charge estimate rows and the totals. Writes nothing.', description: 'Refuses none of the save\'s §5.1 checks (it answers figures while the operator types). header.taxMode = REGULAR / COMPOSITION / UNREGISTERED (B17: no GST for the last two); totals.cgst / sgst / igst / cess = the lines\' GST split (Σ = totals.tax).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SavePurchaseOrderDto]),
@@ -1152,7 +1187,7 @@ __decorate([
 __decorate([
     (0, common_1.Get)('get'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'A PO with received / pending per line (derived); header.isConverted / convertedBy (≤ 3 GRN / bill numbers, newest first).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'A PO with received / pending per line (derived); header.isConverted / convertedBy (≤ 3 GRN / bill numbers, newest first); header.taxMode (the supplier\'s GST footing now); totals.cgst / sgst / igst / cess (the saved lines\' split).' }),
     __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [PurchaseOrderRefDto]),
@@ -1161,7 +1196,7 @@ __decorate([
 __decorate([
     (0, common_1.Get)('pending-lines'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'A supplier\'s confirmed PO lines with qty still pending.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'A supplier\'s confirmed PO lines with qty still pending; per row also expectedDate, receivedQty, shortClosedQty, gstPct, pendingValue (incl. tax) and poNetAmt.' }),
     __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [PendingPoLinesQueryDto]),

@@ -33,6 +33,8 @@ export declare enum TxnStatusDocType {
     CHEQUE_ISSUED = "CHEQUE_ISSUED",
     TEMP_CREDIT = "TEMP_CREDIT",
     DELIVERY_NOTE = "DELIVERY_NOTE",
+    LABEL_JOB = "LABEL_JOB",
+    STOCK_CONVERSION = "STOCK_CONVERSION",
     OTHER = "OTHER"
 }
 export declare enum TxnStatusEvent {
@@ -66,7 +68,10 @@ export declare enum TxnStatusEvent {
     GOODS_BACK = "GOODS_BACK",
     DELIVERY_MODE = "DELIVERY_MODE",
     WHATSAPP_SENT = "WHATSAPP_SENT",
-    WHATSAPP_FAILED = "WHATSAPP_FAILED"
+    WHATSAPP_FAILED = "WHATSAPP_FAILED",
+    PRINTED = "PRINTED",
+    PRINT_FAILED = "PRINT_FAILED",
+    PRICES_REVIEWED = "PRICES_REVIEWED"
 }
 export declare enum TxnStatusNotifyChannel {
     SMS = "SMS",

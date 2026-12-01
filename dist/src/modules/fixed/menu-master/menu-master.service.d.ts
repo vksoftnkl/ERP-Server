@@ -2,6 +2,7 @@ import { PrismaService } from '../../../database/prisma/prisma.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { GetMenuQueryDto } from './dto/get-menu-query.dto';
 import { MenuMasterGetMeta, MenuMasterPayload } from './types/menu-master-api.types';
+export declare const MENUS_NEEDING_EDIT: ReadonlySet<number>;
 export declare class MenuMasterService {
     private readonly prisma;
     private readonly requestContextService;

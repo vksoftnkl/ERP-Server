@@ -26,7 +26,9 @@ class ListSellingPriceQueryDto {
     itemCategoryId;
     trackPresetId;
     taxId;
+    madeFromItemId;
     activeOnly;
+    unpricedOnly;
     limit;
     offset;
 }
@@ -107,6 +109,15 @@ __decorate([
 ], ListSellingPriceQueryDto.prototype, "taxId", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
+        format: 'uuid',
+        description: 'Kit phase 1 A (RP13): Filter "Made from" — only the items whose Made from names this item on ' +
+            'a live row (any line, first choice or "or" row): its packs and hampers. An unknown id loads 0 items.',
+    }),
+    (0, dtoDecorators_1.OptionalUuid)(),
+    __metadata("design:type", String)
+], ListSellingPriceQueryDto.prototype, "madeFromItemId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
         default: true,
         description: 'Only active items (default). false lists inactive ones too; deleted never.',
     }),
@@ -114,12 +125,27 @@ __decorate([
     __metadata("design:type", Boolean)
 ], ListSellingPriceQueryDto.prototype, "activeOnly", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ default: exports.DEFAULT_PRICE_GRID_LIMIT, maximum: exports.MAX_PRICE_GRID_LIMIT }),
+    (0, swagger_1.ApiPropertyOptional)({
+        default: false,
+        description: 'Change Selling Price P1 (plan 2026-11-23 §7.1) — only items with stock at the branch ' +
+            'that no line of its own prices (a NO_PRICE line: a received MRP nobody priced, or a ' +
+            'plain item with stock and no price at all).',
+    }),
+    (0, dtoDecorators_1.OptionalQueryBoolean)(),
+    __metadata("design:type", Boolean)
+], ListSellingPriceQueryDto.prototype, "unpricedOnly", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        default: exports.DEFAULT_PRICE_GRID_LIMIT,
+        maximum: exports.MAX_PRICE_GRID_LIMIT,
+        description: 'P1: counts ITEMS, not lines — a page never splits an item\'s lines (meta.count = items, ' +
+            'meta.lines = lines).',
+    }),
     (0, dtoDecorators_1.OptionalQueryInt)(1, exports.MAX_PRICE_GRID_LIMIT),
     __metadata("design:type", Number)
 ], ListSellingPriceQueryDto.prototype, "limit", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ default: 0 }),
+    (0, swagger_1.ApiPropertyOptional)({ default: 0, description: 'P1: in ITEMS.' }),
     (0, dtoDecorators_1.OptionalQueryInt)(0),
     __metadata("design:type", Number)
 ], ListSellingPriceQueryDto.prototype, "offset", void 0);

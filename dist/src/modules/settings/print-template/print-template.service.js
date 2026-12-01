@@ -16,12 +16,19 @@ const request_context_service_1 = require("../../../common/request-context/reque
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const print_template_constants_1 = require("./print-template.constants");
+const label_sheet_1 = require("../print-render/engine/label/label-sheet");
 const print_template_error_codes_1 = require("./types/print-template-error-codes");
 const print_template_invariants_1 = require("./utils/print-template-invariants");
 const print_template_frozen_compare_1 = require("./utils/print-template-frozen-compare");
 const print_template_utils_1 = require("./utils/print-template.utils");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
 const TEMPLATE_TABLE_NAME = 'print template';
+const LABEL_RULE_CODES = new Set([
+    print_template_error_codes_1.PrintTemplateErrorCode.LABEL_SHEET_REQUIRED,
+    print_template_error_codes_1.PrintTemplateErrorCode.LABEL_SHEET_INVALID,
+    print_template_error_codes_1.PrintTemplateErrorCode.LABEL_SHEET_NOT_LABEL,
+    print_template_error_codes_1.PrintTemplateErrorCode.LABEL_BODY_INVALID,
+]);
 const VERSION_TABLE_NAME = 'print template version';
 const DATASET_TABLE_NAME = 'print template dataset';
 let PrintTemplateService = class PrintTemplateService {
@@ -141,9 +148,16 @@ let PrintTemplateService = class PrintTemplateService {
             }
             const errors = [];
             const header = this.planHeader(existing, dto, errors);
-            const versionPlans = this.planVersions(existing, dto.versions, errors);
+            const purposeId = String(header.create.ptlPurposeId ?? '');
+            const isLabelPurpose = existing && existing.ptlPurposeId === purposeId
+                ? (0, print_template_constants_1.isLabelPurposeCode)(existing.purpose?.ppoCode)
+                : await this.isLabelPurpose(tx, purposeId);
+            const versionPlans = this.planVersions(existing, dto.versions, errors, isLabelPurpose);
             const pointer = this.planPointer(existing, dto, versionPlans, errors);
             if (errors.length > 0) {
+                if (errors.some((error) => LABEL_RULE_CODES.has(error.code))) {
+                    (0, module_service_utils_1.throwUnprocessable)('Validation failed', errors);
+                }
                 this.throwBadRequest('Validation failed', errors);
             }
             await this.assertCodeIsFree(tx, header.effective.companyId, header.effective.ptlCode, existing?.ptlId ?? null);
@@ -326,7 +340,17 @@ let PrintTemplateService = class PrintTemplateService {
             ]);
         }
     }
-    planVersions(existing, rows, errors) {
+    async isLabelPurpose(tx, purposeId) {
+        if (!purposeId) {
+            return false;
+        }
+        const purpose = await tx.printPurpose.findUnique({
+            where: { ppoId: purposeId },
+            select: { ppoCode: true },
+        });
+        return (0, print_template_constants_1.isLabelPurposeCode)(purpose?.ppoCode);
+    }
+    planVersions(existing, rows, errors, isLabelPurpose = false) {
         if (rows === undefined) {
             return [];
         }
@@ -379,6 +403,17 @@ let PrintTemplateService = class PrintTemplateService {
             errors.push(...(0, print_template_invariants_1.collectVersionInvariantErrors)(effective, path));
             const publishes = effective.ptvStatus === 'PUBLISHED' && current?.ptvStatus !== 'PUBLISHED';
             const datasets = this.planDatasets(current ?? null, row.datasets, path, errors);
+            const label = this.effectiveLabelSheet(current ?? null, row);
+            const labelErrors = (0, print_template_invariants_1.collectLabelSheetErrors)({ ...effective, ...label }, isLabelPurpose, path);
+            errors.push(...labelErrors);
+            if (isLabelPurpose && publishes) {
+                errors.push(...(0, print_template_invariants_1.collectLabelBodyErrors)(effective.ptvBody, datasets
+                    ? datasets.plans.map((plan) => plan.effective)
+                    : (current?.datasets ?? []).filter((dataset) => !dataset.ptdIsDeleted), path));
+            }
+            const derivedPage = isLabelPurpose && labelErrors.length === 0 && (0, print_template_invariants_1.hasLabelSheet)(label)
+                ? this.workedOutPageOf(effective, label)
+                : null;
             plans.push({
                 path,
                 row,
@@ -388,6 +423,8 @@ let PrintTemplateService = class PrintTemplateService {
                 publishes,
                 releasesPointer: false,
                 deletes: false,
+                label,
+                derivedPage,
             });
         });
         return plans;
@@ -444,6 +481,8 @@ let PrintTemplateService = class PrintTemplateService {
             publishes: false,
             releasesPointer: existing?.ptlPublishedRevId === current.ptvId,
             deletes: false,
+            label: this.effectiveLabelSheet(current, {}),
+            derivedPage: null,
         };
     }
     planVersionDelete(existing, current, row, path, errors) {
@@ -484,6 +523,8 @@ let PrintTemplateService = class PrintTemplateService {
             publishes: false,
             releasesPointer: false,
             deletes: true,
+            label: this.effectiveLabelSheet(current, {}),
+            derivedPage: null,
         };
     }
     designKeysPresent(row) {
@@ -505,8 +546,45 @@ let PrintTemplateService = class PrintTemplateService {
             'ptvFontFamily',
             'ptvParams',
             'ptvNote',
+            ...print_template_constants_1.PTV_LABEL_SHEET_KEYS,
         ];
         return designKeys.filter((key) => (0, module_service_utils_1.isPresentField)(row, key));
+    }
+    effectiveLabelSheet(current, row) {
+        const nullable = (key, stored) => (row[key] !== undefined ? (row[key] ?? null) : numberOrNull(stored));
+        const nullableInt = (key, stored) => (row[key] !== undefined ? (row[key] ?? null) : (stored ?? null));
+        return {
+            ptvLabelWidthMm: nullable('ptvLabelWidthMm', current?.ptvLabelWidthMm),
+            ptvLabelHeightMm: nullable('ptvLabelHeightMm', current?.ptvLabelHeightMm),
+            ptvLabelAcross: nullableInt('ptvLabelAcross', current?.ptvLabelAcross),
+            ptvLabelDown: nullableInt('ptvLabelDown', current?.ptvLabelDown),
+            ptvLabelGapXMm: row.ptvLabelGapXMm !== undefined ? row.ptvLabelGapXMm : numberOr(current?.ptvLabelGapXMm, 0),
+            ptvLabelGapYMm: row.ptvLabelGapYMm !== undefined ? row.ptvLabelGapYMm : numberOr(current?.ptvLabelGapYMm, 0),
+            ptvLabelRotate: row.ptvLabelRotate !== undefined ? row.ptvLabelRotate : (current?.ptvLabelRotate ?? 0),
+            ptvLabelDpi: nullableInt('ptvLabelDpi', current?.ptvLabelDpi),
+        };
+    }
+    workedOutPageOf(version, label) {
+        const paperCode = version.ptvPaperCode.trim().toUpperCase();
+        if (paperCode !== 'LABEL') {
+            return { widthMm: null, heightMm: null, marginRightMm: version.ptvMarginRightMm };
+        }
+        const page = (0, label_sheet_1.workedOutPage)({
+            labelWidthMm: label.ptvLabelWidthMm ?? 0,
+            labelHeightMm: label.ptvLabelHeightMm ?? 0,
+            across: label.ptvLabelAcross ?? 1,
+            down: label.ptvLabelDown ?? 1,
+            gapXMm: label.ptvLabelGapXMm,
+            gapYMm: label.ptvLabelGapYMm,
+            rotate: label.ptvLabelRotate,
+            paperCode,
+            marginLeftMm: version.ptvMarginLeftMm,
+            marginRightMm: version.ptvMarginLeftMm,
+            marginTopMm: version.ptvMarginTopMm,
+            marginBottomMm: version.ptvMarginBottomMm,
+            dpi: label.ptvLabelDpi ?? 203,
+        });
+        return { widthMm: page.widthMm, heightMm: page.heightMm, marginRightMm: version.ptvMarginLeftMm };
     }
     effectiveVersion(current, row, revNo) {
         const pick = (key, fallback) => {
@@ -695,6 +773,7 @@ let PrintTemplateService = class PrintTemplateService {
             ptvApprovedBy: effective.ptvApprovedBy,
             ptvApprovedOn: effective.ptvStatus === 'PUBLISHED' ? new Date() : null,
             ptvCreatedBy: this.resolveWriteActor(plan.row.ptvCreatedBy),
+            ...this.labelSheetData(plan, true),
         };
         const version = await tx.printTemplateVersion.create({ data });
         await this.audit(tx, 'insert', VERSION_TABLE_NAME, version.ptvId, revisionDisplayName(template, version.ptvRevNo), null, (0, print_template_utils_1.toVersionPayload)(version, null), `Print template revision ${version.ptvRevNo} created as ${version.ptvStatus}`);
@@ -748,6 +827,7 @@ let PrintTemplateService = class PrintTemplateService {
         if ((0, module_service_utils_1.isPresentField)(row, 'ptvNote')) {
             data.ptvNote = (0, module_service_utils_1.normalizeNullableString)(row.ptvNote) ?? null;
         }
+        Object.assign(data, this.labelSheetData(plan, false));
         if (plan.publishes) {
             data.ptvApprovedBy = effective.ptvApprovedBy;
             data.ptvApprovedOn = new Date();
@@ -763,6 +843,32 @@ let PrintTemplateService = class PrintTemplateService {
             ? `Print template revision ${updated.ptvRevNo} published`
             : `Print template revision ${updated.ptvRevNo} updated`);
         return updated;
+    }
+    labelSheetData(plan, creating) {
+        const data = {};
+        const sent = (key) => creating || (0, module_service_utils_1.isPresentField)(plan.row, key);
+        if (sent('ptvLabelWidthMm'))
+            data.ptvLabelWidthMm = plan.label.ptvLabelWidthMm;
+        if (sent('ptvLabelHeightMm'))
+            data.ptvLabelHeightMm = plan.label.ptvLabelHeightMm;
+        if (sent('ptvLabelAcross'))
+            data.ptvLabelAcross = plan.label.ptvLabelAcross;
+        if (sent('ptvLabelDown'))
+            data.ptvLabelDown = plan.label.ptvLabelDown;
+        if (sent('ptvLabelGapXMm'))
+            data.ptvLabelGapXMm = plan.label.ptvLabelGapXMm;
+        if (sent('ptvLabelGapYMm'))
+            data.ptvLabelGapYMm = plan.label.ptvLabelGapYMm;
+        if (sent('ptvLabelRotate'))
+            data.ptvLabelRotate = plan.label.ptvLabelRotate;
+        if (sent('ptvLabelDpi'))
+            data.ptvLabelDpi = plan.label.ptvLabelDpi;
+        if (plan.derivedPage) {
+            data.ptvWidthMm = plan.derivedPage.widthMm;
+            data.ptvHeightMm = plan.derivedPage.heightMm;
+            data.ptvMarginRightMm = plan.derivedPage.marginRightMm;
+        }
+        return data;
     }
     async deleteVersion(tx, template, plan) {
         const existing = plan.existing;

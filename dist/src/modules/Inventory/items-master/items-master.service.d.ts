@@ -9,10 +9,15 @@ import { ItemsEanCodeMasterService } from '../items-ean-code-master/items-ean-co
 import { ItemsReorderMasterService } from '../items-reorder-master/items-reorder-master.service';
 import { ItemMasterUpdateService } from './item-master-update.service';
 import { StockTrackPolicyService } from "../../stocks/stock-track-policy/stock-track-policy.service";
+import { type LiveReference } from '../utils/master-tree.helper';
+import { ItemHsnCheckService } from './item-hsn-check.service';
+import { ItemRecipeService } from '../item-recipe/item-recipe.service';
 import { PriceBucketService } from '../items-price-master/price-bucket.service';
 import { PrismaService } from "../../../database/prisma/prisma.service";
 import { AuditLogService } from "../../audit-log/audit-log.service";
 import { RequestContextService } from '../../../common/request-context/request-context.service';
+export declare const ITEM_DELETE_REFERENCES: readonly LiveReference[];
+export declare const PACKING_LIST_USERS_WORDS = "packing lists of other items";
 export declare class ItemsMasterService {
     private readonly prisma;
     private readonly auditLogService;
@@ -24,9 +29,12 @@ export declare class ItemsMasterService {
     private readonly itemMasterUpdateService;
     private readonly stockTrackPolicyService;
     private readonly priceBucketService;
-    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, itemUnitConversionService: ItemUnitConversionService, itemsPriceMasterService: ItemsPriceMasterService, itemsEanCodeMasterService: ItemsEanCodeMasterService, itemsReorderMasterService: ItemsReorderMasterService, itemMasterUpdateService: ItemMasterUpdateService, stockTrackPolicyService: StockTrackPolicyService, priceBucketService: PriceBucketService);
+    private readonly itemHsnCheck?;
+    private readonly itemRecipe?;
+    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, itemUnitConversionService: ItemUnitConversionService, itemsPriceMasterService: ItemsPriceMasterService, itemsEanCodeMasterService: ItemsEanCodeMasterService, itemsReorderMasterService: ItemsReorderMasterService, itemMasterUpdateService: ItemMasterUpdateService, stockTrackPolicyService: StockTrackPolicyService, priceBucketService: PriceBucketService, itemHsnCheck?: ItemHsnCheckService | undefined, itemRecipe?: ItemRecipeService | undefined);
     save(saveItemDto: SaveItemDto, tx?: Prisma.TransactionClient): Promise<ItemPayload>;
     saveComposite(dto: SaveItemCompositeDto): Promise<ItemCompositePayload>;
+    private writeItemRevision;
     getById(itemId: string): Promise<ItemPayload>;
     getComposite(itemId: string): Promise<ItemCompositePayload>;
     private resolveCompositeNames;
@@ -54,6 +62,7 @@ export declare class ItemsMasterService {
     private changedUniqueKeys;
     private assertUniqueKeys;
     private assertReferencesLive;
+    private assertStickerDesign;
     private assertCompanyMove;
     private alignBaseUnit;
     private applyOptionalFields;

@@ -10,6 +10,7 @@ export declare class TxnHoldController {
     list(queryDto: ListTxnHoldQueryDto): Promise<TxnHoldSuccessResponse<TxnHoldListItem[], TxnHoldListMeta>>;
     getById(txhId: string, txhAccYear?: string): Promise<TxnHoldSuccessResponse<TxnHoldPayload>>;
     resume(txhId: string, deviceId: string | undefined, lockDto: LockTxnHoldDto): Promise<TxnHoldSuccessResponse<TxnHoldPayload>>;
+    renew(txhId: string, deviceId: string | undefined, lockDto: LockTxnHoldDto): Promise<TxnHoldSuccessResponse<TxnHoldPayload>>;
     release(txhId: string, deviceId: string | undefined, lockDto: LockTxnHoldDto): Promise<TxnHoldSuccessResponse<TxnHoldPayload>>;
     forceRelease(txhId: string, deviceId: string | undefined, lockDto: LockTxnHoldDto): Promise<TxnHoldSuccessResponse<TxnHoldPayload>>;
     convert(txhId: string, deviceId: string | undefined, convertDto: ConvertTxnHoldDto): Promise<TxnHoldSuccessResponse<TxnHoldPayload>>;

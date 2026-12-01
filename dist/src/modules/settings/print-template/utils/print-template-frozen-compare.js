@@ -80,6 +80,8 @@ exports.VERSION_DESIGN_COMPARE = {
     ptvRevNo: 'number', ptvEngine: 'text', ptvBody: 'body', ptvSchemaVer: 'number', ptvPaperCode: 'text', ptvOrientation: 'text',
     ptvWidthMm: 'number', ptvHeightMm: 'number', ptvMarginTopMm: 'number', ptvMarginBottomMm: 'number', ptvMarginLeftMm: 'number',
     ptvMarginRightMm: 'number', ptvColumns: 'number', ptvLang: 'text', ptvFontFamily: 'text', ptvParams: 'json', ptvNote: 'text',
+    ptvLabelWidthMm: 'number', ptvLabelHeightMm: 'number', ptvLabelAcross: 'number', ptvLabelDown: 'number',
+    ptvLabelGapXMm: 'number', ptvLabelGapYMm: 'number', ptvLabelRotate: 'number', ptvLabelDpi: 'number',
 };
 function changedVersionKeys(row, stored, sentKeys) {
     return sentKeys.filter((k) => sentValueDiffers(exports.VERSION_DESIGN_COMPARE[k] ?? 'text', row[k], stored[k]));

@@ -58,6 +58,7 @@ exports.BARCODE_SYMBOLOGIES = [
     'pdf417',
     'datamatrix',
     'azteccode',
+    'auto',
 ];
 exports.LINE_STYLES = ['SOLID', 'DASH', 'DOT', 'DASH_DOT', 'DASH_DOT_DOT', 'DOUBLE'];
 exports.SHAPES = ['RECT', 'ELLIPSE', 'TRIANGLE', 'RHOMBUS'];
@@ -224,6 +225,7 @@ exports.barcodeElementSchema = elementBase.extend({
     symbology: zod_1.z.enum(exports.BARCODE_SYMBOLOGIES).default('code128'),
     value: expressionString,
     showText: zod_1.z.boolean().default(false),
+    moduleDots: zod_1.z.number().int().min(1).max(10).optional(),
 });
 exports.qrcodeElementSchema = elementBase.extend({
     kind: zod_1.z.literal('QRCODE'),

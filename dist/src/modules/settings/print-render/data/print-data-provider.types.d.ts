@@ -6,8 +6,14 @@ export interface ProviderRequest {
     readonly lang: string;
     readonly rowLimit: number;
 }
+export interface PrintDataProviderField {
+    readonly name: string;
+    readonly group: string;
+    readonly label: string;
+}
 export interface PrintDataProvider {
     readonly code: string;
+    readonly fields?: readonly PrintDataProviderField[];
     readonly label: string;
     readonly cardinality: 'one' | 'many';
     resolve(request: ProviderRequest): Promise<PrintRow[] | PrintRow>;

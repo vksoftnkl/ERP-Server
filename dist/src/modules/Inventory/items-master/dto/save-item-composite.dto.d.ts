@@ -3,6 +3,7 @@ import { SaveItemUnitConversionDto } from '../../item-unit-conversion/dto/save-i
 import { SaveItemPriceDto } from '../../items-price-master/dto/save-item-price.dto';
 import { SaveItemEanCodeDto } from '../../items-ean-code-master/dto/save-item-ean-code.dto';
 import { SaveItemReorderDto } from '../../items-reorder-master/dto/save-item-reorder.dto';
+import { CompositeItemBulkGodownDto, CompositeItemRecipeInputDto } from '../../item-recipe/dto/save-item-recipe.dto';
 declare const CompositeItemUnitConversionDto_base: import("@nestjs/common").Type<Omit<SaveItemUnitConversionDto, "iuc_item_id">>;
 export declare class CompositeItemUnitConversionDto extends CompositeItemUnitConversionDto_base {
     iuc_item_id?: string;
@@ -20,6 +21,10 @@ export declare class CompositeItemReorderDto extends CompositeItemReorderDto_bas
     ir_item_id?: string;
 }
 export declare class SaveItemCompositeDto extends SaveItemDto {
+    item_hsn_confirmed?: boolean;
+    item_recipe_gst_confirmed?: boolean;
+    recipe_inputs?: CompositeItemRecipeInputDto[];
+    bulk_godowns?: CompositeItemBulkGodownDto[];
     unit_conversions?: CompositeItemUnitConversionDto[];
     prices?: CompositeItemPriceDto[];
     ean_codes?: CompositeItemEanCodeDto[];

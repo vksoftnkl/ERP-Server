@@ -8,6 +8,8 @@ export interface PurIssue {
     field: string;
     message: string;
     needsRight: 'OVERRIDE' | null;
+    params?: Record<string, string | number>;
+    rule?: string;
 }
 export declare const PUR_CHECK: {
     readonly RATE_ABOVE_PO: "PUR_RATE_ABOVE_PO";

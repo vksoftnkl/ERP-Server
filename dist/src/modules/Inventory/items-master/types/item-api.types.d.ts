@@ -1,3 +1,4 @@
+import type { MadeFromItemFields } from '../../item-recipe/item-made-from.fields';
 export type { InventoryErrorDetail as ItemErrorDetail } from "../../../../common/types/module-api.types";
 export type { InventoryErrorResponse as ItemErrorResponse } from "../../../../common/types/module-api.types";
 export type { InventorySuccessResponse as ItemSuccessResponse } from "../../../../common/types/module-api.types";
@@ -41,7 +42,7 @@ export interface BulkLoadItemPayload {
     cess_per_unit: number;
     tracking_type: string;
 }
-export interface ItemPayload {
+export interface ItemPayload extends MadeFromItemFields {
     item_id: string;
     item_company_id: string | null;
     item_branch_id: string | null;
@@ -80,9 +81,6 @@ export interface ItemPayload {
     item_price_list: boolean;
     item_weigh_scale: boolean;
     item_retail_item: boolean;
-    item_is_kit: boolean;
-    item_auto_break: boolean;
-    item_auto_make: boolean;
     item_allow_loyalty: boolean;
     item_allow_promo: boolean;
     item_has_offer: boolean;
@@ -121,5 +119,7 @@ export interface ItemPayload {
     item_cust_group_name?: string | null;
     item_base_unit_name?: string | null;
     item_default_tax_name?: string | null;
+    item_barcode_sticker_name?: string | null;
+    item_scrap_of_item_name?: string | null;
     item_units_in_use?: boolean;
 }

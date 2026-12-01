@@ -34,5 +34,7 @@ var PrintRenderErrorCode;
     PrintRenderErrorCode["PARAM_REQUIRED"] = "PRINT_RENDER_PARAM_REQUIRED";
     PrintRenderErrorCode["PARAM_SERVER_OWNED"] = "PRINT_RENDER_PARAM_SERVER_OWNED";
     PrintRenderErrorCode["PARAM_UNKNOWN"] = "PRINT_RENDER_PARAM_UNKNOWN";
+    PrintRenderErrorCode["LABEL_SHEET_MISSING"] = "STICKER_DESIGN_NOT_LABEL";
+    PrintRenderErrorCode["LABEL_NOT_PAGE_DESIGN"] = "PRINT_TEMPLATE_LABEL_SHEET_INVALID";
 })(PrintRenderErrorCode || (exports.PrintRenderErrorCode = PrintRenderErrorCode = {}));
 //# sourceMappingURL=print-render-error-codes.js.map

@@ -47,10 +47,16 @@ export declare class PrintRenderInspectSuccessDto {
     message: string;
     data: RenderInspectionDto;
 }
+export declare class PrintDataProviderFieldDto {
+    name: string;
+    group: string;
+    label: string;
+}
 export declare class PrintDataProviderDto {
     code: string;
     label: string;
     cardinality: string;
+    fields?: PrintDataProviderFieldDto[];
 }
 export declare class PrintRenderProvidersSuccessDto {
     success: true;

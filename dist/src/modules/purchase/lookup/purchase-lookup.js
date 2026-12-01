@@ -200,7 +200,7 @@ let PurchaseLookupService = class PurchaseLookupService {
         const last = await this.prisma.$queryRaw `
       SELECT pi.pi_doc_date AS "docDate", pi.pi_refno AS "refno", s.sup_name AS "supplierName", pi.pi_supplier_id AS "supplierId",
              pii.pii_rate AS "rate", pii.pii_disc_pct AS "discPct", u.unit_name AS "unitName",
-             pii.pii_landed_cost_wot / NULLIF(pii.pii_to_base_factor, 0) AS "baseCostWot"
+             pii.pii_landed_cost_wot AS "baseCostWot"
         FROM purchase.pur_invoice_item pii
         JOIN purchase.pur_invoice pi ON pi.pi_id = pii.pii_pi_id AND pi.pi_acc_year = pii.pii_acc_year
         JOIN purchase.suppliers s ON s.sup_id = pi.pi_supplier_id

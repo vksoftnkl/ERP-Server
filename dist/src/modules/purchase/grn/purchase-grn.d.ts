@@ -80,11 +80,6 @@ export declare class GrnPostDto extends GrnRefDto {
     overrideWarnings?: boolean;
     overrideReason?: string;
 }
-export declare class LabelsFromDocDto {
-    docType: string;
-    docId: string;
-    accYear: string;
-}
 export declare class GrnCancelDto extends GrnRefDto {
     reason: string;
 }
@@ -518,10 +513,6 @@ export declare class PurchaseGrnService {
         };
     }>;
     private postInTx;
-    labels(q: LabelsFromDocDto): Promise<{
-        copies: number;
-        textile: boolean;
-    }[]>;
     private factsOfSaved;
     get(grnId: string, accYear: string): Promise<{
         header: {
@@ -1663,19 +1654,5 @@ export declare class PurchaseGrnController {
                 total: string;
             };
         };
-    }>;
-}
-export declare class PurchaseLabelsController {
-    private readonly service;
-    private readonly prisma;
-    private readonly ctx;
-    constructor(service: PurchaseGrnService, prisma: PrismaService, ctx: RequestContextService);
-    fromDoc(q: LabelsFromDocDto): Promise<{
-        success: boolean;
-        message: string;
-        data: {
-            copies: number;
-            textile: boolean;
-        }[];
     }>;
 }

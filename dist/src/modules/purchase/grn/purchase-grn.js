@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PurchaseLabelsController = exports.PurchaseGrnController = exports.PurchaseGrnService = exports.GrnCancelDto = exports.LabelsFromDocDto = exports.GrnPostDto = exports.GrnRefDto = exports.SaveGrnDto = exports.GrnHeaderDto = exports.GrnLineDto = exports.GRN_AMEND_STOCK_MOVED = exports.GRN_AMEND_BILLED = exports.GRN_MENU_ID = void 0;
+exports.PurchaseGrnController = exports.PurchaseGrnService = exports.GrnCancelDto = exports.GrnPostDto = exports.GrnRefDto = exports.SaveGrnDto = exports.GrnHeaderDto = exports.GrnLineDto = exports.GRN_AMEND_STOCK_MOVED = exports.GRN_AMEND_BILLED = exports.GRN_MENU_ID = void 0;
 const common_1 = require("@nestjs/common");
 const purchase_order_1 = require("../order/purchase-order");
 const swagger_1 = require("@nestjs/swagger");
@@ -463,28 +463,6 @@ __decorate([
     (0, class_validator_1.MaxLength)(250),
     __metadata("design:type", String)
 ], GrnPostDto.prototype, "overrideReason", void 0);
-class LabelsFromDocDto {
-    docType;
-    docId;
-    accYear;
-}
-exports.LabelsFromDocDto = LabelsFromDocDto;
-__decorate([
-    (0, swagger_1.ApiProperty)({ enum: ['GRN', 'PURCHASE_BILL'] }),
-    (0, class_validator_1.IsIn)(['GRN', 'PURCHASE_BILL']),
-    __metadata("design:type", String)
-], LabelsFromDocDto.prototype, "docType", void 0);
-__decorate([
-    (0, swagger_1.ApiProperty)(),
-    (0, class_validator_1.IsUUID)(),
-    __metadata("design:type", String)
-], LabelsFromDocDto.prototype, "docId", void 0);
-__decorate([
-    (0, swagger_1.ApiProperty)(),
-    (0, class_validator_1.IsString)(),
-    (0, class_validator_1.MaxLength)(9),
-    __metadata("design:type", String)
-], LabelsFromDocDto.prototype, "accYear", void 0);
 class GrnCancelDto extends GrnRefDto {
     reason;
 }
@@ -546,7 +524,7 @@ let PurchaseGrnService = class PurchaseGrnService {
                 problems.push({ field: `lines.${i}.damageReasonId`, code: 'PUR_REASON_NOT_FOUND', message: `Line ${l.lineNo}: that damage reason is not in Stock Reasons` }); });
         }
         const settings = await (0, purchase_settings_1.loadPurchaseSettings)(db, h.companyId, h.branchId);
-        const priceAtGrn = settings.allowPriceUpdate && settings.priceUpdate === 'UPDATE_PRICES' && settings.priceSetAt === 'GRN';
+        const priceAtGrn = false;
         const excessOf = [];
         for (let i = 0; i < dto.lines.length; i++) {
             const l = dto.lines[i];
@@ -1064,82 +1042,11 @@ let PurchaseGrnService = class PurchaseGrnService {
                     pshReason: 'SHORT_CHALLAN', pshQtyBase: short.times(l.griToBaseFactor), pshOriginCostRate: cost(l), pshCreatedBy: actor,
                 } });
         }
-        if (settings.allowPriceUpdate && settings.priceUpdate === 'UPDATE_PRICES' && settings.priceSetAt === 'GRN') {
-            const lv = (v) => (v ? Number(v) : 0);
-            const businessTime = amend || docDate === (0, purchase_doc_helpers_1.isoDate)(postedOn) ? postedOn : new Date(`${docDate}T23:59:59.999+05:30`);
-            const kept = (l) => {
-                const p = amend?.prevPrices.get(priceKey(l));
-                return !!p && sameDec(p.mrp, l.griMrp) && [l.griSellA, l.griSellB, l.griSellC, l.griSellD].every((v, i) => sameDec(p.levels[i], v)) ? p : null;
-            };
-            const write = lines.filter((l) => !kept(l));
-            const result = write.length ? await this.prices.applyPurchasePrices(tx, {
-                companyId: g.grnCompanyId, branchId: g.grnBranchId, actor, billRef: g.grnRefno, businessTime,
-                rows: write.map((l) => ({ key: l.griId, itemId: l.griItemId, uomId: l.griUomId, mrp: l.griMrp ? Number(l.griMrp) : null,
-                    levels: [{ level: 1, price: lv(l.griSellA) }, { level: 2, price: lv(l.griSellB) }, { level: 3, price: lv(l.griSellC) }, { level: 4, price: lv(l.griSellD) }] })),
-            }) : new Map();
-            for (const l of lines) {
-                const before = kept(l);
-                if (before) {
-                    if (before.result)
-                        await tx.purGrnItem.update({ where: { griId_griAccYear: { griId: l.griId, griAccYear: accYear } }, data: { griPriceUpdateResult: before.result } });
-                    continue;
-                }
-                const r = result.get(l.griId);
-                if (!r)
-                    continue;
-                await tx.purGrnItem.update({ where: { griId_griAccYear: { griId: l.griId, griAccYear: accYear } }, data: { griPriceUpdateResult: r.result } });
-                if (r.note)
-                    notes.push({ field: `lines.${l.griLineNo - 1}`, code: r.result === 'KEPT_NEWER' ? 'PUR_PRICE_KEPT_NEWER' : 'PUR_PRICE_NOT_WRITTEN', message: `Line ${l.griLineNo}: ${r.note}` });
-            }
-        }
         await tx.purGrn.update({ where: { grnId_grnAccYear: { grnId, grnAccYear: accYear } }, data: { grnStatus: 'POSTED', grnPostedVoucherId: posted.voucherId, grnModifiedBy: actor, grnModifiedOn: postedOn } });
         await (0, purchase_doc_helpers_1.statusLog)(tx, { companyId: g.grnCompanyId, branchId: g.grnBranchId, accYear, docType: purchase_doc_helpers_1.TxnStatusDocType.GRN, docId: grnId, refno: g.grnRefno,
             ...(amend ? { event: purchase_doc_helpers_1.TxnStatusEvent.AMENDED, remarks: `Revision ${g.grnRevisionNo}${amend.reason ? `: ${amend.reason}` : ''}`.slice(0, 250) } : { event: purchase_doc_helpers_1.TxnStatusEvent.POSTED }),
             from: fromStatus, to: 'POSTED', actor, deviceId: g.grnDeviceId });
         return [...shelf, ...notes];
-    }
-    async labels(q) {
-        const rows = await this.prisma.$queryRaw `
-      WITH r AS (
-        SELECT a.pia_id, a.pia_row_no, a.pia_doc_type, a.pia_line_id, a.pia_company_id, a.pia_batch_no, a.pia_mrp, a.pia_sale_price,
-               a.pia_size_id, a.pia_colour_id, a.pia_model, a.pia_expiry_date, a.pia_qty + a.pia_free_qty AS pieces
-          FROM purchase.pur_item_alloc a
-         WHERE NOT a.pia_is_deleted AND a.pia_bucket = 'SALEABLE' AND a.pia_acc_year = ${q.accYear}::bpchar
-           AND ((a.pia_doc_type = ${q.docType} AND a.pia_doc_id = ${q.docId}::uuid)
-             OR (${q.docType} = 'PURCHASE_BILL' AND a.pia_doc_type = 'GRN' AND a.pia_line_id IN (
-                   SELECT pii_src_item_id FROM purchase.pur_invoice_item
-                    WHERE pii_pi_id = ${q.docId}::uuid AND pii_src_doc_type = 'GRN' AND NOT pii_is_deleted))))
-      SELECT r.pia_id AS "rowId", COALESCE(gri.gri_line_no, pii.pii_line_no) AS "lineNo", r.pia_row_no AS "rowNo",
-             im.item_id AS "itemId", im.item_name_en AS "itemName", u.unit_name AS "unitName",
-             COALESCE(NULLIF(r.pia_batch_no, ''), e.ean_code) AS "barcode", r.pia_batch_no AS "batchNo", e.ean_code AS "ean",
-             COALESCE(r.pia_mrp, gri.gri_mrp, pii.pii_mrp) AS "mrp",
-             COALESCE(r.pia_sale_price, gri.gri_sell_a, pii.pii_sell_a, p.ipm_sales_price_a) AS "price",
-             sz.isz_name AS "size", cl.icl_name AS "colour", r.pia_model AS "model", r.pia_expiry_date AS "expiryDate",
-             r.pieces AS "qty", c.comp_name AS "companyName"
-        FROM r
-        LEFT JOIN purchase.pur_grn_item gri ON r.pia_doc_type = 'GRN' AND gri.gri_id = r.pia_line_id
-        LEFT JOIN purchase.pur_invoice_item pii ON r.pia_doc_type = 'PURCHASE_BILL' AND pii.pii_id = r.pia_line_id
-        JOIN inventory.item_master im ON im.item_id = COALESCE(gri.gri_item_id, pii.pii_item_id)
-        LEFT JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = COALESCE(gri.gri_uom_id, pii.pii_uom_id)
-        LEFT JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
-        LEFT JOIN inventory.item_size_master sz ON sz.isz_id = r.pia_size_id
-        LEFT JOIN inventory.item_colour_master cl ON cl.icl_id = r.pia_colour_id
-        LEFT JOIN public.companys c ON c.comp_id = r.pia_company_id
-        LEFT JOIN LATERAL (SELECT ean_code FROM inventory.item_ean_codes
-                            WHERE ean_item_id = im.item_id AND ean_uc_unit_id = iuc.iuc_id AND ean_is_active AND NOT ean_is_deleted
-                            ORDER BY ean_is_default DESC, ean_sl_no LIMIT 1) e ON true
-        LEFT JOIN LATERAL (SELECT ipm_sales_price_a FROM inventory.item_price_master
-                            WHERE ipm_item_id = im.item_id AND ipm_uc_unit_id = iuc.iuc_id AND ipm_is_active AND NOT ipm_is_deleted
-                            ORDER BY (ipm_branch_id IS NOT NULL) DESC, ipm_effective_from DESC NULLS LAST LIMIT 1) p ON true
-       ORDER BY 2, 3`;
-        if (!rows.length) {
-            const [doc] = q.docType === 'GRN'
-                ? await this.prisma.$queryRaw `SELECT grn_status AS s FROM purchase.pur_grn WHERE grn_id = ${q.docId}::uuid AND grn_acc_year = ${q.accYear}::bpchar`
-                : await this.prisma.$queryRaw `SELECT pi_status AS s FROM purchase.pur_invoice WHERE pi_id = ${q.docId}::uuid AND pi_acc_year = ${q.accYear}::bpchar`;
-            if (!doc)
-                (0, purchase_errors_1.purNotFound)(`${q.docType} ${q.docId} not found`);
-        }
-        return (0, purchase_doc_helpers_1.jsonSafe)(rows.map((r) => ({ ...r, copies: Math.max(1, Math.ceil(Number(r.qty))), textile: !!(r.size || r.colour || r.model) })));
     }
     async factsOfSaved(db, _companyId, _branchId, lines, allocs) {
         const names = lines.length ? await db.$queryRaw `
@@ -1315,7 +1222,7 @@ __decorate([
 __decorate([
     (0, common_1.Post)('validate'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'The server\'s figures for a GRN being keyed — line value / off-bill share / excess, the charges, the six totals, the WARN / REFUSE strip (warnings[] / refusals[]: code, level, lineNo, field, message, needsRight) and lines[].check (chips, shelf life %, labels, serials). Writes nothing.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'The server\'s figures for a GRN being keyed — line value / off-bill share / excess, the charges, the six totals, the WARN / REFUSE strip (warnings[] / refusals[]: code, level, lineNo, field, message, needsRight) and lines[].check (chips, shelf life %, serials). Writes nothing.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SaveGrnDto]),
@@ -1354,34 +1261,4 @@ exports.PurchaseGrnController = PurchaseGrnController = __decorate([
     (0, common_1.Controller)('purchase/grns'),
     __metadata("design:paramtypes", [PurchaseGrnService, prisma_service_1.PrismaService, request_context_service_1.RequestContextService])
 ], PurchaseGrnController);
-let PurchaseLabelsController = class PurchaseLabelsController {
-    service;
-    prisma;
-    ctx;
-    constructor(service, prisma, ctx) {
-        this.service = service;
-        this.prisma = prisma;
-        this.ctx = ctx;
-    }
-    async fromDoc(q) {
-        await (0, rights_1.assertMenuRight)(this.prisma, { userId: this.ctx.getUserId(), menuId: q.docType === 'GRN' ? exports.GRN_MENU_ID : 24, right: 'view', codePrefix: 'LBL', action: 'print purchase labels' });
-        return { success: true, message: 'Labels', data: await this.service.labels(q) };
-    }
-};
-exports.PurchaseLabelsController = PurchaseLabelsController;
-__decorate([
-    (0, common_1.Get)('from-doc'),
-    (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'ENT-21: the labels of a GRN or purchase bill — one row per saleable allocation row, copies = received + free (damaged get none).' }),
-    __param(0, (0, common_1.Query)()),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [LabelsFromDocDto]),
-    __metadata("design:returntype", Promise)
-], PurchaseLabelsController.prototype, "fromDoc", null);
-exports.PurchaseLabelsController = PurchaseLabelsController = __decorate([
-    (0, swagger_1.ApiTags)('Purchase — Labels'),
-    (0, swagger_1.ApiBearerAuth)(),
-    (0, common_1.Controller)('purchase/labels'),
-    __metadata("design:paramtypes", [PurchaseGrnService, prisma_service_1.PrismaService, request_context_service_1.RequestContextService])
-], PurchaseLabelsController);
 //# sourceMappingURL=purchase-grn.js.map

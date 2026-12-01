@@ -26,6 +26,19 @@ export interface EffectiveVersion {
     ptvApprovedBy: string | null;
 }
 export declare function collectVersionInvariantErrors(version: EffectiveVersion, path?: string): PrintTemplateErrorDetail[];
+export interface EffectiveLabelSheet {
+    ptvLabelWidthMm: number | null;
+    ptvLabelHeightMm: number | null;
+    ptvLabelAcross: number | null;
+    ptvLabelDown: number | null;
+    ptvLabelGapXMm: number;
+    ptvLabelGapYMm: number;
+    ptvLabelRotate: number;
+    ptvLabelDpi: number | null;
+}
+export declare function hasLabelSheet(sheet: EffectiveLabelSheet): boolean;
+export declare function collectLabelSheetErrors(version: Pick<EffectiveVersion, 'ptvPaperCode' | 'ptvEngine'> & EffectiveLabelSheet, isLabelPurpose: boolean, path?: string): PrintTemplateErrorDetail[];
+export declare function collectLabelBodyErrors(body: string, datasets: readonly Pick<EffectiveDataset, 'ptdRole' | 'ptdSourceKind' | 'ptdProviderCode'>[], path?: string): PrintTemplateErrorDetail[];
 export interface EffectiveDataset {
     ptdRole: string;
     ptdDatasetNo: number;

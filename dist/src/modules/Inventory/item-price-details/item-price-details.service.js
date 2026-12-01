@@ -12,6 +12,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ItemPriceDetailsService = void 0;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
+const item_made_from_fields_1 = require("../item-recipe/item-made-from.fields");
 const item_price_detail_error_codes_1 = require("./types/item-price-detail-error-codes");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
 const item_unit_conversion_service_1 = require("../item-unit-conversion/item-unit-conversion.service");
@@ -121,9 +122,8 @@ let ItemPriceDetailsService = class ItemPriceDetailsService {
             item_price_list: record.itemPriceList,
             item_weigh_scale: record.itemWeighScale,
             item_retail_item: record.itemRetailItem,
-            item_is_kit: record.itemIsKit,
-            item_auto_break: record.itemAutoBreak,
-            item_auto_make: record.itemAutoMake,
+            ...(0, item_made_from_fields_1.retiredKitTicks)(record),
+            ...(0, item_made_from_fields_1.madeFromItemFields)(record),
             item_allow_loyalty: record.itemAllowLoyalty,
             item_allow_promo: record.itemAllowPromo,
             item_has_offer: record.itemHasOffer,

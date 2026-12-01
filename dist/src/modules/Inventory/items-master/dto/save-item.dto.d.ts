@@ -40,6 +40,14 @@ export declare class SaveItemDto {
     item_is_kit?: boolean;
     item_auto_break?: boolean;
     item_auto_make?: boolean;
+    item_stock_policy?: string | null;
+    item_is_pack_of_input?: boolean;
+    item_packing_charge?: number | null;
+    item_food_type?: string | null;
+    item_label_note?: string | null;
+    item_is_scrap?: boolean;
+    item_scrap_rate?: number | null;
+    item_scrap_of_item_id?: string | null;
     item_allow_loyalty?: boolean;
     item_allow_promo?: boolean;
     item_has_offer?: boolean;

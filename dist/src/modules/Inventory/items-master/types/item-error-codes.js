@@ -34,6 +34,8 @@ var ItemErrorCode;
     ItemErrorCode["BASE_UNIT_MISMATCH"] = "ITEM_BASE_UNIT_MISMATCH";
     ItemErrorCode["BASE_UNIT_LOCKED"] = "ITEM_BASE_UNIT_LOCKED";
     ItemErrorCode["UNIT_IN_USE"] = "ITEM_UNIT_IN_USE";
+    ItemErrorCode["HSN_NOT_IN_LIST"] = "ITEM_HSN_NOT_IN_LIST";
+    ItemErrorCode["HSN_TOO_SHORT"] = "ITEM_HSN_TOO_SHORT";
     ItemErrorCode["COMPANY_MOVE_BLOCKED"] = "ITEM_COMPANY_MOVE_BLOCKED";
     ItemErrorCode["UNKNOWN_BRAND"] = "ITEM_UNKNOWN_BRAND";
     ItemErrorCode["UNKNOWN_SECTION"] = "ITEM_UNKNOWN_SECTION";
@@ -43,5 +45,6 @@ var ItemErrorCode;
     ItemErrorCode["TRACK_POLICY_CLASH"] = "ITEM_TRACK_POLICY_CLASH";
     ItemErrorCode["RESTORE_CODE_TAKEN"] = "ITEM_RESTORE_CODE_TAKEN";
     ItemErrorCode["RESTORE_SKU_TAKEN"] = "ITEM_RESTORE_SKU_TAKEN";
+    ItemErrorCode["STICKER_DESIGN_INVALID"] = "ITEM_STICKER_DESIGN_INVALID";
 })(ItemErrorCode || (exports.ItemErrorCode = ItemErrorCode = {}));
 //# sourceMappingURL=item-error-codes.js.map

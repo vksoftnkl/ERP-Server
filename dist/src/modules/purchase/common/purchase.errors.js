@@ -30,6 +30,10 @@ exports.PUR = {
     GRN_LINE_BILLED: 'PUR_GRN_LINE_BILLED',
     GRN_NOT_BUILT: 'PUR_GRN_NOT_BUILT',
     GRN_OFFBILL_REFUSED: 'PUR_GRN_OFFBILL_REFUSED',
+    PO_LINE_NO_QTY: 'PUR_PO_LINE_NO_QTY',
+    PO_DISC_OVER_100: 'PUR_PO_DISC_OVER_100',
+    PO_EXPECTED_BEFORE_DATE: 'PUR_PO_EXPECTED_BEFORE_DATE',
+    PO_CREDIT_DAYS_MAX: 'PUR_PO_CREDIT_DAYS_MAX',
 };
 function body(message, errors) {
     return { success: false, message, errors };

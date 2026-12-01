@@ -42,6 +42,14 @@ export declare class PrintTemplateVersionPayloadDto {
     ptvMarginLeftMm: number;
     ptvMarginRightMm: number;
     ptvColumns: number | null;
+    ptvLabelWidthMm: number | null;
+    ptvLabelHeightMm: number | null;
+    ptvLabelAcross: number | null;
+    ptvLabelDown: number | null;
+    ptvLabelGapXMm: number;
+    ptvLabelGapYMm: number;
+    ptvLabelRotate: number;
+    ptvLabelDpi: number | null;
     ptvLang: string;
     ptvFontFamily: string | null;
     ptvParams: unknown;

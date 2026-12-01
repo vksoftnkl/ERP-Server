@@ -8,9 +8,13 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ItemsMasterService = void 0;
+exports.ItemsMasterService = exports.PACKING_LIST_USERS_WORDS = exports.ITEM_DELETE_REFERENCES = void 0;
 const common_1 = require("@nestjs/common");
+const client_1 = require("@prisma/client");
 const item_error_codes_1 = require("./types/item-error-codes");
 const item_unit_conversion_service_1 = require("../item-unit-conversion/item-unit-conversion.service");
 const items_price_master_service_1 = require("../items-price-master/items-price-master.service");
@@ -20,7 +24,12 @@ const item_master_update_service_1 = require("./item-master-update.service");
 const stock_track_policy_service_1 = require("../../stocks/stock-track-policy/stock-track-policy.service");
 const master_tree_helper_1 = require("../utils/master-tree.helper");
 const item_base_unit_helper_1 = require("../utils/item-base-unit.helper");
+const item_revision_1 = require("./item-revision");
 const item_unit_in_use_helper_1 = require("../utils/item-unit-in-use.helper");
+const item_hsn_check_service_1 = require("./item-hsn-check.service");
+const item_recipe_service_1 = require("../item-recipe/item-recipe.service");
+const item_recipe_error_codes_1 = require("../item-recipe/item-recipe-error-codes");
+const item_made_from_fields_1 = require("../item-recipe/item-made-from.fields");
 const price_bucket_service_1 = require("../items-price-master/price-bucket.service");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
@@ -66,8 +75,13 @@ const ITEM_FOREIGN_KEYS = {
         what: 'stock track preset',
         code: item_error_codes_1.ItemErrorCode.UNKNOWN_TRACK_PRESET,
     },
+    fk_item_scrap_of: {
+        field: 'item_scrap_of_item_id',
+        what: 'item',
+        code: item_error_codes_1.ItemErrorCode.UNKNOWN_REFERENCE,
+    },
 };
-const ITEM_DELETE_REFERENCES = [
+exports.ITEM_DELETE_REFERENCES = [
     {
         table: 'stock.stock_balance',
         column: 'sbl_item_id',
@@ -122,7 +136,15 @@ const ITEM_DELETE_REFERENCES = [
             "AND l.lsc_status <> 'CLOSED')",
         label: 'loyalty gifts',
     },
+    {
+        table: 'inventory.item_recipe_input',
+        column: 'iri_input_item_id',
+        live: 'iri_is_deleted = false AND iri_is_active = true AND EXISTS (' +
+            'SELECT 1 FROM inventory.item_master m WHERE m.item_id = iri_item_id AND m.item_is_deleted = false)',
+        label: item_recipe_error_codes_1.MADE_FROM_USERS_WORDS,
+    },
 ];
+exports.PACKING_LIST_USERS_WORDS = 'packing lists of other items';
 const SAVE_CLASH_CODES = {
     item_name_en: item_error_codes_1.ItemErrorCode.NAME_TAKEN,
     item_code: item_error_codes_1.ItemErrorCode.CODE_TAKEN,
@@ -147,7 +169,9 @@ let ItemsMasterService = class ItemsMasterService {
     itemMasterUpdateService;
     stockTrackPolicyService;
     priceBucketService;
-    constructor(prisma, auditLogService, requestContextService, itemUnitConversionService, itemsPriceMasterService, itemsEanCodeMasterService, itemsReorderMasterService, itemMasterUpdateService, stockTrackPolicyService, priceBucketService) {
+    itemHsnCheck;
+    itemRecipe;
+    constructor(prisma, auditLogService, requestContextService, itemUnitConversionService, itemsPriceMasterService, itemsEanCodeMasterService, itemsReorderMasterService, itemMasterUpdateService, stockTrackPolicyService, priceBucketService, itemHsnCheck, itemRecipe) {
         this.prisma = prisma;
         this.auditLogService = auditLogService;
         this.requestContextService = requestContextService;
@@ -158,6 +182,8 @@ let ItemsMasterService = class ItemsMasterService {
         this.itemMasterUpdateService = itemMasterUpdateService;
         this.stockTrackPolicyService = stockTrackPolicyService;
         this.priceBucketService = priceBucketService;
+        this.itemHsnCheck = itemHsnCheck;
+        this.itemRecipe = itemRecipe;
     }
     async save(saveItemDto, tx) {
         if (saveItemDto.item_id) {
@@ -166,6 +192,8 @@ let ItemsMasterService = class ItemsMasterService {
         return this.createItem(saveItemDto, tx);
     }
     async saveComposite(dto) {
+        await this.itemHsnCheck?.assertHsn(dto);
+        const before = dto.item_id ? await this.getComposite(dto.item_id).catch(() => null) : null;
         return this.prisma.$transaction(async (tx) => {
             const saved = dto.item_id
                 ? await this.updateItem(dto, tx, {
@@ -175,7 +203,25 @@ let ItemsMasterService = class ItemsMasterService {
                 : { payload: await this.createItem(dto, tx), before: null };
             const itemId = saved.payload.item_id;
             const children = await this.itemMasterUpdateService.syncChildren(itemId, dto, tx);
+            const recipe = this.itemRecipe
+                ? await this.itemRecipe.syncCardRecipe(tx, {
+                    itemId,
+                    before: saved.before
+                        ? {
+                            itemStockPolicy: saved.before.itemStockPolicy,
+                            itemDefaultTaxId: saved.before.itemDefaultTaxId,
+                        }
+                        : null,
+                    taxId: saved.payload.item_default_tax_id,
+                    recipeInputs: dto.recipe_inputs,
+                    bulkGodowns: dto.bulk_godowns,
+                    gstConfirmed: dto.item_recipe_gst_confirmed === true,
+                })
+                : { recipe_inputs: [], bulk_godowns: [] };
             if (await this.priceBucketService.rekeyItem(tx, itemId)) {
+                children.prices = await this.itemsPriceMasterService.findByItemId(itemId, tx);
+            }
+            if (this.itemRecipe && (await this.itemRecipe.fillEmptyLineCosts(tx, itemId))) {
                 children.prices = await this.itemsPriceMasterService.findByItemId(itemId, tx);
             }
             const scheduled_prices = await this.itemsPriceMasterService.findScheduledByItemId(itemId, tx);
@@ -183,8 +229,26 @@ let ItemsMasterService = class ItemsMasterService {
                 await this.assertCompanyMove(tx, saved.before, saved.payload.item_company_id);
             }
             const item = await this.alignBaseUnit(tx, saved.payload, dto, children.unit_conversions);
-            return { item, ...children, scheduled_prices };
+            const result = { item, ...children, scheduled_prices, ...recipe };
+            await this.writeItemRevision(tx, before, result);
+            return result;
         }, COMPOSITE_TRANSACTION_OPTIONS);
+    }
+    async writeItemRevision(tx, before, saved) {
+        const after = (0, item_revision_1.itemRevisionSnapshot)(await this.resolveCompositeNames(saved));
+        const was = before ? (0, item_revision_1.itemRevisionSnapshot)(before) : null;
+        if ((0, item_revision_1.sameRevision)(was, after)) {
+            return;
+        }
+        await this.auditLogService.logDocumentRevision({
+            screenName: item_revision_1.ITEM_REVISION_SCREEN_NAME,
+            tableName: item_revision_1.ITEM_REVISION_TABLE,
+            docId: saved.item.item_id,
+            displayName: saved.item.item_name_en,
+            before: was,
+            after,
+            branchId: saved.item.item_branch_id ?? null,
+        }, tx);
     }
     async getById(itemId) {
         const record = await this.prisma.itemMaster.findFirst({
@@ -201,13 +265,16 @@ let ItemsMasterService = class ItemsMasterService {
     }
     async getComposite(itemId) {
         const item = await this.getById(itemId);
-        const [unit_conversions, prices, scheduled_prices, ean_codes, reorders, inUse] = await Promise.all([
+        const [unit_conversions, prices, scheduled_prices, ean_codes, reorders, inUse, recipe] = await Promise.all([
             this.itemUnitConversionService.findByItemId(itemId),
             this.itemsPriceMasterService.findByItemId(itemId),
             this.itemsPriceMasterService.findScheduledByItemId(itemId),
             this.itemsEanCodeMasterService.findByItemId(itemId),
             this.itemsReorderMasterService.findByItemId(itemId),
             (0, item_unit_in_use_helper_1.unitRowsInUse)(this.prisma, itemId),
+            this.itemRecipe
+                ? this.itemRecipe.readCard(this.prisma, itemId)
+                : Promise.resolve({ recipe_inputs: [], bulk_godowns: [] }),
         ]);
         const named = await this.resolveCompositeNames({
             item,
@@ -216,6 +283,7 @@ let ItemsMasterService = class ItemsMasterService {
             scheduled_prices,
             ean_codes,
             reorders,
+            ...recipe,
         });
         return {
             ...named,
@@ -243,7 +311,9 @@ let ItemsMasterService = class ItemsMasterService {
         const supplierIds = collect(item.item_supplier_id);
         const custGroupIds = collect(item.item_cust_group);
         const taxIds = collect(item.item_default_tax_id);
-        const [companies, branches, units, godowns, groups, categories, brands, sections, suppliers, custGroups, taxes,] = await Promise.all([
+        const stickerIds = collect(item.item_barcode_sticker_id);
+        const scrapOfIds = collect(item.item_scrap_of_item_id);
+        const [companies, branches, units, godowns, groups, categories, brands, sections, suppliers, custGroups, taxes, stickerDesigns, scrapOfItems,] = await Promise.all([
             companyIds.length
                 ? this.prisma.company.findMany({
                     where: { compId: { in: companyIds } },
@@ -310,6 +380,18 @@ let ItemsMasterService = class ItemsMasterService {
                     select: { taxId: true, taxName: true },
                 })
                 : [],
+            stickerIds.length
+                ? this.prisma.printTemplate.findMany({
+                    where: { ptlId: { in: stickerIds } },
+                    select: { ptlId: true, ptlName: true },
+                })
+                : [],
+            scrapOfIds.length
+                ? this.prisma.itemMaster.findMany({
+                    where: { itemId: { in: scrapOfIds } },
+                    select: { itemId: true, itemNameEn: true },
+                })
+                : [],
         ]);
         const companyName = new Map(companies.map((r) => [r.compId, r.compName]));
         const branchName = new Map(branches.map((r) => [r.brId, r.brName]));
@@ -322,6 +404,8 @@ let ItemsMasterService = class ItemsMasterService {
         const supplierName = new Map(suppliers.map((r) => [r.supId, r.supName]));
         const custGroupName = new Map(custGroups.map((r) => [r.cgrId, r.cgrName]));
         const taxName = new Map(taxes.map((r) => [r.taxId, r.taxName]));
+        const stickerDesignName = new Map(stickerDesigns.map((r) => [r.ptlId, r.ptlName]));
+        const scrapOfName = new Map(scrapOfItems.map((r) => [r.itemId, r.itemNameEn]));
         const nameOf = (map, id) => id ? (map.get(id) ?? null) : null;
         const namePrice = (r) => {
             const unitId = conversionUnitId(r.ipm_uc_unit_id);
@@ -347,6 +431,8 @@ let ItemsMasterService = class ItemsMasterService {
                 item_cust_group_name: nameOf(custGroupName, item.item_cust_group),
                 item_base_unit_name: nameOf(unitName, item.item_base_unit_id),
                 item_default_tax_name: nameOf(taxName, item.item_default_tax_id),
+                item_barcode_sticker_name: nameOf(stickerDesignName, item.item_barcode_sticker_id),
+                item_scrap_of_item_name: nameOf(scrapOfName, item.item_scrap_of_item_id),
             },
             unit_conversions: unit_conversions.map((r) => ({
                 ...r,
@@ -373,6 +459,8 @@ let ItemsMasterService = class ItemsMasterService {
                     ir_godown_name: nameOf(godownName, r.ir_godown_id),
                 };
             }),
+            recipe_inputs: composite.recipe_inputs ?? [],
+            bulk_godowns: composite.bulk_godowns ?? [],
         };
     }
     async listForBulkLoad(params) {
@@ -485,24 +573,28 @@ let ItemsMasterService = class ItemsMasterService {
                     },
                 ]);
             }
-            await (0, master_tree_helper_1.assertNoLiveReferences)(tx, ITEM_DELETE_REFERENCES, itemId, {
-                label: 'item',
-                idField: 'item_id',
-                inUseCode: item_error_codes_1.ItemErrorCode.IN_USE,
-            });
+            const used = (await (0, master_tree_helper_1.countLiveReferences)(tx, exports.ITEM_DELETE_REFERENCES, itemId)).filter((ref) => ref.count > 0);
             const packers = await tx.itemMaster.findMany({
                 where: { itemIsDeleted: false, itemPackingItemIds: { has: itemId } },
                 select: { itemNameEn: true },
-                take: 5,
             });
-            if (packers.length) {
+            if (used.length || packers.length) {
+                const inUse = (what, count, message) => ({
+                    field: 'item_id',
+                    code: item_error_codes_1.ItemErrorCode.IN_USE,
+                    message,
+                    params: { what, count },
+                });
+                const names = packers.map((row) => row.itemNameEn);
                 (0, module_service_utils_2.throwInventoryConflict)('This item is still in use', [
-                    {
-                        field: 'item_id',
-                        code: item_error_codes_1.ItemErrorCode.IN_USE,
-                        message: `Packed into ${packers.map((row) => row.itemNameEn).join(', ')}. ` +
-                            'Take it out of their packing lists first.',
-                    },
+                    ...used.map((ref) => inUse(ref.label, ref.count, `Used by ${ref.count} ${ref.label}. Re-point or delete those first; a deleted item ` +
+                        'would vanish from every picker while they keep using it.')),
+                    ...(names.length
+                        ? [
+                            inUse(exports.PACKING_LIST_USERS_WORDS, names.length, `Packed into ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}. ` +
+                                'Take it out of their packing lists first.'),
+                        ]
+                        : []),
                 ]);
             }
             const item = await this.setItemDeleted(tx, existing, true);
@@ -527,6 +619,7 @@ let ItemsMasterService = class ItemsMasterService {
                 reorderIds,
             });
             await this.stockTrackPolicyService.retireForItem(itemId, tx);
+            await this.itemRecipe?.retireForItem(tx, itemId);
             return { item, ...children };
         }, COMPOSITE_TRANSACTION_OPTIONS);
     }
@@ -584,6 +677,7 @@ let ItemsMasterService = class ItemsMasterService {
                     eanCodeIds,
                     reorderIds,
                 });
+                await this.itemRecipe?.reviveForItem(tx, itemId, deletedOn);
                 const restored = await tx.itemMaster.findFirstOrThrow({ where: { itemId } });
                 await this.stockTrackPolicyService.syncFromItem(restored, tx);
                 await this.priceBucketService.rekeyItem(tx, itemId);
@@ -718,10 +812,18 @@ let ItemsMasterService = class ItemsMasterService {
             itemCreatedBy: createdBy,
         };
         this.applyOptionalFields(data, saveItemDto);
+        this.itemRecipe?.assertScrapFields({
+            itemId: null,
+            itemName: itemNameEn,
+            isScrap: saveItemDto.item_is_scrap === true,
+            scrapRate: saveItemDto.item_scrap_rate,
+            scrapOfItemId: saveItemDto.item_scrap_of_item_id,
+        });
         const create = async (client) => {
             await this.assertBranchOfCompany(client, companyId, saveItemDto.item_branch_id ?? null);
             await this.inheritClassDefaults(client, data, saveItemDto);
             await this.assertReferencesLive(client, saveItemDto, null);
+            await this.assertStickerDesign(client, saveItemDto, null, companyId);
             await this.assertUniqueKeys(client, null, {
                 companyId,
                 name: itemNameEn,
@@ -880,7 +982,23 @@ let ItemsMasterService = class ItemsMasterService {
                 data.itemBaseUnitId = saveItemDto.item_base_unit_id ?? null;
             }
             this.applyOptionalFields(data, saveItemDto);
+            this.itemRecipe?.assertScrapFields({
+                itemId,
+                itemName: itemNameEn,
+                isScrap: saveItemDto.item_is_scrap !== undefined
+                    ? saveItemDto.item_is_scrap === true
+                    : existing.itemIsScrap,
+                scrapRate: saveItemDto.item_scrap_rate !== undefined
+                    ? saveItemDto.item_scrap_rate
+                    : existing.itemScrapRate,
+                scrapOfItemId: saveItemDto.item_scrap_of_item_id !== undefined
+                    ? saveItemDto.item_scrap_of_item_id
+                    : existing.itemScrapOfItemId,
+            });
             await this.assertReferencesLive(client, saveItemDto, existing);
+            await this.assertStickerDesign(client, saveItemDto, existing, saveItemDto.item_company_id !== undefined
+                ? (saveItemDto.item_company_id ?? null)
+                : existing.itemCompanyId);
             const after = (sent, stored) => (sent !== undefined ? sent : stored);
             await this.assertUniqueKeys(client, itemId, this.changedUniqueKeys(existing, {
                 companyId: after(saveItemDto.item_company_id, existing.itemCompanyId),
@@ -1159,6 +1277,38 @@ let ItemsMasterService = class ItemsMasterService {
             }
         }
     }
+    async assertStickerDesign(client, dto, existing, companyId) {
+        const id = dto.item_barcode_sticker_id;
+        if (!id || id === existing?.itemBarcodeStickerId) {
+            return;
+        }
+        const rows = await client.$queryRaw `
+      SELECT 1 AS ok
+        FROM public.print_template t
+        JOIN public.print_purpose p ON p.ppo_id = t.ptl_purpose_id
+        JOIN public.print_template_version v ON v.ptv_id = t.ptl_published_rev_id
+       WHERE t.ptl_id = ${id}::uuid
+         AND t.ptl_is_deleted = false
+         AND t.ptl_is_active = true
+         AND p.ppo_is_deleted = false
+         AND p.ppo_code IN ('ITEM_LABEL', 'PACK_LABEL', 'SHELF_LABEL')
+         AND v.ptv_status = 'PUBLISHED'
+         AND v.ptv_is_deleted = false
+         AND v.ptv_label_width_mm IS NOT NULL
+         AND (t.ptl_company_id IS NULL
+              OR ${companyId}::uuid IS NULL
+              OR t.ptl_company_id = ${companyId}::uuid)`;
+        if (rows.length === 0) {
+            (0, module_service_utils_2.throwUnprocessable)('Invalid sticker design', [
+                {
+                    field: 'item_barcode_sticker_id',
+                    code: item_error_codes_1.ItemErrorCode.STICKER_DESIGN_INVALID,
+                    message: `item_barcode_sticker_id ${id} is not a live, published label design (Item / Pack / ` +
+                        "Shelf label) that is shipped or of this item's company",
+                },
+            ]);
+        }
+    }
     async assertCompanyMove(client, before, companyId) {
         if (!companyId || companyId === before.itemCompanyId) {
             return;
@@ -1317,14 +1467,32 @@ let ItemsMasterService = class ItemsMasterService {
         if ((0, module_service_utils_2.hasOwnProperty)(saveItemDto, 'item_retail_item')) {
             data.itemRetailItem = saveItemDto.item_retail_item;
         }
-        if ((0, module_service_utils_2.hasOwnProperty)(saveItemDto, 'item_is_kit')) {
-            data.itemIsKit = saveItemDto.item_is_kit;
+        if (saveItemDto.item_stock_policy !== undefined) {
+            data.itemStockPolicy = saveItemDto.item_stock_policy ?? 'NORMAL';
         }
-        if ((0, module_service_utils_2.hasOwnProperty)(saveItemDto, 'item_auto_break')) {
-            data.itemAutoBreak = saveItemDto.item_auto_break;
+        if (saveItemDto.item_is_pack_of_input !== undefined) {
+            data.itemIsPackOfInput = saveItemDto.item_is_pack_of_input;
         }
-        if ((0, module_service_utils_2.hasOwnProperty)(saveItemDto, 'item_auto_make')) {
-            data.itemAutoMake = saveItemDto.item_auto_make;
+        if (saveItemDto.item_packing_charge !== undefined) {
+            data.itemPackingCharge = new client_1.Prisma.Decimal(saveItemDto.item_packing_charge ?? 0);
+        }
+        if (saveItemDto.item_food_type !== undefined) {
+            data.itemFoodType = saveItemDto.item_food_type;
+        }
+        if (saveItemDto.item_label_note !== undefined) {
+            data.itemLabelNote = saveItemDto.item_label_note?.trim() || null;
+        }
+        if (saveItemDto.item_is_scrap !== undefined) {
+            data.itemIsScrap = saveItemDto.item_is_scrap;
+        }
+        if (saveItemDto.item_scrap_rate !== undefined) {
+            data.itemScrapRate =
+                saveItemDto.item_scrap_rate === null
+                    ? null
+                    : new client_1.Prisma.Decimal(saveItemDto.item_scrap_rate);
+        }
+        if (saveItemDto.item_scrap_of_item_id !== undefined) {
+            data.itemScrapOfItemId = saveItemDto.item_scrap_of_item_id;
         }
         if ((0, module_service_utils_2.hasOwnProperty)(saveItemDto, 'item_allow_loyalty')) {
             data.itemAllowLoyalty = saveItemDto.item_allow_loyalty;
@@ -1456,9 +1624,7 @@ let ItemsMasterService = class ItemsMasterService {
             item_price_list: record.itemPriceList,
             item_weigh_scale: record.itemWeighScale,
             item_retail_item: record.itemRetailItem,
-            item_is_kit: record.itemIsKit,
-            item_auto_break: record.itemAutoBreak,
-            item_auto_make: record.itemAutoMake,
+            ...(0, item_made_from_fields_1.madeFromItemFields)(record),
             item_allow_loyalty: record.itemAllowLoyalty,
             item_allow_promo: record.itemAllowPromo,
             item_has_offer: record.itemHasOffer,
@@ -1539,6 +1705,8 @@ let ItemsMasterService = class ItemsMasterService {
 exports.ItemsMasterService = ItemsMasterService;
 exports.ItemsMasterService = ItemsMasterService = __decorate([
     (0, common_1.Injectable)(),
+    __param(10, (0, common_1.Optional)()),
+    __param(11, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         audit_log_service_1.AuditLogService,
         request_context_service_1.RequestContextService,
@@ -1548,6 +1716,8 @@ exports.ItemsMasterService = ItemsMasterService = __decorate([
         items_reorder_master_service_1.ItemsReorderMasterService,
         item_master_update_service_1.ItemMasterUpdateService,
         stock_track_policy_service_1.StockTrackPolicyService,
-        price_bucket_service_1.PriceBucketService])
+        price_bucket_service_1.PriceBucketService,
+        item_hsn_check_service_1.ItemHsnCheckService,
+        item_recipe_service_1.ItemRecipeService])
 ], ItemsMasterService);
 //# sourceMappingURL=items-master.service.js.map

@@ -1,3 +1,4 @@
+import { ItemRecipeService } from '../../Inventory/item-recipe/item-recipe.service';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from "../../../database/prisma/prisma.service";
 import { AuditLogService } from "../../audit-log/audit-log.service";
@@ -8,8 +9,9 @@ import { PriceBucketsQueryDto } from './dto/price-buckets-query.dto';
 import { PriceScheduleQueryDto } from './dto/price-schedule-query.dto';
 import { SaveSellingPriceBulkDto, SaveSellingPriceRowDto } from './dto/save-selling-price-bulk.dto';
 import { type ScopeResolution } from './selling-price-scope.helper';
-import { PriceBucketGateway, type BucketPriceCandidate, type RowCost } from './price-bucket.gateway';
-import { type BelowCostPolicy, type ItemTaxRate, type PagedResult, type SellingPriceProblem, type SellingPriceRow, type SellingPriceSaveResult, type SellingPriceScheduleCancelResult, type SellingPriceScheduleRow } from './types/selling-price-bulk.types';
+import { PriceBucketGateway, type BucketPriceCandidate, type FoundPriceRow, type RowCost } from './price-bucket.gateway';
+import type { BackToAllBranchesDto } from './dto/back-to-all-branches.dto';
+import { type BelowCostPolicy, type ItemTaxRate, type PagedResult, type PriceScope, type SellingPriceBackResult, type SellingPriceLinePageMeta, type SellingPriceGridLineRow, type SellingPriceLineRow, type SellingPriceProblem, type SellingPriceRow, type SellingPriceSaveResult, type SellingPriceScheduleCancelResult, type SellingPriceScheduleRow } from './types/selling-price-bulk.types';
 import { PriceMasterWriter, type PriceCandidateWrite } from '../../Inventory/item-price-log/price-master-writer.service';
 import { type PriceWriteOrigin } from '../../Inventory/item-price-log/types/price-change-log.types';
 export interface AppliedBucketPrice {
@@ -28,10 +30,13 @@ export interface PreparedBulkSave {
     from: string;
     scheduledFrom: string | undefined;
     costs: RowCost[];
+    taxRates?: ReadonlyMap<string, ItemTaxRate>;
     candidates: PriceCandidateWrite[];
     resolutions: ScopeResolution[];
     problems: SellingPriceProblem[];
     belowCost: SellingPriceProblem[];
+    locked?: boolean;
+    futureRows?: FoundPriceRow[];
 }
 export interface PrepareBulkContext {
     actor: string;
@@ -44,6 +49,24 @@ export interface PrepareBulkContext {
         costRate: number;
         costWot: number;
     } | null;
+    keepLineCost?: boolean;
+    ownCostOnly?: (index: number, row: SaveSellingPriceRowDto, key: {
+        mrp: number | null;
+        salePrice: number | null;
+    }, cost: RowCost) => boolean;
+}
+export interface PurchaseSaveHooks {
+    beforePrepare?: (tx: Prisma.TransactionClient) => Promise<void>;
+    lockFuture?: boolean;
+    ownCostOnly?: PrepareBulkContext['ownCostOnly'];
+    afterPrepare: (tx: Prisma.TransactionClient, prepared: PreparedBulkSave) => Promise<void>;
+    reason: string;
+    afterWrite: (tx: Prisma.TransactionClient, result: SellingPriceSaveResult, prepared: PreparedBulkSave) => Promise<void>;
+    fromPurchase: {
+        piId: string;
+        accYear: string;
+        refno: string;
+    };
 }
 export declare class SellingPriceBulkService {
     private readonly prisma;
@@ -52,38 +75,33 @@ export declare class SellingPriceBulkService {
     private readonly appSettingValueService;
     private readonly gateway;
     private readonly writer;
-    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContext: RequestContextService, appSettingValueService: AppSettingValueService, gateway: PriceBucketGateway, writer: PriceMasterWriter);
+    private readonly itemRecipe?;
+    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContext: RequestContextService, appSettingValueService: AppSettingValueService, gateway: PriceBucketGateway, writer: PriceMasterWriter, itemRecipe?: ItemRecipeService | undefined);
     listPrices(queryDto: ListSellingPriceQueryDto): Promise<PagedResult<SellingPriceRow>>;
+    listPriceLines(queryDto: ListSellingPriceQueryDto): Promise<{
+        items: SellingPriceGridLineRow[];
+        meta: SellingPriceLinePageMeta;
+    }>;
+    linesOfItems(client: Prisma.TransactionClient, args: {
+        companyId: string;
+        branchId: string;
+        itemIds: readonly string[];
+        withSpread?: boolean;
+    }): Promise<SellingPriceLineRow[]>;
+    private decorateLines;
     listBuckets(itemId: string, queryDto: PriceBucketsQueryDto): Promise<SellingPriceRow[]>;
-    saveBulk(dto: SaveSellingPriceBulkDto): Promise<SellingPriceSaveResult>;
+    saveBulk(dto: SaveSellingPriceBulkDto, purchase?: PurchaseSaveHooks): Promise<SellingPriceSaveResult>;
+    lockTargets(tx: Prisma.TransactionClient, prepared: PreparedBulkSave, opts?: {
+        future?: boolean;
+    }): Promise<void>;
     prepareBulk(tx: Prisma.TransactionClient, dto: SaveSellingPriceBulkDto, ctx: PrepareBulkContext): Promise<PreparedBulkSave>;
     confirmResult(prepared: PreparedBulkSave, policy: BelowCostPolicy): SellingPriceSaveResult;
     writeBulkInTx(tx: Prisma.TransactionClient, prepared: PreparedBulkSave, opts: {
         confirmed: boolean;
         via: string | null;
         policy: BelowCostPolicy;
+        reason?: string | null;
     }): Promise<SellingPriceSaveResult>;
-    applyPurchasePrices(tx: Prisma.TransactionClient, args: {
-        companyId: string;
-        branchId: string;
-        actor: string;
-        billRef: string;
-        businessTime: Date;
-        rows: {
-            key: string;
-            itemId: string;
-            uomId: string;
-            mrp: number | null;
-            levels: {
-                level: number;
-                price: number;
-            }[];
-            minPrice?: number | null;
-        }[];
-    }): Promise<Map<string, {
-        result: 'UPDATED' | 'KEPT_NEWER' | 'NONE';
-        note: string | null;
-    }>>;
     currentMinPrices(tx: Prisma.TransactionClient, companyId: string, branchId: string, rows: ReadonlyArray<{
         itemId: string;
         uomId: string;
@@ -93,19 +111,32 @@ export declare class SellingPriceBulkService {
     applyBucketPrice(tx: Prisma.TransactionClient, candidate: BucketPriceCandidate, scope: ScopeResolution, scheduledFrom?: string, origin?: PriceWriteOrigin): Promise<AppliedBucketPrice>;
     listSchedule(queryDto: PriceScheduleQueryDto): Promise<SellingPriceScheduleRow[]>;
     cancelSchedule(ipmId: string): Promise<SellingPriceScheduleCancelResult>;
-    private auditWrites;
+    auditWrites(tx: Prisma.TransactionClient, applied: readonly AppliedBucketPrice[], context: {
+        actor: string;
+        confirmedBelowCost: readonly SellingPriceProblem[];
+        scheduledFrom?: string;
+        scopes: readonly PriceScope[];
+        writer?: string;
+        scopeLabels?: readonly string[];
+    }): Promise<Map<string, Prisma.JsonObject>>;
     private describeBucket;
     private describeRow;
     private resolveStartDay;
     private toSavedRow;
     private assertScopeAllowed;
+    private assertRowScopesAllowed;
+    assertBranchAllowed(branchId: string, field?: string): Promise<void>;
+    private ownBranchId;
+    private assertNewLines;
+    backToAllBranches(dto: BackToAllBranchesDto): Promise<SellingPriceBackResult>;
     assertCanEditPrices(): Promise<void>;
     describeOriginMenu(menuId: number): Promise<string>;
     private resolveBelowCostPolicy;
     private rowScopeOf;
     private assertUnitsBelong;
     private assertOneRowPerBucket;
-    private toCandidate;
+    toCandidate(row: SaveSellingPriceRowDto, index: number, companyId: string, actor: string, taxRates: ReadonlyMap<string, ItemTaxRate>, cost: RowCost, ctx?: Pick<PrepareBulkContext, 'keepCost' | 'keepLineCost' | 'ownCostOnly'>): PriceCandidateWrite;
+    private toLineRow;
     private toGridRows;
     private toGridRow;
     private throwProblems;

@@ -21,6 +21,11 @@ const txn_status_log_helper_1 = require("../../../common/txn-status-log/txn-stat
 const voucher_posting_service_1 = require("../../../common/posting/voucher-posting.service");
 const stock_posting_service_1 = require("../../stocks/posting/stock-posting.service");
 const selling_price_bulk_service_1 = require("../../stocks/selling-price-bulk/selling-price-bulk.service");
+const purchase_price_step_service_1 = require("../../stocks/selling-price-bulk/purchase-price-step.service");
+const purchase_price_step_rules_1 = require("../../stocks/selling-price-bulk/purchase-price-step.rules");
+const selling_price_bulk_types_1 = require("../../stocks/selling-price-bulk/types/selling-price-bulk.types");
+const price_change_log_types_1 = require("../../Inventory/item-price-log/types/price-change-log.types");
+const rights_1 = require("../../../common/posting/rights");
 const stock_voucher_source_1 = require("../../stocks/posting/stock-voucher.source");
 const stock_voucher_numbering_helper_1 = require("../../stocks/stock-voucher/stock-voucher-numbering.helper");
 const stock_voucher_posting_helper_1 = require("../../stocks/stock-voucher/stock-voucher-posting.helper");
@@ -58,13 +63,15 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
     stockPosting;
     prices;
     transportBand;
-    constructor(prisma, requestContext, vouchers, stockPosting, prices, transportBand) {
+    priceStep;
+    constructor(prisma, requestContext, vouchers, stockPosting, prices, transportBand, priceStep) {
         this.prisma = prisma;
         this.requestContext = requestContext;
         this.vouchers = vouchers;
         this.stockPosting = stockPosting;
         this.prices = prices;
         this.transportBand = transportBand;
+        this.priceStep = priceStep;
     }
     async preview(dto) {
         const db = this.prisma;
@@ -148,7 +155,8 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             if (h.post) {
                 const notes = await this.postInTx(tx, id, h.accYear, actor, { override: !!h.overrideWarnings, reason: h.overrideReason ?? null });
                 for (const note of notes) {
-                    const hit = warnings.find((w) => w.code === note.code && w.field === note.field);
+                    const own = note.lineNo !== undefined || note.params !== undefined;
+                    const hit = own ? undefined : warnings.find((w) => w.code === note.code && w.field === note.field);
                     if (hit)
                         Object.assign(hit, { message: note.message });
                     else
@@ -168,8 +176,11 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
     }
     issueOf(w, level, dto) {
         const m = /^lines\.(\d+)/.exec(w.field);
-        const lineNo = m ? (dto ? dto.lines[Number(m[1])]?.lineNo ?? Number(m[1]) + 1 : Number(m[1])) : null;
-        return { code: w.code, level, lineNo, field: w.field, message: w.message, needsRight: null };
+        const lineNo = typeof w.lineNo === 'number' ? w.lineNo
+            : w.lineNo === null ? null
+                : m ? (dto ? dto.lines[Number(m[1])]?.lineNo ?? Number(m[1]) + 1 : Number(m[1])) : null;
+        return { code: w.code, level, lineNo, field: w.field, message: w.message, needsRight: null,
+            ...(w.params ? { params: w.params } : {}), ...(w.rule ? { rule: w.rule } : {}) };
     }
     async collectIssues(tx, dto, p, settings, opts = {}) {
         const h = dto.header;
@@ -300,6 +311,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 .map((c) => ({ gstPct: D(c.taxPct), taxable: c.type === 'DEDUCT' ? D(c.amount).negated() : D(c.amount),
                 cgst: D(c.cgst), sgst: D(c.sgst), igst: D(c.igst), cess: ZERO })),
         ]);
+        const priceView = await this.priceStep.afterPurchaseView(piId, accYear);
         return jsonSafe({
             header: { ...header, supplierName: supplier[0]?.sup_name ?? null, godownName: extra?.godown ?? null,
                 agentName: extra?.agent ?? null,
@@ -310,15 +322,19 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 transport: band || header.piVehicleNo || header.piDriverName ? { vehicleNo: header.piVehicleNo ?? null, driverName: header.piDriverName ?? null, mode: band?.mode ?? null, transporterId: band?.transporterId ?? null, transporterName: band?.transporterName ?? null,
                     transporterGstin: band?.transporterGstin ?? null, lrNo: band?.lrNo ?? null, lrDate: band?.lrDate ? String(band.lrDate).slice(0, 10) : null,
                     distanceKm: band?.distanceKm ?? null, remarks: band?.remarks ?? null, from: band?.from ?? null, to: band?.to ?? null } : null },
-            lines: lines.map((l) => ({ ...l, allocs: byLine.get(l.piiId) ?? [], check: judged.checks.get(l.piiLineNo) ?? null })),
+            lines: lines.map((l) => ({ ...l, allocs: byLine.get(l.piiId) ?? [], check: judged.checks.get(l.piiLineNo) ?? null,
+                laterBill: priceView.lineLaterBills.get(l.piiId) ?? null })),
             charges,
             totals,
             gstBreakup: breakupJson(breakup),
+            afterPurchase: priceView.state,
         });
     }
     async cancel(dto) {
         const actor = this.actor();
+        let priceNotes = [];
         await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw `SELECT h.pi_id FROM purchase.pur_invoice h WHERE h.pi_id = ${dto.piId}::uuid AND h.pi_acc_year = ${dto.accYear}::bpchar FOR UPDATE OF h`;
             const cur = await tx.purInvoice.findFirst({ where: { piId: dto.piId, piAccYear: dto.accYear, piIsDeleted: false } });
             if (!cur)
                 (0, purchase_errors_1.purNotFound)(`Purchase invoice ${dto.piId} not found`);
@@ -397,6 +413,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 where: { pshSrcDocType: DOC_TYPE, pshSrcDocId: dto.piId, pshIsDeleted: false },
                 data: { pshIsDeleted: true, pshModifiedBy: actor, pshModifiedOn: new Date() },
             });
+            priceNotes = await this.priceStep.undo(tx, { piId: dto.piId, accYear: dto.accYear, refno: cur.piRefno, actor });
             await tx.purInvoice.update({
                 where: { piId_piAccYear: { piId: dto.piId, piAccYear: dto.accYear } },
                 data: { piStatus: 'CANCELLED', piModifiedBy: actor, piModifiedOn: new Date() },
@@ -408,7 +425,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 changedBy: actor, remarks: dto.reason, deviceId: cur.piDeviceId,
             });
         }, { timeout: 60000, maxWait: 10000 });
-        return this.get(dto.piId, dto.accYear);
+        return { ...(await this.get(dto.piId, dto.accYear)), warnings: priceNotes.map((n) => this.issueOf(n, 'WARN', null)) };
     }
     actor() {
         const u = this.requestContext.getUserId();
@@ -941,7 +958,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             piShortValue: c.shortValue, piItcEligibleAmt: c.itcEligible, piItcPendingAmt: c.itcPending, piItcIneligibleAmt: c.itcIneligible,
             piPolicy: {
                 invAmountCheck: p.settings?.invAmountCheck ?? 'REFUSE', duplicateBillMode: p.settings?.duplicateBillMode ?? 'REFUSE', roundOffStep: 1,
-                allowPriceUpdate: p.settings?.allowPriceUpdate ?? false, priceUpdate: p.settings?.allowPriceUpdate ? p.settings.priceUpdate : 'OFF',
+                allowPriceUpdate: (p.settings?.priceUpdate ?? 'NONE') !== 'NONE', priceUpdate: p.settings?.priceUpdate ?? 'NONE',
             },
             piRemarks: h.remarks ?? null,
             ...(h.transport === null ? { piVehicleNo: null, piDriverName: null } : {}),
@@ -984,7 +1001,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                     piiMarkupBPct: l.markupBPct ?? null, piiMarkupCPct: l.markupCPct ?? null, piiMarkupDPct: l.markupDPct ?? null,
                     piiMinPrice: (0, purchase_invoice_msp_1.savedMinPrice)(l.minPrice),
                     piiSellA: l.sellA ?? null, piiSellB: l.sellB ?? null, piiSellC: l.sellC ?? null, piiSellD: l.sellD ?? null, piiMrp: l.mrp ?? null,
-                    piiPriceUpdateResult: p.settings?.allowPriceUpdate && p.settings.priceUpdate === 'UPDATE_PRICES' ? 'NONE' : 'OFF', piiRemarks: l.remarks ?? null, piiCreatedBy: actor,
+                    piiPriceUpdateResult: (p.settings?.priceUpdate ?? 'NONE') === 'NONE' ? 'OFF' : null, piiRemarks: l.remarks ?? null, piiCreatedBy: actor,
                 },
                 select: { piiId: true },
             });
@@ -1392,26 +1409,24 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 }
             }
         }
-        if (policy.allowPriceUpdate && policy.priceUpdate === 'UPDATE_PRICES') {
+        {
+            const mode = (0, purchase_price_step_rules_1.purchasePriceModeOf)(pi.piPolicy);
             const today = isoDate(postedOn) === docDate;
             const businessTime = today ? postedOn : new Date(`${docDate}T23:59:59.999+05:30`);
-            const lv = (v) => (v ? Number(v) : 0);
-            const result = await this.prices.applyPurchasePrices(tx, {
-                companyId: pi.piCompanyId, branchId: pi.piBranchId, actor, billRef: pi.piRefno, businessTime,
-                rows: lines.map((l) => ({
-                    key: l.piiId, itemId: l.piiItemId, uomId: l.piiUomId, mrp: l.piiMrp ? Number(l.piiMrp) : null,
-                    levels: [{ level: 1, price: lv(l.piiSellA) }, { level: 2, price: lv(l.piiSellB) }, { level: 3, price: lv(l.piiSellC) }, { level: 4, price: lv(l.piiSellD) }],
-                    minPrice: l.piiMinPrice === null ? null : Number(l.piiMinPrice),
-                })),
+            const canReview = mode === 'OPEN_CHANGE_SELLING' ? (await (0, rights_1.loadRights)(tx, actor, price_change_log_types_1.PRICE_MENU_ID.CHANGE_SELLING_PRICE)).edit : true;
+            const step = await this.priceStep.afterPurchase(tx, {
+                piId, accYear, mode, actor, isHq: (0, selling_price_bulk_types_1.isHqUserType)(this.requestContext.getUserType()), businessTime, canReview,
             });
             for (const l of lines) {
-                const r = result.get(l.piiId);
+                const r = step.lines.get(l.piiId);
                 if (!r)
                     continue;
-                await tx.purInvoiceItem.update({ where: { piiId_piiAccYear: { piiId: l.piiId, piiAccYear: accYear } }, data: { piiPriceUpdateResult: r.result } });
-                if (r.note)
-                    notes.push({ code: r.result === 'KEPT_NEWER' ? 'PUR_PRICE_KEPT_NEWER' : 'PUR_PRICE_NOT_WRITTEN', field: `lines.${l.piiLineNo}`, message: `Line ${l.piiLineNo}: ${r.note}` });
+                await tx.purInvoiceItem.update({
+                    where: { piiId_piiAccYear: { piiId: l.piiId, piiAccYear: accYear } },
+                    data: { piiPriceUpdateResult: r.result, piiOldPrices: r.oldPrices.length ? r.oldPrices : client_1.Prisma.DbNull },
+                });
             }
+            notes.push(...step.notes);
         }
         await (0, purchase_supplier_item_1.recordSupplierItems)(tx, pi.piCompanyId, pi.piSupplierId, lines.map((l) => ({ itemId: l.piiItemId, uomId: l.piiUomId, factor: l.piiToBaseFactor })), actor);
         notes.push(...await (0, purchase_order_1.closePosOnFirstBill)(tx, { piId, accYear, companyId: pi.piCompanyId, branchId: pi.piBranchId, refno: pi.piRefno, actor }));
@@ -1525,7 +1540,8 @@ exports.PurchaseInvoiceService = PurchaseInvoiceService = __decorate([
         voucher_posting_service_1.VoucherPostingService,
         stock_posting_service_1.StockPostingService,
         selling_price_bulk_service_1.SellingPriceBulkService,
-        transport_band_service_1.TransportBandService])
+        transport_band_service_1.TransportBandService,
+        purchase_price_step_service_1.PurchasePriceStepService])
 ], PurchaseInvoiceService);
 function jsonSafe(v) {
     if (typeof v === 'bigint')

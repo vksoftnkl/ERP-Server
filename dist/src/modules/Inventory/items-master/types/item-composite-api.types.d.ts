@@ -8,6 +8,7 @@ import { ItemEanCodePayload } from '../../items-ean-code-master/types/item-ean-c
 import { ItemEanCodeDeleteResult } from '../../items-ean-code-master/types/item-ean-code-api.types';
 import { ItemReorderPayload } from '../../items-reorder-master/types/item-reorder-api.types';
 import { ItemReorderDeleteResult } from '../../items-reorder-master/types/item-reorder-api.types';
+import type { ItemBulkGodownPayload, ItemRecipeInputPayload } from '../../item-recipe/types/item-recipe.types';
 export interface ItemCompositePayload {
     item: ItemPayload;
     unit_conversions: ItemUnitConversionPayload[];
@@ -15,6 +16,8 @@ export interface ItemCompositePayload {
     scheduled_prices: ScheduledItemPricePayload[];
     ean_codes: ItemEanCodePayload[];
     reorders: ItemReorderPayload[];
+    recipe_inputs: ItemRecipeInputPayload[];
+    bulk_godowns: ItemBulkGodownPayload[];
 }
 export interface ItemCompositeDeleteResult {
     item: {

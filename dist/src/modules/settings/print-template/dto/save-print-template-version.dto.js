@@ -34,6 +34,14 @@ class SavePrintTemplateVersionDto {
     ptvMarginLeftMm;
     ptvMarginRightMm;
     ptvColumns;
+    ptvLabelWidthMm;
+    ptvLabelHeightMm;
+    ptvLabelAcross;
+    ptvLabelDown;
+    ptvLabelGapXMm;
+    ptvLabelGapYMm;
+    ptvLabelRotate;
+    ptvLabelDpi;
     ptvLang;
     ptvFontFamily;
     ptvParams;
@@ -152,6 +160,66 @@ __decorate([
     (0, dtoDecorators_1.NullableInteger)(),
     __metadata("design:type", Object)
 ], SavePrintTemplateVersionDto.prototype, "ptvColumns", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        nullable: true,
+        example: 50,
+        description: 'ONE label as a person reads it: width in mm, > 0 and ≤ 500. With the paper LABEL the ' +
+            'server works out ptvWidthMm / ptvHeightMm from the sheet at save.',
+    }),
+    (0, dtoDecorators_1.NullableNumber)(),
+    __metadata("design:type", Object)
+], SavePrintTemplateVersionDto.prototype, "ptvLabelWidthMm", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ nullable: true, example: 25, description: 'Label height in mm, > 0 and ≤ 500.' }),
+    (0, dtoDecorators_1.NullableNumber)(),
+    __metadata("design:type", Object)
+], SavePrintTemplateVersionDto.prototype, "ptvLabelHeightMm", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ nullable: true, example: 2, description: 'Labels across, 1-20.' }),
+    (0, dtoDecorators_1.NullableInteger)(),
+    __metadata("design:type", Object)
+], SavePrintTemplateVersionDto.prototype, "ptvLabelAcross", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        nullable: true,
+        example: 1,
+        description: 'Labels down, 1-50: 1 = a roll, more = a sheet (A4).',
+    }),
+    (0, dtoDecorators_1.NullableInteger)(),
+    __metadata("design:type", Object)
+], SavePrintTemplateVersionDto.prototype, "ptvLabelDown", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ default: 0, example: 2, description: 'Gap across in mm, 0 or more.' }),
+    (0, dtoDecorators_1.OptionalNumber)(),
+    __metadata("design:type", Number)
+], SavePrintTemplateVersionDto.prototype, "ptvLabelGapXMm", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        default: 0,
+        description: 'Gap down in mm, 0 or more. On the page only for a sheet; a roll’s gap is the printer’s sensor.',
+    }),
+    (0, dtoDecorators_1.OptionalNumber)(),
+    __metadata("design:type", Number)
+], SavePrintTemplateVersionDto.prototype, "ptvLabelGapYMm", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        default: 0,
+        enum: [0, 90, 180, 270],
+        description: 'How the label sits on the liner, clockwise degrees.',
+    }),
+    (0, dtoDecorators_1.OptionalInteger)(),
+    __metadata("design:type", Number)
+], SavePrintTemplateVersionDto.prototype, "ptvLabelRotate", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        nullable: true,
+        enum: [203, 300, 600],
+        description: 'Snap to: the label printer’s dots per inch. Bars and cells land on whole dots of it.',
+    }),
+    (0, dtoDecorators_1.NullableInteger)(),
+    __metadata("design:type", Object)
+], SavePrintTemplateVersionDto.prototype, "ptvLabelDpi", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         default: 'en-IN',

@@ -1,9 +1,12 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.EMPTY_BAG_ITEM_SETTING_KEY = exports.BULK_GODOWN_SETTING_KEY = exports.LABEL_COST_CODE_KEY = void 0;
 exports.isCastableToDataType = isCastableToDataType;
 exports.validateSettingValue = validateSettingValue;
 exports.toAllowedValues = toAllowedValues;
 exports.isScopeWithinMax = isScopeWithinMax;
+exports.normalizeKeyedValue = normalizeKeyedValue;
+exports.keyRuleErrors = keyRuleErrors;
 const DtoTransforms_1 = require("../../../common/dto/DtoTransforms");
 const app_settings_api_types_1 = require("./types/app-settings-api.types");
 const app_settings_error_codes_1 = require("./types/app-settings-error-codes");
@@ -100,5 +103,31 @@ function toAllowedValues(raw) {
 }
 function isScopeWithinMax(scope, maxScope) {
     return app_settings_api_types_1.APP_SETTING_SCOPE_RANK[scope] <= app_settings_api_types_1.APP_SETTING_SCOPE_RANK[maxScope];
+}
+exports.LABEL_COST_CODE_KEY = 'inventory.label_cost_code';
+exports.BULK_GODOWN_SETTING_KEY = 'inventory.bulk_godown';
+exports.EMPTY_BAG_ITEM_SETTING_KEY = 'inventory.empty_bag_item';
+function normalizeKeyedValue(key, value) {
+    if (value === null) {
+        return null;
+    }
+    return key === exports.LABEL_COST_CODE_KEY ? value.trim().toUpperCase() : value;
+}
+function keyRuleErrors(key, value, field) {
+    if (value === null || value === undefined || key !== exports.LABEL_COST_CODE_KEY) {
+        return [];
+    }
+    const letters = value.trim().toUpperCase();
+    if (!/^[A-Z]{10}$/.test(letters) || new Set(letters).size !== 10) {
+        return [
+            {
+                field,
+                code: app_settings_error_codes_1.AppSettingsErrorCode.COST_CODE_INVALID,
+                message: `"${value}" is not 10 different letters A-Z for setting "${key}" (the first letter ` +
+                    'stands for 0, the second for 1, …)',
+            },
+        ];
+    }
+    return [];
 }
 //# sourceMappingURL=app-settings.validation.js.map
