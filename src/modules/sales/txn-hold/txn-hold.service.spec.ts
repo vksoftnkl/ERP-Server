@@ -953,6 +953,78 @@ describe('TxnHoldService', () => {
     });
   });
 
+  // A screen that keeps a recalled document open past one lease renews it on its
+  // own timer (resume never extends a live lease).
+  describe('renew', () => {
+    it('moves the expiry out for the leasing device and changes nothing else', async () => {
+      const { service: leaseService, row, audit } = createLeaseHarness();
+      const resumed = await leaseService.resumeHold(TXH_ID, DEVICE_A, {
+        ...SCOPE,
+        lockTtlSeconds: 60,
+      });
+
+      const renewed = await leaseService.renewHold(TXH_ID, DEVICE_A, {
+        ...SCOPE,
+        txhLockToken: resumed.txhLockToken,
+        lockTtlSeconds: 900,
+      });
+
+      expect(renewed.txhStatus).toBe(TxnHoldStatus.LOCKED);
+      expect(new Date(renewed.txhLockExpiresOn!).getTime()).toBeGreaterThan(
+        new Date(resumed.txhLockExpiresOn!).getTime() + 800_000,
+      );
+      expect(renewed.txhLockToken).toBe(resumed.txhLockToken);
+      expect(renewed.txhLockedOn).toBe(resumed.txhLockedOn);
+      expect(renewed.txhLockedDeviceId).toBe(DEVICE_A);
+      // Nothing changed hands: no second resume and no audit entry per tick.
+      expect(row().txhResumeCount).toBe(1);
+      expect(audit.logEntityChange).toHaveBeenCalledTimes(1);
+    });
+
+    it('renews a lapsed lease that nobody else has taken', async () => {
+      const { service: leaseService } = createLeaseHarness({
+        txhStatus: 'LOCKED',
+        txhLockedBy: USER_ID,
+        txhLockedDeviceId: DEVICE_A,
+        txhLockedOn: new Date('2026-08-05T08:00:00.000Z'),
+        txhLockExpiresOn: new Date('2026-08-05T08:15:00.000Z'),
+        txhLockToken: '019c6f6c-be87-7a11-8905-36092c46fe99',
+      });
+
+      const renewed = await leaseService.renewHold(TXH_ID, DEVICE_A, SCOPE);
+
+      expect(new Date(renewed.txhLockExpiresOn!).getTime()).toBeGreaterThan(Date.now());
+    });
+
+    it('refuses another device, a stale token and a hold nobody leases (403)', async () => {
+      const { service: leaseService } = createLeaseHarness();
+
+      await expect(leaseService.renewHold(TXH_ID, DEVICE_A, SCOPE)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      await leaseService.resumeHold(TXH_ID, DEVICE_A, SCOPE);
+      await expect(leaseService.renewHold(TXH_ID, DEVICE_B, SCOPE)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      await expect(
+        leaseService.renewHold(TXH_ID, DEVICE_A, {
+          ...SCOPE,
+          txhLockToken: '019c6f6c-be87-7a11-8905-36092c46fe98',
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('refuses a hold that is already converted (409)', async () => {
+      const { service: leaseService } = createLeaseHarness();
+      await leaseService.resumeHold(TXH_ID, DEVICE_A, SCOPE);
+      await leaseService.convertHold(TXH_ID, DEVICE_A, SCOPE, CONVERSION);
+
+      await expect(leaseService.renewHold(TXH_ID, DEVICE_A, SCOPE)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+    });
+  });
+
   describe('force release', () => {
     it('lets another device take the lease away, and says so in the audit', async () => {
       const { service: leaseService, audit, row } = createLeaseHarness();

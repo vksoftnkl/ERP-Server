@@ -1,4 +1,4 @@
-import { msmeDueDays } from './purchase-lookup';
+import { msmeDueDays, PurchaseLookupService } from './purchase-lookup';
 
 // The MSME pay-within rule (analysis §5, R27): micro / small manufacturers and service
 // providers only; 15 days without a written agreement, the agreed days up to 45 with one.
@@ -11,4 +11,18 @@ describe('msmeDueDays', () => {
   it('traders are outside the rule', () => expect(msmeDueDays('Micro', 'TRADER', false, null)).toBeNull());
   it('activity not recorded → no date', () => expect(msmeDueDays('Micro', null, false, null)).toBeNull());
   it('not MSME → no date', () => expect(msmeDueDays(null, 'Manufacturer', false, null)).toBeNull());
+});
+
+// 2026-11-30 (PO rework P2b): pii_landed_cost_wot is already per BASE unit (calcPurchase landedCostWot ÷ the base qty),
+// so item-context's baseCostWot must not divide it by pii_to_base_factor again (a Box ×12 line read 1/12 of its cost).
+describe('PurchaseLookupService.itemContext — lastPurchases baseCostWot', () => {
+  it('reads pii_landed_cost_wot as it is stored, per base unit', async () => {
+    const queryRaw = jest.fn().mockImplementation((strings: TemplateStringsArray) =>
+      Promise.resolve(strings.join('?').includes('FROM inventory.item_master im') ? [{ item_name: 'ZT-PO-BOX', base_iuc: 'u', base_unit: 'PCS' }] : []));
+    const service = new PurchaseLookupService({ $queryRaw: queryRaw } as never, { pendingLines: jest.fn().mockResolvedValue([]) } as never);
+    await service.itemContext({ companyId: 'c', branchId: 'b', itemId: 'i' });
+    const last = queryRaw.mock.calls.map((c) => (c[0] as TemplateStringsArray).join('?').replace(/\s+/g, ' ')).find((t) => t.includes('"baseCostWot"'))!;
+    expect(last).toContain('pii.pii_landed_cost_wot AS "baseCostWot"');
+    expect(last).not.toContain('pii_landed_cost_wot / NULLIF');
+  });
 });

@@ -182,6 +182,39 @@ export class TxnHoldController {
     };
   }
 
+  @Post(':id/renew')
+  @Version(API_VERSION)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Extend the lease this device holds',
+    description:
+      'LOCKED stays LOCKED; txhLockExpiresOn moves to now + lockTtlSeconds. For a screen that ' +
+      'keeps a recalled document open longer than one lease (resume never extends a live lease). ' +
+      'Only the device holding the lease may renew it, and when txhLockToken is sent it must be ' +
+      'the one resume answered with. A lapsed lease nobody else has taken is still renewed. ' +
+      'Refused: 404 gone, 409 HOLD_CLOSED (converted / cancelled), 403 HOLD_NOT_LEASED_HERE ' +
+      '(HELD, or leased by another device). No resume count, no audit entry.',
+  })
+  @ApiParam({ name: 'id', schema: { type: 'string', format: 'uuid' }, description: 'txhId' })
+  @ApiHeader(DEVICE_ID_HEADER_DOC)
+  @ApiOkResponse({ type: TxnHoldSuccessSingleDto })
+  @ApiBadRequestResponse({ type: TxnHoldErrorResponseDto })
+  @ApiForbiddenResponse({ type: TxnHoldErrorResponseDto })
+  @ApiNotFoundResponse({ type: TxnHoldErrorResponseDto })
+  @ApiConflictResponse({ type: TxnHoldErrorResponseDto })
+  async renew(
+    @Param('id', new ParseUUIDPipe()) txhId: string,
+    @Headers(DEVICE_ID_HEADER) deviceId: string | undefined,
+    @Body() lockDto: LockTxnHoldDto,
+  ): Promise<TxnHoldSuccessResponse<TxnHoldPayload>> {
+    const data = await this.txnHoldService.renewHold(txhId, deviceId, lockDto);
+    return {
+      success: true,
+      message: 'Hold lease renewed successfully',
+      data,
+    };
+  }
+
   @Post(':id/release')
   @Version(API_VERSION)
   @HttpCode(HttpStatus.OK)

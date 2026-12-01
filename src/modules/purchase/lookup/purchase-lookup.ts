@@ -142,11 +142,13 @@ export class PurchaseLookupService {
     if (!item) purNotFound(`Item ${q.itemId} not found`);
     const uomId = q.uomId ?? item.base_iuc;
 
-    // the last three posted purchase-bill lines of the item, any supplier, this company
+    // the last three posted purchase-bill lines of the item, any supplier, this company. baseCostWot = the landed cost
+    // without GST per BASE unit: pii_landed_cost_wot already is that (calcPurchase landedCostWot ÷ the base qty), so it
+    // is NOT divided by pii_to_base_factor again (fixed 2026-11-30: a Box ×12 line read 1/12 of its cost)
     const last = await this.prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT pi.pi_doc_date AS "docDate", pi.pi_refno AS "refno", s.sup_name AS "supplierName", pi.pi_supplier_id AS "supplierId",
              pii.pii_rate AS "rate", pii.pii_disc_pct AS "discPct", u.unit_name AS "unitName",
-             pii.pii_landed_cost_wot / NULLIF(pii.pii_to_base_factor, 0) AS "baseCostWot"
+             pii.pii_landed_cost_wot AS "baseCostWot"
         FROM purchase.pur_invoice_item pii
         JOIN purchase.pur_invoice pi ON pi.pi_id = pii.pii_pi_id AND pi.pi_acc_year = pii.pii_acc_year
         JOIN purchase.suppliers s ON s.sup_id = pi.pi_supplier_id

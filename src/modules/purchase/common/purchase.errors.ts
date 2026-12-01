@@ -29,6 +29,15 @@ export const PUR = {
   GRN_LINE_BILLED: 'PUR_GRN_LINE_BILLED',
   GRN_NOT_BUILT: 'PUR_GRN_NOT_BUILT',
   GRN_OFFBILL_REFUSED: 'PUR_GRN_OFFBILL_REFUSED',
+  // PO rework P2b (plan-po-rework-2026-11-28 §5.1; wording rows in Error_Messages.json 2026-11-30.3) — /purchase/orders/save only
+  /** lines.{i}.qty — a line's ordered + free is 0 (B5). */
+  PO_LINE_NO_QTY: 'PUR_PO_LINE_NO_QTY',
+  /** lines.{i}.discPct / lines.{i}.schPct — above 100 % (B6). */
+  PO_DISC_OVER_100: 'PUR_PO_DISC_OVER_100',
+  /** header.expectedDate — before the PO date (B7). */
+  PO_EXPECTED_BEFORE_DATE: 'PUR_PO_EXPECTED_BEFORE_DATE',
+  /** header.creditDays — above 3650 (A3). */
+  PO_CREDIT_DAYS_MAX: 'PUR_PO_CREDIT_DAYS_MAX',
 } as const;
 
 export interface PurErrorDetail {

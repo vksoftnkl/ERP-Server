@@ -163,6 +163,10 @@
 -- of one table share a number: ex_ui_tbl_clm_no refuses that since 20261021110000
 -- (notes 137 E). Grid Master (7) number 15 was FontRole (143) and Notes (144); 144 is
 -- seeded deleted, as the migration left it -- the client shows the first row only.
+-- 57 PURCHASE ORDER - LINES as 20261130100400_po_rework_p2a_seeds leaves it (PO rework P2a, C13 / C14):
+-- column 28 Notes (id 3013, the line's poi_remarks) shown at position 23 after Status, the hidden helpers
+-- Taxable / ItemId / UomId / LineId / LineTotal at 24-28, Item / Unit / Ordered / Rate necessity on, Barcode
+-- shown (as it already was here).
 -- Regenerate with: npm run seed:export:ui-config
 -- Run: psql "$DATABASE_URL" -f prisma/seed/Ui_Table_Columns.sql
 --      or: npm run seed:run -- --only=Ui_Table_Columns.sql
@@ -1754,22 +1758,22 @@ SELECT v.* FROM (VALUES
     ,(2325, 56  , 61 , 'Wastage'               , 3.79            , true , false, 16 , false, NULL, NULL, true , false, 'system')
     -- ============ PURCHASE ORDER - LINES (id 57) ============
     ,(2070, 57  , 0  , 'Barcode'               , 5.88            , true , false, 0  , false, NULL, NULL, true , false, 'system')
-    ,(2071, 57  , 1  , 'Item'                  , 12.61           , true , false, 1  , false, NULL, NULL, true , false, 'system')
-    ,(2072, 57  , 2  , 'Unit'                  , 5.04            , true , false, 2  , false, NULL, NULL, true , false, 'system')
-    ,(2073, 57  , 3  , 'Ordered'               , 5.04            , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(2071, 57  , 1  , 'Item'                  , 12.61           , true , false, 1  , true , NULL, NULL, true , false, 'system')
+    ,(2072, 57  , 2  , 'Unit'                  , 5.04            , true , false, 2  , true , NULL, NULL, true , false, 'system')
+    ,(2073, 57  , 3  , 'Ordered'               , 5.04            , true , false, 3  , true , NULL, NULL, true , false, 'system')
     ,(2074, 57  , 4  , 'Free'                  , 3.36            , true , false, 4  , false, NULL, NULL, true , false, 'system')
-    ,(2075, 57  , 5  , 'Rate'                  , 5.04            , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(2075, 57  , 5  , 'Rate'                  , 5.04            , true , false, 5  , true , NULL, NULL, true , false, 'system')
     ,(2076, 57  , 6  , 'Disc%'                 , 4.20            , true , false, 6  , false, NULL, NULL, true , false, 'system')
-    ,(2077, 57  , 7  , 'Taxable'               , 0               , false, false, 23 , false, NULL, NULL, true , false, 'system')
+    ,(2077, 57  , 7  , 'Taxable'               , 0               , false, false, 24 , false, NULL, NULL, true , false, 'system')
     ,(2078, 57  , 8  , 'GST%'                  , 3.36            , true , false, 8  , false, NULL, NULL, true , false, 'system')
     ,(2079, 57  , 9  , 'Tax'                   , 5.04            , true , false, 11 , false, NULL, NULL, true , false, 'system')
     ,(2080, 57  , 10 , 'Amount'                , 5.88            , true , false, 13 , false, NULL, NULL, true , false, 'system')
     ,(2081, 57  , 11 , 'Received'              , 5.04            , true , false, 16 , false, NULL, NULL, true , false, 'system')
     ,(2082, 57  , 12 , 'Pending'               , 5.04            , true , false, 18 , false, NULL, NULL, true , false, 'system')
     ,(2083, 57  , 13 , 'MRP'                   , 4.20            , true , false, 9  , false, NULL, NULL, true , false, 'system')
-    ,(2084, 57  , 14 , 'ItemId'                , 0               , false, false, 24 , false, NULL, NULL, true , false, 'system')
-    ,(2085, 57  , 15 , 'UomId'                 , 0               , false, false, 25 , false, NULL, NULL, true , false, 'system')
-    ,(2086, 57  , 16 , 'LineId'                , 0               , false, false, 26 , false, NULL, NULL, true , false, 'system')
+    ,(2084, 57  , 14 , 'ItemId'                , 0               , false, false, 25 , false, NULL, NULL, true , false, 'system')
+    ,(2085, 57  , 15 , 'UomId'                 , 0               , false, false, 26 , false, NULL, NULL, true , false, 'system')
+    ,(2086, 57  , 16 , 'LineId'                , 0               , false, false, 27 , false, NULL, NULL, true , false, 'system')
     ,(2229, 57  , 17 , 'Sch%'                  , 4.20            , true , false, 7  , false, NULL, NULL, true , false, 'system')
     ,(2230, 57  , 18 , 'Short-closed'          , 5.88            , true , false, 17 , false, NULL, NULL, true , false, 'system')
     ,(2231, 57  , 19 , 'Last rate'             , 5.04            , true , false, 19 , false, NULL, NULL, true , false, 'system')
@@ -1780,7 +1784,8 @@ SELECT v.* FROM (VALUES
     ,(2307, 57  , 24 , 'Chrg after tax'        , 5.88            , true , false, 12 , false, NULL, NULL, true , false, 'system')
     ,(2308, 57  , 25 , 'Landing cost'          , 5.55            , true , false, 14 , false, NULL, NULL, true , false, 'system')
     ,(2309, 57  , 26 , 'Landing cost incl. GST', 7.56            , true , false, 15 , false, NULL, NULL, true , false, 'system')
-    ,(2310, 57  , 27 , 'LineTotal'             , 0               , false, false, 27 , false, NULL, NULL, true , false, 'system')
+    ,(2310, 57  , 27 , 'LineTotal'             , 0               , false, false, 28 , false, NULL, NULL, true , false, 'system')
+    ,(3013, 57  , 28 , 'Notes'                 , 10              , true , false, 23 , false, NULL, NULL, true , false, 'system')
     -- ============ GRN - LINES (id 58) ============
     ,(2087, 58  , 0  , 'Barcode'               , 6.79            , true , false, 0  , false, NULL, NULL, true , false, 'system')
     ,(2088, 58  , 1  , 'Item'                  , 12.64           , true , false, 1  , false, NULL, NULL, true , false, 'system')

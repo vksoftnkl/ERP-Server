@@ -9,6 +9,7 @@ import {
 } from '../../common/utils/module-shared.utils';
 import { PrismaService } from '../../database/prisma/prisma.service';
 import type { TxnAdjacentQueryDto } from './dto/txn-adjacent-query.dto';
+import type { TxnFindQueryDto } from './dto/txn-find.dto';
 import { TXN_ADJ, TXN_RIGHT_PREFIX } from './txn-adjacent.errors';
 import { TXN_DOC_REGISTRY, type TxnDocSpec, type TxnDocType } from './txn-adjacent.registry';
 
@@ -34,6 +35,22 @@ export interface TxnAdjacentPayload {
   fromDocId: string | null;
   /** null at either end of the list. */
   doc: TxnAdjacentDoc | null;
+}
+
+/** One document `/txn/find` matched: its KEY, for the screen's own `/get`. */
+export interface TxnFindMatch {
+  docId: string;
+  /** Trimmed (the column is bpchar). */
+  accYear: string;
+  refno: string;
+  /** YYYY-MM-DD */
+  docDate: string;
+  status: string;
+}
+
+export interface TxnFindPayload {
+  /** Newest first, at most 10, never empty (no match is a 404). */
+  matches: TxnFindMatch[];
 }
 
 /** Where a draft with no serial sorts: below every number, or above every one. */
@@ -195,6 +212,79 @@ export class TxnAdjacentService {
   }
 
   /**
+   * PO rework C17 — `GET /txn/find`: the documents of `docType` that carry the
+   * typed / scanned number, this company / branch / year, not deleted,
+   * cancelled included, on a menu the caller may VIEW (the registry's, row by
+   * row for VOUCHER — as the walk). An exact number (any case) first; else,
+   * when only digits were typed, every number whose trailing serial is that
+   * number (711 or 00711 → …/D14/00711 and …/D8/00711, never …/01711). Newest
+   * first, at most 10. None → 404 TXN_FIND_NOT_FOUND on `number`.
+   */
+  async find(q: TxnFindQueryDto): Promise<TxnFindPayload> {
+    const spec = TXN_DOC_REGISTRY[q.docType];
+    const userId = this.requestContext.getUserId();
+    await this.assertCanView(spec, undefined, userId);
+
+    const table = Prisma.raw(spec.table);
+    const join = spec.join ? Prisma.raw(spec.join) : Prisma.empty;
+    const h = (column: string) => Prisma.raw(`h.${column}`);
+    const rightsJoin =
+      spec.menu === 'VOUCHER_TYPE'
+        ? Prisma.sql`JOIN public.user_menus um ON um.um_menu_id = vt.vchr_menu_id
+                                             AND um.um_user_id = ${userId}::uuid
+                                             AND um.um_is_deleted = false
+                                             AND um.um_can_view = true`
+        : Prisma.empty;
+    const newestFirst = Prisma.join(walkKey(spec, 'h').map((k) => Prisma.sql`${k} DESC`));
+    const number = q.number.trim();
+
+    const search = (match: Prisma.Sql) => this.prisma.$queryRaw<FindRow[]>`
+      SELECT ${h(spec.id)}    AS doc_id,
+             ${h(spec.year)}  AS acc_year,
+             ${h(spec.refno)} AS refno,
+             to_char(${h(spec.date)}, 'YYYY-MM-DD') AS doc_date,
+             ${h(spec.status)} AS status
+        FROM ${table} h
+        ${join}
+        ${rightsJoin}
+       WHERE ${h(spec.company)} = ${q.companyId}::uuid
+         AND ${h(spec.branch)}  = ${q.branchId}::uuid
+         AND ${h(spec.year)}    = ${q.accYear}::bpchar
+         AND ${h(spec.deleted)} = false
+         ${ownRowsSql(spec)}
+         AND ${match}
+       ORDER BY ${newestFirst}
+       LIMIT 10`;
+
+    let rows = await search(Prisma.sql`upper(${h(spec.refno)}) = upper(${number})`);
+    // an all-zero number ("0", "000") has no serial to match: ltrim gives '' and
+    // would match every all-zero serial, so only the exact step above may answer it
+    if (rows.length === 0 && /^\d+$/.test(number) && number.replace(/^0+/, '') !== '') {
+      // the trailing digit run of the number, leading zeros dropped on both sides
+      rows = await search(
+        Prisma.sql`ltrim(substring(${h(spec.refno)} from '([0-9]+)$'), '0') = ltrim(${number}, '0')`,
+      );
+    }
+    if (rows.length === 0) {
+      throwNotFound<ModuleErrorDetail>(
+        `No ${spec.label} has the number ${number}`,
+        'number',
+        `No ${spec.label} numbered ${number} in ${q.accYear} for this company and branch`,
+        TXN_ADJ.FIND_NOT_FOUND,
+      );
+    }
+    return {
+      matches: rows.map((r) => ({
+        docId: r.doc_id,
+        accYear: r.acc_year.trim(),
+        refno: r.refno,
+        docDate: r.doc_date,
+        status: r.status,
+      })),
+    };
+  }
+
+  /**
    * VIEW on the docType's menu, or a 403. The voucher register has no menu of
    * its own: without `typeCode` the rows are filtered type by type in the
    * walk; with one, the type must be an active register type and the caller
@@ -273,6 +363,15 @@ function walkKey(spec: TxnDocSpec, alias: 'h' | 'c'): Prisma.Sql[] {
 /** 400 — the request names something this docType does not have. */
 function refuse(message: string, field: string, code: string): never {
   throwBadRequest<ModuleErrorDetail>(message, [{ field, message, code }]);
+}
+
+/** One `/txn/find` match, as the raw query hands it back. */
+interface FindRow {
+  doc_id: string;
+  acc_year: string;
+  refno: string;
+  doc_date: string;
+  status: string;
 }
 
 /** One neighbouring row, as the raw query hands it back. */

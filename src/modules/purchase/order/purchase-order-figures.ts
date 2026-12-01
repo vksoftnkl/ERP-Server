@@ -37,17 +37,57 @@ export interface PoLineFigures {
 }
 export interface PoTotals {
   gross: Prisma.Decimal; netGross: Prisma.Decimal; chrgBeforeTax: Prisma.Decimal; taxable: Prisma.Decimal; tax: Prisma.Decimal; net: Prisma.Decimal;
+  /** The lines' GST split (C21 / C23): cgst + sgst + igst + cess = tax. A charge's own GST is chargeTax, not in here. */
+  cgst: Prisma.Decimal; sgst: Prisma.Decimal; igst: Prisma.Decimal; cess: Prisma.Decimal;
   chrgAfterTax: Prisma.Decimal; chargeTax: Prisma.Decimal; offbill: Prisma.Decimal; chargesTotal: Prisma.Decimal; chargesEstimate: Prisma.Decimal;
   amount: Prisma.Decimal; landedValue: Prisma.Decimal; poTotal: Prisma.Decimal;
+}
+
+/** The supplier's GST footing on a PO: what calcPurchase's `supplierTaxMode` takes. */
+export type PoTaxMode = 'REGULAR' | 'COMPOSITION' | 'UNREGISTERED';
+
+/**
+ * B17 (PO rework, user 2026-11-28): a PO from a composition or unregistered supplier carries no GST (reverse charge, if
+ * any, is settled on the purchase bill). Read from `suppliers.sup_gst_type` exactly as the Purchase Entry reads it
+ * (purchase-invoice.service prepare()): COMP… → COMPOSITION, UNREG… → UNREGISTERED, anything else (SEZ, OVERSEAS,
+ * blank) → REGULAR.
+ */
+export function poSupplierTaxMode(gstType: string | null | undefined): PoTaxMode {
+  const gt = (gstType ?? 'REGULAR').toUpperCase();
+  return gt.startsWith('COMP') ? 'COMPOSITION' : gt.startsWith('UNREG') ? 'UNREGISTERED' : 'REGULAR';
 }
 
 /**
  * The GOODS value of PO lines — the same calc with NO charge: net gross + its GST. The approval basis only (user
  * 2026-10-29: the charges estimate never counts towards approval), never a figure that is shown as the PO's or stored.
+ * `taxMode` (B17): a composition / unregistered supplier's goods carry no GST, so the basis has none either.
  */
-export function poGoodsValue(lines: CalcLineIn[], interState: boolean) {
-  const g = calcPurchase({ interState, roundOffStep: 0, lines });
+export function poGoodsValue(lines: CalcLineIn[], interState: boolean, taxMode: PoTaxMode | null = null) {
+  const g = calcPurchase({ interState, supplierTaxMode: taxMode, roundOffStep: 0, lines });
   return { taxable: g.taxable, cgst: g.cgst, sgst: g.sgst, igst: g.igst, cess: g.cess, value: g.taxable.plus(g.cgst).plus(g.sgst).plus(g.igst).plus(g.cess) };
+}
+
+/**
+ * /get totals (C21 / C23): the GST split of the PO as SAVED, summed from its lines (poi_cgst_amt …), 2 places. A PO
+ * saved before B17 keeps the GST it was saved with (Q15: no rewrite) — this reads what is stored, nothing recalculated.
+ */
+export function poSavedTaxSplit(lines: { poiCgstAmt?: unknown; poiSgstAmt?: unknown; poiIgstAmt?: unknown; poiCessAmt?: unknown }[]) {
+  const sum = (f: (l: (typeof lines)[number]) => unknown) => lines.reduce((a, l) => a.plus(D(f(l) as Prisma.Decimal.Value | null)), ZERO);
+  return {
+    cgst: sum((l) => l.poiCgstAmt).toFixed(2), sgst: sum((l) => l.poiSgstAmt).toFixed(2),
+    igst: sum((l) => l.poiIgstAmt).toFixed(2), cess: sum((l) => l.poiCessAmt).toFixed(2),
+  };
+}
+
+/**
+ * B18 (PO rework): the Rate a charge row keeps. A typed Amount (sent, not 0 — the amount calcPurchase lets win) with no
+ * Rate is stored with rate 0, so /get answers rate "0" and the screen shows the Rate blank instead of guessing "typed"
+ * by comparing; a Rate that is sent is kept as sent; neither = the master's default rate (as before).
+ */
+export function poChargeRate(keyed: { rate?: number | null; amount?: number | null }, masterDefault: Prisma.Decimal.Value | null | undefined) {
+  if (keyed.rate !== null && keyed.rate !== undefined) return D(keyed.rate);
+  const typedAmount = keyed.amount !== null && keyed.amount !== undefined && !D(keyed.amount).isZero();
+  return typedAmount ? ZERO : D(masterDefault ?? 0);
 }
 
 /** `lines[i]` is the keyed line calc.lines[i] came from (its qty and free qty, in the line's own unit). */
@@ -73,6 +113,7 @@ export function poFigures(calc: CalcOut, lines: { qty: Prisma.Decimal.Value; fre
     lines: out,
     totals: {
       gross: calc.gross, netGross: sum((l) => l.netGross), chrgBeforeTax, taxable, tax, net,
+      cgst: calc.cgst, sgst: calc.sgst, igst: calc.igst, cess: calc.cess,
       chrgAfterTax: sum((l) => l.chrgAfterTax), chargeTax: calc.chargeTax, offbill: calc.offbillCharges, chargesTotal, chargesEstimate,
       amount: sum((l) => l.amount), landedValue: sum((l) => l.landedValue), poTotal: net.plus(chargesEstimate),
     },

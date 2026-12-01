@@ -10,12 +10,12 @@ import { PrismaService } from 'src/database/prisma/prisma.service';
 import { AuditLogService } from 'src/modules/audit-log/audit-log.service';
 import { calcPurchase, type CalcLineIn, type CalcOut } from '../common/purchase-calc';
 import { loadPurchaseChargeMasters, purchaseChargeInput, type PurchaseChargeMaster } from '../common/purchase-charges';
-import { poFigures, poGoodsValue } from './purchase-order-figures';
+import { poChargeRate, poFigures, poGoodsValue, poSavedTaxSplit, poSupplierTaxMode } from './purchase-order-figures';
 import { PurchaseChargeDto } from '../invoice/dto/save-purchase-invoice.dto';
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { pickableTermsId, termsOf } from '../terms/purchase-terms';
 import { isPresentField } from 'src/common/utils/module-shared.utils';
-import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany } from '../common/purchase.errors';
+import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
   allocateDocNumber, D, isInterState, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
 } from '../common/purchase-doc.helpers';
@@ -168,6 +168,36 @@ export function poApprovalStatus(a: {
 }
 const PO_AUDIT = { screenName: 'purchase order', tableName: 'pur_order' } as const;
 
+/** A PO's credit days can be 3650 at most (A3; po_credit_days is smallint, the screen's own cap). */
+export const PO_CREDIT_DAYS_MAX = 3650;
+const ddmmyyyy = (iso: string) => { const [y, m, d] = iso.slice(0, 10).split('-'); return `${d}/${m}/${y}`; };
+
+/**
+ * PO rework §5.1 (B5, B6, B7, A3) — what /purchase/orders/save refuses before anything is read or written. /validate
+ * runs none of them (it keeps answering figures while the operator types; the screen checks the same before it
+ * sends, §6.5), nor do clone / merge (they copy saved lines). Every problem at once, the lines first (in line order),
+ * then the header; field / code as the screen maps them (G7).
+ */
+export function poSaveProblems(dto: Pick<SavePurchaseOrderDto, 'header' | 'lines'>): PurErrorDetail[] {
+  const problems: PurErrorDetail[] = [];
+  dto.lines.forEach((l, i) => {
+    if (D(l.qty).plus(D(l.freeQty)).lessThanOrEqualTo(0))
+      problems.push({ field: `lines.${i}.qty`, code: PUR.PO_LINE_NO_QTY, message: `Line ${l.lineNo}: ordered and free are both 0` });
+    if (l.discPct !== null && l.discPct !== undefined && D(l.discPct).greaterThan(100))
+      problems.push({ field: `lines.${i}.discPct`, code: PUR.PO_DISC_OVER_100, message: `Line ${l.lineNo}: discount ${l.discPct} % is above 100` });
+    if (l.schPct !== null && l.schPct !== undefined && D(l.schPct).greaterThan(100))
+      problems.push({ field: `lines.${i}.schPct`, code: PUR.PO_DISC_OVER_100, message: `Line ${l.lineNo}: scheme ${l.schPct} % is above 100` });
+  });
+  const h = dto.header;
+  // both are YYYY-MM-DD (IsDateString): compared as text, no Date (the IST session shifts a Date bound as timestamptz)
+  if (h.expectedDate && h.docDate && h.expectedDate.slice(0, 10) < h.docDate.slice(0, 10))
+    problems.push({ field: 'header.expectedDate', code: PUR.PO_EXPECTED_BEFORE_DATE,
+                    message: `Expected ${ddmmyyyy(h.expectedDate)} is before the PO date ${ddmmyyyy(h.docDate)}` });
+  if (h.creditDays !== null && h.creditDays !== undefined && h.creditDays > PO_CREDIT_DAYS_MAX)
+    problems.push({ field: 'header.creditDays', code: PUR.PO_CREDIT_DAYS_MAX, message: `Credit days ${h.creditDays}: ${PO_CREDIT_DAYS_MAX} at most` });
+  return problems;
+}
+
 /** qty already received / billed per PO line (base units), from the lines whose src_* name it. */
 export async function poUsedQty(tx: Db, poId: string) {
   const rows = await tx.$queryRaw<{ id: string; q: Prisma.Decimal }[]>`
@@ -310,13 +340,15 @@ export class PurchaseOrderService {
     const masters = await loadPurchaseChargeMasters(tx, keyed.map((c) => c.chgId));
     const chgProblems = keyed.flatMap((c, i) => (masters.has(c.chgId) ? [] : [{ field: `charges.${i}.chgId`, code: PUR.CHARGE_NOT_FOUND, message: `Charge ${c.chgId} is not a purchase charge` }]));
     if (chgProblems.length) purRefuseMany(chgProblems[0].message, chgProblems);
+    // B17: a composition / unregistered supplier → no GST on any line or charge (as the Purchase Entry bills them)
+    const taxMode = poSupplierTaxMode(sup.sup_gst_type);
     // payees are not taken on a PO (nothing posts from it): the charge's own ledger stands
-    const calc = calcPurchase({ interState: inter, roundOffStep: 0, lines: lineIns,
+    const calc = calcPurchase({ interState: inter, supplierTaxMode: taxMode, roundOffStep: 0, lines: lineIns,
                                 charges: keyed.map((c, i) => purchaseChargeInput(masters.get(c.chgId)!, { rate: c.rate, amount: c.amount }, String(i))) });
     const figures = poFigures(calc, dto.lines);
     const charges = this.chargeRows(keyed, masters, calc);
     const agent = await this.agentOf(tx, dto.header.agentId, dto.header.companyId);
-    return { sup, units, inter, lineIns, calc, figures, charges, agent };
+    return { sup, units, inter, taxMode, lineIns, calc, figures, charges, agent };
   }
 
   /** The PO's agent (pur_agent.pag_id = his ledger), checked like the bill's. */
@@ -340,17 +372,18 @@ export class PurchaseOrderService {
       const amount = out.amount.abs();
       const signed = m.chg_type === 'DEDUCT' ? amount.negated() : amount;
       const taxed = !out.cgst.plus(out.sgst).plus(out.igst).isZero();
-      return { chgId: c.chgId, chgName: m.chg_name, role: m.chg_role, type: m.chg_type, method: m.chg_method, rate: D(c.rate ?? m.chg_default_rate ?? 0),
+      // B18: a typed amount with no rate keeps rate 0 (poChargeRate)
+      return { chgId: c.chgId, chgName: m.chg_name, role: m.chg_role, type: m.chg_type, method: m.chg_method, rate: poChargeRate(c, m.chg_default_rate),
                amount, signedAmount: signed, onBill: m.chg_on_bill, ledgerId: m.chg_ledger_code, costAlloc: m.chg_cost_alloc, beforeTax: m.chg_before_tax, landingCost: m.chg_landing_cost,
                taxApl: m.chg_tax_apl, taxPct: taxed ? D(m.tax_rate_perc) : ZERO, cgst: out.cgst, sgst: out.sgst, igst: out.igst };
     });
   }
 
   async preview(dto: SavePurchaseOrderDto) {
-    const { figures, charges, agent } = await this.compute(this.prisma, dto);
+    const { figures, charges, agent, taxMode } = await this.compute(this.prisma, dto);
     const t = figures.totals;
     return jsonSafe({
-      header: { agentId: agent?.id ?? null, agentName: agent?.name ?? null },
+      header: { agentId: agent?.id ?? null, agentName: agent?.name ?? null, taxMode },
       lines: figures.lines.map((o) => ({ key: o.key, gross: o.gross, discAmt: o.discAmt, taxable: o.taxable, gstPct: o.gstPct, tax: o.tax, total: o.total,
         netGross: o.netGross, chrgBeforeTax: o.chrgBeforeTax, chrgAfterTax: o.chrgAfterTax, offbillShare: o.offbillShare, amount: o.amount,
         landedValue: o.landedValue, landedCost: o.landedCost, landedCostIncl: o.landedCostIncl })),
@@ -358,6 +391,8 @@ export class PurchaseOrderService {
         amount: c.amount.toFixed(2), signedAmount: c.signedAmount.toFixed(2), onBill: c.onBill, ledgerId: c.ledgerId, costAlloc: c.costAlloc,
         beforeTax: c.beforeTax, landingCost: c.landingCost, taxPct: c.taxPct.toString(), tax: c.cgst.plus(c.sgst).plus(c.igst).toFixed(2) })),
       totals: { gross: t.gross, taxable: t.taxable, tax: t.tax, net: t.net,
+                // C21 / C23: the lines' GST split, Σ = tax (a charge's own GST stays in chargeTax)
+                cgst: t.cgst.toFixed(2), sgst: t.sgst.toFixed(2), igst: t.igst.toFixed(2), cess: t.cess.toFixed(2),
                 lines: dto.lines.length, orderedValue: t.net.toFixed(2), chargesEstimate: t.chargesEstimate.toFixed(2), poTotal: t.poTotal.toFixed(2),
                 netGross: t.netGross.toFixed(2), chrgBeforeTax: t.chrgBeforeTax.toFixed(2), chrgAfterTax: t.chrgAfterTax.toFixed(2), chargeTax: t.chargeTax.toFixed(2),
                 offbill: t.offbill.toFixed(2), chargesTotal: t.chargesTotal.toFixed(2), amount: t.amount.toFixed(2), landedValue: t.landedValue.toFixed(2) },
@@ -366,6 +401,9 @@ export class PurchaseOrderService {
 
   async save(dto: SavePurchaseOrderDto) {
     const actor = this.actor();
+    // §5.1: the save's own refusals (B5 / B6 / B7 / A3), all at once, before any read or write
+    const problems = poSaveProblems(dto);
+    if (problems.length) purRefuseMany(problems[0].message, problems);
     const id = await this.prisma.$transaction(async (tx) => this.saveIn(tx, dto, actor), { timeout: 60000, maxWait: 10000 });
     return this.get(id, dto.header.accYear);
   }
@@ -373,7 +411,7 @@ export class PurchaseOrderService {
   /** The save, inside a transaction — create / edit a draft, confirm, or amend a confirmed PO. */
   async saveIn(tx: Prisma.TransactionClient, dto: SavePurchaseOrderDto, actor: string, opts: { auditNote?: string } = {}) {
     const h = dto.header;
-    const { sup, units, inter, lineIns, calc, figures, charges, agent } = await this.compute(tx, dto);
+    const { sup, units, inter, taxMode, lineIns, calc, figures, charges, agent } = await this.compute(tx, dto);
     let poId = h.poId ?? null;
     let slno: bigint, refno: string, isNew = false;
     let cur: Awaited<ReturnType<typeof tx.purOrder.findFirst>> = null;
@@ -406,12 +444,13 @@ export class PurchaseOrderService {
     // approval: purchase.po_approval_above (0 = off)
     const settings = await loadPurchaseSettings(tx, h.companyId, h.branchId);
     const limit = D(settings.poApprovalAbove ?? 0);
-    // the basis is the goods alone (no charge), now and as last saved — po_net_amt holds a before-tax charge since 2026-11-02
+    // the basis is the goods alone (no charge), now and as last saved — po_net_amt holds a before-tax charge since 2026-11-02.
+    // B17: both on the supplier's tax mode, so a PO saved with GST before B17 is compared like for like when amended
     const storedGoods = amending
       ? poGoodsValue((await tx.purOrderItem.findMany({ where: { poiPoId: poId!, poiAccYear: h.accYear, poiIsDeleted: false } }))
-          .map((l) => ({ key: l.poiId, billedQty: l.poiQty, rate: l.poiRate, discPct: l.poiDiscPct, schPct: l.poiSchPct, gstPct: l.poiGstPct })), inter)
+          .map((l) => ({ key: l.poiId, billedQty: l.poiQty, rate: l.poiRate, discPct: l.poiDiscPct, schPct: l.poiSchPct, gstPct: l.poiGstPct })), inter, taxMode)
       : null;
-    const { status: approval, value: goodsValue } = poApprovalStatus({ limit, goods: poGoodsValue(lineIns, inter), chargesEstimate, confirming, amending,
+    const { status: approval, value: goodsValue } = poApprovalStatus({ limit, goods: poGoodsValue(lineIns, inter, taxMode), chargesEstimate, confirming, amending,
                                         current: cur?.poApprovalStatus ?? null, currentGoodsValue: storedGoods?.value ?? null });
     // PO terms master row (dropdown 73): a new pick must be live, active, shared or this company's; the row the PO already
     // names is kept as is (switched off or deleted since: the PO has its own copy of the text — review 2026-10-29)
@@ -512,15 +551,20 @@ export class PurchaseOrderService {
    *  getDoc so the revision snapshots (audit before / after) do not change when only the stock did. The same goes for
    *  header.isConverted / convertedBy (PO-1: a GRN or bill names the PO, drafts too — the amend lock; ≤ 3 numbers, newest first). */
   async get(poId: string, accYear: string) {
-    const doc = await this.getDoc(this.prisma, poId, accYear) as unknown as { header: Record<string, unknown>; lines: Record<string, unknown>[] };
-    const [ctx, conv] = await Promise.all([
+    const doc = await this.getDoc(this.prisma, poId, accYear) as unknown as { header: Record<string, unknown>; lines: Record<string, unknown>[]; totals: Record<string, unknown> };
+    const [ctx, conv, sup] = await Promise.all([
       this.lineContext(this.prisma, String(doc.header.poCompanyId), String(doc.header.poBranchId), (doc.header.poDeliverGodownId as string | null) ?? null,
         doc.lines.map((l) => ({ id: String(l.poiId), itemId: String(l.poiItemId), factor: D(l.poiToBaseFactor as string) }))),
       poConversions(this.prisma, poId),
+      this.prisma.$queryRaw<{ sup_gst_type: string | null }[]>`SELECT sup_gst_type FROM purchase.suppliers WHERE sup_id = ${String(doc.header.poSupplierId)}::uuid`,
     ]);
-    const header: Record<string, unknown> = { ...doc.header, isConverted: conv.length > 0, convertedBy: conv.slice(0, 3) };
+    // B17 taxMode: the supplier's footing now — what a save / an amendment applies. The figures are the PO's as saved:
+    // a PO saved before B17 keeps its GST (Q15) even when taxMode now says COMPOSITION / UNREGISTERED.
+    const header: Record<string, unknown> = { ...doc.header, isConverted: conv.length > 0, convertedBy: conv.slice(0, 3), taxMode: poSupplierTaxMode(sup[0]?.sup_gst_type) };
     return jsonSafe({ ...doc, header,
-                      lines: doc.lines.map((l) => ({ ...l, ...ctx.get(String(l.poiId)) })) });
+                      lines: doc.lines.map((l) => ({ ...l, ...ctx.get(String(l.poiId)) })),
+                      // C21 / C23: the saved lines' GST split (Σ = header.poTaxAmt)
+                      totals: { ...doc.totals, ...poSavedTaxSplit(doc.lines) } });
   }
 
   /**
@@ -757,7 +801,12 @@ export class PurchaseOrderService {
     return jsonSafe(rows);
   }
 
-  /** A supplier's confirmed PO lines with qty still pending — offered on a GRN / bill. */
+  /**
+   * A supplier's confirmed PO lines with qty still pending — offered on a GRN / bill, and the PO's own pending-orders
+   * window (C5). PO rework §5.2 added, per row (additive; the GRN and the Purchase Entry read named keys only):
+   * expectedDate, receivedQty (the line's unit, 6 places), shortClosedQty, gstPct, pendingValue (pending × poi_total_amt
+   * ÷ poi_qty, incl. tax, 2 places — as /get's totals.pendingValue) and poNetAmt. pendingQty is unchanged.
+   */
   async pendingLines(q: PendingPoLinesQueryDto) {
     const rows = await this.prisma.$queryRaw<Record<string, unknown>[]>`
       WITH used AS (
@@ -772,9 +821,16 @@ export class PurchaseOrderService {
              poi.poi_id AS "poiId", poi.poi_line_no AS "lineNo", poi.poi_item_id AS "itemId", im.item_name_en AS "itemName",
              poi.poi_uom_id AS "uomId", u.unit_name AS "unitName", poi.poi_rate AS "rate", poi.poi_disc_pct AS "discPct", poi.poi_sch_pct AS "schPct",
              poi.poi_tax_id AS "taxId", poi.poi_mrp AS "mrp", poi.poi_qty AS "orderedQty",
-             poi.poi_qty - COALESCE((SELECT SUM(q) FROM used WHERE used.id = poi.poi_id), 0) / NULLIF(poi.poi_to_base_factor, 0) - poi.poi_short_closed_qty AS "pendingQty"
+             poi.poi_qty - uq.q / NULLIF(poi.poi_to_base_factor, 0) - poi.poi_short_closed_qty AS "pendingQty",
+             po.po_expected_date AS "expectedDate",
+             ROUND(uq.q / NULLIF(poi.poi_to_base_factor, 0), 6) AS "receivedQty",
+             poi.poi_short_closed_qty AS "shortClosedQty",
+             poi.poi_gst_pct AS "gstPct",
+             ROUND((poi.poi_qty - uq.q / NULLIF(poi.poi_to_base_factor, 0) - poi.poi_short_closed_qty) * poi.poi_total_amt / NULLIF(poi.poi_qty, 0), 2) AS "pendingValue",
+             po.po_net_amt AS "poNetAmt"
         FROM purchase.pur_order po
         JOIN purchase.pur_order_item poi ON poi.poi_po_id = po.po_id AND poi.poi_acc_year = po.po_acc_year AND NOT poi.poi_is_deleted
+        CROSS JOIN LATERAL (SELECT COALESCE(SUM(used.q), 0) AS q FROM used WHERE used.id = poi.poi_id) uq
         JOIN inventory.item_master im ON im.item_id = poi.poi_item_id
         JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = poi.poi_uom_id
         JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
@@ -795,7 +851,7 @@ export class PurchaseOrderController {
     await assertMenuRight(this.prisma, { userId: this.ctx.getUserId(), menuId: PURCHASE_ORDER_MENU_ID, right, codePrefix: 'PO', action });
   }
 
-  @Post('save') @Version(API_VERSION) @ApiOperation({ summary: 'Save a PO draft; header.post = true confirms it (open for GRNs / bills). A confirmed PO is amended in place (right amend) until a GRN or bill names it (409 PUR_PO_CONVERTED).' })
+  @Post('save') @Version(API_VERSION) @ApiOperation({ summary: 'Save a PO draft; header.post = true confirms it (open for GRNs / bills). A confirmed PO is amended in place (right amend) until a GRN or bill names it (409 PUR_PO_CONVERTED).', description: 'PO rework §5.1: refused 422 with every problem in errors[] (lines first, then the header) — PUR_PO_LINE_NO_QTY (lines.{i}.qty: ordered + free = 0), PUR_PO_DISC_OVER_100 (lines.{i}.discPct / .schPct above 100), PUR_PO_EXPECTED_BEFORE_DATE (header.expectedDate before docDate), PUR_PO_CREDIT_DAYS_MAX (header.creditDays above 3650). B17: a composition / unregistered supplier\'s PO carries no GST (header.taxMode). B18: a charge sent with an amount and no rate is stored with rate 0.' })
   async save(@Body() dto: SavePurchaseOrderDto) {
     await this.right(dto.header.poId ? 'edit' : 'create', 'save a purchase order');
     if (dto.header.post) await this.right('post', 'confirm a purchase order');
@@ -807,18 +863,18 @@ export class PurchaseOrderController {
     return { success: true, message: `Purchase order ${data.header.poRefno} ${dto.header.post ? 'confirmed' : 'saved'}`, data };
   }
 
-  @Post('validate') @Version(API_VERSION) @ApiOperation({ summary: 'The server\'s figures for a PO being keyed — per line taxable / tax / total with the charges spread on it (before / after tax, off-bill), amount and landed cost (without / with GST, per the line\'s unit); the charge estimate rows and the totals. Writes nothing.' })
+  @Post('validate') @Version(API_VERSION) @ApiOperation({ summary: 'The server\'s figures for a PO being keyed — per line taxable / tax / total with the charges spread on it (before / after tax, off-bill), amount and landed cost (without / with GST, per the line\'s unit); the charge estimate rows and the totals. Writes nothing.', description: 'Refuses none of the save\'s §5.1 checks (it answers figures while the operator types). header.taxMode = REGULAR / COMPOSITION / UNREGISTERED (B17: no GST for the last two); totals.cgst / sgst / igst / cess = the lines\' GST split (Σ = totals.tax).' })
   async validate(@Body() dto: SavePurchaseOrderDto) {
     await this.right('view', 'check a purchase order');
     return { success: true, message: 'Purchase order calculated', data: await this.service.preview(dto) };
   }
-  @Get('get') @Version(API_VERSION) @ApiOperation({ summary: 'A PO with received / pending per line (derived); header.isConverted / convertedBy (≤ 3 GRN / bill numbers, newest first).' })
+  @Get('get') @Version(API_VERSION) @ApiOperation({ summary: 'A PO with received / pending per line (derived); header.isConverted / convertedBy (≤ 3 GRN / bill numbers, newest first); header.taxMode (the supplier\'s GST footing now); totals.cgst / sgst / igst / cess (the saved lines\' split).' })
   async get(@Query() q: PurchaseOrderRefDto) {
     await this.right('view', 'open a purchase order');
     return { success: true, message: 'Purchase order fetched', data: await this.service.get(q.poId, q.accYear) };
   }
 
-  @Get('pending-lines') @Version(API_VERSION) @ApiOperation({ summary: 'A supplier\'s confirmed PO lines with qty still pending.' })
+  @Get('pending-lines') @Version(API_VERSION) @ApiOperation({ summary: 'A supplier\'s confirmed PO lines with qty still pending; per row also expectedDate, receivedQty, shortClosedQty, gstPct, pendingValue (incl. tax) and poNetAmt.' })
   async pending(@Query() q: PendingPoLinesQueryDto) {
     await this.right('view', 'read pending purchase orders');
     return { success: true, message: 'Pending PO lines', data: await this.service.pendingLines(q) };

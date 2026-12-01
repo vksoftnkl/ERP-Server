@@ -34,6 +34,16 @@
 -- per-lot stock is the CTE lot_stock (WITH lot_stock AS (...) SELECT ... FROM lot_stock b), because the
 -- grid runner anchors a grid on the first top-level FROM of its main SELECT and refuses a FROM (SELECT ...).
 --
+-- 229 POPUP - PO TIMELINE, 230 POPUP - PO RECEIVED AGAINST and 231 POPUP - ITEM SUPPLIER RATES (Purchase Order,
+-- menu 23: History > Timeline / Received against, Last purchases F11) and 71 POPUP - ITEMS with the optional
+-- tokens iunits_mode / iunit_side (setting inventory.item_list_units), as migration
+-- 20261130100400_po_rework_p2a_seeds inserts / leaves them: tokens compared as text, never cast; 229 ipo_id,
+-- iacc_year (a top-level UNION ALL, sorted by its hidden sort_key); 230 ipo_id, iacc_year; 231 icompany_id,
+-- iitem_id, iuom_id, ibranch_id. Their 9 / 12 / 14 columns are in Grid_Columns.sql. The same migration
+-- moves 199 POPUP - ITEM PURCHASE HISTORY (born in 20261104130000_purchase_entry_v2, which also makes its 19
+-- columns; this row was not seeded before) to Landed / unit per the line's unit:
+-- round(pii_landed_cost_wot x pii_to_base_factor, 6), the output name unchanged.
+--
 -- grid_sql is user-configurable SQL executed by the grid "run" endpoint through the
 -- read-only pool, with p_* named tokens bound as parameters (bindGridParams). It is
 -- dollar-quoted below ($seed$...$seed$) so quotes and newlines survive verbatim --
@@ -618,7 +628,7 @@ ORDER BY gdl_name$seed$)
 FROM public.branch_master
 WHERE br_is_active = true AND br_is_deleted = false
 ORDER BY br_name$seed$)
-    ,(71 , 'POPUP - ITEMS', 'Item picker for every voucher line grid. Scoped by the OPTIONAL iitem_company_id (that company''s items plus the shared ones - a blank item company means every company) and iitem_branch_id (this branch''s items plus the company-wide ones). Either key may be left out of grid_param: an unsent key filters nothing.', NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT
+    ,(71 , 'POPUP - ITEMS', 'Item picker for every voucher line grid. Scoped by the OPTIONAL iitem_company_id (that company''s items plus the shared ones - a blank item company means every company) and iitem_branch_id (this branch''s items plus the company-wide ones). Either key may be left out of grid_param: an unsent key filters nothing. iunits_mode (the company setting inventory.item_list_units) and iunit_side are optional too: iunits_mode unsent, '''' or EVERY_UNIT = a row per unit (as before); ONE_PER_ITEM = one row per item, in its purchase unit when iunit_side = P (purchase screens) and the item card names a live one, else its default unit, else its base unit, else its first.', NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT
 	IM.item_id,
 	CM.iuc_id AS item_uom_id,
 	IM.item_name_en,
@@ -635,6 +645,17 @@ WHERE IM.item_is_active = true AND IM.item_is_deleted = false
 	AND (NULLIF(NULLIF('iitem_branch_id', ''), 'iitem_branch' || '_id') IS NULL
 	     OR IM.item_branch_id IS NULL
 	     OR IM.item_branch_id::text = lower(NULLIF(NULLIF('iitem_branch_id', ''), 'iitem_branch' || '_id')))
+	AND (COALESCE(NULLIF(NULLIF('iunits_mode', ''), 'iunits' || '_mode'), 'EVERY_UNIT') <> 'ONE_PER_ITEM'
+	     OR CM.iuc_id = (SELECT D.iuc_id
+	                       FROM inventory.item_unit_conversion D
+	                            INNER JOIN inventory.item_unit_master DU ON DU.unit_id = D.iuc_unit_id
+	                                   AND DU.unit_is_deleted = false
+	                      WHERE D.iuc_item_id = IM.item_id
+	                        AND COALESCE(D.iuc_is_deleted, false) = false
+	                      ORDER BY CASE WHEN NULLIF(NULLIF('iunit_side', ''), 'iunit' || '_side') = 'P'
+	                                         AND D.iuc_id = IM.item_purchase_uom_id THEN 0 ELSE 1 END,
+	                               D.iuc_is_default_unit DESC, D.iuc_is_base_unit DESC, D.iuc_unit_slno, D.iuc_id
+	                      LIMIT 1))
 ORDER BY IM.item_name_en$seed$)
     ,(72 , 'POPUP - COMPANYS', NULL, NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT
 	comp_id, 
@@ -2689,6 +2710,208 @@ SELECT i.item_name_en,
                   AND r.iri_is_deleted = false
                   AND r.iri_is_active = true)
  ORDER BY CASE WHEN mk.scv_id IS NULL THEN 1 ELSE 0 END, i.item_name_en, l.slt_expiry_date NULLS LAST, COALESCE(l.slt_batch_no, '')$seed$)
+    ,(229, 'POPUP - PO TIMELINE', 'Purchase Order (menu 23) History > Timeline, a TxnHistoryTrail (sortField sort_key ascending, eventField what): everything that happened to one PO, oldest first: its status steps (txn_status_log), every saved revision (audit_log screen 160), the GRNs and purchase bills made against it (one row per document, at its creation, with its status now), prints and previews (print_log) and the hold or autosave it came from (txn_hold). Tokens (compared as text): ipo_id, iacc_year. When = IST 12-hour text. Hidden: link_type (REVISION / GRN / PURCHASE_BILL), link_id, link_year, sort_key.', 'sort_key', 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT to_char(t.tsl_changed_on AT TIME ZONE 'Asia/Kolkata', 'YYYYMMDDHH24MISSUS') || '2' || lpad(t.tsl_seq_no::text, 6, '0') AS sort_key,
+       to_char(t.tsl_changed_on AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI:SS AM') AS "when",
+       CASE t.tsl_event WHEN 'CREATED' THEN 'Created' WHEN 'POSTED' THEN 'Confirmed' WHEN 'AMENDED' THEN 'Amended'
+            WHEN 'CANCELLED' THEN 'Cancelled' WHEN 'CLOSED' THEN 'Short-closed' WHEN 'SUBMITTED' THEN 'Sent for approval'
+            WHEN 'APPROVED' THEN 'Approved' WHEN 'REJECTED' THEN 'Not approved'
+            ELSE initcap(replace(lower(t.tsl_event), '_', ' ')) END AS what,
+       COALESCE(u.usr_login_name, NULLIF(btrim(t.tsl_created_by), ''), '') AS by_user,
+       COALESCE(t.tsl_remarks, '') AS detail,
+       NULL::text AS link_type,
+       NULL::text AS link_id,
+       NULL::text AS link_year,
+       NULL::text AS link_refno
+  FROM public.txn_status_log t
+  LEFT JOIN public.user_master u ON u.usr_id = t.tsl_changed_by
+                               AND t.tsl_changed_by <> '00000000-0000-0000-0000-000000000000'
+ WHERE t.tsl_src_doc_type = 'PURCHASE_ORDER'
+   AND t.tsl_src_doc_id::text = 'ipo_id'
+   AND t.tsl_acc_year = 'iacc_year'
+   AND NOT t.tsl_is_deleted
+UNION ALL
+SELECT to_char(l.log_date AT TIME ZONE 'Asia/Kolkata', 'YYYYMMDDHH24MISSUS') || '3' || lpad(l.log_rev_no::text, 6, '0'),
+       to_char(l.log_date AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI:SS AM'),
+       'Saved (revision ' || l.log_rev_no || ')',
+       COALESCE(u.usr_login_name, ''),
+       COALESCE(l.log_notes, ''),
+       'REVISION',
+       l.log_id::text,
+       NULL,
+       'Rev ' || l.log_rev_no
+  FROM audit.audit_log l
+  LEFT JOIN public.user_master u ON u.usr_id = l.log_user_id
+ WHERE l.log_screen_id = 160
+   AND l.log_table_name = 'pur_order'
+   AND l.log_pk = 'ipo_id'
+   AND l.log_rev_no IS NOT NULL
+UNION ALL
+SELECT to_char(g.grn_created_on AT TIME ZONE 'Asia/Kolkata', 'YYYYMMDDHH24MISSUS') || '4000000',
+       to_char(g.grn_created_on AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI:SS AM'),
+       'GRN ' || lower(g.grn_status),
+       COALESCE(u.usr_login_name, g.grn_created_by, ''),
+       count(*) || ' line(s) received against this order',
+       'GRN',
+       g.grn_id::text,
+       g.grn_acc_year::text,
+       g.grn_refno
+  FROM purchase.pur_grn_item gi
+  JOIN purchase.pur_grn g ON g.grn_id = gi.gri_grn_id AND g.grn_acc_year = gi.gri_acc_year
+  LEFT JOIN public.user_master u ON u.usr_id::text = g.grn_created_by
+ WHERE gi.gri_src_doc_type = 'PURCHASE_ORDER'
+   AND gi.gri_src_doc_id::text = 'ipo_id'
+   AND NOT gi.gri_is_deleted
+   AND NOT g.grn_is_deleted
+ GROUP BY g.grn_id, g.grn_acc_year, g.grn_refno, g.grn_status, g.grn_created_on, g.grn_created_by, u.usr_login_name
+UNION ALL
+SELECT to_char(p.pi_created_on AT TIME ZONE 'Asia/Kolkata', 'YYYYMMDDHH24MISSUS') || '5000000',
+       to_char(p.pi_created_on AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI:SS AM'),
+       'Purchase bill ' || lower(p.pi_status),
+       COALESCE(u.usr_login_name, p.pi_created_by, ''),
+       count(*) || ' line(s) billed against this order',
+       'PURCHASE_BILL',
+       p.pi_id::text,
+       p.pi_acc_year::text,
+       p.pi_refno
+  FROM purchase.pur_invoice_item pii
+  JOIN purchase.pur_invoice p ON p.pi_id = pii.pii_pi_id AND p.pi_acc_year = pii.pii_acc_year
+  LEFT JOIN purchase.pur_grn_item g2 ON pii.pii_src_doc_type = 'GRN' AND g2.gri_id = pii.pii_src_item_id
+  LEFT JOIN public.user_master u ON u.usr_id::text = p.pi_created_by
+ WHERE NOT pii.pii_is_deleted
+   AND NOT p.pi_is_deleted
+   AND ((pii.pii_src_doc_type = 'PURCHASE_ORDER' AND pii.pii_src_doc_id::text = 'ipo_id')
+        OR (g2.gri_src_doc_type = 'PURCHASE_ORDER' AND g2.gri_src_doc_id::text = 'ipo_id'))
+ GROUP BY p.pi_id, p.pi_acc_year, p.pi_refno, p.pi_status, p.pi_created_on, p.pi_created_by, u.usr_login_name
+UNION ALL
+SELECT to_char(pl.plg_printed_on AT TIME ZONE 'Asia/Kolkata', 'YYYYMMDDHH24MISSUS') || '6000000',
+       to_char(pl.plg_printed_on AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI:SS AM'),
+       CASE pl.plg_output_mode WHEN 'PREVIEW' THEN 'Print preview' WHEN 'FILE' THEN 'Saved as a file'
+            WHEN 'EMAIL' THEN 'Sent by email' WHEN 'REPRINT' THEN 'Reprinted' ELSE 'Printed' END,
+       COALESCE(u.usr_login_name, ''),
+       concat_ws(' · ', 'copy ' || pl.plg_copy_no, lower(pl.plg_status)),
+       NULL,
+       NULL,
+       NULL,
+       NULL
+  FROM public.print_log pl
+  LEFT JOIN public.user_master u ON u.usr_id = pl.plg_printed_by
+ WHERE pl.plg_src_doc_type = 'PURCHASE_ORDER'
+   AND pl.plg_src_doc_id::text = 'ipo_id'
+UNION ALL
+SELECT to_char(h.txh_converted_on AT TIME ZONE 'Asia/Kolkata', 'YYYYMMDDHH24MISSUS') || '1000000',
+       to_char(h.txh_converted_on AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI:SS AM'),
+       CASE h.txh_kind WHEN 'AUTOSAVE' THEN 'Brought back after a close' ELSE 'Picked from hold' END,
+       COALESCE(u.usr_login_name, ''),
+       'held ' || to_char(h.txh_hold_on AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI AM'),
+       NULL,
+       NULL,
+       NULL,
+       NULL
+  FROM public.txn_hold h
+  LEFT JOIN public.user_master u ON u.usr_id = h.txh_converted_by
+ WHERE h.txh_doc_type = 'PURCHASE_ORDER'
+   AND h.txh_converted_doc_id::text = 'ipo_id'
+ ORDER BY sort_key$seed$)
+    ,(230, 'POPUP - PO RECEIVED AGAINST', 'Purchase Order (menu 23) History > Received against: per PO line, every GRN line and purchase bill line made from it (any status, shown), qty in the PO line''s unit, the bill rate on bill rows. Tokens (compared as text): ipo_id, iacc_year. Hidden: doc_type (GRN / PURCHASE_BILL), doc_id, acc_year.', 'line_no', 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT poi.poi_line_no AS line_no,
+       im.item_name_en AS item_name,
+       um.unit_name AS unit_name,
+       r.doc_kind AS doc_kind,
+       r.refno AS refno,
+       r.doc_date AS doc_date,
+       r.status AS status,
+       round(r.base_qty / NULLIF(poi.poi_to_base_factor, 0), 3) AS qty_in_po_unit,
+       r.rate AS bill_rate,
+       r.doc_type AS doc_type,
+       r.doc_id::text AS doc_id,
+       r.acc_year AS acc_year
+  FROM purchase.pur_order_item poi
+  JOIN inventory.item_master im ON im.item_id = poi.poi_item_id
+  JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = poi.poi_uom_id
+  JOIN inventory.item_unit_master um ON um.unit_id = iuc.iuc_unit_id
+  JOIN (SELECT gi.gri_src_item_id AS po_line, 'GRN' AS doc_kind, 'GRN' AS doc_type, g.grn_id AS doc_id,
+               g.grn_acc_year::text AS acc_year, g.grn_refno AS refno, g.grn_doc_date AS doc_date, g.grn_status AS status,
+               (gi.gri_received_qty + gi.gri_damaged_qty) * gi.gri_to_base_factor AS base_qty, NULL::numeric AS rate
+          FROM purchase.pur_grn_item gi
+          JOIN purchase.pur_grn g ON g.grn_id = gi.gri_grn_id AND g.grn_acc_year = gi.gri_acc_year
+         WHERE gi.gri_src_doc_type = 'PURCHASE_ORDER'
+           AND gi.gri_src_doc_id::text = 'ipo_id'
+           AND NOT gi.gri_is_deleted
+           AND NOT g.grn_is_deleted
+        UNION ALL
+        SELECT pii.pii_src_item_id, 'Bill', 'PURCHASE_BILL', p.pi_id, p.pi_acc_year::text, p.pi_refno, p.pi_doc_date,
+               p.pi_status, pii.pii_billed_qty * pii.pii_to_base_factor, pii.pii_rate
+          FROM purchase.pur_invoice_item pii
+          JOIN purchase.pur_invoice p ON p.pi_id = pii.pii_pi_id AND p.pi_acc_year = pii.pii_acc_year
+         WHERE pii.pii_src_doc_type = 'PURCHASE_ORDER'
+           AND pii.pii_src_doc_id::text = 'ipo_id'
+           AND NOT pii.pii_is_deleted
+           AND NOT p.pi_is_deleted) r ON r.po_line = poi.poi_id
+ WHERE poi.poi_po_id::text = 'ipo_id'
+   AND poi.poi_acc_year = 'iacc_year'
+   AND NOT poi.poi_is_deleted
+ ORDER BY poi.poi_line_no, r.doc_date, r.refno$seed$)
+    ,(231, 'POPUP - ITEM SUPPLIER RATES', 'Last purchases (F11) top list, Rate by supplier: per supplier, the newest POSTED purchase bill line of the item in this company, its rate, disc %, sch % and landed cost per unit w/o GST, all in the asked unit; bills, lowest rate and qty of the last 365 days; is_cheapest marks the lowest landed. Tokens (send every one; compared as text): icompany_id, iitem_id, iuom_id (the unit the figures are shown in), ibranch_id ('''' = every branch). Hidden: is_cheapest, supplier_id, pi_id, acc_year.', 'landed_cost', 'Ascending' , 'Desktop', true , false, 'system', $seed$WITH asked AS (
+  SELECT iuc.iuc_to_base_factor AS f
+    FROM inventory.item_unit_conversion iuc
+   WHERE iuc.iuc_id::text = 'iuom_id'
+), bill_lines AS (
+  SELECT pi.pi_supplier_id, s.sup_name, pi.pi_id, pi.pi_acc_year, pi.pi_refno, pi.pi_doc_date, pi.pi_created_on, pii.pii_line_no,
+         pii.pii_rate / NULLIF(pii.pii_to_base_factor, 0) AS rate_base,
+         pii.pii_landed_cost_wot AS landed_base,
+         pii.pii_disc_pct, pii.pii_sch_pct,
+         pii.pii_billed_qty * pii.pii_to_base_factor AS qty_base
+    FROM purchase.pur_invoice_item pii
+    JOIN purchase.pur_invoice pi ON pi.pi_id = pii.pii_pi_id AND pi.pi_acc_year = pii.pii_acc_year
+    JOIN purchase.suppliers s ON s.sup_id = pi.pi_supplier_id
+   WHERE pi.pi_company_id::text = 'icompany_id'
+     AND pii.pii_item_id::text = 'iitem_id'
+     AND (NULLIF('ibranch_id', '') IS NULL OR pi.pi_branch_id::text = 'ibranch_id')
+     AND pi.pi_status = 'POSTED'
+     AND NOT pi.pi_is_deleted
+     AND NOT pii.pii_is_deleted
+     AND pii.pii_billed_qty > 0
+), latest AS (
+  SELECT DISTINCT ON (b.pi_supplier_id) b.*
+    FROM bill_lines b
+   ORDER BY b.pi_supplier_id, b.pi_doc_date DESC, b.pi_created_on DESC, b.pii_line_no
+), last_12m AS (
+  SELECT b.pi_supplier_id, count(DISTINCT b.pi_id) AS bills, min(b.rate_base) AS min_rate_base, sum(b.qty_base) AS qty_base
+    FROM bill_lines b
+   WHERE b.pi_doc_date >= current_date - 365
+   GROUP BY b.pi_supplier_id
+)
+SELECT l.sup_name AS supplier_name,
+       l.pi_doc_date AS last_date,
+       l.pi_refno AS last_refno,
+       round(l.rate_base * a.f, 2) AS last_rate,
+       l.pii_disc_pct AS disc_pct,
+       l.pii_sch_pct AS sch_pct,
+       round(l.landed_base * a.f, 2) AS landed_cost,
+       COALESCE(y.bills, 0) AS bills_12m,
+       round(y.min_rate_base * a.f, 2) AS min_rate_12m,
+       round(y.qty_base / NULLIF(a.f, 0), 3) AS qty_12m,
+       (rank() OVER (ORDER BY l.landed_base) = 1) AS is_cheapest,
+       l.pi_supplier_id::text AS supplier_id,
+       l.pi_id::text AS pi_id,
+       l.pi_acc_year::text AS acc_year
+  FROM latest l
+ CROSS JOIN asked a
+  LEFT JOIN last_12m y ON y.pi_supplier_id = l.pi_supplier_id
+ ORDER BY l.landed_base, l.sup_name$seed$)
+    ,(199, 'POPUP - ITEM PURCHASE HISTORY', 'Last purchases of one item (COM-04: Purchase Entry 24, PO 23, GRN): its last 50 POSTED bill lines, newest first, with unit, qty, free, rate, disc %, sch %, landed cost per unit of the line (w/o GST, in the line''s unit, as the rate), MRP and GST %. Tokens (send every one; '''' = all): icompany_id, iitem_id, isupplier_id, ibranch_id.', 'pi_doc_date'     , 'Descending', 'Desktop', true , false, 'system', $seed$SELECT pi.pi_id, pi.pi_company_id, pi.pi_branch_id, pi.pi_acc_year, pi.pi_doc_date, pi.pi_refno, s.sup_name, pi.pi_supplier_inv_no,
+       um.unit_name, pii.pii_billed_qty, pii.pii_free_qty, pii.pii_rate, pii.pii_disc_pct, pii.pii_sch_pct,
+       round(pii.pii_landed_cost_wot * pii.pii_to_base_factor, 6) AS pii_landed_cost_wot, pii.pii_mrp, pii.pii_gst_pct, pii.pii_uom_id, pi.pi_supplier_id
+  FROM purchase.pur_invoice_item pii
+  JOIN purchase.pur_invoice pi ON pi.pi_id = pii.pii_pi_id AND pi.pi_acc_year = pii.pii_acc_year
+  JOIN purchase.suppliers s ON s.sup_id = pi.pi_supplier_id
+  LEFT JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = pii.pii_uom_id
+  LEFT JOIN inventory.item_unit_master um ON um.unit_id = iuc.iuc_unit_id
+ WHERE pi.pi_company_id::text = 'icompany_id' AND pii.pii_item_id::text = 'iitem_id'
+   AND (NULLIF('isupplier_id', '') IS NULL OR pi.pi_supplier_id::text = 'isupplier_id')
+   AND (NULLIF('ibranch_id', '') IS NULL OR pi.pi_branch_id::text = 'ibranch_id')
+   AND pi.pi_status = 'POSTED' AND NOT pi.pi_is_deleted AND NOT pii.pii_is_deleted
+ ORDER BY pi.pi_doc_date DESC, pi.pi_created_on DESC
+ LIMIT 50$seed$)
 ON CONFLICT (grid_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

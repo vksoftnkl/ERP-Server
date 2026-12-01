@@ -391,6 +391,54 @@ export class TxnHoldService {
   }
 
   /**
+   * Push the lease this device holds further out — `LOCKED` stays `LOCKED`,
+   * only `txh_lock_expires_on` moves to now + lockTtlSeconds.
+   *
+   * Resume deliberately does not extend a live lease (a stuck till retrying it
+   * must not hold a cart for ever), so a screen that keeps a recalled document
+   * open longer than one lease calls this on its own timer instead. Ownership is
+   * in the WHERE clause exactly as on release: only the leasing device (and,
+   * when sent, the token resume answered with) can renew. A lease that has
+   * lapsed but that nobody else has taken is still this device's row, so it is
+   * renewed too; once another device has resumed it, the row names that device
+   * and this one is refused.
+   *
+   * No resume count and no audit entry: nothing changes hands, and a renewal
+   * every tick would bury the trail that matters.
+   */
+  async renewHold(
+    txhId: string,
+    deviceId: string | undefined | null,
+    scope: TxnHoldLockScope,
+  ): Promise<TxnHoldPayload> {
+    const device = this.requireDeviceId(deviceId);
+    const actor = this.requestContextService.getUserId() ?? DEFAULT_ACTOR;
+    return this.prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const renewed = await tx.txnHold.updateMany({
+        where: {
+          ...this.lockWhere(txhId, scope),
+          txhStatus: TxnHoldStatus.LOCKED,
+          txhLockedDeviceId: device,
+          ...(scope.txhLockToken ? { txhLockToken: scope.txhLockToken } : {}),
+        },
+        data: {
+          txhLockExpiresOn: this.leaseExpiry(now, scope.lockTtlSeconds),
+          txhModifiedOn: now,
+          txhModifiedBy: actor,
+        },
+      });
+      if (renewed.count === 0) {
+        // 404 when it is gone, 409 when it is closed, 403 when it is HELD or
+        // leased by another device: the work on that screen no longer owns it.
+        const current = await this.readLocked(tx, txhId, scope);
+        this.throwLockOwnershipFailure(current, 'renewed');
+      }
+      return this.toPayload(await this.readLocked(tx, txhId, scope));
+    });
+  }
+
+  /**
    * Take the lease away from the device holding it — `LOCKED` → `HELD` WITHOUT
    * the ownership check.
    *

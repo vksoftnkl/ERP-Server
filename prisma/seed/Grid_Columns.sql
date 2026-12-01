@@ -11,6 +11,9 @@
 -- 225 MAIN LIST - STOCK CONVERSION (20 columns, 13 shown), 227 POPUP - ITEMS MADE FROM AN INPUT (15, 9 shown) and
 -- 228 POPUP - MADE STOCK TO BREAK (15, 8 shown), Stock Conversion menu 43: pinned uuids 01a2129c-2250-...-000000225001,
 -- ...2270-...227001, ...2280-...228001 onwards, as migration 20261130100000_kit_p1_b1_stock_conversion inserts them.
+-- 229 POPUP - PO TIMELINE (9 columns, 5 shown), 230 POPUP - PO RECEIVED AGAINST (12, 9 shown) and 231 POPUP -
+-- ITEM SUPPLIER RATES (14, 10 shown), Purchase Order rework (menu 23): pinned uuids 01a2129c-2290-...-000000229001,
+-- ...2300-...230001, ...2310-...231001 onwards, as migration 20261130100400_po_rework_p2a_seeds inserts them.
 --
 -- grid_column_id is the primary key (uuidv7 by default) and is exported as-is, so a
 -- re-run conflicts on it and does nothing. On top of that, a grid that ALREADY HAS
@@ -1838,6 +1841,44 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-2280-7000-8000-000000228013', 228, 13 , 'Make year'       , 'src_acc_year'             , 'Text'      , 0.00  , 13.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'src_acc_year'         , false, 'system')
     ,('01a2129c-2280-7000-8000-000000228014', 228, 14 , 'Make line id'    , 'src_line_id'              , 'Text'      , 0.00  , 14.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'src_line_id'          , false, 'system')
     ,('01a2129c-2280-7000-8000-000000228015', 228, 15 , 'Made here'       , 'made_here'                , 'Number'    , 0.00  , 15.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'made_here'            , false, 'system')
+    -- ============ POPUP - PO TIMELINE (id 229) ============
+    ,('01a2129c-2290-7000-8000-000000229001', 229, 1  , 'When'           , 'when'                     , 'Text'     , 14.00 , 1.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'when'                , false, 'system')
+    ,('01a2129c-2290-7000-8000-000000229002', 229, 2  , 'What happened'  , 'what'                     , 'Text'     , 18.00 , 2.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'what'                , false, 'system')
+    ,('01a2129c-2290-7000-8000-000000229003', 229, 3  , 'By'             , 'by_user'                  , 'Text'     , 10.00 , 3.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'by_user'             , false, 'system')
+    ,('01a2129c-2290-7000-8000-000000229004', 229, 4  , 'Detail'         , 'detail'                   , 'Text'     , 40.00 , 4.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'detail'              , false, 'system')
+    ,('01a2129c-2290-7000-8000-000000229005', 229, 5  , 'Document'       , 'link_refno'               , 'Text'     , 18.00 , 5.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'link_refno'          , false, 'system')
+    ,('01a2129c-2290-7000-8000-000000229006', 229, 6  , 'Link type'      , 'link_type'                , 'Text'     , 0.00  , 6.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'link_type'           , false, 'system')
+    ,('01a2129c-2290-7000-8000-000000229007', 229, 7  , 'Link id'        , 'link_id'                  , 'Text'     , 0.00  , 7.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'link_id'             , false, 'system')
+    ,('01a2129c-2290-7000-8000-000000229008', 229, 8  , 'Link year'      , 'link_year'                , 'Text'     , 0.00  , 8.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'link_year'           , false, 'system')
+    ,('01a2129c-2290-7000-8000-000000229009', 229, 9  , 'Sort'           , 'sort_key'                 , 'Text'     , 0.00  , 9.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'sort_key'            , false, 'system')
+    -- ============ POPUP - PO RECEIVED AGAINST (id 230) ============
+    ,('01a2129c-2300-7000-8000-000000230001', 230, 1  , 'Line'           , 'line_no'                  , 'Number'   , 5.00  , 1.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'line_no'             , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230002', 230, 2  , 'Item'           , 'item_name'                , 'Text'     , 26.00 , 2.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'item_name'           , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230003', 230, 3  , 'Unit'           , 'unit_name'                , 'Text'     , 6.00  , 3.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'unit_name'           , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230004', 230, 4  , 'Came on'        , 'doc_kind'                 , 'Text'     , 8.00  , 4.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'doc_kind'            , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230005', 230, 5  , 'No'             , 'refno'                    , 'Text'     , 18.00 , 5.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'refno'               , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230006', 230, 6  , 'Date'           , 'doc_date'                 , 'Date'     , 9.00  , 6.00  , 'Center', true , false, false, false, NULL, NULL, NULL, 'doc_date'            , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230007', 230, 7  , 'Status'         , 'status'                   , 'Text'     , 8.00  , 7.00  , 'Center', true , true , false, false, NULL, NULL, NULL, 'status'              , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230008', 230, 8  , 'Qty (PO unit)'  , 'qty_in_po_unit'           , 'Number'   , 11.00 , 8.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'qty_in_po_unit'      , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230009', 230, 9  , 'Bill rate'      , 'bill_rate'                , 'Currency' , 9.00  , 9.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'bill_rate'           , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230010', 230, 10 , 'Doc type'       , 'doc_type'                 , 'Text'     , 0.00  , 10.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'doc_type'            , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230011', 230, 11 , 'Doc id'         , 'doc_id'                   , 'Text'     , 0.00  , 11.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'doc_id'              , false, 'system')
+    ,('01a2129c-2300-7000-8000-000000230012', 230, 12 , 'Year'           , 'acc_year'                 , 'Text'     , 0.00  , 12.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'acc_year'            , false, 'system')
+    -- ============ POPUP - ITEM SUPPLIER RATES (id 231) ============
+    ,('01a2129c-2310-7000-8000-000000231001', 231, 1  , 'Supplier'       , 'supplier_name'            , 'Text'     , 25.00 , 1.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'supplier_name'       , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231002', 231, 2  , 'Last bill'      , 'last_date'                , 'Date'     , 8.00  , 2.00  , 'Center', true , false, false, false, NULL, NULL, NULL, 'last_date'           , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231003', 231, 3  , 'Bill no'        , 'last_refno'               , 'Text'     , 14.00 , 3.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'last_refno'          , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231004', 231, 4  , 'Last rate'      , 'last_rate'                , 'Currency' , 8.00  , 4.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'last_rate'           , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231005', 231, 5  , 'Disc %'         , 'disc_pct'                 , 'Number'   , 6.00  , 5.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'disc_pct'            , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231006', 231, 6  , 'Sch %'          , 'sch_pct'                  , 'Number'   , 6.00  , 6.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'sch_pct'             , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231007', 231, 7  , 'Landed / unit'  , 'landed_cost'              , 'Currency' , 9.00  , 7.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'landed_cost'         , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231008', 231, 8  , 'Bills (12 m)'   , 'bills_12m'                , 'Number'   , 7.00  , 8.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'bills_12m'           , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231009', 231, 9  , 'Lowest (12 m)'  , 'min_rate_12m'             , 'Currency' , 9.00  , 9.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'min_rate_12m'        , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231010', 231, 10 , 'Qty (12 m)'     , 'qty_12m'                  , 'Number'   , 8.00  , 10.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, 'qty_12m'             , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231011', 231, 11 , 'Cheapest'       , 'is_cheapest'              , 'Boolean'  , 0.00  , 11.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'is_cheapest'         , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231012', 231, 12 , 'Supplier id'    , 'supplier_id'              , 'Text'     , 0.00  , 12.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'supplier_id'         , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231013', 231, 13 , 'Bill id'        , 'pi_id'                    , 'Text'     , 0.00  , 13.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'pi_id'               , false, 'system')
+    ,('01a2129c-2310-7000-8000-000000231014', 231, 14 , 'Year'           , 'acc_year'                 , 'Text'     , 0.00  , 14.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'acc_year'            , false, 'system')
 ) AS v(grid_column_id, grid_id, grid_column_number, grid_column_name, grid_column_sql_field_name, grid_column_data_type, grid_column_width, grid_column_position, grid_column_alignment, grid_column_visibility, grid_column_filter, grid_column_group, grid_column_total, grid_column_color, grid_column_condition, grid_column_condition_color, grid_column_notes, grid_column_is_deleted, grid_column_created_by)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.grid_columns existing

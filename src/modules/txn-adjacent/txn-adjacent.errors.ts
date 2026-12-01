@@ -11,6 +11,8 @@ export const TXN_ADJ = {
   DOC_NOT_FOUND: 'TXN_DOC_NOT_FOUND',
   TYPE_NOT_IN_DOC: 'TXN_TYPE_NOT_IN_DOC',
   STATUS_NOT_IN_DOC: 'TXN_STATUS_NOT_IN_DOC',
+  /** `GET /txn/find` (PO rework C17): no document of the docType has the number here — 404, field `number`. */
+  FIND_NOT_FOUND: 'TXN_FIND_NOT_FOUND',
 } as const;
 
 /** `assertMenuRight` builds `<prefix>_RIGHT_VIEW` = TXN_ADJ.RIGHT_VIEW. */

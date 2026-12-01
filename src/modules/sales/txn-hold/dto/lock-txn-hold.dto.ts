@@ -13,7 +13,7 @@ import {
   TXN_HOLD_LOCK_TTL_SECONDS_MIN,
 } from '../types/txn-hold-api.types';
 
-// Body of POST /txn-holds/:id/resume, /release and /force-release. The tenant
+// Body of POST /txn-holds/:id/resume, /renew, /release and /force-release. The tenant
 // scope is required rather than inferred: the request context knows only the
 // company, so the branch has to come from the caller — and every lock query
 // filters on BOTH halves so a hold can never be grabbed across a branch
