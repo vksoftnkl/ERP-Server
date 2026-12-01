@@ -1,14 +1,15 @@
 # Backend release pipeline: ERP-Server
 
-Push to `DEV-v1` → GitHub Actions checks the code, builds the backend on Windows, zips it
-and uploads it to the folder in `vars.UPLOAD_DIR` on the VPS. That folder is a
+**Pushes build and release nothing** (the `push:` trigger was removed 2026-12-01). The
+**Run workflow** button on `DEV-v1` → GitHub Actions checks the code, builds the backend on
+Windows, zips it and uploads it to the folder in `vars.UPLOAD_DIR` on the VPS. That folder is a
 **non-production** channel (`/var/www/updates/dev/backend`). Production
-(`/var/www/updates/backend`) is never written by this setup. Pushes to other branches run
-nothing.
+(`/var/www/updates/backend`) is never written by this setup. No push, to any branch, runs
+it.
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| `.github/workflows/release.yml` | push to `DEV-v1`, **Run workflow** button | `checks` (ubuntu) → `build` (windows-latest) → `publish` (ubuntu, repository secrets, DEV-v1 only) |
+| `.github/workflows/release.yml` | **Run workflow** button only (no push trigger) | `checks` (ubuntu) → `build` (windows-latest) → `publish` (ubuntu, repository secrets, DEV-v1 only) |
 
 It replaced Part B Step 4's `backend-release.yml` (registry login + scp), which never ran.
 Differences from the test repo below:
@@ -56,7 +57,7 @@ builds.
    include to the 443 server block (backed up first), and reloads only if `nginx -t` passes. It
    reuses the test channel's login. From this PC, `release-test/vps-setup-dev.sh` runs steps 2
    and 4 together.
-5. **Push** `DEV-v1`. If steps 1-3 aren't done, `publish` fails with "secret … is not
+5. **Run workflow** on `DEV-v1` (Actions tab). If steps 1-3 aren't done, `publish` fails with "secret … is not
    configured". That is harmless: checks and the zip still run, and nothing is uploaded.
 
 To share the test folder instead, run step 2 with `--user deployer-test --dir
@@ -82,9 +83,8 @@ VPS_KNOWN_HOSTS_FILE, UPLOAD_DIR, PUBLIC_BASE_URL); see `--help`. Zips stay in
 `../release-local/out/`.
 
 Build number = one above the server's latest build, every `backend-build-*` tag and 2000.
-If you also leave GitHub releasing, a GitHub run whose number is not above the server's is
-refused by `publish.sh` (nothing is overwritten). Then raise `vars.BUILD_OFFSET`, or remove
-the `push:` trigger from `release.yml` to release only from the PC.
+If you also release from GitHub (Run workflow), a GitHub run whose number is not above the server's is
+refused by `publish.sh` (nothing is overwritten). Then raise `vars.BUILD_OFFSET`, or release only from the PC.
 
 ---
 

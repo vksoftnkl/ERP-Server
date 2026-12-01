@@ -1,4 +1,4 @@
-# Release pipeline §2.2, ERP-Server: push to DEV-v1 -> checks -> Windows build + zip ->
+# Release pipeline §2.2, ERP-Server: manual run on DEV-v1 -> checks -> Windows build + zip ->
 # upload to the update server (the folder in vars.UPLOAD_DIR, a NON-production channel such
 # as /var/www/updates/dev/backend). Nothing reaches the server unless every earlier job
 # passed, and latest.json is always written last. Proven first in the test repo
@@ -15,9 +15,12 @@
 #                above every test-repo build, 1003-1012, so the two can share a folder)
 name: release
 
+# A push no longer builds or releases anything (stopped 2026-12-01 at the user's request).
+# Release by hand only: the "Run workflow" button on DEV-v1, or locally with
+# ci/backend/release-local.sh. To switch automatic releases back on, add again:
+#   push:
+#     branches: [DEV-v1]
 on:
-  push:
-    branches: [DEV-v1]
   workflow_dispatch: # the "Run workflow" button; uploads only when run on DEV-v1
 
 concurrency:
