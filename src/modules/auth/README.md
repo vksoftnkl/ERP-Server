@@ -178,6 +178,10 @@ locking users out.
   `403 AUTH_COMPANY_NOT_ALLOWED` / `AUTH_BRANCH_NOT_ALLOWED` (a non-uuid, a dead or unknown
   company, a branch of another company, X-Branch-Id without X-Company-Id). Checked per request,
   no cache.
+  - Only a token whose role (`user_type` claim = `user_master.usr_type`) is ADMIN or SUPER ADMIN
+    reads them (owner 02-12, review Q1). Any other role, or none, ignores them: no company, as
+    before, and never a 403 (the desktop sends them on every request). The role is the token's,
+    as the HQ-only rules read it: no database read per request.
   - A token WITH a company never reads them (no comparison, no refusal). A token with its own
     (counter) branch keeps it; X-Branch-Id is then not read (sent alone, it is ignored), and
     X-Company-Id must be that branch's own company, else `403 AUTH_COMPANY_NOT_ALLOWED`

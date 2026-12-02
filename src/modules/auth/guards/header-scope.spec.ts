@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { resolveHeaderScope, type HeaderScopeClient } from './header-scope';
+import { mayPickCompany, resolveHeaderScope, type HeaderScopeClient } from './header-scope';
 
 const AMAZON = '019c8ea6-19e9-78a8-b15f-749e1cde7292';
 const ACME = '019c8ea7-b0f5-72d5-96a5-1abfc80cc8ab';
@@ -8,7 +8,8 @@ const SCM_BRANCH = '019d8f8a-d076-74eb-a8cf-5fc369372236';
 const DEAD = '01a1f253-8579-7014-be11-d6f742c5842e';
 const COUNTER = '019d9b39-3dbd-702a-8c7a-90aa1bee679a';
 
-const NO_COMPANY = { company_id: null, branch_id: null };
+/** A SUPER ADMIN with no home company (as VKPOS was): the role that may pick. */
+const NO_COMPANY = { company_id: null, branch_id: null, user_type: 'SUPER ADMIN' };
 
 /** Live companies and branches as the pickers list them: active, not deleted. */
 const LIVE_COMPANIES = new Set([AMAZON, SCM]);
@@ -106,7 +107,7 @@ describe('resolveHeaderScope (X-Company-Id / X-Branch-Id, owner option 1 2026-12
 
   it('a token WITH a company: the headers are ignored, even naming another or a bad company', async () => {
     const { client, companyFind } = clientDouble();
-    const token = { company_id: AMAZON, branch_id: null };
+    const token = { company_id: AMAZON, branch_id: null, user_type: 'SUPER ADMIN' };
     await expect(
       resolveHeaderScope(client, token, { 'x-company-id': SCM, 'x-branch-id': SCM_BRANCH }),
     ).resolves.toBeNull();
@@ -118,7 +119,7 @@ describe('resolveHeaderScope (X-Company-Id / X-Branch-Id, owner option 1 2026-12
 
   it("a counter token (own branch) keeps it: X-Branch-Id is not read; the counter's company is accepted", async () => {
     const { client, branchFind } = clientDouble();
-    const token = { company_id: null, branch_id: COUNTER };
+    const token = { company_id: null, branch_id: COUNTER, user_type: 'ADMIN' };
     await expect(
       resolveHeaderScope(client, token, { 'x-company-id': AMAZON, 'x-branch-id': 'junk' }),
     ).resolves.toEqual({ companyId: AMAZON, branchId: null });
@@ -132,7 +133,7 @@ describe('resolveHeaderScope (X-Company-Id / X-Branch-Id, owner option 1 2026-12
 
   it("SF1: a counter token picking ANOTHER company than its branch's: 403 AUTH_COMPANY_NOT_ALLOWED", async () => {
     const { client } = clientDouble();
-    const token = { company_id: null, branch_id: COUNTER };
+    const token = { company_id: null, branch_id: COUNTER, user_type: 'ADMIN' };
     expect(
       await refusal(resolveHeaderScope(client, token, { 'x-company-id': SCM, 'x-branch-id': SCM_BRANCH })),
     ).toEqual({ status: 403, code: 'AUTH_COMPANY_NOT_ALLOWED', field: 'x-company-id' });
@@ -143,7 +144,7 @@ describe('resolveHeaderScope (X-Company-Id / X-Branch-Id, owner option 1 2026-12
 
   it('NIT 2: a counter token sending only X-Branch-Id: ignored (null, no read, no 403)', async () => {
     const { client, companyFind, branchFind } = clientDouble();
-    const token = { company_id: null, branch_id: COUNTER };
+    const token = { company_id: null, branch_id: COUNTER, user_type: 'ADMIN' };
     for (const branch of [SCM_BRANCH, 'junk']) {
       await expect(resolveHeaderScope(client, token, { 'x-branch-id': branch })).resolves.toBeNull();
     }
@@ -202,6 +203,61 @@ describe('resolveHeaderScope (X-Company-Id / X-Branch-Id, owner option 1 2026-12
         )).code,
       ).toBe('AUTH_BRANCH_NOT_ALLOWED');
     }
+  });
+
+  describe('owner 02-12 (review Q1): only ADMIN / SUPER ADMIN may pick a company', () => {
+    it('mayPickCompany: ADMIN and SUPER ADMIN in any spelling; nothing else, nothing missing', () => {
+      for (const role of ['ADMIN', 'SUPER ADMIN', ' super  admin ', 'SUPER_ADMIN', 'admin']) {
+        expect(mayPickCompany(role)).toBe(true);
+      }
+      for (const role of ['CASHIER', 'USER', 'STORE MANAGER', 'HO FINANCE', 'SUPERADMIN', '', null, undefined]) {
+        expect(mayPickCompany(role)).toBe(false);
+      }
+    });
+
+    it('an ADMIN with no home company: the headers are used', async () => {
+      const { client } = clientDouble();
+      await expect(
+        resolveHeaderScope(
+          client,
+          { ...NO_COMPANY, user_type: 'ADMIN' },
+          { 'x-company-id': AMAZON, 'x-branch-id': ACME },
+        ),
+      ).resolves.toEqual({ companyId: AMAZON, branchId: ACME });
+    });
+
+    it('a SUPER ADMIN with no home company: the headers are used', async () => {
+      const { client } = clientDouble();
+      await expect(
+        resolveHeaderScope(client, NO_COMPANY, { 'x-company-id': SCM, 'x-branch-id': SCM_BRANCH }),
+      ).resolves.toEqual({ companyId: SCM, branchId: SCM_BRANCH });
+    });
+
+    it('a CASHIER (or USER, or no role) with no home company: ignored, never a 403, no read', async () => {
+      const { client, companyFind, branchFind } = clientDouble();
+      for (const user_type of ['CASHIER', 'USER', null]) {
+        const token = { company_id: null, branch_id: null, user_type };
+        // a good pick, a dead company, junk, a branch alone: all ignored alike
+        for (const headers of [
+          { 'x-company-id': AMAZON, 'x-branch-id': ACME },
+          { 'x-company-id': DEAD },
+          { 'x-company-id': 'junk', 'x-branch-id': 'junk' },
+          { 'x-branch-id': ACME },
+        ]) {
+          await expect(resolveHeaderScope(client, token, headers)).resolves.toBeNull();
+        }
+      }
+      expect(companyFind).not.toHaveBeenCalled();
+      expect(branchFind).not.toHaveBeenCalled();
+    });
+
+    it('a CASHIER on a counter (SF1 case) is ignored too: the role rule comes first', async () => {
+      const { client, companyFind, branchFind } = clientDouble();
+      const token = { company_id: null, branch_id: COUNTER, user_type: 'CASHIER' };
+      await expect(resolveHeaderScope(client, token, { 'x-company-id': SCM })).resolves.toBeNull();
+      expect(companyFind).not.toHaveBeenCalled();
+      expect(branchFind).not.toHaveBeenCalled();
+    });
   });
 
   it('refuses X-Branch-Id without X-Company-Id (never a silent "no company")', async () => {

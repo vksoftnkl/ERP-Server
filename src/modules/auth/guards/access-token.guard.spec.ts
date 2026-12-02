@@ -317,6 +317,32 @@ describe('AccessTokenGuard', () => {
       });
     });
 
+    it('owner 02-12: a CASHIER with no home company: headers ignored, no 403, no read', async () => {
+      verifyAccessToken.mockReturnValue({ ...NO_COMPANY, user_type: 'CASHIER' });
+      await expect(
+        guard.canActivate(contextFor({}, 'Bearer abc', { 'x-company-id': 'junk', 'x-branch-id': ACME })),
+      ).resolves.toBe(true);
+      await expect(guard.canActivate(contextFor({}, 'Bearer abc', PICKED))).resolves.toBe(true);
+      expect(companyFind).not.toHaveBeenCalled();
+      expect(setCompanyId).not.toHaveBeenCalledWith(AMAZON);
+      expect(setHeaderBranchId).not.toHaveBeenCalled();
+      expect(lastRequest.contextScope).toEqual({ company_id: null, branch_id: null });
+    });
+
+    it('owner 02-12: an ADMIN with no home company: headers used; no role: ignored', async () => {
+      verifyAccessToken.mockReturnValue({ ...NO_COMPANY, user_type: 'ADMIN' });
+      companyFind.mockResolvedValue({ compId: AMAZON });
+      branchFind.mockResolvedValue({ brId: ACME });
+      await expect(guard.canActivate(contextFor({}, 'Bearer abc', PICKED))).resolves.toBe(true);
+      expect(setCompanyId).toHaveBeenLastCalledWith(AMAZON);
+      expect(lastRequest.contextScope).toEqual({ company_id: AMAZON, branch_id: ACME });
+      companyFind.mockClear();
+      verifyAccessToken.mockReturnValue({ ...NO_COMPANY, user_type: null });
+      await expect(guard.canActivate(contextFor({}, 'Bearer abc', PICKED))).resolves.toBe(true);
+      expect(companyFind).not.toHaveBeenCalled();
+      expect(lastRequest.contextScope).toEqual({ company_id: null, branch_id: null });
+    });
+
     it('a password-change session is refused for that first, before the headers', async () => {
       verifyAccessToken.mockReturnValue({ ...NO_COMPANY, pwc: true });
       expect(

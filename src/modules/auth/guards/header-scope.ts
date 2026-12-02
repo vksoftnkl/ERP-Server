@@ -1,6 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { PrismaService } from '../../../database/prisma/prisma.service';
+import { UserType } from '../../settings/userAdministration/types/user-administration.enum';
 import type { AccessTokenPayload } from '../token.service';
 import { AuthErrorCode, authErrorBody } from '../types/auth-error-codes';
 
@@ -31,11 +32,34 @@ export interface HeaderScope {
 export type HeaderScopeClient = Pick<PrismaService, 'company' | 'branchMaster'>;
 
 /**
+ * Owner's decision (02-12, review Q1): only these roles may work in a picked company. The role is
+ * the token's `user_type` claim (user_master.usr_type, signed at login and re-read at every
+ * refresh), as the HQ-only rules read it (RequestContextService.getUserType, isHqUserType): no
+ * database read per request.
+ */
+const PICKING_ROLES: ReadonlySet<string> = new Set(
+  [UserType.SUPER_ADMIN, UserType.ADMIN].map(roleKey),
+);
+
+/** 'Super  Admin', 'SUPER_ADMIN' and 'SUPER ADMIN' are one role. */
+function roleKey(role: string): string {
+  return role.trim().replace(/[\s_]+/g, ' ').toUpperCase();
+}
+
+/** May this role use X-Company-Id / X-Branch-Id at all? A missing role may not. */
+export function mayPickCompany(userType: string | null | undefined): boolean {
+  return typeof userType === 'string' && PICKING_ROLES.has(roleKey(userType));
+}
+
+/**
  * The scope the X-Company-Id / X-Branch-Id headers ask for, checked, or null when they are not
  * to be read. Called by AccessTokenGuard after the token and its session are verified.
  *
  * - The token has a company: null. The token wins and the headers are never read, not even
  *   compared (a mismatch is not refused and not logged).
+ * - The token's role is not ADMIN / SUPER ADMIN (or there is none): null, the headers are not
+ *   read, never a 403 (owner 02-12: the desktop sends them on every request, so a refusal would
+ *   stop that user's whole app). Such a user works with no company, exactly as before.
  * - Neither header (or only empty ones): null. Exactly what the request was before.
  * - Otherwise the user may work in the company / branch by the rule the login screen's company
  *   and branch pickers already follow, and the masters that take a body company
@@ -58,10 +82,10 @@ export type HeaderScopeClient = Pick<PrismaService, 'company' | 'branchMaster'>;
  */
 export async function resolveHeaderScope(
   client: HeaderScopeClient,
-  token: Pick<AccessTokenPayload, 'company_id' | 'branch_id'>,
+  token: Pick<AccessTokenPayload, 'company_id' | 'branch_id' | 'user_type'>,
   headers: IncomingHttpHeaders,
 ): Promise<HeaderScope | null> {
-  if (token.company_id) {
+  if (token.company_id || !mayPickCompany(token.user_type)) {
     return null;
   }
   const companyId = headerValue(headers[COMPANY_HEADER]);
