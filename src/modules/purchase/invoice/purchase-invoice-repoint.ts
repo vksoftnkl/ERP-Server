@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { PUR, purConflict } from '../common/purchase.errors';
 import { assertSupplierOfCompany, statusLog, TxnStatusDocType, TxnStatusEvent } from '../common/purchase-doc.helpers';
 import { sameId } from '../common/purchase-unknown-supplier';
+import { withUniqueFallback } from '../common/purchase-savepoint';
 
 /**
  * Pending GRNs plan v3 §4.3 S-D — a purchase bill and the placeholder supplier ("SUPPLIER NOT KNOWN",
@@ -67,7 +68,9 @@ export async function repointPlaceholderGrns(tx: Tx, a: {
     // GRN posts with NO party (S3, user 2026-12-02; one posted before that names the placeholder). The real supplier is set
     // only where no other live voucher already holds ux_avh_doc_refno's key (company, supplier, type, year, doc_refno) —
     // one device's GRN number at two branches — else the label is skipped (no error) and the trail says so.
-    const labelled = await tx.$queryRaw<{ id: string }[]>`
+    // review N-a: in a SAVEPOINT — another bill or a real GRN of the supplier taking the same key between the NOT EXISTS and this
+    // UPDATE (23505) skips the label like the NOT EXISTS does, never a 500 of the whole bill post
+    const labelled = await withUniqueFallback(tx, 'grn_repoint_label', () => tx.$queryRaw<{ id: string }[]>`
       UPDATE accounts.acc_voucher_header h SET avh_party_id = ${X}::uuid, avh_modified_by = ${a.actor}, avh_modified_on = ${now}
        WHERE h.avh_src_module = 'PURCHASE' AND h.avh_src_doc_type = 'GRN' AND h.avh_src_doc_id = ${g.grnId}::uuid
          AND h.avh_acc_year = ${g.accYear}::char(9) AND (h.avh_party_id IS NULL OR h.avh_party_id = ${P}::uuid)
@@ -76,7 +79,7 @@ export async function repointPlaceholderGrns(tx: Tx, a: {
             WHERE o.avh_company_id = h.avh_company_id AND o.avh_party_id = ${X}::uuid AND o.avh_voucher_type_id = h.avh_voucher_type_id
               AND o.avh_acc_year = h.avh_acc_year AND o.avh_doc_refno = h.avh_doc_refno AND o.avh_voucher_id <> h.avh_voucher_id
               AND NOT o.avh_is_deleted AND o.avh_voucher_status <> 'CANCELLED')
-      RETURNING h.avh_voucher_id AS id`;
+      RETURNING h.avh_voucher_id AS id`, async () => [] as { id: string }[]);
     let labelNote = '';
     if (!labelled.length) {
       const [held] = await tx.$queryRaw<{ refno: string | null }[]>`

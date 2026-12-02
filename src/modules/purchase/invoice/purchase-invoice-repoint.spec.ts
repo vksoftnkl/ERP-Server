@@ -88,6 +88,21 @@ describe('repointPlaceholderGrns (PH-05)', () => {
       tslRemarks: 'ZT SUPPLIER NOT KNOWN → ZT-PUR Supplier by bill PUR/2026-2027/D14/00031 (voucher party not set: ZT-PUR Supplier already has voucher GRN/2026-2027/D14/00012)' }) });
   });
 
+  it('N-a: the key taken between the NOT EXISTS and the UPDATE (23505) → rolled back to the savepoint, label skipped with the note', async () => {
+    const t = tx();
+    const q0 = t.$queryRaw as unknown as jest.Mock;
+    const base = q0.getMockImplementation() as (a: unknown) => Promise<unknown>;
+    q0.mockImplementation((a: unknown) => {
+      const q = sqlText(a);
+      if (q.includes('UPDATE accounts.acc_voucher_header h')) return Promise.reject(Object.assign(new Error('dup'), { code: 'P2010', meta: { code: '23505' } }));
+      if (q.includes('SELECT h.avh_doc_refno AS refno')) return Promise.resolve([{ refno: 'GRN/2026-2027/D14/00012' }]);
+      return base(a);
+    });
+    await repointPlaceholderGrns(t as never, args(t));
+    expect(t.$executeRaw.mock.calls.map((c) => sqlText(c[0]))).toEqual(expect.arrayContaining(['SAVEPOINT ?', 'ROLLBACK TO SAVEPOINT ?']));
+    expect(t.txnStatusLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ tslRemarks: expect.stringContaining('(voucher party not set: ZT-PUR Supplier already has voucher GRN/2026-2027/D14/00012)') }) });
+  });
+
   it('D5: another company\'s bill supplier → 422 PUR_SUPPLIER_OTHER_COMPANY before any write', async () => {
     const t = tx({ supCompany: HAP });
     const e = await repointPlaceholderGrns(t as never, args(t)).catch((x: unknown) => x) as HttpException;

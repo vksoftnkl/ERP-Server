@@ -27,6 +27,7 @@ import { grnShelfLife, judgeGrnLines, lowestMrp, type GrnLineCheck, type GrnLine
 import { assertChallanFree, challanFieldsToAsk } from './purchase-grn-challan';
 import { blankSupplierIssue, blankSupplierOutcome, grnSupplierRules, realSupplierRequired, resolveBlankSupplier } from './purchase-grn-unknown-supplier';
 import { sameId, unknownSupplierId } from '../common/purchase-unknown-supplier';
+import { freeVoucherParty, withUniqueFallback } from '../common/purchase-savepoint';
 
 /**
  * GRN — goods received before the bill (plan §3.2, D5). Menu 196 ("Purchase Note"
@@ -778,12 +779,16 @@ export class PurchaseGrnService {
     legs.push({ role: 'INVENTORY', drCr: 'DR', amount: num2(g.grnProvisionalValue.plus(offbill)), roleTag: 'INVENTORY', remarks: `GRN ${g.grnRefno}` });
     legs.push({ role: 'GRNI', drCr: 'CR', amount: num2(g.grnProvisionalValue), roleTag: 'GRNI', remarks: `GRN ${g.grnRefno} — bill pending` });
     for (const c of charges) legs.push({ ledgerId: c.cd_party_id ?? c.cd_ledger_code, drCr: 'CR', amount: num2(c.cd_amount), remarks: `${c.cd_chg_name} · ${g.grnRefno}` });
-    const posted = await this.vouchers.postLegs(tx, {
+    // The voucher's party is a LABEL only (no leg names the supplier). S3 (user 2026-12-02): a GRN under SUPPLIER NOT KNOWN posts
+    // with none — two of them (one device's refno at two branches) never meet on ux_avh_doc_refno (company, party, type, year,
+    // doc_refno). Review D1: a real supplier gets it only while no other live voucher holds that key (one device's number at two
+    // branches, or a placeholder GRN's voucher a bill labelled), the restated voucher of an amend not counted; and the write
+    // runs in a SAVEPOINT — a key taken meanwhile posts it with no party, never a 500.
+    const label = underPlaceholder ? null : await freeVoucherParty(tx, { companyId: g.grnCompanyId, partyId: supplierId, voucherTypeId: vt, accYear,
+                                                                         docRefno: g.grnRefno, exceptVoucherId: amend?.restateVoucherId ?? null });
+    const postVoucher = (partyId: string | null) => this.vouchers.postLegs(tx, {
       header: { companyId: g.grnCompanyId, branchId: g.grnBranchId, accYear, voucherTypeId: vt, voucherDate: docDate, srcModule: 'PURCHASE', srcDocType: DOC, srcDocId: grnId,
-        docLabel: 'GRN', docRefno: g.grnRefno, docDate, usrRefno: g.grnChallanNo, docAmount: num2(g.grnProvisionalValue),
-        // S3 (user 2026-12-02): a GRN under SUPPLIER NOT KNOWN posts with NO voucher party — two of them (one device's refno at two
-        // branches) never meet on ux_avh_doc_refno (company, party, type, year, doc_refno); the bill's re-point sets the real one
-        partyId: underPlaceholder ? null : supplierId,
+        docLabel: 'GRN', docRefno: g.grnRefno, docDate, usrRefno: g.grnChallanNo, docAmount: num2(g.grnProvisionalValue), partyId,
         userId: actor, sessionId: g.grnSessionId, deviceId: g.grnDeviceId, remarks: g.grnRemarks ?? `GRN ${g.grnRefno}`, createdBy: actor,
         // no presetNo: grn_slno runs per device and would collide on ux_avh_voucher_no (per branch + type)
         presetRefno: g.grnRefno,
@@ -791,6 +796,7 @@ export class PurchaseGrnService {
         restateVoucherId: amend?.restateVoucherId ?? null },
       legs: legs.filter((l) => l.amount >= 0.005),
     });
+    const posted = label ? await withUniqueFallback(tx, 'grn_voucher_label', () => postVoucher(label), () => postVoucher(null)) : await postVoucher(null);
     let k = 0;
     for (const c of charges) {
       await raiseBillRow(tx, { companyId: g.grnCompanyId, branchId: g.grnBranchId, accYear, partyId: c.cd_party_id ?? c.cd_ledger_code, billType: 'PURCHASE', drCr: 'CR',

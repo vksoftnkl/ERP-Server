@@ -33,7 +33,7 @@ function setup(o: { supplier?: { name: string; ok: boolean } | null; current?: s
     const t = sqlText(a);
     if (t.includes('served AS')) {
       const h = o.history ?? {};
-      return Promise.resolve([{ name: 'ZT-SUP-98', ...Object.fromEntries(['po', 'grn', 'pi', 'pr', 'psr', 'psh', 'av', 'op'].map((k) => [k, BigInt(h[k] ?? 0)])) }]);
+      return Promise.resolve([{ name: 'ZT-SUP-98', ...Object.fromEntries(['po', 'grn', 'pi', 'pr', 'psr', 'psh', 'av', 'op', 'svi', 'lot', 'psi', 'item', 'pdc'].map((k) => [k, BigInt(h[k] ?? 0)])) }]);
     }
     if (t.includes('LEFT JOIN purchase.suppliers s')) return Promise.resolve(o.supplier === null ? [{ name: null, ok: null }] : [o.supplier ?? { name: 'ZT SUPPLIER NOT KNOWN', ok: true }]);
     if (t.includes('fn_app_settings_effective')) return Promise.resolve(o.current ? [{ value: o.current }] : []);
@@ -130,6 +130,16 @@ describe('App Settings — purchase.grn_unknown_supplier_id (S-A)', () => {
     const q = sqlText(fresh.queryRaw.mock.calls.find((c) => sqlText(c[0]).includes('served AS'))![0]);
     expect(q).toContain('NOT IN (SELECT comp_id FROM served)');
     expect(q).toMatch(/pi_status <> 'CANCELLED'/);
+  });
+
+  it('N-c: stock lines / lots, supplier–item rows, items naming it, live post-dated cheques count too', async () => {
+    for (const [k, what] of [['svi', '3 stock voucher lines'], ['lot', '1 stock lot'], ['psi', '2 supplier–item rows'], ['item', '1 item (as its supplier)'], ['pdc', '4 post-dated cheques']] as const) {
+      const n = Number(what.split(' ')[0]);
+      const { service, queryRaw } = setup({ history: { [k]: n } });
+      expect(await refusal(service.save([company(PH)]))).toMatchObject({ status: 422, body: { errors: [{ code: AppSettingsErrorCode.UNKNOWN_SUPPLIER_HAS_HISTORY, params: { what } }] } });
+      const q = sqlText(queryRaw.mock.calls.find((c) => sqlText(c[0]).includes('served AS'))![0]);
+      expect(q).toMatch(/svh_status <> 'CANCELLED'[\s\S]*slt_supplier_id[\s\S]*psi_supplier_id[\s\S]*item_supplier_id[\s\S]*apd_status <> 'CANCELLED'/);
+    }
   });
 });
 
