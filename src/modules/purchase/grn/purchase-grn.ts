@@ -28,6 +28,7 @@ import { assertChallanFree, challanFieldsToAsk } from './purchase-grn-challan';
 import { blankSupplierIssue, blankSupplierOutcome, grnSupplierRules, realSupplierRequired, resolveBlankSupplier } from './purchase-grn-unknown-supplier';
 import { sameId, unknownSupplierId } from '../common/purchase-unknown-supplier';
 import { freeVoucherParty, withUniqueFallback } from '../common/purchase-savepoint';
+import { grnSentValueIssues, grnValueIssues } from './purchase-grn-value';
 
 /**
  * GRN — goods received before the bill (plan §3.2, D5). Menu 196 ("Purchase Note"
@@ -284,6 +285,10 @@ export class PurchaseGrnService {
         rate: D(l.rate), mrp: lowestMrp(l.mrp, (l.allocs ?? []).map((a) => a.mrp)) };
     });
     const { issues, checks } = await this.judge(db, h.companyId, h.branchId, h.docDate, settings, facts);
+    // owner 2026-12-02 "refuse zero rate": a charged line (received + damaged) needs a rate > 0, and the GRN must have a value
+    // to post — REFUSE entries: a post refuses them, a draft saves and lists them (refusals[]), /validate lists them
+    issues.push(...grnValueIssues(dto.lines.map((l, i) => ({ index: i, lineNo: l.lineNo, received: l.receivedQty, damaged: l.damagedQty, rate: l.rate })),
+                                  calc.lines.reduce((s, x) => s.plus(x.netGross), ZERO), calc.offbillCharges));
     return { problems, warnings, sup, units, excessOf, settings, priceAtGrn, calc, issues, checks, underPlaceholder };
   }
 
@@ -381,6 +386,9 @@ export class PurchaseGrnService {
     // purchase.grn_supplier_required is OFF and the operator said Yes to SUPPLIER NOT KNOWN (409 PUR_GRN_UNKNOWN_SUPPLIER_ASK):
     // then the GRN goes under the placeholder and every placeholder rule applies
     if (h.post && !h.supplierId) {
+      // review N6: a value refusal (no rate / nothing to post) comes before the question, never after a Yes
+      const pre = grnSentValueIssues(dto);
+      if (pre.length) purRefuseMany(pre[0].message, pre.map((x) => ({ field: x.field, code: x.code, message: x.message, ...(x.params ? { params: x.params } : {}) })));
       h.supplierId = await resolveBlankSupplier(this.prisma as unknown as Prisma.TransactionClient,
                                                 { companyId: h.companyId, branchId: h.branchId, confirmed: h.unknownSupplierConfirmed === true });
     }
@@ -410,7 +418,7 @@ export class PurchaseGrnService {
       const calc = p.calc!;
       // the strip: REFUSE entries stop a post (a draft still saves) unless overridden (needsRight OVERRIDE)
       const refusals = p.issues.filter((x) => x.level === 'REFUSE' && !(h.overrideWarnings && x.needsRight === 'OVERRIDE'));
-      if (h.post && refusals.length) purRefuseMany(refusals[0].message, refusals.map((x) => ({ field: x.field, code: x.code, message: x.message })));
+      if (h.post && refusals.length) purRefuseMany(refusals[0].message, refusals.map((x) => ({ field: x.field, code: x.code, message: x.message, ...(x.params ? { params: x.params } : {}) })));
       // D6: the supplier's challan / invoice no already on another live GRN of his — 409 confirmable until challanDupConfirmed.
       // Not asked under the placeholder (Pending GRNs S-C): SUPPLIER NOT KNOWN's challans are many suppliers' numbers.
       if (!p.underPlaceholder) await assertChallanFree(tx, { companyId: h.companyId, supplierId: h.supplierId ?? null, challanNo: h.challanNo, supplierInvNo: h.supplierInvNo,
@@ -704,6 +712,13 @@ export class PurchaseGrnService {
     if (!g) purNotFound(`GRN ${grnId} not found`);
     if (amend && g.grnStatus !== 'POSTED') purConflict(`${g.grnRefno} is ${g.grnStatus} — only a posted GRN is amended.`, PUR.NOT_POSTED, 'grnId');
     if (!amend && g.grnStatus !== 'DRAFT') purConflict(`${g.grnRefno} is ${g.grnStatus} — only a draft can be posted.`, PUR.NOT_DRAFT, 'grnId');
+    const lines = await tx.purGrnItem.findMany({ where: { griGrnId: grnId, griAccYear: accYear, griIsDeleted: false }, orderBy: { griLineNo: 'asc' } });
+    // owner 2026-12-02 "refuse zero rate", from the stored lines (a draft saved with a blank rate, /grns/post, an amend): never a
+    // post with no voucher legs (that was a 500 in VoucherPostingService). Review N6: before any question (SUPPLIER NOT KNOWN,
+    // duplicate challan) — a refusal never comes after the operator said Yes.
+    const valueIssues = grnValueIssues(lines.map((l, i) => ({ index: i, lineNo: l.griLineNo, received: l.griReceivedQty, damaged: l.griDamagedQty, rate: l.griProvisionalRate })),
+                                       g.grnProvisionalValue, g.grnOffbillCharges);
+    if (valueIssues.length) purRefuseMany(valueIssues[0].message, valueIssues.map((x) => ({ field: x.field, code: x.code, message: x.message, ...(x.params ? { params: x.params } : {}) })));
     // D2: a draft saved without its supplier is posted only once one is picked — or, purchase.grn_supplier_required OFF and
     // the 409 PUR_GRN_UNKNOWN_SUPPLIER_ASK answered Yes, under SUPPLIER NOT KNOWN (written on the draft first)
     let supplierId = g.grnSupplierId;
@@ -723,7 +738,6 @@ export class PurchaseGrnService {
     if (challanDup && !underPlaceholder) await assertChallanFree(tx, { companyId: g.grnCompanyId, supplierId, challanNo: g.grnChallanNo, supplierInvNo: g.grnSupplierInvNo,
                                                   excludeGrnId: g.grnId, confirmed: challanDup.confirmed });
     const fromStatus = amend ? 'POSTED' : 'DRAFT';
-    const lines = await tx.purGrnItem.findMany({ where: { griGrnId: grnId, griAccYear: accYear, griIsDeleted: false }, orderBy: { griLineNo: 'asc' } });
     const allocs = await tx.purItemAlloc.findMany({ where: { piaDocType: DOC, piaDocId: grnId, piaAccYear: accYear, piaIsDeleted: false }, orderBy: { piaRowNo: 'asc' } });
     const byLine = new Map(lines.map((l) => [l.griId, l]));
     const postedOn = new Date();

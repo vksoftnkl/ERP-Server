@@ -165,8 +165,10 @@ describe('PurchaseGrnService — the placeholder in save / validate / post', () 
     const allocs = jest.fn().mockResolvedValue([]);
     const tx = {
       purGrn: { findFirst: jest.fn().mockResolvedValue({ grnId: 'g1', grnAccYear: '2026-2027', grnRefno: 'GRN/2', grnStatus: 'DRAFT', grnSupplierId: PH, grnCompanyId: CO, grnBranchId: BR,
-                                                         grnDocDate: new Date('2026-12-02T00:00:00Z'), grnChallanNo: 'ZT-CH-1', grnSupplierInvNo: null }) },
-      purGrnItem: { findMany: jest.fn().mockResolvedValue([{ griId: 'l1', griLineNo: 1, griItemId: ITEM, griSrcDocType: 'PURCHASE_ORDER', griSrcItemId: POI }]) },
+                                                         grnDocDate: new Date('2026-12-02T00:00:00Z'), grnChallanNo: 'ZT-CH-1', grnSupplierInvNo: null,
+                                                         grnProvisionalValue: new Prisma.Decimal(100), grnOffbillCharges: new Prisma.Decimal(0) }) },
+      purGrnItem: { findMany: jest.fn().mockResolvedValue([{ griId: 'l1', griLineNo: 1, griItemId: ITEM, griSrcDocType: 'PURCHASE_ORDER', griSrcItemId: POI,
+                                                           griReceivedQty: new Prisma.Decimal(1), griDamagedQty: new Prisma.Decimal(0), griProvisionalRate: new Prisma.Decimal(100) }]) },
       purItemAlloc: { findMany: allocs },
     };
     const e = await svc(q, tx).post('g1', '2026-2027', { override: false, reason: null }, false).catch((x: unknown) => x) as HttpException;

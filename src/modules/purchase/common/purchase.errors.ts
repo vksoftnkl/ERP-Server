@@ -69,6 +69,11 @@ export const PUR = {
   GRN_UNKNOWN_SUPPLIER_ASK: 'PUR_GRN_UNKNOWN_SUPPLIER_ASK',
   /** 422 header.supplierId — switch OFF and no placeholder set: a GRN posted with no supplier. */
   UNKNOWN_SUPPLIER_NOT_SET: 'PUR_UNKNOWN_SUPPLIER_NOT_SET',
+  // GRN value (owner 2026-12-02 "refuse zero rate"; catalogue 2026-12-02.7) — grn/purchase-grn-value.ts
+  /** 422 lines.{i}.rate, params.line — a GRN line with received + damaged > 0 and rate ≤ 0 (a PO-loaded line whose PO rate is 0 too). Post only; a draft lists it in refusals[]. */
+  GRN_RATE_REQUIRED: 'PUR_GRN_RATE_REQUIRED',
+  /** 422 lines — a GRN with nothing to post: Σ line value + its own charges = 0.00 (e.g. only free lines). Post only. */
+  GRN_NO_VALUE: 'PUR_GRN_NO_VALUE',
 } as const;
 
 export interface PurErrorDetail {

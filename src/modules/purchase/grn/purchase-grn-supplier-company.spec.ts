@@ -46,14 +46,17 @@ describe('GRN S1 (D5) — another company\'s supplier', () => {
       expect(out.refusals.map((r) => r.code)).not.toContain('PUR_SUPPLIER_OTHER_COMPANY');
     }
   });
-  it('postInTx: /grns/post of a stored draft of another company\'s supplier → 422 before the lines are read (nothing posts)', async () => {
-    const lines = jest.fn();
-    const tx = { purGrn: { findFirst: jest.fn().mockResolvedValue({ grnId: 'g1', grnAccYear: '2026-2027', grnRefno: 'GRN/1', grnStatus: 'DRAFT', grnSupplierId: 's1', grnCompanyId: AMAZON }) },
-                 purGrnItem: { findMany: lines } };
+  it('postInTx: /grns/post of a stored draft of another company\'s supplier → 422 before anything posts (no batch rows read)', async () => {
+    // since the zero-rate review (N6) the stored lines are read first, for the value check that must come before any question
+    const lines = jest.fn().mockResolvedValue([{ griId: 'l1', griLineNo: 1, griReceivedQty: new Prisma.Decimal(1), griDamagedQty: new Prisma.Decimal(0), griProvisionalRate: new Prisma.Decimal(500) }]);
+    const allocs = jest.fn();
+    const tx = { purGrn: { findFirst: jest.fn().mockResolvedValue({ grnId: 'g1', grnAccYear: '2026-2027', grnRefno: 'GRN/1', grnStatus: 'DRAFT', grnSupplierId: 's1', grnCompanyId: AMAZON,
+                                                                     grnProvisionalValue: new Prisma.Decimal(500), grnOffbillCharges: new Prisma.Decimal(0) }) },
+                 purGrnItem: { findMany: lines }, purItemAlloc: { findMany: allocs } };
     const e = await errOf(svc(db({ supCompany: HAP }), tx).post('g1', '2026-2027'));
     expect(e.getStatus()).toBe(422);
     expect((e.getResponse() as { errors: { code: string }[] }).errors[0].code).toBe('PUR_SUPPLIER_OTHER_COMPANY');
-    expect(lines).not.toHaveBeenCalled();
+    expect(allocs).not.toHaveBeenCalled();
   });
 });
 
