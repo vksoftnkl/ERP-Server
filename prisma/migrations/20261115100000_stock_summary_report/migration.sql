@@ -97,6 +97,10 @@ BEGIN
          WHERE c.ui_tbl_clm_table_id IN (78, 79)
            AND c.ui_tbl_clm_is_deleted = false
            AND c.ui_tbl_clm_id NOT BETWEEN 2625 AND 2651
+           -- 2787 / 2788 (78 no 17 "Not delivered", no 18 "Physical") are ours too: added by
+           -- 20261117100000_delivery_tracking and in Ui_Table_Columns.sql. A box whose newer
+           -- backend seeded them before this migration ran holds them already (client PC, 2026-12-02).
+           AND (c.ui_tbl_clm_id, c.ui_tbl_clm_table_id, c.ui_tbl_clm_no) NOT IN ((2787, 78, 17), (2788, 78, 18))
         UNION ALL
         SELECT format('print purpose %s (%s / %s)', p.ppo_code, p.ppo_src_module, p.ppo_doc_type)
           FROM public.print_purpose p
