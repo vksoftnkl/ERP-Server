@@ -19,11 +19,17 @@ export declare class PartyUserWordingDto {
     line: string;
     todo: string;
 }
+export declare class PartyUseDto {
+    kind: string;
+    label: string;
+    count: number;
+}
 export declare class PartyRefusalDto {
     field: string;
     code: string;
     message: string;
     user?: PartyUserWordingDto;
+    uses?: PartyUseDto[];
 }
 export declare class PartyDeleteCheckDto {
     partyId: string;
@@ -34,6 +40,7 @@ export declare class PartyDeleteCheckDto {
     refusalCode: string | null;
     balances: PartyDeleteBalanceDto[];
     warnings: PartyDeleteWarningsDto;
+    uses: PartyUseDto[];
     refusals: PartyRefusalDto[];
 }
 export declare class PartyDeleteCheckSuccessDto {

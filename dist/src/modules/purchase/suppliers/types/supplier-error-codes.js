@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SupplierErrorCode = void 0;
+exports.SUPPLIER_RIGHT_PREFIX = exports.SupplierErrorCode = void 0;
 var SupplierErrorCode;
 (function (SupplierErrorCode) {
     SupplierErrorCode["NAME_REQUIRED"] = "PURCHASE_SUPPLIER_NAME_REQUIRED";
@@ -24,5 +24,7 @@ var SupplierErrorCode;
     SupplierErrorCode["OVERSEAS_STATE"] = "PURCHASE_SUPPLIER_OVERSEAS_STATE";
     SupplierErrorCode["GSTIN_STATE_MISMATCH"] = "PURCHASE_SUPPLIER_GSTIN_STATE_MISMATCH";
     SupplierErrorCode["COMPANY_HAS_BOOKS"] = "PURCHASE_SUPPLIER_COMPANY_HAS_BOOKS";
+    SupplierErrorCode["IN_USE"] = "PURCHASE_SUPPLIER_IN_USE";
 })(SupplierErrorCode || (exports.SupplierErrorCode = SupplierErrorCode = {}));
+exports.SUPPLIER_RIGHT_PREFIX = 'PURCHASE_SUPPLIER';
 //# sourceMappingURL=supplier-error-codes.js.map

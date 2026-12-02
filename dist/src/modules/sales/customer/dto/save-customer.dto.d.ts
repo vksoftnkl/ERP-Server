@@ -64,6 +64,7 @@ export declare class SaveCustomerDto {
     cusLoadingCharge?: boolean;
     cusUnloadingCharge?: boolean;
     cusGstNo?: string | null;
+    cusGstinConfirmed?: boolean;
     cusPanNo?: string | null;
     cusGstType?: string | null;
     cusEcommerceGstin?: string | null;

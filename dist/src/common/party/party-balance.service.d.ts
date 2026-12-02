@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { type UserWording } from '../error-wording/error-wording';
 import type { PartyRole } from './party-detail.map';
+import { type PartyUse, type PartyUseScope } from './party-usage';
 type PartyClient = Prisma.TransactionClient;
 export interface PartyCompanyBalance {
     companyId: string;
@@ -25,6 +26,7 @@ export interface PartyDeleteCheck {
         openBills: number;
         chequesInHand: number;
     };
+    uses: PartyUse[];
     refusals: PartyRefusal[];
 }
 export interface PartyRefusal {
@@ -32,11 +34,14 @@ export interface PartyRefusal {
     code: string;
     message: string;
     user?: UserWording;
+    uses?: PartyUse[];
 }
 export interface PartyDeleteCodes {
     hasBalance: string;
     hasChequeInHand: string;
+    inUse: string;
 }
+export declare function inUseRefusal(field: string, code: string, subject: string, uses: PartyUse[]): PartyRefusal;
 export declare class PartyBalanceService {
     lockLedger(tx: PartyClient, ledId: string): Promise<{
         ledCompanyId: string | null;
@@ -52,11 +57,13 @@ export declare class PartyBalanceService {
         companyId: string;
         companyName: string | null;
     } | null>;
+    uses(tx: PartyClient, ledId: string, scope: PartyUseScope, withOwners?: boolean): Promise<PartyUse[]>;
     deleteCheck(tx: PartyClient, input: {
         partyId: string;
         role: PartyRole;
         otherRoleLive: boolean;
         codes: PartyDeleteCodes;
+        ledgerLive?: boolean;
     }): Promise<PartyDeleteCheck>;
 }
 export declare function withFigures(refusal: PartyRefusal, line: string | null): PartyRefusal;

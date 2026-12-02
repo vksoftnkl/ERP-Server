@@ -32,6 +32,7 @@ let CustomerController = class CustomerController {
         this.dataChangeService = dataChangeService;
     }
     async save(saveCustomerDto, request) {
+        await this.customerService.assertSaveRight(!saveCustomerDto.cusId);
         const data = await this.customerService.save(saveCustomerDto);
         if (data.partySync?.otherRoleUpdated) {
             this.dataChangeService.publish({
@@ -74,10 +75,16 @@ exports.CustomerController = CustomerController;
 __decorate([
     (0, common_1.Post)('create'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Create or update customer (by cusId presence)' }),
+    (0, swagger_1.ApiOperation)({
+        summary: 'Create or update customer (by cusId presence)',
+        description: 'Menu-10 right: create (no cusId) or edit (cusId) — 403 CUSTOMER_RIGHT_CREATE / _EDIT. ' +
+            '409 PARTY_GSTIN_IN_USE (confirmable) when the GST No is new or changed and another supplier / ' +
+            'customer / ledger of the company holds it; re-post with cusGstinConfirmed: true to save anyway.',
+    }),
     (0, swagger_1.ApiCreatedResponse)({ type: customer_response_dto_1.CustomerSuccessSaveDto }),
     (0, swagger_1.ApiBadRequestResponse)({ type: customer_response_dto_1.CustomerErrorResponseDto }),
     (0, swagger_1.ApiConflictResponse)({ type: customer_response_dto_1.CustomerErrorResponseDto }),
+    (0, swagger_1.ApiForbiddenResponse)({ type: customer_response_dto_1.CustomerErrorResponseDto }),
     (0, swagger_1.ApiNotFoundResponse)({ type: customer_response_dto_1.CustomerErrorResponseDto }),
     __param(0, (0, common_1.Body)()),
     __param(1, (0, common_1.Req)()),
@@ -102,8 +109,8 @@ __decorate([
     (0, common_1.Get)('delete-check'),
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, swagger_1.ApiOperation)({
-        summary: 'Would DELETE /customers/delete go through? (balance per company, cheques, drafts)',
-        description: 'Party rules D1-4. 200 even when the delete would be refused: canDelete / refusalCode / refusals[] say why. Needs the menu-10 delete right.',
+        summary: 'Would DELETE /customers/delete go through? (uses, balance per company, cheques, drafts)',
+        description: 'Party rules D1-4. 200 even when the delete would be refused: canDelete / refusalCode / refusals[] say why; uses[] lists what uses the customer. Needs the menu-10 delete right.',
     }),
     (0, swagger_1.ApiQuery)({ name: 'cusId', schema: { type: 'string', format: 'uuid' } }),
     (0, swagger_1.ApiOkResponse)({ type: party_response_dto_1.PartyDeleteCheckSuccessDto }),
@@ -119,7 +126,8 @@ __decorate([
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, swagger_1.ApiOperation)({
         summary: 'Soft delete customer by id',
-        description: 'Menu-10 delete right. 409 CUSTOMER_HAS_BALANCE / CUSTOMER_HAS_CHEQUE_IN_HAND when the ledger goes with the customer and is not settled.',
+        description: 'Menu-10 delete right. 409 CUSTOMER_IN_USE (first, with uses[]) when any document but a cancelled one, a voucher or a master uses it; ' +
+            '409 CUSTOMER_HAS_BALANCE / CUSTOMER_HAS_CHEQUE_IN_HAND when the ledger goes with the customer and is not settled.',
     }),
     (0, swagger_1.ApiConflictResponse)({ type: customer_response_dto_1.CustomerErrorResponseDto }),
     (0, swagger_1.ApiForbiddenResponse)({ type: customer_response_dto_1.CustomerErrorResponseDto }),

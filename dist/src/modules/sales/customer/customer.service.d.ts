@@ -20,6 +20,7 @@ export declare class CustomerService {
     private withLastBilled;
     deleteCheck(cusId: string): Promise<PartyDeleteCheck>;
     private assertDeleteRight;
+    assertSaveRight(isCreate: boolean): Promise<unknown>;
     private loadLiveCustomer;
     softDelete(cusId: string): Promise<{
         cusId: string;

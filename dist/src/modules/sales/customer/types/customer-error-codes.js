@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CustomerErrorCode = void 0;
+exports.CUSTOMER_RIGHT_PREFIX = exports.CustomerErrorCode = void 0;
 var CustomerErrorCode;
 (function (CustomerErrorCode) {
     CustomerErrorCode["NAME_REQUIRED"] = "CUSTOMER_NAME_REQUIRED";
@@ -29,5 +29,7 @@ var CustomerErrorCode;
     CustomerErrorCode["GSTIN_NOT_ALLOWED"] = "CUSTOMER_GSTIN_NOT_ALLOWED";
     CustomerErrorCode["OVERSEAS_STATE"] = "CUSTOMER_OVERSEAS_STATE";
     CustomerErrorCode["COMPANY_HAS_BOOKS"] = "CUSTOMER_COMPANY_HAS_BOOKS";
+    CustomerErrorCode["IN_USE"] = "CUSTOMER_IN_USE";
 })(CustomerErrorCode || (exports.CustomerErrorCode = CustomerErrorCode = {}));
+exports.CUSTOMER_RIGHT_PREFIX = 'CUSTOMER';
 //# sourceMappingURL=customer-error-codes.js.map

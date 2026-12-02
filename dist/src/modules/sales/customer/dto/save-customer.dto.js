@@ -72,6 +72,7 @@ class SaveCustomerDto {
     cusLoadingCharge;
     cusUnloadingCharge;
     cusGstNo;
+    cusGstinConfirmed;
     cusPanNo;
     cusGstType;
     cusEcommerceGstin;
@@ -425,6 +426,16 @@ __decorate([
     (0, party_gstin_1.NullableUpperPattern)(15, 'isGstin', exports.CUSTOMER_GSTIN_PATTERN, 'a 15-character GSTIN'),
     __metadata("design:type", Object)
 ], SaveCustomerDto.prototype, "cusGstNo", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        description: 'Masters batch 12-01: the operator saw PARTY_GSTIN_IN_USE (409, confirmable: true — the GST No ' +
+            'is already on another supplier / customer / ledger of the company) and chose to save anyway. ' +
+            'Never stored.',
+        example: true,
+    }),
+    (0, dtoDecorators_1.OptionalNotNullBoolean)(),
+    __metadata("design:type", Boolean)
+], SaveCustomerDto.prototype, "cusGstinConfirmed", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         maxLength: 10,

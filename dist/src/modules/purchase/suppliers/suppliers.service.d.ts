@@ -18,6 +18,7 @@ export declare class SuppliersService {
     save(rawDto: SaveSupplierDto): Promise<SupplierSavePayload>;
     getById(supId: string): Promise<SupplierPayload>;
     deleteCheck(supId: string): Promise<PartyDeleteCheck>;
+    assertSaveRight(isCreate: boolean): Promise<unknown>;
     private assertDeleteRight;
     private loadLiveSupplier;
     softDelete(supId: string): Promise<{

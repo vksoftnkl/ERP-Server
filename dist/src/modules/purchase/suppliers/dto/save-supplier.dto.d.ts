@@ -27,6 +27,7 @@ export declare class SaveSupplierDto {
     supCashDiscPerc?: number;
     supCollectionDays?: number[];
     supGstNo?: string | null;
+    supGstinConfirmed?: boolean;
     supStateCode: string;
     supPanNo?: string | null;
     supGstType: string;

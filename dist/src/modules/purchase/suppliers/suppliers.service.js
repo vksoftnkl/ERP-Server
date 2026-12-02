@@ -16,6 +16,7 @@ const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const account_ledger_masters_service_1 = require("../../accountsModule/accountLedgerMasters/account-ledger-masters.service");
 const supplier_error_codes_1 = require("./types/supplier-error-codes");
 const rights_1 = require("../../../common/posting/rights");
+const party_gstin_duplicate_1 = require("../../../common/party/party-gstin-duplicate");
 const party_balance_service_1 = require("../../../common/party/party-balance.service");
 const party_sync_service_1 = require("../../../common/party/party-sync.service");
 const party_detail_map_1 = require("../../../common/party/party-detail.map");
@@ -39,6 +40,11 @@ const SUPPLIER_FIELDS_FROM_LINKED_LEDGER = [
 const SUPPLIER_LINK_MAX_LENGTH = {
     supMailId: 120,
     supRegionName: 200,
+};
+const SUPPLIER_DELETE_CODES = {
+    hasBalance: supplier_error_codes_1.SupplierErrorCode.HAS_BALANCE,
+    hasChequeInHand: supplier_error_codes_1.SupplierErrorCode.HAS_CHEQUE_IN_HAND,
+    inUse: supplier_error_codes_1.SupplierErrorCode.IN_USE,
 };
 let SuppliersService = class SuppliersService {
     prisma;
@@ -89,15 +95,26 @@ let SuppliersService = class SuppliersService {
         return this.prisma.$transaction(async (tx) => {
             await this.assertDeleteRight(tx);
             await this.loadLiveSupplier(tx, supId);
+            const ledger = await tx.accLedgerMaster.findFirst({
+                where: { ledId: supId, ledIsDeleted: false },
+                select: { ledId: true },
+            });
             return this.partyBalanceService.deleteCheck(tx, {
                 partyId: supId,
                 role: 'SUPPLIER',
                 otherRoleLive: (await this.findCustomerRole(tx, supId)) !== null,
-                codes: {
-                    hasBalance: supplier_error_codes_1.SupplierErrorCode.HAS_BALANCE,
-                    hasChequeInHand: supplier_error_codes_1.SupplierErrorCode.HAS_CHEQUE_IN_HAND,
-                },
+                ledgerLive: ledger !== null,
+                codes: SUPPLIER_DELETE_CODES,
             });
+        });
+    }
+    assertSaveRight(isCreate) {
+        return (0, rights_1.assertMenuRight)(this.prisma, {
+            userId: this.requestContextService.getUserId() ?? null,
+            menuId: SUPPLIER_MENU_ID,
+            right: isCreate ? 'create' : 'edit',
+            codePrefix: supplier_error_codes_1.SUPPLIER_RIGHT_PREFIX,
+            action: isCreate ? 'add suppliers' : 'change suppliers',
         });
     }
     assertDeleteRight(tx) {
@@ -105,7 +122,7 @@ let SuppliersService = class SuppliersService {
             userId: this.requestContextService.getUserId() ?? null,
             menuId: SUPPLIER_MENU_ID,
             right: 'delete',
-            codePrefix: 'PURCHASE_SUPPLIER',
+            codePrefix: supplier_error_codes_1.SUPPLIER_RIGHT_PREFIX,
             action: 'delete suppliers',
         });
     }
@@ -122,19 +139,15 @@ let SuppliersService = class SuppliersService {
             const existing = await this.loadLiveSupplier(tx, supId);
             const ledger = await this.partyBalanceService.lockLedger(tx, supId);
             const otherRoleLive = (await this.findCustomerRole(tx, supId)) !== null;
-            if (ledger && !ledger.ledIsDeleted && !otherRoleLive) {
-                const check = await this.partyBalanceService.deleteCheck(tx, {
-                    partyId: supId,
-                    role: 'SUPPLIER',
-                    otherRoleLive,
-                    codes: {
-                        hasBalance: supplier_error_codes_1.SupplierErrorCode.HAS_BALANCE,
-                        hasChequeInHand: supplier_error_codes_1.SupplierErrorCode.HAS_CHEQUE_IN_HAND,
-                    },
-                });
-                if (!check.canDelete) {
-                    (0, module_service_utils_1.throwConflict)('Supplier cannot be deleted', check.refusals);
-                }
+            const check = await this.partyBalanceService.deleteCheck(tx, {
+                partyId: supId,
+                role: 'SUPPLIER',
+                otherRoleLive,
+                ledgerLive: ledger !== undefined && !ledger.ledIsDeleted,
+                codes: SUPPLIER_DELETE_CODES,
+            });
+            if (!check.canDelete) {
+                (0, module_service_utils_1.throwConflict)('Supplier cannot be deleted', check.refusals);
             }
             const modifiedOn = new Date();
             const result = await tx.supplier.updateMany({
@@ -230,6 +243,13 @@ let SuppliersService = class SuppliersService {
                 await this.ensureSupplierGroupExists(tx, data.supGroupId);
                 const companyId = (0, module_service_utils_1.isPresentField)(dto, 'supCompanyId') ? (dto.supCompanyId ?? null) : null;
                 await this.ensureNameIsUnique(tx, normalizedName, companyId, linkLedger?.ledId);
+                await (0, party_gstin_duplicate_1.assertGstinFree)(tx, {
+                    gstin: dto.supGstNo,
+                    companyId,
+                    excludeId: linkLedger?.ledId ?? null,
+                    field: 'supGstNo',
+                    confirmed: dto.supGstinConfirmed,
+                });
                 if (linkLedger) {
                     const linked = await this.createSupplierOnLedger(tx, data, linkLedger);
                     const customerLive = (await this.findCustomerRole(tx, linkLedger.ledId)) !== null;
@@ -356,6 +376,18 @@ let SuppliersService = class SuppliersService {
                     ? (saveSupplierDto.supCompanyId ?? null)
                     : existing.supCompanyId;
                 await this.ensureNameIsUnique(tx, normalizedName, nextCompanyId, supId);
+                const nextGstNo = (0, module_service_utils_1.isPresentField)(saveSupplierDto, 'supGstNo')
+                    ? saveSupplierDto.supGstNo
+                    : existing.supGstNo;
+                if ((0, party_gstin_duplicate_1.gstinCheckNeeded)(false, { gstin: nextGstNo, companyId: nextCompanyId }, { gstin: existing.supGstNo, companyId: existing.supCompanyId })) {
+                    await (0, party_gstin_duplicate_1.assertGstinFree)(tx, {
+                        gstin: nextGstNo,
+                        companyId: nextCompanyId,
+                        excludeId: supId,
+                        field: 'supGstNo',
+                        confirmed: saveSupplierDto.supGstinConfirmed,
+                    });
+                }
                 const linkedLedger = lockedLedger && !lockedLedger.ledIsDeleted
                     ? await tx.accLedgerMaster.findFirst({
                         where: { ledId: supId, ledIsDeleted: false },

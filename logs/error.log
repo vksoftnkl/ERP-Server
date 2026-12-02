@@ -22534,3 +22534,6 @@ Raw query failed. Code: `23505`. Message: `Key (avh_company_id, avh_branch_id, a
 2026-12-01T05:14:12.798Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
 2026-12-01T06:35:25.002Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
 2026-12-01T08:03:51.102Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011
+2026-12-01T13:03:18.219Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-12-01T13:48:30.392Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS
+2026-12-01T13:48:34.658Z ERROR [HttpError] 503 GET /api/v1/gst/search code=GSTIN_LOOKUP_COMPANY_GSTIN_MISSING platform=- build=- version=- device=019f27d5-9175-7064-8360-6fc07dedab17 company=- user=VKPOS

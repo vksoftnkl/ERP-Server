@@ -22,11 +22,17 @@ const party_detail_map_1 = require("../../../common/party/party-detail.map");
 const party_gst_type_1 = require("../../../common/party/party-gst-type");
 const party_billed_1 = require("../../../common/party/party-billed");
 const customer_error_codes_1 = require("./types/customer-error-codes");
+const party_gstin_duplicate_1 = require("../../../common/party/party-gstin-duplicate");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
 const request_context_service_1 = require("../../../common/request-context/request-context.service");
 const CUSTOMER_TABLE_NAME = 'customers';
 const CUSTOMER_AUDIT_SCREEN_NAME = 'Customer Master';
 const CUSTOMER_MENU_ID = 10;
+const CUSTOMER_DELETE_CODES = {
+    hasBalance: customer_error_codes_1.CustomerErrorCode.HAS_BALANCE,
+    hasChequeInHand: customer_error_codes_1.CustomerErrorCode.HAS_CHEQUE_IN_HAND,
+    inUse: customer_error_codes_1.CustomerErrorCode.IN_USE,
+};
 const CUSTOMER_ZERO_WHEN_CLEARED_FIELDS = [
     'cusCreditBillLimit',
     'cusCreditAmtLimit',
@@ -222,14 +228,16 @@ let CustomerService = class CustomerService {
         return this.prisma.$transaction(async (tx) => {
             await this.assertDeleteRight(tx);
             await this.loadLiveCustomer(tx, cusId);
+            const ledger = await tx.accLedgerMaster.findFirst({
+                where: { ledId: cusId, ledIsDeleted: false },
+                select: { ledId: true },
+            });
             return this.partyBalanceService.deleteCheck(tx, {
                 partyId: cusId,
                 role: 'CUSTOMER',
                 otherRoleLive: (await this.findSupplierRole(tx, cusId)) !== null,
-                codes: {
-                    hasBalance: customer_error_codes_1.CustomerErrorCode.HAS_BALANCE,
-                    hasChequeInHand: customer_error_codes_1.CustomerErrorCode.HAS_CHEQUE_IN_HAND,
-                },
+                ledgerLive: ledger !== null,
+                codes: CUSTOMER_DELETE_CODES,
             });
         });
     }
@@ -238,8 +246,17 @@ let CustomerService = class CustomerService {
             userId: this.requestContextService.getUserId() ?? null,
             menuId: CUSTOMER_MENU_ID,
             right: 'delete',
-            codePrefix: 'CUSTOMER',
+            codePrefix: customer_error_codes_1.CUSTOMER_RIGHT_PREFIX,
             action: 'delete customers',
+        });
+    }
+    assertSaveRight(isCreate) {
+        return (0, rights_1.assertMenuRight)(this.prisma, {
+            userId: this.requestContextService.getUserId() ?? null,
+            menuId: CUSTOMER_MENU_ID,
+            right: isCreate ? 'create' : 'edit',
+            codePrefix: customer_error_codes_1.CUSTOMER_RIGHT_PREFIX,
+            action: isCreate ? 'add customers' : 'change customers',
         });
     }
     async loadLiveCustomer(tx, cusId) {
@@ -255,19 +272,15 @@ let CustomerService = class CustomerService {
             const existing = await this.loadLiveCustomer(tx, cusId);
             const ledger = await this.partyBalanceService.lockLedger(tx, cusId);
             const otherRoleLive = (await this.findSupplierRole(tx, cusId)) !== null;
-            if (ledger && !ledger.ledIsDeleted && !otherRoleLive) {
-                const check = await this.partyBalanceService.deleteCheck(tx, {
-                    partyId: cusId,
-                    role: 'CUSTOMER',
-                    otherRoleLive,
-                    codes: {
-                        hasBalance: customer_error_codes_1.CustomerErrorCode.HAS_BALANCE,
-                        hasChequeInHand: customer_error_codes_1.CustomerErrorCode.HAS_CHEQUE_IN_HAND,
-                    },
-                });
-                if (!check.canDelete) {
-                    (0, module_service_utils_1.throwConflict)('Customer cannot be deleted', check.refusals);
-                }
+            const check = await this.partyBalanceService.deleteCheck(tx, {
+                partyId: cusId,
+                role: 'CUSTOMER',
+                otherRoleLive,
+                ledgerLive: ledger !== undefined && !ledger.ledIsDeleted,
+                codes: CUSTOMER_DELETE_CODES,
+            });
+            if (!check.canDelete) {
+                (0, module_service_utils_1.throwConflict)('Customer cannot be deleted', check.refusals);
             }
             const modifiedOn = new Date();
             const result = await tx.customer.updateMany({
@@ -366,6 +379,13 @@ let CustomerService = class CustomerService {
                 await this.ensureBranchExists(tx, saveCustomerDto.cusBranchId);
                 const gstType = this.resolveGstType(dto.cusGstType, dto.cusGstNo, normalizedStateCode);
                 data.cusGstType = gstType;
+                await (0, party_gstin_duplicate_1.assertGstinFree)(tx, {
+                    gstin: dto.cusGstNo,
+                    companyId: data.cusCompanyId ?? null,
+                    excludeId: linkLedger?.ledId ?? null,
+                    field: 'cusGstNo',
+                    confirmed: dto.cusGstinConfirmed,
+                });
                 if (linkLedger) {
                     const linked = await this.createCustomerOnLedger(tx, data, linkLedger);
                     const supplierLive = (await this.findSupplierRole(tx, linkLedger.ledId)) !== null;
@@ -547,6 +567,18 @@ let CustomerService = class CustomerService {
                 const gstType = this.resolveGstType((0, module_service_utils_1.isPresentField)(saveCustomerDto, 'cusGstType')
                     ? saveCustomerDto.cusGstType
                     : existing.cusGstType, (0, module_service_utils_1.isPresentField)(saveCustomerDto, 'cusGstNo') ? saveCustomerDto.cusGstNo : existing.cusGstNo, normalizedStateCode);
+                const nextGstNo = (0, module_service_utils_1.isPresentField)(saveCustomerDto, 'cusGstNo')
+                    ? saveCustomerDto.cusGstNo
+                    : existing.cusGstNo;
+                if ((0, party_gstin_duplicate_1.gstinCheckNeeded)(false, { gstin: nextGstNo, companyId: nextCompanyId }, { gstin: existing.cusGstNo, companyId: existing.cusCompanyId })) {
+                    await (0, party_gstin_duplicate_1.assertGstinFree)(tx, {
+                        gstin: nextGstNo,
+                        companyId: nextCompanyId,
+                        excludeId: cusId,
+                        field: 'cusGstNo',
+                        confirmed: saveCustomerDto.cusGstinConfirmed,
+                    });
+                }
                 const linkedLedger = lockedLedger && !lockedLedger.ledIsDeleted
                     ? await tx.accLedgerMaster.findFirst({
                         where: { ledId: cusId, ledIsDeleted: false },

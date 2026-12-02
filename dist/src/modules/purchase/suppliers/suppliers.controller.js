@@ -32,6 +32,7 @@ let SuppliersController = class SuppliersController {
         this.dataChangeService = dataChangeService;
     }
     async save(saveSupplierDto, request) {
+        await this.suppliersService.assertSaveRight(!saveSupplierDto.supId);
         const data = await this.suppliersService.save(saveSupplierDto);
         if (data.partySync?.otherRoleUpdated) {
             this.dataChangeService.publish({
@@ -74,10 +75,16 @@ exports.SuppliersController = SuppliersController;
 __decorate([
     (0, common_1.Post)('create'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Create or update supplier (by supId presence)' }),
+    (0, swagger_1.ApiOperation)({
+        summary: 'Create or update supplier (by supId presence)',
+        description: 'Menu-22 right: create (no supId) or edit (supId) — 403 PURCHASE_SUPPLIER_RIGHT_CREATE / _EDIT. ' +
+            '409 PARTY_GSTIN_IN_USE (confirmable) when the GST No is new or changed and another supplier / ' +
+            'customer / ledger of the company holds it; re-post with supGstinConfirmed: true to save anyway.',
+    }),
     (0, swagger_1.ApiCreatedResponse)({ type: supplier_response_dto_1.SupplierSuccessSaveDto }),
     (0, swagger_1.ApiBadRequestResponse)({ type: supplier_response_dto_1.SupplierErrorResponseDto }),
     (0, swagger_1.ApiConflictResponse)({ type: supplier_response_dto_1.SupplierErrorResponseDto }),
+    (0, swagger_1.ApiForbiddenResponse)({ type: supplier_response_dto_1.SupplierErrorResponseDto }),
     (0, swagger_1.ApiNotFoundResponse)({ type: supplier_response_dto_1.SupplierErrorResponseDto }),
     __param(0, (0, common_1.Body)()),
     __param(1, (0, common_1.Req)()),
@@ -102,8 +109,8 @@ __decorate([
     (0, common_1.Get)('delete-check'),
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, swagger_1.ApiOperation)({
-        summary: 'Would DELETE /suppliers/delete go through? (balance per company, cheques, drafts)',
-        description: 'Party rules D1-4. 200 even when the delete would be refused: canDelete / refusalCode / refusals[] say why. Needs the menu-22 delete right.',
+        summary: 'Would DELETE /suppliers/delete go through? (uses, balance per company, cheques, drafts)',
+        description: 'Party rules D1-4. 200 even when the delete would be refused: canDelete / refusalCode / refusals[] say why; uses[] lists what uses the supplier. Needs the menu-22 delete right.',
     }),
     (0, swagger_1.ApiQuery)({ name: 'supId', schema: { type: 'string', format: 'uuid' } }),
     (0, swagger_1.ApiOkResponse)({ type: party_response_dto_1.PartyDeleteCheckSuccessDto }),
@@ -119,7 +126,8 @@ __decorate([
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, swagger_1.ApiOperation)({
         summary: 'Soft delete supplier by id',
-        description: 'Menu-22 delete right. 409 PURCHASE_SUPPLIER_HAS_BALANCE / _HAS_CHEQUE_IN_HAND when the ledger goes with the supplier and is not settled.',
+        description: 'Menu-22 delete right. 409 PURCHASE_SUPPLIER_IN_USE (first, with uses[]) when any document but a cancelled one, a voucher or a master uses it; ' +
+            '409 PURCHASE_SUPPLIER_HAS_BALANCE / _HAS_CHEQUE_IN_HAND when the ledger goes with the supplier and is not settled.',
     }),
     (0, swagger_1.ApiConflictResponse)({ type: supplier_response_dto_1.SupplierErrorResponseDto }),
     (0, swagger_1.ApiForbiddenResponse)({ type: supplier_response_dto_1.SupplierErrorResponseDto }),

@@ -7,12 +7,21 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PartyBalanceService = void 0;
+exports.inUseRefusal = inUseRefusal;
 exports.withFigures = withFigures;
 exports.formatRupees = formatRupees;
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 const error_wording_1 = require("../error-wording/error-wording");
 const voucher_books_sql_1 = require("../../modules/reports/common/voucher-books.sql");
+const party_usage_1 = require("./party-usage");
+function inUseRefusal(field, code, subject, uses) {
+    const what = (0, party_usage_1.describeUses)(uses);
+    return {
+        ...withFigures({ field, code, message: `The ${subject} is in use: ${what}; a used ${subject} is deactivated, not deleted` }, `It is in use: ${what}.`),
+        uses,
+    };
+}
 const FAR_FUTURE = '9999-12-31';
 const ROLE_WORD = { CUSTOMER: 'customer', SUPPLIER: 'supplier' };
 let PartyBalanceService = class PartyBalanceService {
@@ -136,15 +145,23 @@ let PartyBalanceService = class PartyBalanceService {
         });
         return { companyId: hit.company_id, companyName: company?.compName ?? null };
     }
+    uses(tx, ledId, scope, withOwners = false) {
+        return (0, party_usage_1.partyUses)(tx, ledId, scope, withOwners);
+    }
     async deleteCheck(tx, input) {
         const { partyId, role, otherRoleLive, codes } = input;
-        const [balances, chequesInHand, warnings] = await Promise.all([
-            otherRoleLive ? Promise.resolve([]) : this.balances(tx, partyId),
+        const ledgerGoes = !otherRoleLive && input.ledgerLive !== false;
+        const [balances, chequesInHand, warnings, uses] = await Promise.all([
+            ledgerGoes ? this.balances(tx, partyId) : Promise.resolve([]),
             this.chequesInHand(tx, partyId),
             this.warnings(tx, partyId),
+            this.uses(tx, partyId, ledgerGoes ? 'LEDGER' : role, ledgerGoes),
         ]);
         const refusals = [];
-        if (!otherRoleLive && balances.length > 0) {
+        if (uses.length > 0) {
+            refusals.push(inUseRefusal(role === 'CUSTOMER' ? 'cusId' : 'supId', codes.inUse, ROLE_WORD[role], uses));
+        }
+        if (ledgerGoes && balances.length > 0) {
             const first = balances[0];
             const amount = formatRupees(first.amount.abs());
             const side = first.amount.isNegative() ? 'Cr' : 'Dr';
@@ -155,7 +172,7 @@ let PartyBalanceService = class PartyBalanceService {
                 message: `The ${ROLE_WORD[role]}'s ledger balance is ${first.amount.abs().toFixed(2)} ${side.toUpperCase()} in company ${first.companyId}; a party is deleted only at a zero balance`,
             }, `This ${ROLE_WORD[role]} still has ₹${amount} ${side} in ${where}.`));
         }
-        if (!otherRoleLive && chequesInHand > 0) {
+        if (ledgerGoes && chequesInHand > 0) {
             refusals.push(withFigures({
                 field: role === 'CUSTOMER' ? 'cusId' : 'supId',
                 code: codes.hasChequeInHand,
@@ -176,6 +193,7 @@ let PartyBalanceService = class PartyBalanceService {
                 drCr: b.amount.isNegative() ? 'CR' : 'DR',
             })),
             warnings: { ...warnings, chequesInHand },
+            uses,
             refusals,
         };
     }

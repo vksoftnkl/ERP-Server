@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PartyDeleteCheckSuccessDto = exports.PartyDeleteCheckDto = exports.PartyRefusalDto = exports.PartyUserWordingDto = exports.PartyDeleteWarningsDto = exports.PartyDeleteBalanceDto = exports.PartySyncDto = void 0;
+exports.PartyDeleteCheckSuccessDto = exports.PartyDeleteCheckDto = exports.PartyRefusalDto = exports.PartyUseDto = exports.PartyUserWordingDto = exports.PartyDeleteWarningsDto = exports.PartyDeleteBalanceDto = exports.PartySyncDto = void 0;
 const swagger_1 = require("@nestjs/swagger");
 class PartySyncDto {
     otherRole;
@@ -88,11 +88,30 @@ __decorate([
     (0, swagger_1.ApiProperty)(),
     __metadata("design:type", String)
 ], PartyUserWordingDto.prototype, "todo", void 0);
+class PartyUseDto {
+    kind;
+    label;
+    count;
+}
+exports.PartyUseDto = PartyUseDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'PURCHASE_ORDER', description: 'What uses it (party-usage.ts PARTY_USE_KINDS).' }),
+    __metadata("design:type", String)
+], PartyUseDto.prototype, "kind", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'purchase orders', description: 'Singular for 1, plural otherwise.' }),
+    __metadata("design:type", String)
+], PartyUseDto.prototype, "label", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 12 }),
+    __metadata("design:type", Number)
+], PartyUseDto.prototype, "count", void 0);
 class PartyRefusalDto {
     field;
     code;
     message;
     user;
+    uses;
 }
 exports.PartyRefusalDto = PartyRefusalDto;
 __decorate([
@@ -111,6 +130,10 @@ __decorate([
     (0, swagger_1.ApiPropertyOptional)({ type: PartyUserWordingDto, description: 'Plain words with the real figures.' }),
     __metadata("design:type", PartyUserWordingDto)
 ], PartyRefusalDto.prototype, "user", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: PartyUseDto, isArray: true, description: 'On *_IN_USE: what uses it.' }),
+    __metadata("design:type", Array)
+], PartyRefusalDto.prototype, "uses", void 0);
 class PartyDeleteCheckDto {
     partyId;
     role;
@@ -120,6 +143,7 @@ class PartyDeleteCheckDto {
     refusalCode;
     balances;
     warnings;
+    uses;
     refusals;
 }
 exports.PartyDeleteCheckDto = PartyDeleteCheckDto;
@@ -155,6 +179,14 @@ __decorate([
     (0, swagger_1.ApiProperty)({ type: PartyDeleteWarningsDto }),
     __metadata("design:type", PartyDeleteWarningsDto)
 ], PartyDeleteCheckDto.prototype, "warnings", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        type: PartyUseDto,
+        isArray: true,
+        description: 'What uses the party (empty = unused): the role documents, and every other use of the ledger when the ledger goes too. Not empty = refused with *_IN_USE.',
+    }),
+    __metadata("design:type", Array)
+], PartyDeleteCheckDto.prototype, "uses", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ type: PartyRefusalDto, isArray: true, description: 'What DELETE would refuse with.' }),
     __metadata("design:type", Array)
