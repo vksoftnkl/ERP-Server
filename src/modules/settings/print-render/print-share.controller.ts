@@ -103,7 +103,7 @@ export class PrintShareController {
       versionId: dto.versionId,
       docId: dto.docId,
       companyId,
-      branchId: dto.branchId ?? this.requestContextService.getBranchId(),
+      branchId: dto.branchId ?? this.requestContextService.getWorkBranchId(),
       accYear: dto.accYear ?? null,
       deviceId: dto.deviceId ?? this.requestContextService.getDeviceId(),
       userId: this.requestContextService.getUserId(),

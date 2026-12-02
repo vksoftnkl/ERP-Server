@@ -49,6 +49,7 @@ describe('ItemHsnCheckService.assertHsn', () => {
     const requestContext = {
       getCompanyId: () => COMPANY,
       getBranchId: () => null,
+      getWorkBranchId: () => null,
       getDeviceId: () => null,
       getUserId: () => null,
     };

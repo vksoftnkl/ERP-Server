@@ -81,7 +81,7 @@ export class ItemHsnCheckService {
     }
     const effective = await this.appSettingValueService.resolveEffective({
       companyId,
-      branchId: dto.item_branch_id || this.requestContext.getBranchId() || undefined,
+      branchId: dto.item_branch_id || this.requestContext.getWorkBranchId() || undefined,
       deviceId: this.requestContext.getDeviceId() ?? undefined,
       userId: this.requestContext.getUserId() ?? undefined,
     });

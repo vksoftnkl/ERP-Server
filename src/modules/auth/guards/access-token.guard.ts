@@ -11,13 +11,19 @@ import { IS_PUBLIC_KEY } from '../../../common/decorators/public.decorator';
 import { IS_OPTIONAL_AUTH_KEY } from '../../../common/decorators/optional-auth.decorator';
 import { PASSWORD_CHANGE_ALLOWED_KEY } from '../../../common/decorators/password-change-allowed.decorator';
 import { PrismaService } from '../../../database/prisma/prisma.service';
-import { RequestContextService } from '../../../common/request-context/request-context.service';
+import {
+  RequestContextService,
+  type RequestContextScope,
+} from '../../../common/request-context/request-context.service';
 import { AuthEpochService } from '../../app-version/services/auth-epoch.service';
 import { AuthSessionService } from '../auth-session.service';
 import { AccessTokenPayload, TokenService } from '../token.service';
 import { AuthErrorCode, authErrorBody } from '../types/auth-error-codes';
+import { resolveHeaderScope } from './header-scope';
 type RequestWithUser = Request & {
   user?: AccessTokenPayload;
+  /** The company / branch this request works in (see RequestContextScope). */
+  contextScope?: RequestContextScope;
 };
 @Injectable()
 export class AccessTokenGuard implements CanActivate {
@@ -71,6 +77,18 @@ export class AccessTokenGuard implements CanActivate {
     if (request.user.pwc === true && !this.isPasswordChangeAllowed(context)) {
       await this.assertPasswordChanged(request.user.sub);
     }
+    // Owner's option 1 (2026-12-02): a token with no company works in the company / branch the
+    // operator picked at login (X-Company-Id / X-Branch-Id), once checked; 403 otherwise. A
+    // token with a company never reads them, and a request without them is unchanged.
+    const picked = await resolveHeaderScope(this.prisma, request.user, request.headers);
+    if (picked) {
+      this.requestContextService.setCompanyId(picked.companyId);
+      this.requestContextService.setHeaderBranchId(picked.branchId);
+    }
+    request.contextScope = {
+      company_id: request.user.company_id ?? picked?.companyId ?? null,
+      branch_id: request.user.branch_id ?? picked?.branchId ?? null,
+    };
     return true;
   }
   /**

@@ -127,6 +127,7 @@ describe('GstinLookupService', () => {
       {
         getCompanyId: () => companyId,
         getBranchId: () => 'b1',
+        getWorkBranchId: () => 'b1',
         getUserId: () => 'u1',
       } as unknown as RequestContextService,
       { decrypt: (v: string) => v.replace(/^enc:/, '') } as unknown as GstCryptoService,

@@ -75,6 +75,20 @@ export enum AuthErrorCode {
   NEW_PASSWORD_TOO_SHORT = 'AUTH_NEW_PASSWORD_TOO_SHORT',
   /** POST /auth/change-password (400, field `newPassword`): the new password is the current one. */
   NEW_PASSWORD_SAME = 'AUTH_NEW_PASSWORD_SAME',
+  /**
+   * 403 on any guarded route (field `x-company-id`, owner's option 1, 2026-12-02): the token
+   * carries no company and the X-Company-Id header is not a uuid, or names a company that is
+   * unknown, inactive or deleted, or (a token with a counter branch) is not that branch's own
+   * company (guards/header-scope.ts). Never sent while the token has a company.
+   */
+  COMPANY_NOT_ALLOWED = 'AUTH_COMPANY_NOT_ALLOWED',
+  /**
+   * 403 on any guarded route (field `x-branch-id`): the token carries no company and the
+   * X-Branch-Id header is not a uuid, names no active branch of the X-Company-Id company, or
+   * came without an X-Company-Id. Never sent while the token has a company or a branch of its
+   * own (the header is then not read).
+   */
+  BRANCH_NOT_ALLOWED = 'AUTH_BRANCH_NOT_ALLOWED',
 }
 
 export interface AuthErrorDetail extends ModuleErrorDetail {

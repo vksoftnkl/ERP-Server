@@ -149,7 +149,7 @@ export class PrintTemplateAssignmentController {
     const data = await this.printTemplateAssignmentService.resolve({
       ...queryDto,
       companyId,
-      branchId: queryDto.branchId ?? this.requestContextService.getBranchId(),
+      branchId: queryDto.branchId ?? this.requestContextService.getWorkBranchId(),
       deviceId: queryDto.deviceId ?? this.requestContextService.getDeviceId(),
     });
     return { success: true, message: 'Print template resolved successfully', data };

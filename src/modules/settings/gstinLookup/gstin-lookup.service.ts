@@ -520,7 +520,7 @@ export class GstinLookupService {
       await this.prisma.gstApiLog.create({
         data: {
           galCompanyId: companyId,
-          galBranchId: this.requestContextService.getBranchId(),
+          galBranchId: this.requestContextService.getWorkBranchId(),
           galAccYear: istAccYear(startedOn),
           galGpvId: route.provider.gpvId,
           galService: SERVICE,

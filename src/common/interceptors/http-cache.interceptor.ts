@@ -23,6 +23,14 @@ type CacheableRequest = {
     branch_id?: string | null;
     device_id?: string | null;
   };
+  /**
+   * Set by AccessTokenGuard too: the company / branch the request works in. The token's, else
+   * (a token with no company) the X-Company-Id / X-Branch-Id the guard checked (2026-12-02).
+   */
+  contextScope?: {
+    company_id?: string | null;
+    branch_id?: string | null;
+  };
 };
 const CACHE_SKIP_PATH_SEGMENTS = new Set(['auth', 'profile', 'health']);
 const isNil = (value: unknown): value is null | undefined => value === null || value === undefined;
@@ -115,11 +123,16 @@ export class HttpCacheInterceptor extends CacheInterceptor {
    * depend on the user (rights), the company, the branch and the counter, all of which come
    * from the verified token, so all four join the key. A call with no token shares the URL's
    * key, unless it names a user in x-user-id (RequestContextMiddleware reads that header).
+   * The company and branch are the request's (contextScope): for a token with no company,
+   * the ones the operator picked, so one company's answer never reaches another (2026-12-02).
+   * Without contextScope, or for a token that carries them, they are the token's as before.
    */
   private askerOf(request: CacheableRequest): string {
     const user = request.user;
     if (user && typeof user.sub === 'string' && user.sub) {
-      return `u=${user.sub};c=${user.company_id ?? ''};b=${user.branch_id ?? ''};d=${user.device_id ?? ''}`;
+      const company = request.contextScope?.company_id ?? user.company_id ?? '';
+      const branch = request.contextScope?.branch_id ?? user.branch_id ?? '';
+      return `u=${user.sub};c=${company};b=${branch};d=${user.device_id ?? ''}`;
     }
     const header = request.headers?.['x-user-id'];
     return typeof header === 'string' && header.trim() ? `x=${header.trim()}` : '';

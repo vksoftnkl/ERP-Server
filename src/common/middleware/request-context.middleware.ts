@@ -10,11 +10,14 @@ export class RequestContextMiddleware implements NestMiddleware {
       {
         ipAddress: this.extractClientIp(request),
         userId: this.extractUserIdHeader(request),
-        // Populated by AccessTokenGuard from the verified token — never from headers.
+        // Populated by AccessTokenGuard from the verified token. The one exception: a token
+        // with no company takes the X-Company-Id / X-Branch-Id the guard has checked
+        // (auth/guards/header-scope.ts); this middleware never reads them.
         userType: null,
         companyId: null,
         branchId: null,
         deviceId: null,
+        headerBranchId: null,
       },
       next,
     );

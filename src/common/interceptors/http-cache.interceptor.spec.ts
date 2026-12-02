@@ -24,6 +24,7 @@ const contextFor = (options: {
   controller?: new () => unknown;
   headers?: Record<string, string>;
   user?: Record<string, string | null>;
+  contextScope?: Record<string, string | null>;
   requestHeaders?: Record<string, string>;
 }) =>
   ({
@@ -35,6 +36,7 @@ const contextFor = (options: {
         method: options.method ?? 'GET',
         originalUrl: options.originalUrl ?? '/api/v1/items/list',
         user: options.user,
+        contextScope: options.contextScope,
         headers: options.requestHeaders ?? {},
       }),
       getResponse: () => ({
@@ -120,6 +122,24 @@ describe('HttpCacheInterceptor', () => {
       expect(keys.size).toBe(5);
       // the same asker again: the same key (the cache still works)
       expect(key({ ...asker })).toBe(key(asker));
+    });
+
+    it("keys a no-company token on the company / branch picked at login (contextScope, 12-02)", () => {
+      const user = { sub: 'u1', company_id: null, branch_id: null, device_id: null };
+      const key = (contextScope?: Record<string, string | null>) =>
+        interceptor.trackBy(contextFor({ originalUrl: '/api/v1/vehicles/get', user, contextScope }));
+      expect(key()).toBe('/api/v1/vehicles/get|u=u1;c=;b=;d=');
+      expect(key({ company_id: null, branch_id: null })).toBe(key());
+      expect(key({ company_id: 'cA', branch_id: 'bA' })).toBe('/api/v1/vehicles/get|u=u1;c=cA;b=bA;d=');
+      // another picked company is another key: company A's answer never reaches company B
+      expect(key({ company_id: 'cB', branch_id: 'bB' })).not.toBe(key({ company_id: 'cA', branch_id: 'bA' }));
+      // a token that carries its company: the same key as before contextScope existed
+      const own = { sub: 'u2', company_id: 'c1', branch_id: 'b1', device_id: 'd1' };
+      expect(
+        interceptor.trackBy(
+          contextFor({ originalUrl: '/x', user: own, contextScope: { company_id: 'c1', branch_id: 'b1' } }),
+        ),
+      ).toBe('/x|u=u2;c=c1;b=b1;d=d1');
     });
 
     it('keys a call with no token on the URL, or on the x-user-id it names', () => {

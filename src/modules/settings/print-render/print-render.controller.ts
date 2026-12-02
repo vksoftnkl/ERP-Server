@@ -284,7 +284,8 @@ export class PrintRenderController {
 
     return {
       companyId,
-      branchId: dto.branchId ?? this.requestContextService.getBranchId(),
+      // The counter's branch, else the one picked at login (X-Branch-Id, no-company tokens).
+      branchId: dto.branchId ?? this.requestContextService.getWorkBranchId(),
       accYear: dto.accYear ?? null,
       docId: dto.docId ?? null,
       userId: this.requestContextService.getUserId(),

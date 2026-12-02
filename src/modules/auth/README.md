@@ -30,6 +30,7 @@ global guard then enforces those tokens on every non-public route.
 | [auth-session.service.ts](auth-session.service.ts) | Redis-backed token session store — create, assert-active, and revoke |
 | [token.service.ts](token.service.ts) | Signs and verifies HS256 access/refresh tokens; defines the token claim/payload types |
 | [guards/access-token.guard.ts](guards/access-token.guard.ts) | Global `CanActivate` guard — verifies the bearer token and seeds request context |
+| [guards/header-scope.ts](guards/header-scope.ts) | X-Company-Id / X-Branch-Id for a token with no company: checked, or 403 `AUTH_COMPANY_NOT_ALLOWED` / `AUTH_BRANCH_NOT_ALLOWED` |
 | [dto/login-auth.dto.ts](dto/login-auth.dto.ts) | Login request body (`usrLoginName`, `usrPassword`, optional device/app/ip metadata) |
 | [dto/refresh-token.dto.ts](dto/refresh-token.dto.ts) | Refresh request body (`refresh_token`, min length 16) |
 | [dto/login-response.dto.ts](dto/login-response.dto.ts) | Swagger response model returned by both `login` and `refresh` |
@@ -165,4 +166,27 @@ locking users out.
   [`assertAccessTokenIsActive`](auth-session.service.ts).
 - On success it attaches the verified payload to `request.user` and seeds
   `RequestContextService` with the user id, user type, and company id — the trusted context
-  every downstream service reads (never taken from request headers).
+  every downstream service reads.
+- **X-Company-Id / X-Branch-Id (owner's option 1, 2026-12-02;
+  [guards/header-scope.ts](guards/header-scope.ts)).** Read ONLY when the token carries no
+  company (a user with no `usr_company_id`, e.g. a SUPER ADMIN working in several companies).
+  The desktop client sends the company / branch picked at login on every request. The company
+  must be active and not deleted, the branch an active, not deleted branch of THAT company:
+  the same lists the login pickers show (`/master-lookups/name-id/all-masters?module=companies`,
+  `/master-lookups/branches/by-company/:id`) and the rule the body-company masters already
+  apply ("a user bound to none may name any live company"). Anything else is
+  `403 AUTH_COMPANY_NOT_ALLOWED` / `AUTH_BRANCH_NOT_ALLOWED` (a non-uuid, a dead or unknown
+  company, a branch of another company, X-Branch-Id without X-Company-Id). Checked per request,
+  no cache.
+  - A token WITH a company never reads them (no comparison, no refusal). A token with its own
+    (counter) branch keeps it; X-Branch-Id is then not read (sent alone, it is ignored), and
+    X-Company-Id must be that branch's own company, else `403 AUTH_COMPANY_NOT_ALLOWED`
+    (review SF1: never a company plus a counter of another company).
+  - No header = exactly as before. `@Public()` routes (login, refresh) and anonymous
+    `@OptionalAuth()` calls never read them.
+  - The company becomes `getCompanyId()`. The branch is NOT `getBranchId()` (the counter's,
+    which own-branch rights read: prices, qty slabs, recipes) but `getWorkBranchId()`
+    (counter's, else picked), used for scoping only (printing ladder, GSTIN search log, HSN
+    check settings).
+  - The guard puts the request's company / branch on `request.contextScope`; the Redis HTTP
+    cache keys on it, so one company's cached answer never reaches another.
