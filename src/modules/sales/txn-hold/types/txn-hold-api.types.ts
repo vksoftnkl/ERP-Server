@@ -100,11 +100,18 @@ export enum TxnHoldDocType {
   QUOTATION = 'QUOTATION',
   SALES_ORDER = 'SALES_ORDER',
   DELIVERY_CHALLAN = 'DELIVERY_CHALLAN',
+  // DC_RETURN / GRN / SHORTAGE_RECEIPT: in ck_txh_doc_type since migration
+  // 20261028100000_purchase_b0_prereqs, but missing here, so the GRN's and the
+  // Shortage Receipt's Hold (F9) / Pick held (F10) were refused with
+  // VALIDATION_IS_ENUM (manual test PN-F07, 2026-12-02).
+  DC_RETURN = 'DC_RETURN',
   SALE_BILL = 'SALE_BILL',
   SALE_RETURN = 'SALE_RETURN',
   PURCHASE_ORDER = 'PURCHASE_ORDER',
   PURCHASE_BILL = 'PURCHASE_BILL',
   PURCHASE_RETURN = 'PURCHASE_RETURN',
+  GRN = 'GRN',
+  SHORTAGE_RECEIPT = 'SHORTAGE_RECEIPT',
   STOCK_TRANSFER = 'STOCK_TRANSFER',
   STOCK_ADJUSTMENT = 'STOCK_ADJUSTMENT',
   RECEIPT = 'RECEIPT',
