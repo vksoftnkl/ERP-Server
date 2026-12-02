@@ -26,6 +26,7 @@ async function loadPurchaseSettings(tx, companyId, branchId) {
         closePoOnFirstBill: bool(g('close_po_on_first_bill'), false),
         poApprovalAbove: num(g('po_approval_above'), 0),
         returnSettlementDefault: pick(g('return_settlement_default'), ['ADJUST', 'ADVANCE', 'CASH'], 'ADJUST'),
+        grnSupplierRequired: bool(g('grn_supplier_required'), true),
     };
 }
 //# sourceMappingURL=purchase-settings.js.map

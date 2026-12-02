@@ -10,7 +10,8 @@ import type { VoucherLeg } from 'src/common/posting/voucher-leg.types';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { StockPostingService } from 'src/modules/stocks/posting/stock-posting.service';
-import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany } from '../common/purchase.errors';
+import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, purRefuseWith } from '../common/purchase.errors';
+import { unknownSupplierLedgers, unknownSupplierNotHere } from '../common/purchase-unknown-supplier';
 import { StatutoryService } from 'src/common/posting/statutory.service';
 import { TransportBandService, type TransportBandInput } from 'src/modules/sales/posting/transport-band.service';
 import { PurchaseTransportDto } from '../invoice/dto/save-purchase-invoice.dto';
@@ -211,6 +212,21 @@ const lineNoOf = (dto: SaveReturnDto, field: string) => {
   const m = /^lines\.(\d+)/.exec(field);
   return m ? dto.lines[Number(m[1])]?.lineNo ?? null : null;
 };
+/**
+ * Pending GRNs S-F / S-H — nothing goes back to the placeholder supplier ("SUPPLIER NOT KNOWN"): against a GRN still
+ * under it → 409 PUR_RETURN_UNKNOWN_SUPPLIER (header.srcDocId, params.grn — bill it first, then return the goods to that
+ * supplier); against a bill of it (a bill refuses it, so only a bill made before the setting named it) → 422
+ * PUR_UNKNOWN_SUPPLIER_NOT_HERE. At save / validate (the source as it is now) and again at post.
+ */
+export async function assertReturnSupplierKnown(db: Pick<Tx, '$queryRaw'>, src: { docType: 'PURCHASE_BILL' | 'GRN'; supplierId: string; refno: string }) {
+  if (!(await unknownSupplierLedgers(db, [src.supplierId])).size) return;
+  if (src.docType === 'GRN') {
+    purRefuseWith(`${src.refno} is still under SUPPLIER NOT KNOWN — bill it first; then return the goods to that supplier.`,
+                  PUR.RETURN_UNKNOWN_SUPPLIER, 'header.srcDocId', { grn: src.refno }, 409);
+  }
+  const e = unknownSupplierNotHere('header.srcDocId');
+  purRefuseMany(e.message, [e]);
+}
 const OUTCOME_TEXT: Record<string, string> = { RETURN: 'Return (debit note)', CLAIM_SENT: 'Claim — goods sent', CLAIM_DESTROYED: 'Claim — destroyed here', REPLACE: 'Replace' };
 
 @Injectable()
@@ -416,6 +432,7 @@ export class PurchaseReturnService {
   private async prepare(db: Tx | PrismaService, dto: SaveReturnDto) {
     const h = dto.header;
     const src = await this.sourceDoc(db, h.kind, h.srcDocId, h.srcAccYear);
+    await assertReturnSupplierKnown(db as Tx, src);   // Pending GRNs S-F / S-H
     const problems: { field: string; code: string; message: string }[] = [];
     if (src.status !== 'POSTED') problems.push({ field: 'header.srcDocId', code: PUR.NOT_POSTED, message: `${src.refno} is ${src.status} — only a posted ${h.kind === 'AGAINST_GRN' ? 'GRN' : 'bill'} takes a return.` });
     const lines = await this.sourceLines(db, src);
@@ -674,6 +691,13 @@ export class PurchaseReturnService {
     const pr = await tx.purReturn.findFirst({ where: { prId, prAccYear: accYear, prIsDeleted: false } });
     if (!pr) purNotFound(`Return ${prId} not found`);
     if (pr.prStatus !== 'DRAFT') purConflict(`${pr.prRefno} is ${pr.prStatus} — only a draft can be posted.`, PUR.NOT_DRAFT, 'prId');
+    // Pending GRNs S-F / S-H under the post: the source's supplier as it is now (a GRN's is its own; a bill's never changes)
+    const [srcGrn] = pr.prKind === 'AGAINST_GRN'
+      ? await tx.$queryRaw<{ sup: string | null; refno: string }[]>`SELECT grn_supplier_id AS sup, grn_refno AS refno FROM purchase.pur_grn WHERE grn_id = ${pr.prSrcDocId}::uuid AND grn_acc_year = ${pr.prSrcAccYear}::bpchar`
+      : [];
+    await assertReturnSupplierKnown(tx, pr.prKind === 'AGAINST_GRN'
+      ? { docType: 'GRN', supplierId: srcGrn?.sup ?? pr.prSupplierId, refno: srcGrn?.refno ?? pr.prOurRef ?? pr.prRefno }
+      : { docType: 'PURCHASE_BILL', supplierId: pr.prSupplierId, refno: pr.prOurRef ?? pr.prRefno });
     const lines = await tx.purReturnItem.findMany({ where: { priPrId: prId, priAccYear: accYear, priIsDeleted: false }, orderBy: { priLineNo: 'asc' } });
     // WS6: a GRN line billed after this draft was saved — its goods now go back against the bill (a bill no longer waits for a draft return)
     if (pr.prKind === 'AGAINST_GRN') {

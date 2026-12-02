@@ -13,5 +13,6 @@ export interface PurchaseSettings {
     closePoOnFirstBill: boolean;
     poApprovalAbove: number;
     returnSettlementDefault: 'ADJUST' | 'ADVANCE' | 'CASH';
+    grnSupplierRequired: boolean;
 }
 export declare function loadPurchaseSettings(tx: Prisma.TransactionClient, companyId: string, branchId: string): Promise<PurchaseSettings>;

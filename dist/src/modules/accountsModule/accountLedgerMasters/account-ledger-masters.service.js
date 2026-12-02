@@ -15,12 +15,19 @@ const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const account_ledger_master_error_codes_1 = require("./types/account-ledger-master-error-codes");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
+const module_shared_utils_1 = require("../../../common/utils/module-shared.utils");
+const rights_1 = require("../../../common/posting/rights");
+const party_usage_1 = require("../../../common/party/party-usage");
+const party_balance_service_1 = require("../../../common/party/party-balance.service");
+const party_gstin_duplicate_1 = require("../../../common/party/party-gstin-duplicate");
 const request_context_service_1 = require("../../../common/request-context/request-context.service");
 const tax_rate_reference_helper_1 = require("../../Inventory/tax-rate-master/utils/tax-rate-reference.helper");
 const ACCOUNT_LEDGER_MASTER_TABLE_NAME = 'acc_ledger_master';
 const ACCOUNT_LEDGER_MASTER_AUDIT_SCREEN_NAME = 'Account Ledger Master';
 const LEDGER_BANK_ACCOUNT_TABLE_NAME = 'acc_ledger_bank_accounts';
 const LEDGER_BANK_ACCOUNT_AUDIT_SCREEN_NAME = 'Ledger Bank Account';
+const LEDGER_MENU_ID = 53;
+const joinWords = (parts) => parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 const LEDGER_BANK_ACCOUNT_ORDER_BY = [
     { lbaIsDefault: 'desc' },
     { lbaCreatedOn: 'asc' },
@@ -45,16 +52,24 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
         this.requestContextService = requestContextService;
     }
     async save(saveAccountLedgerMasterDto) {
+        await this.assertRight(saveAccountLedgerMasterDto.ledId ? 'edit' : 'create');
         if (saveAccountLedgerMasterDto.ledId) {
             return this.updateLedger(saveAccountLedgerMasterDto);
         }
         return this.createLedger(saveAccountLedgerMasterDto);
     }
     async saveMany(saveAccountLedgerMasterDtos) {
+        if (saveAccountLedgerMasterDtos.some((dto) => !dto.ledId)) {
+            await this.assertRight('create');
+        }
+        if (saveAccountLedgerMasterDtos.some((dto) => dto.ledId)) {
+            await this.assertRight('edit');
+        }
         try {
             return await this.prisma.$transaction(async (tx) => {
                 const results = [];
                 for (const dto of saveAccountLedgerMasterDtos) {
+                    await this.routeSaveGuards(tx, dto);
                     const payload = dto.ledId
                         ? await this.updateLedgerWithinTx(dto, tx)
                         : await this.createLedgerWithinTx(dto, tx);
@@ -84,7 +99,8 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
             if (!record) {
                 (0, module_service_utils_1.throwAccountsNotFound)('Account ledger not found', 'ledId', `No active account ledger found with id ${ledId}`, account_ledger_master_error_codes_1.AccountLedgerErrorCode.NOT_FOUND);
             }
-            return this.toPayload(record);
+            const owners = await this.findLedgerOwners(this.prisma, ledId, record.ledName);
+            return { ...this.toPayload(record), ledOwners: owners };
         }
         const where = { ledIsDeleted: false };
         const [records, total] = await Promise.all([
@@ -98,6 +114,7 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
         return { data: records.map((r) => this.toPayload(r)), total };
     }
     async softDelete(ledId) {
+        await this.assertRight('delete');
         return this.prisma.$transaction(async (tx) => {
             const existing = await tx.accLedgerMaster.findFirst({
                 where: {
@@ -110,6 +127,13 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
                 (0, module_service_utils_1.throwAccountsNotFound)('Account ledger not found', 'ledId', `No active account ledger found with id ${ledId}`, account_ledger_master_error_codes_1.AccountLedgerErrorCode.NOT_FOUND);
             }
             await this.ensureLedgerHasNoOwner(tx, ledId, existing.ledName);
+            await tx.$queryRaw `SELECT led_id FROM accounts.acc_ledger_master WHERE led_id = ${ledId}::uuid FOR UPDATE`;
+            const uses = await (0, party_usage_1.partyUses)(tx, ledId, 'LEDGER');
+            if (uses.length > 0) {
+                (0, module_service_utils_1.throwAccountsConflict)('Cannot delete a ledger that is in use', [
+                    (0, party_balance_service_1.inUseRefusal)('ledId', account_ledger_master_error_codes_1.AccountLedgerErrorCode.IN_USE, 'ledger', uses),
+                ]);
+            }
             const modifiedOn = new Date();
             const result = await tx.accLedgerMaster.updateMany({
                 where: {
@@ -157,9 +181,8 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
         if (owners.length === 0) {
             return;
         }
-        const joined = (parts) => parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
-        const roles = joined(owners.map((owner) => `${owner.role} "${owner.name}"`));
-        const masters = joined(owners.map((owner) => owner.master));
+        const roles = joinWords(owners.map((owner) => `${owner.role} "${owner.name}"`));
+        const masters = joinWords(owners.map((owner) => owner.master));
         (0, module_service_utils_1.throwAccountsBadRequest)('Cannot delete a ledger that belongs to a master', [
             {
                 field: 'ledId',
@@ -169,7 +192,7 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
         ]);
     }
     async findLedgerOwners(tx, ledId, ledName) {
-        const [customer, supplier, saleAgent, employee] = await Promise.all([
+        const [customer, supplier, saleAgent, employee, purchaseAgent, transporter] = await Promise.all([
             tx.customer.findFirst({
                 where: { cusId: ledId, cusIsDeleted: false },
                 select: { cusName: true },
@@ -186,6 +209,14 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
                 where: { empLoanLedgerId: ledId, empIsDeleted: false },
                 select: { empName: true },
             }),
+            tx.purAgent.findFirst({
+                where: { pagId: ledId, pagIsDeleted: false },
+                select: { pagName: true },
+            }),
+            tx.transporterMaster.findFirst({
+                where: { trnLedgerId: ledId, trnIsDeleted: false },
+                select: { trnName: true },
+            }),
         ]);
         const owners = [];
         if (customer) {
@@ -200,11 +231,87 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
         if (employee) {
             owners.push({ role: 'employee', name: employee.empName, master: 'Employee' });
         }
+        if (purchaseAgent) {
+            owners.push({ role: 'purchase agent', name: purchaseAgent.pagName, master: 'Purchase Agent' });
+        }
+        if (transporter) {
+            owners.push({ role: 'transporter', name: transporter.trnName, master: 'Transporter' });
+        }
         return owners;
+    }
+    assertRight(right) {
+        return (0, rights_1.assertMenuRight)(this.prisma, {
+            userId: this.requestContextService.getUserId() ?? null,
+            menuId: LEDGER_MENU_ID,
+            right,
+            codePrefix: account_ledger_master_error_codes_1.LEDGER_RIGHT_PREFIX,
+            action: right === 'create' ? 'add ledgers' : right === 'delete' ? 'delete ledgers' : 'change ledgers',
+        });
+    }
+    async routeSaveGuards(tx, dto) {
+        if (!dto.ledId) {
+            await (0, party_gstin_duplicate_1.assertGstinFree)(tx, {
+                gstin: dto.ledGstinNo,
+                companyId: dto.ledCompanyId ?? null,
+                field: 'ledGstinNo',
+                confirmed: dto.ledGstinConfirmed,
+            });
+            return;
+        }
+        const existing = await tx.accLedgerMaster.findFirst({
+            where: { ledId: dto.ledId, ledIsDeleted: false },
+            select: { ledName: true, ledGstinNo: true, ledCompanyId: true },
+        });
+        if (!existing) {
+            return;
+        }
+        const owners = await this.findLedgerOwners(tx, dto.ledId, existing.ledName);
+        if (owners.length > 0) {
+            const roles = joinWords(owners.map((owner) => `${owner.role} "${owner.name}"`));
+            const masters = joinWords(owners.map((owner) => owner.master));
+            (0, module_service_utils_1.throwAccountsForbidden)('A ledger that belongs to a master is changed in that master', [
+                {
+                    field: 'ledId',
+                    message: `This ledger belongs to ${roles}. Change it in the ${masters} ${owners.length === 1 ? 'master' : 'masters'}.`,
+                    code: account_ledger_master_error_codes_1.AccountLedgerErrorCode.OWNED_BY_MASTER,
+                    owners,
+                },
+            ]);
+        }
+        const nextCompanyId = (0, module_service_utils_1.isPresentField)(dto, 'ledCompanyId')
+            ? (dto.ledCompanyId ?? null)
+            : existing.ledCompanyId;
+        const nextGstin = (0, module_service_utils_1.isPresentField)(dto, 'ledGstinNo') ? dto.ledGstinNo : existing.ledGstinNo;
+        if ((0, party_gstin_duplicate_1.gstinCheckNeeded)(false, { gstin: nextGstin, companyId: nextCompanyId }, { gstin: existing.ledGstinNo, companyId: existing.ledCompanyId })) {
+            await (0, party_gstin_duplicate_1.assertGstinFree)(tx, {
+                gstin: nextGstin,
+                companyId: nextCompanyId,
+                excludeId: dto.ledId,
+                field: 'ledGstinNo',
+                confirmed: dto.ledGstinConfirmed,
+            });
+        }
+    }
+    assertSezConsistent(isSez, regType, gstin) {
+        if (isSez !== true) {
+            return;
+        }
+        if (regType === 'REGULAR' && (gstin ?? '').trim() !== '') {
+            return;
+        }
+        const message = regType === 'REGULAR'
+            ? 'Is SEZ needs a GSTIN; type the GSTIN or untick Is SEZ'
+            : `Is SEZ needs Registration Type REGULAR (not ${regType ?? 'blank'}) and a GSTIN; untick Is SEZ or make it Regular`;
+        (0, module_shared_utils_1.throwUnprocessable)('Is SEZ needs a Regular registration', [
+            { field: 'ledIsSez', message, code: account_ledger_master_error_codes_1.AccountLedgerErrorCode.SEZ_NEEDS_REGULAR },
+        ]);
     }
     async createLedger(saveAccountLedgerMasterDto) {
         try {
-            return await this.prisma.$transaction((tx) => this.createLedgerWithinTx(saveAccountLedgerMasterDto, tx));
+            return await this.prisma.$transaction(async (tx) => {
+                await this.routeSaveGuards(tx, saveAccountLedgerMasterDto);
+                return this.createLedgerWithinTx(saveAccountLedgerMasterDto, tx);
+            });
         }
         catch (error) {
             (0, module_service_utils_1.throwOnUniqueConstraintError)(error, 'Account ledger already exists', [
@@ -225,6 +332,7 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
         const branchId = saveAccountLedgerMasterDto.ledBranchId ?? null;
         const groupId = saveAccountLedgerMasterDto.ledGroupId;
         await this.ensureNameIsUnique(tx, normalizedName, companyId);
+        this.assertSezConsistent(saveAccountLedgerMasterDto.ledIsSez, saveAccountLedgerMasterDto.ledGstPartyRegType, saveAccountLedgerMasterDto.ledGstinNo);
         const now = new Date();
         const createdBy = this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR;
         const data = {
@@ -260,7 +368,10 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
     }
     async updateLedger(saveAccountLedgerMasterDto) {
         try {
-            return await this.prisma.$transaction((tx) => this.updateLedgerWithinTx(saveAccountLedgerMasterDto, tx));
+            return await this.prisma.$transaction(async (tx) => {
+                await this.routeSaveGuards(tx, saveAccountLedgerMasterDto);
+                return this.updateLedgerWithinTx(saveAccountLedgerMasterDto, tx);
+            });
         }
         catch (error) {
             (0, module_service_utils_1.throwOnUniqueConstraintError)(error, 'Account ledger already exists', [
@@ -296,6 +407,13 @@ let AccountLedgerMastersService = class AccountLedgerMastersService {
             ledName: existing.ledName,
             ledCompanyId: existing.ledCompanyId,
         });
+        this.assertSezConsistent((0, module_service_utils_1.isPresentField)(saveAccountLedgerMasterDto, 'ledIsSez')
+            ? saveAccountLedgerMasterDto.ledIsSez
+            : existing.ledIsSez, (0, module_service_utils_1.isPresentField)(saveAccountLedgerMasterDto, 'ledGstPartyRegType')
+            ? saveAccountLedgerMasterDto.ledGstPartyRegType
+            : existing.ledGstPartyRegType, (0, module_service_utils_1.isPresentField)(saveAccountLedgerMasterDto, 'ledGstinNo')
+            ? saveAccountLedgerMasterDto.ledGstinNo
+            : existing.ledGstinNo);
         const data = {
             ledBranchId: saveAccountLedgerMasterDto.ledBranchId,
             ledGroupId: nextGroupId,

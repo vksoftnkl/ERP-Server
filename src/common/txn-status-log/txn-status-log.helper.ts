@@ -153,6 +153,10 @@ export enum TxnStatusEvent {
   // bill's view (POST /stock/price-bulk fromPurchase). from = to = POSTED; remarks = how many
   // price lines were saved. The bill reads its review state from this trail.
   PRICES_REVIEWED = 'PRICES_REVIEWED',
+  // Pending GRNs (plan 2026-12-02 §4.3 S-D): a GRN posted under the placeholder supplier ("SUPPLIER NOT KNOWN") was
+  // re-pointed to the real supplier by the post of the bill that took it. from = to = POSTED; remarks =
+  // "SUPPLIER NOT KNOWN → {supplier} by bill {PUR refno}". A later cancel of that bill does not undo it.
+  SUPPLIER_SET = 'SUPPLIER_SET',
 }
 // ck_tsl_notify_channel.
 export enum TxnStatusNotifyChannel {

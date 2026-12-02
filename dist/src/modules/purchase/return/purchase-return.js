@@ -15,6 +15,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.PurchaseReturnController = exports.PurchaseReturnService = exports.SettleUndoDto = exports.SettleClaimDto = exports.OpenClaimsQueryDto = exports.SourcesQueryDto = exports.SourceLinesQueryDto = exports.ReturnCancelDto = exports.ReturnRefDto = exports.SaveReturnDto = exports.ReturnHeaderDto = exports.ReturnLineDto = exports.RETURN_MENU_ID = void 0;
 exports.returnWeightPerUnit = returnWeightPerUnit;
 exports.returnRowFigures = returnRowFigures;
+exports.assertReturnSupplierKnown = assertReturnSupplierKnown;
 const common_1 = require("@nestjs/common");
 const swagger_1 = require("@nestjs/swagger");
 const class_transformer_1 = require("class-transformer");
@@ -27,6 +28,7 @@ const request_context_service_1 = require("../../../common/request-context/reque
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const stock_posting_service_1 = require("../../stocks/posting/stock-posting.service");
 const purchase_errors_1 = require("../common/purchase.errors");
+const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
 const statutory_service_1 = require("../../../common/posting/statutory.service");
 const transport_band_service_1 = require("../../sales/posting/transport-band.service");
 const save_purchase_invoice_dto_1 = require("../invoice/dto/save-purchase-invoice.dto");
@@ -529,6 +531,15 @@ const lineNoOf = (dto, field) => {
     const m = /^lines\.(\d+)/.exec(field);
     return m ? dto.lines[Number(m[1])]?.lineNo ?? null : null;
 };
+async function assertReturnSupplierKnown(db, src) {
+    if (!(await (0, purchase_unknown_supplier_1.unknownSupplierLedgers)(db, [src.supplierId])).size)
+        return;
+    if (src.docType === 'GRN') {
+        (0, purchase_errors_1.purRefuseWith)(`${src.refno} is still under SUPPLIER NOT KNOWN — bill it first; then return the goods to that supplier.`, purchase_errors_1.PUR.RETURN_UNKNOWN_SUPPLIER, 'header.srcDocId', { grn: src.refno }, 409);
+    }
+    const e = (0, purchase_unknown_supplier_1.unknownSupplierNotHere)('header.srcDocId');
+    (0, purchase_errors_1.purRefuseMany)(e.message, [e]);
+}
 const OUTCOME_TEXT = { RETURN: 'Return (debit note)', CLAIM_SENT: 'Claim — goods sent', CLAIM_DESTROYED: 'Claim — destroyed here', REPLACE: 'Replace' };
 let PurchaseReturnService = class PurchaseReturnService {
     prisma;
@@ -717,6 +728,7 @@ let PurchaseReturnService = class PurchaseReturnService {
     async prepare(db, dto) {
         const h = dto.header;
         const src = await this.sourceDoc(db, h.kind, h.srcDocId, h.srcAccYear);
+        await assertReturnSupplierKnown(db, src);
         const problems = [];
         if (src.status !== 'POSTED')
             problems.push({ field: 'header.srcDocId', code: purchase_errors_1.PUR.NOT_POSTED, message: `${src.refno} is ${src.status} — only a posted ${h.kind === 'AGAINST_GRN' ? 'GRN' : 'bill'} takes a return.` });
@@ -989,6 +1001,12 @@ let PurchaseReturnService = class PurchaseReturnService {
             (0, purchase_errors_1.purNotFound)(`Return ${prId} not found`);
         if (pr.prStatus !== 'DRAFT')
             (0, purchase_errors_1.purConflict)(`${pr.prRefno} is ${pr.prStatus} — only a draft can be posted.`, purchase_errors_1.PUR.NOT_DRAFT, 'prId');
+        const [srcGrn] = pr.prKind === 'AGAINST_GRN'
+            ? await tx.$queryRaw `SELECT grn_supplier_id AS sup, grn_refno AS refno FROM purchase.pur_grn WHERE grn_id = ${pr.prSrcDocId}::uuid AND grn_acc_year = ${pr.prSrcAccYear}::bpchar`
+            : [];
+        await assertReturnSupplierKnown(tx, pr.prKind === 'AGAINST_GRN'
+            ? { docType: 'GRN', supplierId: srcGrn?.sup ?? pr.prSupplierId, refno: srcGrn?.refno ?? pr.prOurRef ?? pr.prRefno }
+            : { docType: 'PURCHASE_BILL', supplierId: pr.prSupplierId, refno: pr.prOurRef ?? pr.prRefno });
         const lines = await tx.purReturnItem.findMany({ where: { priPrId: prId, priAccYear: accYear, priIsDeleted: false }, orderBy: { priLineNo: 'asc' } });
         if (pr.prKind === 'AGAINST_GRN') {
             const billed = await this.billedGrnLines(tx, pr.prSrcDocId);

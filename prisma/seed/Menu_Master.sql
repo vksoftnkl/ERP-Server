@@ -120,7 +120,7 @@ VALUES
     ,( 285,  283, 'Approval Authority'                   , NULL                  , true ,  60.00, NULL, NULL, NULL, true , false)
     ,( 277,    5, 'Expense Voucher'                      , NULL                  , true ,  30.00, NULL, NULL, NULL, true , true)
     ,( 278,    5, 'Card / UPI Settlement'                , NULL                  , true , 150.00, NULL, NULL, NULL, true , true)
-    -- ============ &2 Purchase (menu 2, 12 rows) ============
+    -- ============ &2 Purchase (menu 2, 13 rows) ============
     ,(   2, NULL, '&2 Purchase'                          , NULL                  , true ,  20.00, '0', NULL, NULL, true , false)
     ,(  22,    2, 'Suppliers'                            , NULL                  , true ,  10.00, NULL, NULL, NULL, true , true)
     ,(  23,    2, 'Purchase Order'                       , 'CTRL+SHIFT+P'        , false,   2.00, NULL, NULL, NULL, true , false)
@@ -133,6 +133,9 @@ VALUES
     ,( 195,    2, 'Shortage Receipt'                     , NULL                  , false,   4.00, NULL, NULL, NULL, true , false)
     ,( 196,    2, 'Purchase Note'                        , NULL                  , false,   4.00, NULL, NULL, NULL, true , false)
     ,( 297,    2, 'Supplier Dues'                        , NULL                  , true ,   4.50, NULL, NULL, NULL, true , false)
+    -- 310 Pending GRNs (20261202130000_grn_pending, mockup-grn-pending-v3 Q1): the desk of posted GRN lines
+    -- not yet on a posted bill, right after Purchase Note (196, 4.00). Verbs below.
+    ,( 310,    2, 'Pending GRNs'                         , NULL                  , true ,   4.20, NULL, NULL, NULL, true , false)
     -- ============ &3 Inventory (menu 3, 18 rows) ============
     ,(   3, NULL, '&3 Inventory'                         , NULL                  , true ,  30.00, '0', NULL, NULL, true , false)
     ,(  29,    3, 'Items'                                , 'CTRL+I'              , true ,  10.00, NULL, NULL, NULL, true , false)
@@ -498,6 +501,15 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE,EDIT,PRINT,EXPORT,POST,CANCEL}'
  WHERE menu_id = 43
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Pending GRNs (310, 20261202130000_grn_pending, mockup-grn-pending-v3 Q1 / Q2) is a read-only desk like 304:
+-- VIEW opens it, PRINT prints the list (Ctrl+P / F7), EXPORT the Excel CSV. Make bill, Return to supplier, Open GRN,
+-- Rate / Prices and Item ledger are judged on 24, 25, 196, 30 and 301. No user_menus rows: the admin ticks each right
+-- (rule 11-20). The migration sets the same list; this catches a fresh database. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,PRINT,EXPORT}'
+ WHERE menu_id = 310
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

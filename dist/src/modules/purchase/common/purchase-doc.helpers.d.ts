@@ -56,7 +56,17 @@ export declare function supplierRow(tx: Tx, supplierId: string): Promise<{
     sup_gst_type: string | null;
     sup_gst_no: string | null;
     sup_credit_days: number | null;
+    sup_company_id: string | null;
 }>;
+export declare function supplierCompanyProblem(sup: {
+    sup_name: string;
+    sup_company_id?: string | null;
+} | null | undefined, companyId: string, field?: string): {
+    field: string;
+    code: string;
+    message: string;
+} | null;
+export declare function assertSupplierOfCompany(tx: Pick<Tx, '$queryRaw'>, supplierId: string, companyId: string): Promise<void>;
 export declare function payeeLedgers<P extends {
     partyId: string;
 }>(tx: Tx, payees: P[], field?: string): Promise<P[]>;

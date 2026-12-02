@@ -80,6 +80,7 @@ class SaveAccountLedgerMasterDto {
     ledRegionCountry;
     ledGstPartyRegType;
     ledGstinNo;
+    ledGstinConfirmed;
     ledPanNo;
     ledAadharNo;
     ledEcommerceGstin;
@@ -119,9 +120,14 @@ __decorate([
     __metadata("design:type", String)
 ], SaveAccountLedgerMasterDto.prototype, "ledId", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ format: 'uuid' }),
-    (0, dtoDecorators_1.OptionalUuid)(),
-    __metadata("design:type", String)
+    (0, swagger_1.ApiPropertyOptional)({
+        format: 'uuid',
+        nullable: true,
+        description: 'Left out = keep the stored company; null (or "") = a shared ledger, seen by every company ' +
+            '(LED-H05, masters batch 12-01: null used to be dropped, so a ledger could not be made shared).',
+    }),
+    (0, dtoDecorators_1.NullableUuid)(),
+    __metadata("design:type", Object)
 ], SaveAccountLedgerMasterDto.prototype, "ledCompanyId", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({ format: 'uuid', nullable: true }),
@@ -347,6 +353,16 @@ __decorate([
     (0, dtoDecorators_1.TrimmedString)(15),
     __metadata("design:type", Object)
 ], SaveAccountLedgerMasterDto.prototype, "ledGstinNo", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        description: 'Masters batch 12-01: the operator saw PARTY_GSTIN_IN_USE (409, confirmable: true — the GSTIN ' +
+            'is already on another supplier / customer / ledger of the company) and chose to save anyway. ' +
+            'Never stored.',
+        example: true,
+    }),
+    (0, dtoDecorators_1.OptionalNotNullBoolean)(),
+    __metadata("design:type", Boolean)
+], SaveAccountLedgerMasterDto.prototype, "ledGstinConfirmed", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({ maxLength: 10, nullable: true }),
     (0, class_validator_1.IsOptional)(),

@@ -130,6 +130,7 @@ export declare class GrnLinesQueryDto {
     branchId: string;
     supplierId: string;
     piId?: string;
+    grnItemIds?: string[];
 }
 export declare class PurchaseInvoiceHoldDto {
     piId: string;

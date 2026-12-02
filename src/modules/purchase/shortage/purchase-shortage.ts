@@ -12,6 +12,7 @@ import { PrismaService } from 'src/database/prisma/prisma.service';
 import { StockPostingService } from 'src/modules/stocks/posting/stock-posting.service';
 import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany } from '../common/purchase.errors';
 import { SHORTAGE_CLAIM_LOCK } from '../common/purchase-claim-locks';
+import { assertNotUnknownSupplier } from '../common/purchase-unknown-supplier';
 import { PurchaseAllocDto } from '../invoice/dto/save-purchase-invoice.dto';
 import {
   allocateDocNumber, assertBillsUnsettled, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
@@ -322,6 +323,8 @@ export class PurchaseShortageService {
     const actor = this.actor();
     const h = dto.header;
     const id = await this.prisma.$transaction(async (tx) => {
+      // Pending GRNs S-F (N4): no Shortage Receipt for the placeholder supplier (SUPPLIER NOT KNOWN) — bill its GRN first
+      await assertNotUnknownSupplier(tx, [{ id: h.supplierId, field: 'header.supplierId' }]);
       const facts = await this.facts(tx, dto.lines.map((l) => l.shortageId), h.psrId);
       const want = new Map<string, Prisma.Decimal>();
       const problems: { field: string; code: string; message: string }[] = [];
@@ -414,6 +417,7 @@ export class PurchaseShortageService {
     const r = await tx.purShortageReceipt.findFirst({ where: { psrId, psrAccYear: accYear, psrIsDeleted: false } });
     if (!r) purNotFound(`Shortage receipt ${psrId} not found`);
     if (r.psrStatus !== 'DRAFT') purConflict(`${r.psrRefno} is ${r.psrStatus} — only a draft can be posted.`, PUR.NOT_DRAFT, 'psrId');
+    await assertNotUnknownSupplier(tx, [{ id: r.psrSupplierId, field: 'header.supplierId' }]);   // Pending GRNs S-F (N4)
     const lines = await tx.purShortageReceiptItem.findMany({ where: { psriPsrId: psrId, psriAccYear: accYear, psriIsDeleted: false }, orderBy: { psriLineNo: 'asc' } });
     const allocs = await tx.purItemAlloc.findMany({ where: { piaDocType: DOC, piaDocId: psrId, piaAccYear: accYear, piaIsDeleted: false }, orderBy: { piaRowNo: 'asc' } });
     // one at a time per shortage: the open qty is checked again here, under the lock
@@ -558,6 +562,9 @@ export class PurchaseShortageService {
       const f = (await this.facts(tx, [dto.shortageId], null, true)).get(dto.shortageId);
       const reserved = (await this.facts(tx, [dto.shortageId])).get(dto.shortageId);
       if (!f) purNotFound(`Shortage ${dto.shortageId} not found`);
+      // Pending GRNs S-F (N4): no supplier credit note from — and no claim on — the placeholder supplier (SUPPLIER NOT KNOWN)
+      if (dto.kind === 'SUPPLIER_CN') await assertNotUnknownSupplier(tx, [{ id: f.supplierId, field: 'shortageId' }]);
+      if (dto.kind === 'CLAIM') await assertNotUnknownSupplier(tx, [{ id: dto.partyId, field: 'partyId' }]);
       if (!f.open.greaterThan(0)) purConflict('Nothing of that shortage is open.', PUR.QTY_INVALID, 'shortageId');
       const q = dto.qty == null ? (reserved?.open ?? ZERO) : D(dto.qty);
       if (!q.greaterThan(0) || q.greaterThan(reserved?.open ?? ZERO)) purRefuse(`Qty must be more than 0 and at most the open ${reserved?.open ?? 0} (draft receipts hold the rest).`, PUR.QTY_INVALID, 'qty');

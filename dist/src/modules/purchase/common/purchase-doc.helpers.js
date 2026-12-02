@@ -5,6 +5,8 @@ exports.allocateDocNumber = allocateDocNumber;
 exports.loadUnits = loadUnits;
 exports.loadTaxRates = loadTaxRates;
 exports.supplierRow = supplierRow;
+exports.supplierCompanyProblem = supplierCompanyProblem;
+exports.assertSupplierOfCompany = assertSupplierOfCompany;
 exports.payeeLedgers = payeeLedgers;
 exports.isInterState = isInterState;
 exports.voucherTypeId = voucherTypeId;
@@ -86,10 +88,23 @@ async function loadTaxRates(tx, taxIds) {
 }
 async function supplierRow(tx, supplierId) {
     const [s] = await tx.$queryRaw `
-    SELECT sup_id, sup_name, sup_state_code, sup_gst_type, sup_gst_no, sup_credit_days FROM purchase.suppliers WHERE sup_id = ${supplierId}::uuid AND NOT sup_is_deleted`;
+    SELECT sup_id, sup_name, sup_state_code, sup_gst_type, sup_gst_no, sup_credit_days, sup_company_id FROM purchase.suppliers WHERE sup_id = ${supplierId}::uuid AND NOT sup_is_deleted`;
     if (!s)
         (0, purchase_errors_1.purRefuse)(`Supplier ${supplierId} not found`, purchase_errors_1.PUR.SUPPLIER_NOT_FOUND, 'header.supplierId', 404);
     return s;
+}
+function supplierCompanyProblem(sup, companyId, field = 'header.supplierId') {
+    if (!sup?.sup_company_id || sup.sup_company_id.toLowerCase() === companyId.toLowerCase())
+        return null;
+    return { field, code: purchase_errors_1.PUR.SUPPLIER_OTHER_COMPANY,
+        message: `${sup.sup_name} is a supplier of another company — pick one of this company's suppliers, or a shared one.` };
+}
+async function assertSupplierOfCompany(tx, supplierId, companyId) {
+    const [s] = await tx.$queryRaw `
+    SELECT sup_name, sup_company_id FROM purchase.suppliers WHERE sup_id = ${supplierId}::uuid`;
+    const p = supplierCompanyProblem(s, companyId);
+    if (p)
+        (0, purchase_errors_1.purRefuse)(p.message, p.code, p.field);
 }
 async function payeeLedgers(tx, payees, field = 'charges') {
     const ids = payees.map((p) => p.partyId);

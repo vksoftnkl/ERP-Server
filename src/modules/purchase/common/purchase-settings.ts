@@ -26,6 +26,12 @@ export interface PurchaseSettings {
   closePoOnFirstBill: boolean;
   poApprovalAbove: number;
   returnSettlementDefault: 'ADJUST' | 'ADVANCE' | 'CASH';
+  /**
+   * Pending GRNs (user 2026-12-02 evening): `purchase.grn_supplier_required` (BOOLEAN, COMPANY, default true; migration
+   * 20261202160000). true = every GRN names its real supplier (SUPPLIER NOT KNOWN refused on a GRN); false = a GRN posted
+   * with no supplier is asked once and goes under the placeholder. No definition / value yet = true.
+   */
+  grnSupplierRequired: boolean;
 }
 
 const pick = <T extends string>(v: string | undefined, allowed: readonly T[], dflt: T): T =>
@@ -56,5 +62,6 @@ export async function loadPurchaseSettings(tx: Prisma.TransactionClient, company
     closePoOnFirstBill: bool(g('close_po_on_first_bill'), false),
     poApprovalAbove: num(g('po_approval_above'), 0),
     returnSettlementDefault: pick(g('return_settlement_default'), ['ADJUST', 'ADVANCE', 'CASH'] as const, 'ADJUST'),
+    grnSupplierRequired: bool(g('grn_supplier_required'), true),
   };
 }

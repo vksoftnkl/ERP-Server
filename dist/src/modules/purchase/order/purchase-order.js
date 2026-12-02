@@ -41,6 +41,7 @@ const purchase_terms_1 = require("../terms/purchase-terms");
 const module_shared_utils_1 = require("../../../common/utils/module-shared.utils");
 const purchase_errors_1 = require("../common/purchase.errors");
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
+const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
 exports.PURCHASE_ORDER_MENU_ID = 23;
 class PurchaseOrderLineDto {
     lineNo;
@@ -678,6 +679,10 @@ let PurchaseOrderService = class PurchaseOrderService {
     async saveIn(tx, dto, actor, opts = {}) {
         const h = dto.header;
         const { sup, units, inter, taxMode, lineIns, calc, figures, charges, agent } = await this.compute(tx, dto);
+        const otherCompany = (0, purchase_doc_helpers_1.supplierCompanyProblem)(sup, h.companyId);
+        if (otherCompany)
+            (0, purchase_errors_1.purRefuse)(otherCompany.message, otherCompany.code, otherCompany.field);
+        await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: h.supplierId, field: 'header.supplierId' }]);
         let poId = h.poId ?? null;
         let slno, refno, isNew = false;
         let cur = null;
@@ -964,6 +969,8 @@ let PurchaseOrderService = class PurchaseOrderService {
                 (0, purchase_errors_1.purNotFound)(`Purchase order ${dto.poId} not found`);
             if (cur.poStatus !== 'POSTED' || cur.poApprovalStatus !== 'AWAITING')
                 (0, purchase_errors_1.purConflict)(`${cur.poRefno} is not waiting for approval.`, 'PUR_PO_NOT_AWAITING', 'poId');
+            if (approve)
+                await (0, purchase_doc_helpers_1.assertSupplierOfCompany)(tx, cur.poSupplierId, cur.poCompanyId);
             await tx.purOrder.update({ where: { poId_poAccYear: { poId: dto.poId, poAccYear: dto.accYear } },
                 data: { poApprovalStatus: approve ? 'APPROVED' : 'REJECTED', poModifiedBy: actor, poModifiedOn: new Date() } });
             await (0, purchase_doc_helpers_1.statusLog)(tx, { companyId: cur.poCompanyId, branchId: cur.poBranchId, accYear: dto.accYear, docType: purchase_doc_helpers_1.TxnStatusDocType.PURCHASE_ORDER, docId: dto.poId,

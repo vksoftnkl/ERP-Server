@@ -80,6 +80,7 @@ var TxnStatusEvent;
     TxnStatusEvent["PRINTED"] = "PRINTED";
     TxnStatusEvent["PRINT_FAILED"] = "PRINT_FAILED";
     TxnStatusEvent["PRICES_REVIEWED"] = "PRICES_REVIEWED";
+    TxnStatusEvent["SUPPLIER_SET"] = "SUPPLIER_SET";
 })(TxnStatusEvent || (exports.TxnStatusEvent = TxnStatusEvent = {}));
 var TxnStatusNotifyChannel;
 (function (TxnStatusNotifyChannel) {

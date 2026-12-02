@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AccountLedgerMasterBankAccountsDeleteDto = exports.AccountLedgerMasterBankAccountsDeleteResultDto = exports.AccountLedgerMasterBankAccountListDto = exports.AccountLedgerMasterBankAccountListDataDto = exports.AccountLedgerMasterBankAccountSingleDto = exports.AccountLedgerMasterSuccessListDto = exports.AccountLedgerMasterSuccessDeleteDto = exports.AccountLedgerMasterSuccessSingleDto = exports.AccountLedgerMasterDeleteResultDto = exports.AccountLedgerMasterPayloadDto = exports.AccountLedgerMasterErrorResponseDto = exports.AccountLedgerMasterErrorFieldDto = void 0;
+exports.AccountLedgerMasterBankAccountsDeleteDto = exports.AccountLedgerMasterBankAccountsDeleteResultDto = exports.AccountLedgerMasterBankAccountListDto = exports.AccountLedgerMasterBankAccountListDataDto = exports.AccountLedgerMasterBankAccountSingleDto = exports.AccountLedgerMasterSuccessListDto = exports.AccountLedgerMasterSuccessDeleteDto = exports.AccountLedgerMasterSuccessSingleDto = exports.AccountLedgerMasterDeleteResultDto = exports.LedgerOwnerDto = exports.AccountLedgerMasterPayloadDto = exports.AccountLedgerMasterErrorResponseDto = exports.AccountLedgerMasterErrorFieldDto = void 0;
 const swagger_1 = require("@nestjs/swagger");
 const account_ledger_master_enum_1 = require("../types/account-ledger-master-enum");
 const acc_group_master_enum_1 = require("../../accGroupMaster/types/acc-group-master-enum");
@@ -137,6 +137,7 @@ class AccountLedgerMasterPayloadDto {
     ledModifiedOn;
     ledModifiedBy;
     ledgerBankAccount;
+    ledOwners;
 }
 exports.AccountLedgerMasterPayloadDto = AccountLedgerMasterPayloadDto;
 __decorate([
@@ -543,6 +544,33 @@ __decorate([
     (0, swagger_1.ApiProperty)({ type: ledger_bank_account_response_dto_1.LedgerBankAccountPayloadDto, isArray: true }),
     __metadata("design:type", Array)
 ], AccountLedgerMasterPayloadDto.prototype, "ledgerBankAccount", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        type: () => LedgerOwnerDto,
+        isArray: true,
+        description: 'Single get only: the live masters owning the ledger. Not empty = edit / delete it in that master ' +
+            '(the ledger route answers LEDGER_OWNED_BY_MASTER).',
+    }),
+    __metadata("design:type", Array)
+], AccountLedgerMasterPayloadDto.prototype, "ledOwners", void 0);
+class LedgerOwnerDto {
+    role;
+    name;
+    master;
+}
+exports.LedgerOwnerDto = LedgerOwnerDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'employee' }),
+    __metadata("design:type", String)
+], LedgerOwnerDto.prototype, "role", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'Suresh Krishna' }),
+    __metadata("design:type", String)
+], LedgerOwnerDto.prototype, "name", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'Employee' }),
+    __metadata("design:type", String)
+], LedgerOwnerDto.prototype, "master", void 0);
 class AccountLedgerMasterDeleteResultDto {
     ledId;
     deleted;

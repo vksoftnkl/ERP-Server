@@ -23,6 +23,11 @@ export declare class AppSettingValueService {
     private ensureValueIsAllowed;
     private ensureBulkGodown;
     private ensureEmptyBagItem;
+    private ensureUnknownSupplier;
+    private ensureUnknownSupplierHasNoHistory;
+    private ensureUnknownSupplierFree;
+    private unknownSupplierAt;
+    private unknownSupplierAbove;
     private resolveTarget;
     private ensureTargetIsUnchanged;
     private ensureTargetExists;

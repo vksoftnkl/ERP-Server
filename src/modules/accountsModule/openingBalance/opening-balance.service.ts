@@ -49,6 +49,7 @@ import {
   type UnclassifiedLedger,
 } from './types/opening-balance-api.types';
 import { OpeningBalanceErrorCode } from './types/opening-balance-error-codes';
+import { assertNotUnknownSupplier } from 'src/modules/purchase/common/purchase-unknown-supplier';
 
 /**
  * §5.1 — the CRUD half of the module: list, save, trial balance, delete.
@@ -198,6 +199,13 @@ export class OpeningBalanceService {
 
       const ledgers = await loadVisibleLedgers(tx, dto.opCompanyId);
       this.assertRowsAreWritable(dto.rows, ledgers);
+      // Pending GRNs S-F (N4): no opening figure on the placeholder supplier (SUPPLIER NOT KNOWN) — its ledger stays at zero
+      await assertNotUnknownSupplier(
+        tx,
+        dto.rows
+          .map((row, i) => ({ id: row.opLedgerId, field: `rows.${i}.opLedgerId`, zero: money(row.opAmount).isZero() }))
+          .filter((r) => !r.zero),
+      );
       await this.assertInventoryNotOpenedHere(tx, dto.opCompanyId, branchId, dto.rows);
 
       const stored = await tx.accOpeningBalance.findMany({

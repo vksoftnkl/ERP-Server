@@ -16,6 +16,8 @@ const prisma_service_1 = require("../../database/prisma/prisma.service");
 const voucher_sequence_helper_1 = require("../Sequence/voucher-sequence.helper");
 const ledger_map_helper_1 = require("../../modules/accountsModule/ledgerRole/ledger-map.helper");
 const money_lines_1 = require("./money-lines");
+const purchase_unknown_supplier_1 = require("../../modules/purchase/common/purchase-unknown-supplier");
+const purchase_errors_1 = require("../../modules/purchase/common/purchase.errors");
 const DEVICE_TYPES = new Set(['PC', 'WEB', 'MOBILE', 'POS', 'DESKTOP']);
 const REVERSAL_VOUCHER_TYPE_CODE = 'Rev';
 let VoucherPostingService = class VoucherPostingService {
@@ -29,6 +31,7 @@ let VoucherPostingService = class VoucherPostingService {
             throw new Error(`${describe(doc.header)} produced no voucher legs`);
         }
         const ledgerByLeg = await this.resolveLegLedgers(tx, doc.header, legs);
+        await this.assertNoPlaceholderLeg(tx, doc.header, legs, ledgerByLeg);
         this.assertBalanced(doc.header, legs);
         if (doc.header.restateVoucherId) {
             return this.restateLegs(tx, doc, legs, ledgerByLeg, doc.header.restateVoucherId);
@@ -417,6 +420,21 @@ let VoucherPostingService = class VoucherPostingService {
                 supplyNature: leg.supplyNature ?? null,
             }))?.ledgerId ?? null);
         });
+    }
+    async assertNoPlaceholderLeg(tx, header, legs, ledgerByLeg) {
+        const hits = await (0, purchase_unknown_supplier_1.unknownSupplierLedgers)(tx, ledgerByLeg);
+        if (hits.size === 0) {
+            return;
+        }
+        const errors = legs
+            .map((leg, i) => ({ leg, i, id: (ledgerByLeg[i] ?? '').toLowerCase() }))
+            .filter((x) => hits.has(x.id))
+            .map((x) => ({
+            field: `legs.${x.i}`,
+            code: purchase_errors_1.PUR.UNKNOWN_SUPPLIER_NOT_HERE,
+            message: `${describe(header)}: a ${x.leg.drCr} leg on SUPPLIER NOT KNOWN — that supplier is only for goods received on a GRN; pick the real supplier.`,
+        }));
+        (0, purchase_errors_1.purRefuseMany)(errors[0].message, errors);
     }
     assertBalanced(header, legs) {
         const { dr, cr } = sumSides(legs);

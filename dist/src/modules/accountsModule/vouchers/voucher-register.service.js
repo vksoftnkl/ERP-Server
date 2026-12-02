@@ -37,6 +37,7 @@ Object.defineProperty(exports, "roleKey", { enumerable: true, get: function () {
 const voucher_facts_1 = require("./voucher-facts");
 const voucher_billwise_helper_1 = require("./voucher-billwise.helper");
 const voucher_types_service_1 = require("./voucher-types.service");
+const purchase_unknown_supplier_1 = require("../../purchase/common/purchase-unknown-supplier");
 const money_lines_1 = require("../../../common/posting/money-lines");
 const vouchers_errors_1 = require("./vouchers.errors");
 const TX = { maxWait: 15_000, timeout: 120_000 };
@@ -78,6 +79,10 @@ let VoucherRegisterService = class VoucherRegisterService {
             if (type.partyMode !== 'ONE' && dto.header.partyId) {
                 (0, vouchers_errors_1.throwInvalid)(`A ${type.typeName} carries no party on the header`, vouchers_errors_1.VCH.PARTY_MODE, 'header.partyId');
             }
+            await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [
+                { id: dto.header.partyId, field: 'header.partyId' },
+                ...dto.lines.map((l, i) => ({ id: l.ledgerId, field: `lines.${i}.ledgerId` })),
+            ]);
             const existing = dto.header.voucherId
                 ? await this.lockHeader(tx, dto.header.voucherId, dto.header.accYear)
                 : null;
@@ -882,6 +887,16 @@ let VoucherRegisterService = class VoucherRegisterService {
             (0, voucher_facts_1.loadTaxRates)(tx, lines.filter((l) => l.gst).map((l) => l.gst.taxId)),
         ]);
         const party = h.partyId ? (ledgers.get(h.partyId) ?? null) : null;
+        const placeholders = await (0, purchase_unknown_supplier_1.unknownSupplierLedgers)(tx, ledgerIds);
+        if (placeholders.size) {
+            const isPh = (id) => !!id && placeholders.has(id.toLowerCase());
+            if (isPh(h.partyId))
+                (0, vouchers_errors_1.refuse)(ctx, 'PUR_UNKNOWN_SUPPLIER_NOT_HERE', 'SUPPLIER NOT KNOWN is only for goods received on a GRN — pick the real supplier.', { field: 'header.partyId' });
+            lines.forEach((l, i) => {
+                if (isPh(l.ledgerId))
+                    (0, vouchers_errors_1.refuse)(ctx, 'PUR_UNKNOWN_SUPPLIER_NOT_HERE', 'SUPPLIER NOT KNOWN is only for goods received on a GRN — pick the real supplier.', { field: `lines.${i}.ledgerId`, line: l.rowNo });
+            });
+        }
         const asks = [];
         if (type.gstRegister && type.gstSide) {
             const prefix = type.gstSide === 'INPUT' ? 'INPUT_' : 'OUTPUT_';

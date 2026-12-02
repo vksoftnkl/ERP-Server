@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.EMPTY_BAG_ITEM_SETTING_KEY = exports.BULK_GODOWN_SETTING_KEY = exports.LABEL_COST_CODE_KEY = void 0;
+exports.GRN_UNKNOWN_SUPPLIER_SETTING_KEY = exports.EMPTY_BAG_ITEM_SETTING_KEY = exports.BULK_GODOWN_SETTING_KEY = exports.LABEL_COST_CODE_KEY = void 0;
 exports.isCastableToDataType = isCastableToDataType;
 exports.validateSettingValue = validateSettingValue;
 exports.toAllowedValues = toAllowedValues;
@@ -107,6 +107,8 @@ function isScopeWithinMax(scope, maxScope) {
 exports.LABEL_COST_CODE_KEY = 'inventory.label_cost_code';
 exports.BULK_GODOWN_SETTING_KEY = 'inventory.bulk_godown';
 exports.EMPTY_BAG_ITEM_SETTING_KEY = 'inventory.empty_bag_item';
+var purchase_unknown_supplier_1 = require("../../purchase/common/purchase-unknown-supplier");
+Object.defineProperty(exports, "GRN_UNKNOWN_SUPPLIER_SETTING_KEY", { enumerable: true, get: function () { return purchase_unknown_supplier_1.GRN_UNKNOWN_SUPPLIER_KEY; } });
 function normalizeKeyedValue(key, value) {
     if (value === null) {
         return null;

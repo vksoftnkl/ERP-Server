@@ -48,6 +48,7 @@ import {
   type OpeningBillsSavePayload,
 } from './types/opening-balance-api.types';
 import { OpeningBalanceErrorCode } from './types/opening-balance-error-codes';
+import { assertNotUnknownSupplier } from 'src/modules/purchase/common/purchase-unknown-supplier';
 
 /**
  * §4.6 / §5.3 — the bill-by-bill breakup.
@@ -124,6 +125,8 @@ export class BillWiseService {
     return this.prisma.$transaction(async (tx) => {
       await assertAccYearWritable(tx, dto.companyId, accYear, 'accYear');
 
+      // Pending GRNs S-F (N4): no opening bills for the placeholder supplier (SUPPLIER NOT KNOWN)
+      await assertNotUnknownSupplier(tx, [{ id: dto.partyId, field: 'partyId' }]);
       const party = await this.requireParty(tx, dto.companyId, dto.partyId);
       if (!party.ledIsBillByBill) {
         throwAccountsBadRequest<OpeningBalanceErrorDetail>('Validation failed', [

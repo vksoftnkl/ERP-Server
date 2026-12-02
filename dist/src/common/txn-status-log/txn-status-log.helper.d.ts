@@ -71,7 +71,8 @@ export declare enum TxnStatusEvent {
     WHATSAPP_FAILED = "WHATSAPP_FAILED",
     PRINTED = "PRINTED",
     PRINT_FAILED = "PRINT_FAILED",
-    PRICES_REVIEWED = "PRICES_REVIEWED"
+    PRICES_REVIEWED = "PRICES_REVIEWED",
+    SUPPLIER_SET = "SUPPLIER_SET"
 }
 export declare enum TxnStatusNotifyChannel {
     SMS = "SMS",

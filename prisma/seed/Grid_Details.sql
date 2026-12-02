@@ -48,6 +48,15 @@
 -- or per qty (pii_sch_pct 0, pii_sch_amt > 0) reads as the % it came to, round(pii_sch_amt / (pii_gross_amt -
 -- pii_disc_amt) x 100, 4), under the same output name (231: pii_sch_pct inside bill_lines, shown as sch_pct).
 --
+-- 232 MAIN LIST - PENDING GRN LINES, 233 PENDING GRNS - SUPPLIERS and 234 PENDING GRNS - ITEM-WISE (Pending GRNs,
+-- menu 310: Lines tab, Suppliers panel, Item-wise tab) as migration 20261202130000_grn_pending inserts them: one
+-- WITH grn_lines / grn_open base (232 holds the master text, 233 / 234 carry it unchanged) lists each line of a
+-- POSTED GRN of the branch that no POSTED bill names, with qty > 0; open_value = gri_value - posted returns' taxable
+-- value + posted Shortage Receipts' value on its challan short (grniOpen of purchase-invoice.service.ts); a DRAFT
+-- bill marks the line ON_DRAFT_BILL. Tokens icompany_id, ibranch_id, igodown_id, ifrom_date, ito_date,
+-- iunknown_supplier_id, always sent, compared as text, never cast; sorted by the hidden row_rank (SUPPLIER NOT KNOWN
+-- first). Their 31 / 8 / 13 columns are in Grid_Columns.sql.
+--
 -- grid_sql is user-configurable SQL executed by the grid "run" endpoint through the
 -- read-only pool, with p_* named tokens bound as parameters (bindGridParams). It is
 -- dollar-quoted below ($seed$...$seed$) so quotes and newlines survive verbatim --
@@ -2924,6 +2933,293 @@ SELECT l.sup_name AS supplier_name,
    AND pi.pi_status = 'POSTED' AND NOT pi.pi_is_deleted AND NOT pii.pii_is_deleted
  ORDER BY pi.pi_doc_date DESC, pi.pi_created_on DESC
  LIMIT 50$seed$)
+    ,(232, 'MAIN LIST - PENDING GRN LINES', 'Pending GRNs (menu 310) Lines tab: one row per open line of a POSTED, not deleted GRN of this company and branch: no POSTED purchase bill names the line (a cancelled one does not count; a DRAFT one marks it ON_DRAFT_BILL) and its qty is above 0. qty = received + damaged + free - returned (qty + free, posted returns against the line) + received on posted Shortage Receipts (in the line unit). open_value = gri_value - taxable value of posted returns against the line + value of posted Shortage Receipts on its challan short: the figure the bill post debits GRNI with (purchase-invoice.service.ts grnFacts / grniOpen). status NOT_BILLED, or ON_DRAFT_BILL (draft_bill_refno, draft_bill_id, draft_bill_acc_year). Notes figures: excess_held_qty (gri_excess_qty when Hold for bill), short_open_qty (challan short still open), damaged_qty. SUPPLIER NOT KNOWN first (is_unknown_supplier), then GRN date, GRN no, line (row_rank). THIS grid holds the master text of the WITH grn_lines / grn_open base; 233 and 234 carry it unchanged. Tokens (send every one, compared as text): icompany_id, ibranch_id, igodown_id (blank = all godowns), ifrom_date, ito_date (YYYY-MM-DD on grn_doc_date, blank = no bound), iunknown_supplier_id (the company setting purchase.grn_unknown_supplier_id, blank = none). Hidden: the ids, years, line, flags, row_rank.', 'row_rank', 'Ascending', 'Desktop', true , false, 'system', $seed$WITH grn_lines AS (
+  SELECT g.grn_id, g.grn_acc_year, g.grn_refno, g.grn_doc_date, g.grn_supplier_id, g.grn_godown_id,
+         g.grn_vehicle_no, g.grn_area_id, g.grn_challan_no,
+         gri.gri_id, gri.gri_acc_year, gri.gri_line_no, gri.gri_item_id, gri.gri_uom_id, gri.gri_to_base_factor,
+         gri.gri_received_qty, gri.gri_damaged_qty, gri.gri_free_qty, gri.gri_excess_qty, gri.gri_excess_action,
+         gri.gri_provisional_rate, gri.gri_value, gri.gri_src_doc_type, gri.gri_src_doc_id, gri.gri_src_doc_year,
+         COALESCE(ret.qty, 0) AS returned_qty,
+         COALESCE(ret.free, 0) AS returned_free,
+         COALESCE(ret.value, 0) AS returned_value,
+         sh.psh_id AS short_id,
+         sh.psh_qty_base AS short_qty_base,
+         COALESCE(sh.rcv_base, 0) AS short_rcv_base,
+         COALESCE(sh.rcv_value, 0) AS short_rcv_value,
+         COALESCE(sh.closed_base, 0) AS short_closed_base,
+         dr.pi_id AS draft_bill_id,
+         dr.pi_acc_year AS draft_bill_acc_year,
+         dr.pi_refno AS draft_bill_refno
+    FROM purchase.pur_grn g
+    JOIN purchase.pur_grn_item gri ON gri.gri_grn_id = g.grn_id AND gri.gri_acc_year = g.grn_acc_year
+    LEFT JOIN LATERAL (
+      SELECT SUM(ri.pri_qty) AS qty, SUM(ri.pri_free_qty) AS free, SUM(ri.pri_taxable_amt) AS value
+        FROM purchase.pur_return_item ri
+        JOIN purchase.pur_return pr ON pr.pr_id = ri.pri_pr_id AND pr.pr_acc_year = ri.pri_acc_year
+       WHERE ri.pri_src_doc_type = 'GRN' AND ri.pri_src_item_id = gri.gri_id AND NOT ri.pri_is_deleted
+         AND pr.pr_status = 'POSTED' AND NOT pr.pr_is_deleted) ret ON true
+    LEFT JOIN LATERAL (
+      SELECT s.psh_id, s.psh_qty_base,
+             (SELECT SUM(i.psri_qty * i.psri_to_base_factor) FROM purchase.pur_shortage_receipt_item i
+                JOIN purchase.pur_shortage_receipt r ON r.psr_id = i.psri_psr_id AND r.psr_acc_year = i.psri_acc_year
+               WHERE i.psri_shortage_id = s.psh_id AND NOT i.psri_is_deleted AND NOT r.psr_is_deleted AND r.psr_status = 'POSTED') AS rcv_base,
+             (SELECT SUM(i.psri_value) FROM purchase.pur_shortage_receipt_item i
+                JOIN purchase.pur_shortage_receipt r ON r.psr_id = i.psri_psr_id AND r.psr_acc_year = i.psri_acc_year
+               WHERE i.psri_shortage_id = s.psh_id AND NOT i.psri_is_deleted AND NOT r.psr_is_deleted AND r.psr_status = 'POSTED') AS rcv_value,
+             (SELECT SUM(c.psc_qty_base) FROM purchase.pur_shortage_close c WHERE c.psc_shortage_id = s.psh_id AND NOT c.psc_is_deleted) AS closed_base
+        FROM purchase.pur_shortage s
+       WHERE s.psh_src_doc_type = 'GRN' AND s.psh_src_item_id = gri.gri_id AND s.psh_src_doc_year = gri.gri_acc_year
+         AND s.psh_reason = 'SHORT_CHALLAN' AND s.psh_bill_item_id IS NULL AND NOT s.psh_is_deleted
+       LIMIT 1) sh ON true
+    LEFT JOIN LATERAL (
+      SELECT p.pi_id, p.pi_acc_year, p.pi_refno
+        FROM purchase.pur_invoice_item x
+        JOIN purchase.pur_invoice p ON p.pi_id = x.pii_pi_id AND p.pi_acc_year = x.pii_acc_year
+       WHERE x.pii_src_doc_type = 'GRN' AND x.pii_src_item_id = gri.gri_id AND NOT x.pii_is_deleted
+         AND NOT p.pi_is_deleted AND p.pi_status = 'DRAFT'
+       ORDER BY p.pi_created_on, p.pi_id
+       LIMIT 1) dr ON true
+   WHERE g.grn_company_id::text = 'icompany_id'
+     AND g.grn_branch_id::text = 'ibranch_id'
+     AND g.grn_status = 'POSTED'
+     AND NOT g.grn_is_deleted
+     AND NOT gri.gri_is_deleted
+     AND (NULLIF('igodown_id', '') IS NULL OR g.grn_godown_id::text = 'igodown_id')
+     AND (NULLIF('ifrom_date', '') IS NULL OR g.grn_doc_date::text >= 'ifrom_date')
+     AND (NULLIF('ito_date', '') IS NULL OR g.grn_doc_date::text <= 'ito_date')
+     AND NOT EXISTS (SELECT 1 FROM purchase.pur_invoice_item x
+                       JOIN purchase.pur_invoice p ON p.pi_id = x.pii_pi_id AND p.pi_acc_year = x.pii_acc_year
+                      WHERE x.pii_src_doc_type = 'GRN' AND x.pii_src_item_id = gri.gri_id AND NOT x.pii_is_deleted
+                        AND NOT p.pi_is_deleted AND p.pi_status = 'POSTED')
+), grn_open AS (
+  SELECT l.*,
+         (l.grn_supplier_id::text = 'iunknown_supplier_id') AS is_unknown_supplier,
+         round(l.gri_received_qty + l.gri_damaged_qty + l.gri_free_qty - l.returned_qty - l.returned_free
+               + l.short_rcv_base / COALESCE(NULLIF(l.gri_to_base_factor, 0), 1), 6) AS open_qty,
+         l.gri_value - l.returned_value + l.short_rcv_value AS open_value,
+         CASE WHEN l.short_id IS NULL THEN 0
+              ELSE round(GREATEST(0, l.short_qty_base - l.short_rcv_base - l.short_closed_base)
+                         / COALESCE(NULLIF(l.gri_to_base_factor, 0), 1), 6) END AS short_open_qty,
+         CASE WHEN l.gri_excess_action = 'HOLD_FOR_BILL' THEN l.gri_excess_qty ELSE 0 END AS excess_held_qty
+    FROM grn_lines l
+   WHERE l.gri_received_qty + l.gri_damaged_qty + l.gri_free_qty - l.returned_qty - l.returned_free
+         + l.short_rcv_base / COALESCE(NULLIF(l.gri_to_base_factor, 0), 1) > 0
+)
+SELECT o.grn_id::text AS grn_id,
+       o.grn_acc_year::text AS grn_acc_year,
+       o.gri_id::text AS gri_id,
+       o.gri_acc_year::text AS gri_acc_year,
+       o.gri_line_no AS gri_line_no,
+       o.grn_refno AS grn_refno,
+       o.grn_doc_date AS grn_doc_date,
+       (current_date - o.grn_doc_date) AS days,
+       o.grn_supplier_id::text AS supplier_id,
+       COALESCE(s.sup_name, '') AS supplier_name,
+       o.is_unknown_supplier AS is_unknown_supplier,
+       COALESCE(o.grn_vehicle_no, '') AS vehicle_no,
+       COALESCE(ar.arm_name, '') AS area_name,
+       o.gri_item_id::text AS item_id,
+       im.item_name_en AS item_name,
+       o.gri_uom_id::text AS uom_id,
+       COALESCE(um.unit_name, '') AS unit_name,
+       o.open_qty AS qty,
+       o.gri_provisional_rate AS provisional_rate,
+       o.open_value AS open_value,
+       CASE WHEN o.draft_bill_id IS NULL THEN 'NOT_BILLED' ELSE 'ON_DRAFT_BILL' END AS status,
+       COALESCE(o.draft_bill_refno, '') AS draft_bill_refno,
+       o.draft_bill_id::text AS draft_bill_id,
+       o.draft_bill_acc_year::text AS draft_bill_acc_year,
+       COALESCE(o.grn_challan_no, '') AS challan_no,
+       COALESCE(po.po_refno, '') AS po_refno,
+       o.excess_held_qty AS excess_held_qty,
+       o.short_open_qty AS short_open_qty,
+       o.gri_damaged_qty AS damaged_qty,
+       o.grn_godown_id::text AS godown_id,
+       row_number() OVER (ORDER BY o.is_unknown_supplier DESC, o.grn_doc_date, o.grn_refno, o.gri_line_no, o.gri_id)::integer AS row_rank
+  FROM grn_open o
+  LEFT JOIN purchase.suppliers s ON s.sup_id = o.grn_supplier_id
+  JOIN inventory.item_master im ON im.item_id = o.gri_item_id
+  LEFT JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = o.gri_uom_id
+  LEFT JOIN inventory.item_unit_master um ON um.unit_id = iuc.iuc_unit_id
+  LEFT JOIN sales.area_master ar ON ar.arm_id = o.grn_area_id
+  LEFT JOIN purchase.pur_order po ON o.gri_src_doc_type = 'PURCHASE_ORDER' AND po.po_id = o.gri_src_doc_id AND po.po_acc_year = o.gri_src_doc_year
+ ORDER BY row_rank$seed$)
+    ,(233, 'PENDING GRNS - SUPPLIERS', 'Pending GRNs (menu 310) Suppliers panel: the open GRN lines of grid 232 (the same WITH grn_lines / grn_open base, copied unchanged from 232, the master) grouped per supplier: GRNs, lines, open value, oldest GRN date. SUPPLIER NOT KNOWN first, then by value (row_rank). Tokens as grid 232 (send every one, compared as text): icompany_id, ibranch_id, igodown_id, ifrom_date, ito_date, iunknown_supplier_id. Hidden: supplier_id, is_unknown_supplier, row_rank.', 'row_rank', 'Ascending', 'Desktop', true , false, 'system', $seed$WITH grn_lines AS (
+  SELECT g.grn_id, g.grn_acc_year, g.grn_refno, g.grn_doc_date, g.grn_supplier_id, g.grn_godown_id,
+         g.grn_vehicle_no, g.grn_area_id, g.grn_challan_no,
+         gri.gri_id, gri.gri_acc_year, gri.gri_line_no, gri.gri_item_id, gri.gri_uom_id, gri.gri_to_base_factor,
+         gri.gri_received_qty, gri.gri_damaged_qty, gri.gri_free_qty, gri.gri_excess_qty, gri.gri_excess_action,
+         gri.gri_provisional_rate, gri.gri_value, gri.gri_src_doc_type, gri.gri_src_doc_id, gri.gri_src_doc_year,
+         COALESCE(ret.qty, 0) AS returned_qty,
+         COALESCE(ret.free, 0) AS returned_free,
+         COALESCE(ret.value, 0) AS returned_value,
+         sh.psh_id AS short_id,
+         sh.psh_qty_base AS short_qty_base,
+         COALESCE(sh.rcv_base, 0) AS short_rcv_base,
+         COALESCE(sh.rcv_value, 0) AS short_rcv_value,
+         COALESCE(sh.closed_base, 0) AS short_closed_base,
+         dr.pi_id AS draft_bill_id,
+         dr.pi_acc_year AS draft_bill_acc_year,
+         dr.pi_refno AS draft_bill_refno
+    FROM purchase.pur_grn g
+    JOIN purchase.pur_grn_item gri ON gri.gri_grn_id = g.grn_id AND gri.gri_acc_year = g.grn_acc_year
+    LEFT JOIN LATERAL (
+      SELECT SUM(ri.pri_qty) AS qty, SUM(ri.pri_free_qty) AS free, SUM(ri.pri_taxable_amt) AS value
+        FROM purchase.pur_return_item ri
+        JOIN purchase.pur_return pr ON pr.pr_id = ri.pri_pr_id AND pr.pr_acc_year = ri.pri_acc_year
+       WHERE ri.pri_src_doc_type = 'GRN' AND ri.pri_src_item_id = gri.gri_id AND NOT ri.pri_is_deleted
+         AND pr.pr_status = 'POSTED' AND NOT pr.pr_is_deleted) ret ON true
+    LEFT JOIN LATERAL (
+      SELECT s.psh_id, s.psh_qty_base,
+             (SELECT SUM(i.psri_qty * i.psri_to_base_factor) FROM purchase.pur_shortage_receipt_item i
+                JOIN purchase.pur_shortage_receipt r ON r.psr_id = i.psri_psr_id AND r.psr_acc_year = i.psri_acc_year
+               WHERE i.psri_shortage_id = s.psh_id AND NOT i.psri_is_deleted AND NOT r.psr_is_deleted AND r.psr_status = 'POSTED') AS rcv_base,
+             (SELECT SUM(i.psri_value) FROM purchase.pur_shortage_receipt_item i
+                JOIN purchase.pur_shortage_receipt r ON r.psr_id = i.psri_psr_id AND r.psr_acc_year = i.psri_acc_year
+               WHERE i.psri_shortage_id = s.psh_id AND NOT i.psri_is_deleted AND NOT r.psr_is_deleted AND r.psr_status = 'POSTED') AS rcv_value,
+             (SELECT SUM(c.psc_qty_base) FROM purchase.pur_shortage_close c WHERE c.psc_shortage_id = s.psh_id AND NOT c.psc_is_deleted) AS closed_base
+        FROM purchase.pur_shortage s
+       WHERE s.psh_src_doc_type = 'GRN' AND s.psh_src_item_id = gri.gri_id AND s.psh_src_doc_year = gri.gri_acc_year
+         AND s.psh_reason = 'SHORT_CHALLAN' AND s.psh_bill_item_id IS NULL AND NOT s.psh_is_deleted
+       LIMIT 1) sh ON true
+    LEFT JOIN LATERAL (
+      SELECT p.pi_id, p.pi_acc_year, p.pi_refno
+        FROM purchase.pur_invoice_item x
+        JOIN purchase.pur_invoice p ON p.pi_id = x.pii_pi_id AND p.pi_acc_year = x.pii_acc_year
+       WHERE x.pii_src_doc_type = 'GRN' AND x.pii_src_item_id = gri.gri_id AND NOT x.pii_is_deleted
+         AND NOT p.pi_is_deleted AND p.pi_status = 'DRAFT'
+       ORDER BY p.pi_created_on, p.pi_id
+       LIMIT 1) dr ON true
+   WHERE g.grn_company_id::text = 'icompany_id'
+     AND g.grn_branch_id::text = 'ibranch_id'
+     AND g.grn_status = 'POSTED'
+     AND NOT g.grn_is_deleted
+     AND NOT gri.gri_is_deleted
+     AND (NULLIF('igodown_id', '') IS NULL OR g.grn_godown_id::text = 'igodown_id')
+     AND (NULLIF('ifrom_date', '') IS NULL OR g.grn_doc_date::text >= 'ifrom_date')
+     AND (NULLIF('ito_date', '') IS NULL OR g.grn_doc_date::text <= 'ito_date')
+     AND NOT EXISTS (SELECT 1 FROM purchase.pur_invoice_item x
+                       JOIN purchase.pur_invoice p ON p.pi_id = x.pii_pi_id AND p.pi_acc_year = x.pii_acc_year
+                      WHERE x.pii_src_doc_type = 'GRN' AND x.pii_src_item_id = gri.gri_id AND NOT x.pii_is_deleted
+                        AND NOT p.pi_is_deleted AND p.pi_status = 'POSTED')
+), grn_open AS (
+  SELECT l.*,
+         (l.grn_supplier_id::text = 'iunknown_supplier_id') AS is_unknown_supplier,
+         round(l.gri_received_qty + l.gri_damaged_qty + l.gri_free_qty - l.returned_qty - l.returned_free
+               + l.short_rcv_base / COALESCE(NULLIF(l.gri_to_base_factor, 0), 1), 6) AS open_qty,
+         l.gri_value - l.returned_value + l.short_rcv_value AS open_value,
+         CASE WHEN l.short_id IS NULL THEN 0
+              ELSE round(GREATEST(0, l.short_qty_base - l.short_rcv_base - l.short_closed_base)
+                         / COALESCE(NULLIF(l.gri_to_base_factor, 0), 1), 6) END AS short_open_qty,
+         CASE WHEN l.gri_excess_action = 'HOLD_FOR_BILL' THEN l.gri_excess_qty ELSE 0 END AS excess_held_qty
+    FROM grn_lines l
+   WHERE l.gri_received_qty + l.gri_damaged_qty + l.gri_free_qty - l.returned_qty - l.returned_free
+         + l.short_rcv_base / COALESCE(NULLIF(l.gri_to_base_factor, 0), 1) > 0
+)
+SELECT o.grn_supplier_id::text AS supplier_id,
+       COALESCE(s.sup_name, '') AS supplier_name,
+       o.is_unknown_supplier AS is_unknown_supplier,
+       count(DISTINCT o.grn_id)::integer AS grns,
+       count(*)::integer AS lines,
+       sum(o.open_value) AS open_value,
+       min(o.grn_doc_date) AS oldest_date,
+       row_number() OVER (ORDER BY o.is_unknown_supplier DESC, sum(o.open_value) DESC, COALESCE(s.sup_name, ''), o.grn_supplier_id)::integer AS row_rank
+  FROM grn_open o
+  LEFT JOIN purchase.suppliers s ON s.sup_id = o.grn_supplier_id
+ GROUP BY o.grn_supplier_id, s.sup_name, o.is_unknown_supplier
+ ORDER BY row_rank$seed$)
+    ,(234, 'PENDING GRNS - ITEM-WISE', 'Pending GRNs (menu 310) Item-wise tab: the open GRN lines of grid 232 (the same WITH grn_lines / grn_open base, copied unchanged from 232, the master) grouped per item x unit x supplier (SUPPLIER NOT KNOWN is its own supplier): GRN lines, qty in that unit, open value, oldest GRN date and its days. By item, then oldest GRN first, then supplier (row_rank). Tokens as grid 232 (send every one, compared as text): icompany_id, ibranch_id, igodown_id, ifrom_date, ito_date, iunknown_supplier_id. Hidden: item_id, uom_id, supplier_id, is_unknown_supplier, row_rank.', 'row_rank', 'Ascending', 'Desktop', true , false, 'system', $seed$WITH grn_lines AS (
+  SELECT g.grn_id, g.grn_acc_year, g.grn_refno, g.grn_doc_date, g.grn_supplier_id, g.grn_godown_id,
+         g.grn_vehicle_no, g.grn_area_id, g.grn_challan_no,
+         gri.gri_id, gri.gri_acc_year, gri.gri_line_no, gri.gri_item_id, gri.gri_uom_id, gri.gri_to_base_factor,
+         gri.gri_received_qty, gri.gri_damaged_qty, gri.gri_free_qty, gri.gri_excess_qty, gri.gri_excess_action,
+         gri.gri_provisional_rate, gri.gri_value, gri.gri_src_doc_type, gri.gri_src_doc_id, gri.gri_src_doc_year,
+         COALESCE(ret.qty, 0) AS returned_qty,
+         COALESCE(ret.free, 0) AS returned_free,
+         COALESCE(ret.value, 0) AS returned_value,
+         sh.psh_id AS short_id,
+         sh.psh_qty_base AS short_qty_base,
+         COALESCE(sh.rcv_base, 0) AS short_rcv_base,
+         COALESCE(sh.rcv_value, 0) AS short_rcv_value,
+         COALESCE(sh.closed_base, 0) AS short_closed_base,
+         dr.pi_id AS draft_bill_id,
+         dr.pi_acc_year AS draft_bill_acc_year,
+         dr.pi_refno AS draft_bill_refno
+    FROM purchase.pur_grn g
+    JOIN purchase.pur_grn_item gri ON gri.gri_grn_id = g.grn_id AND gri.gri_acc_year = g.grn_acc_year
+    LEFT JOIN LATERAL (
+      SELECT SUM(ri.pri_qty) AS qty, SUM(ri.pri_free_qty) AS free, SUM(ri.pri_taxable_amt) AS value
+        FROM purchase.pur_return_item ri
+        JOIN purchase.pur_return pr ON pr.pr_id = ri.pri_pr_id AND pr.pr_acc_year = ri.pri_acc_year
+       WHERE ri.pri_src_doc_type = 'GRN' AND ri.pri_src_item_id = gri.gri_id AND NOT ri.pri_is_deleted
+         AND pr.pr_status = 'POSTED' AND NOT pr.pr_is_deleted) ret ON true
+    LEFT JOIN LATERAL (
+      SELECT s.psh_id, s.psh_qty_base,
+             (SELECT SUM(i.psri_qty * i.psri_to_base_factor) FROM purchase.pur_shortage_receipt_item i
+                JOIN purchase.pur_shortage_receipt r ON r.psr_id = i.psri_psr_id AND r.psr_acc_year = i.psri_acc_year
+               WHERE i.psri_shortage_id = s.psh_id AND NOT i.psri_is_deleted AND NOT r.psr_is_deleted AND r.psr_status = 'POSTED') AS rcv_base,
+             (SELECT SUM(i.psri_value) FROM purchase.pur_shortage_receipt_item i
+                JOIN purchase.pur_shortage_receipt r ON r.psr_id = i.psri_psr_id AND r.psr_acc_year = i.psri_acc_year
+               WHERE i.psri_shortage_id = s.psh_id AND NOT i.psri_is_deleted AND NOT r.psr_is_deleted AND r.psr_status = 'POSTED') AS rcv_value,
+             (SELECT SUM(c.psc_qty_base) FROM purchase.pur_shortage_close c WHERE c.psc_shortage_id = s.psh_id AND NOT c.psc_is_deleted) AS closed_base
+        FROM purchase.pur_shortage s
+       WHERE s.psh_src_doc_type = 'GRN' AND s.psh_src_item_id = gri.gri_id AND s.psh_src_doc_year = gri.gri_acc_year
+         AND s.psh_reason = 'SHORT_CHALLAN' AND s.psh_bill_item_id IS NULL AND NOT s.psh_is_deleted
+       LIMIT 1) sh ON true
+    LEFT JOIN LATERAL (
+      SELECT p.pi_id, p.pi_acc_year, p.pi_refno
+        FROM purchase.pur_invoice_item x
+        JOIN purchase.pur_invoice p ON p.pi_id = x.pii_pi_id AND p.pi_acc_year = x.pii_acc_year
+       WHERE x.pii_src_doc_type = 'GRN' AND x.pii_src_item_id = gri.gri_id AND NOT x.pii_is_deleted
+         AND NOT p.pi_is_deleted AND p.pi_status = 'DRAFT'
+       ORDER BY p.pi_created_on, p.pi_id
+       LIMIT 1) dr ON true
+   WHERE g.grn_company_id::text = 'icompany_id'
+     AND g.grn_branch_id::text = 'ibranch_id'
+     AND g.grn_status = 'POSTED'
+     AND NOT g.grn_is_deleted
+     AND NOT gri.gri_is_deleted
+     AND (NULLIF('igodown_id', '') IS NULL OR g.grn_godown_id::text = 'igodown_id')
+     AND (NULLIF('ifrom_date', '') IS NULL OR g.grn_doc_date::text >= 'ifrom_date')
+     AND (NULLIF('ito_date', '') IS NULL OR g.grn_doc_date::text <= 'ito_date')
+     AND NOT EXISTS (SELECT 1 FROM purchase.pur_invoice_item x
+                       JOIN purchase.pur_invoice p ON p.pi_id = x.pii_pi_id AND p.pi_acc_year = x.pii_acc_year
+                      WHERE x.pii_src_doc_type = 'GRN' AND x.pii_src_item_id = gri.gri_id AND NOT x.pii_is_deleted
+                        AND NOT p.pi_is_deleted AND p.pi_status = 'POSTED')
+), grn_open AS (
+  SELECT l.*,
+         (l.grn_supplier_id::text = 'iunknown_supplier_id') AS is_unknown_supplier,
+         round(l.gri_received_qty + l.gri_damaged_qty + l.gri_free_qty - l.returned_qty - l.returned_free
+               + l.short_rcv_base / COALESCE(NULLIF(l.gri_to_base_factor, 0), 1), 6) AS open_qty,
+         l.gri_value - l.returned_value + l.short_rcv_value AS open_value,
+         CASE WHEN l.short_id IS NULL THEN 0
+              ELSE round(GREATEST(0, l.short_qty_base - l.short_rcv_base - l.short_closed_base)
+                         / COALESCE(NULLIF(l.gri_to_base_factor, 0), 1), 6) END AS short_open_qty,
+         CASE WHEN l.gri_excess_action = 'HOLD_FOR_BILL' THEN l.gri_excess_qty ELSE 0 END AS excess_held_qty
+    FROM grn_lines l
+   WHERE l.gri_received_qty + l.gri_damaged_qty + l.gri_free_qty - l.returned_qty - l.returned_free
+         + l.short_rcv_base / COALESCE(NULLIF(l.gri_to_base_factor, 0), 1) > 0
+)
+SELECT o.gri_item_id::text AS item_id,
+       im.item_name_en AS item_name,
+       o.gri_uom_id::text AS uom_id,
+       COALESCE(um.unit_name, '') AS unit_name,
+       o.grn_supplier_id::text AS supplier_id,
+       COALESCE(s.sup_name, '') AS supplier_name,
+       o.is_unknown_supplier AS is_unknown_supplier,
+       count(*)::integer AS lines,
+       sum(o.open_qty) AS qty,
+       sum(o.open_value) AS open_value,
+       min(o.grn_doc_date) AS oldest_date,
+       (current_date - min(o.grn_doc_date)) AS days,
+       row_number() OVER (ORDER BY im.item_name_en, min(o.grn_doc_date), COALESCE(s.sup_name, ''), o.gri_item_id, o.gri_uom_id, o.grn_supplier_id)::integer AS row_rank
+  FROM grn_open o
+  JOIN inventory.item_master im ON im.item_id = o.gri_item_id
+  LEFT JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = o.gri_uom_id
+  LEFT JOIN inventory.item_unit_master um ON um.unit_id = iuc.iuc_unit_id
+  LEFT JOIN purchase.suppliers s ON s.sup_id = o.grn_supplier_id
+ GROUP BY o.gri_item_id, im.item_name_en, o.gri_uom_id, um.unit_name, o.grn_supplier_id, s.sup_name, o.is_unknown_supplier
+ ORDER BY row_rank$seed$)
 ON CONFLICT (grid_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

@@ -2,9 +2,11 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PUR = void 0;
 exports.purRefuse = purRefuse;
+exports.purRefuseWith = purRefuseWith;
 exports.purRefuseMany = purRefuseMany;
 exports.purNotFound = purNotFound;
 exports.purConflict = purConflict;
+exports.purConflictMany = purConflictMany;
 const common_1 = require("@nestjs/common");
 exports.PUR = {
     NOT_FOUND: 'PUR_NOT_FOUND',
@@ -34,12 +36,28 @@ exports.PUR = {
     PO_DISC_OVER_100: 'PUR_PO_DISC_OVER_100',
     PO_EXPECTED_BEFORE_DATE: 'PUR_PO_EXPECTED_BEFORE_DATE',
     PO_CREDIT_DAYS_MAX: 'PUR_PO_CREDIT_DAYS_MAX',
+    SUPPLIER_OTHER_COMPANY: 'PUR_SUPPLIER_OTHER_COMPANY',
+    GRN_CHALLAN_DUPLICATE: 'PUR_GRN_CHALLAN_DUPLICATE',
+    RATE_ABOVE_MRP: 'PUR_RATE_ABOVE_MRP',
+    GRN_DELETE_NOT_DRAFT: 'PUR_GRN_DELETE_NOT_DRAFT',
+    AREA_NOT_FOUND: 'PUR_AREA_NOT_FOUND',
+    UNKNOWN_SUPPLIER_NOT_HERE: 'PUR_UNKNOWN_SUPPLIER_NOT_HERE',
+    UNKNOWN_SUPPLIER_TRACKED: 'PUR_UNKNOWN_SUPPLIER_TRACKED',
+    RETURN_UNKNOWN_SUPPLIER: 'PUR_RETURN_UNKNOWN_SUPPLIER',
+    GRNI_LEDGER_MISSING: 'PUR_GRNI_LEDGER_MISSING',
+    GRNI_BOOKS_TODAY_ONLY: 'PUR_GRNI_BOOKS_TODAY_ONLY',
+    GRN_REAL_SUPPLIER_REQUIRED: 'PUR_GRN_REAL_SUPPLIER_REQUIRED',
+    GRN_UNKNOWN_SUPPLIER_ASK: 'PUR_GRN_UNKNOWN_SUPPLIER_ASK',
+    UNKNOWN_SUPPLIER_NOT_SET: 'PUR_UNKNOWN_SUPPLIER_NOT_SET',
 };
 function body(message, errors) {
     return { success: false, message, errors };
 }
 function purRefuse(message, code, field = 'request', status = common_1.HttpStatus.UNPROCESSABLE_ENTITY) {
     throw new common_1.HttpException(body(message, [{ field, code, message }]), status);
+}
+function purRefuseWith(message, code, field, params, status = common_1.HttpStatus.UNPROCESSABLE_ENTITY) {
+    throw new common_1.HttpException(body(message, [{ field, code, message, params }]), status);
 }
 function purRefuseMany(message, errors, status = common_1.HttpStatus.UNPROCESSABLE_ENTITY) {
     throw new common_1.HttpException(body(message, errors), status);
@@ -49,5 +67,8 @@ function purNotFound(message, code = exports.PUR.NOT_FOUND, field = 'id') {
 }
 function purConflict(message, code, field = 'request') {
     throw new common_1.HttpException(body(message, [{ field, code, message }]), common_1.HttpStatus.CONFLICT);
+}
+function purConflictMany(message, errors) {
+    throw new common_1.HttpException(body(message, errors), common_1.HttpStatus.CONFLICT);
 }
 //# sourceMappingURL=purchase.errors.js.map

@@ -54,4 +54,20 @@ export enum AppSettingsErrorCode {
    * the override's company (or a shared item). A 422; params.item.
    */
   EMPTY_BAG_ITEM_INVALID = 'APP_SETTING_EMPTY_BAG_ITEM_INVALID',
+  /**
+   * Pending GRNs (plan 2026-12-02 §4.3 S-A): purchase.grn_unknown_supplier_id ("SUPPLIER NOT KNOWN") must name an
+   * active, live SHARED supplier (sup_company_id NULL). A 422; params.supplier.
+   */
+  UNKNOWN_SUPPLIER_INVALID = 'APP_SETTING_UNKNOWN_SUPPLIER_INVALID',
+  /**
+   * Pending GRNs S-A: purchase.grn_unknown_supplier_id changed or cleared while POSTED or DRAFT GRNs of the company
+   * are still under the current placeholder (not billed yet). A 409; params.count, params.name.
+   */
+  UNKNOWN_SUPPLIER_IN_USE = 'APP_SETTING_UNKNOWN_SUPPLIER_IN_USE',
+  /**
+   * Pending GRNs S1 (user 2026-12-02 evening): purchase.grn_unknown_supplier_id names a supplier that already has
+   * history — a live PO, GRN, purchase bill (draft or posted), return, Shortage Receipt, shortage row, voucher lines or
+   * an opening balance — outside the companies it already serves as SUPPLIER NOT KNOWN. A 422; params.name, params.what.
+   */
+  UNKNOWN_SUPPLIER_HAS_HISTORY = 'APP_SETTING_UNKNOWN_SUPPLIER_HAS_HISTORY',
 }

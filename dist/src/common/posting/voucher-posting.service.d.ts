@@ -15,5 +15,6 @@ export declare class VoucherPostingService {
     } | null>;
     private reversalVoucherTypeId;
     private resolveLegLedgers;
+    private assertNoPlaceholderLeg;
     private assertBalanced;
 }

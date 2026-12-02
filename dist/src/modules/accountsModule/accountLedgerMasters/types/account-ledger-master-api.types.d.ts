@@ -98,4 +98,10 @@ export interface AccountLedgerMasterPayload {
     ledModifiedOn: string;
     ledModifiedBy: string | null;
     ledgerBankAccount: LedgerBankAccountPayload[];
+    ledOwners?: LedgerOwner[];
+}
+export interface LedgerOwner {
+    role: string;
+    name: string;
+    master: string;
 }

@@ -84,6 +84,15 @@ export class PurchaseInvoiceController {
     return { success: true, message: 'GRN lines to bill', data: await this.service.grnLines(q) };
   }
 
+  @Post('grn-lines')
+  @Version(API_VERSION)
+  @ApiOperation({ summary: 'The same answer as GET grn-lines, the query in a JSON body — for a long grnItemIds list (Pending GRNs Make bill → openFromGrnLines).',
+                  description: 'Body: { companyId, branchId, supplierId, piId?, grnItemIds?: [gri_id, …] } (grnItemIds may also be a comma string). Rows as GET grn-lines.' })
+  async grnLinesPost(@Body() q: GrnLinesQueryDto) {
+    await this.right('view', 'list GRN lines to bill');
+    return { success: true, message: 'GRN lines to bill', data: await this.service.grnLines(q) };
+  }
+
   @Post('cancel')
   @Version(API_VERSION)
   @ApiOperation({ summary: 'Cancel a posted bill nothing has paid or adjusted: stock out, voucher reversed, bill-wise and shortage rows withdrawn.' })

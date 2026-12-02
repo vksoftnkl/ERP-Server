@@ -54,6 +54,7 @@ export declare class GrnHeaderDto {
     receivedBy?: string[];
     payCoolie?: boolean;
     supervisorId?: string;
+    areaId?: string | null;
     vehicleNo?: string;
     driverName?: string;
     ewbNo?: string;
@@ -66,6 +67,8 @@ export declare class GrnHeaderDto {
     remarks?: string;
     post?: boolean;
     amendReason?: string;
+    challanDupConfirmed?: boolean;
+    unknownSupplierConfirmed?: boolean;
 }
 export declare class SaveGrnDto {
     header: GrnHeaderDto;
@@ -79,6 +82,11 @@ export declare class GrnRefDto {
 export declare class GrnPostDto extends GrnRefDto {
     overrideWarnings?: boolean;
     overrideReason?: string;
+    challanDupConfirmed?: boolean;
+    unknownSupplierConfirmed?: boolean;
+}
+export declare class GrnDeleteDto extends GrnRefDto {
+    reason?: string;
 }
 export declare class GrnCancelDto extends GrnRefDto {
     reason: string;
@@ -148,6 +156,7 @@ export declare class PurchaseGrnService {
         header: {
             supplierName: string;
             godownName: string;
+            areaName: string;
             receivedBy: {
                 id: string;
                 name: string;
@@ -210,6 +219,7 @@ export declare class PurchaseGrnService {
             grnCreatedBy: string;
             grnModifiedOn: Date | null;
             grnModifiedBy: string | null;
+            grnAreaId: string | null;
         };
         lines: {
             poRefno: string | null;
@@ -333,11 +343,12 @@ export declare class PurchaseGrnService {
     post(grnId: string, accYear: string, ov?: {
         override: boolean;
         reason: string | null;
-    }): Promise<{
+    }, challanDupConfirmed?: boolean, unknownSupplierConfirmed?: boolean): Promise<{
         warnings: import("../common/purchase-doc.helpers").ShelfLifeIssue[];
         header: {
             supplierName: string;
             godownName: string;
+            areaName: string;
             receivedBy: {
                 id: string;
                 name: string;
@@ -400,6 +411,7 @@ export declare class PurchaseGrnService {
             grnCreatedBy: string;
             grnModifiedOn: Date | null;
             grnModifiedBy: string | null;
+            grnAreaId: string | null;
         };
         lines: {
             poRefno: string | null;
@@ -518,6 +530,7 @@ export declare class PurchaseGrnService {
         header: {
             supplierName: string;
             godownName: string;
+            areaName: string;
             receivedBy: {
                 id: string;
                 name: string;
@@ -580,6 +593,7 @@ export declare class PurchaseGrnService {
             grnCreatedBy: string;
             grnModifiedOn: Date | null;
             grnModifiedBy: string | null;
+            grnAreaId: string | null;
         };
         lines: {
             poRefno: string | null;
@@ -696,6 +710,7 @@ export declare class PurchaseGrnService {
         header: {
             supplierName: string;
             godownName: string;
+            areaName: string;
             receivedBy: {
                 id: string;
                 name: string;
@@ -758,6 +773,7 @@ export declare class PurchaseGrnService {
             grnCreatedBy: string;
             grnModifiedOn: Date | null;
             grnModifiedBy: string | null;
+            grnAreaId: string | null;
         };
         lines: {
             poRefno: string | null;
@@ -870,6 +886,17 @@ export declare class PurchaseGrnService {
             total: string;
         };
     }>;
+    deleteDraft(dto: GrnDeleteDto): Promise<{
+        grnId: string;
+        grnAccYear: string;
+        grnRefno: string;
+        deleted: true;
+        poRefs: {
+            poId: string;
+            accYear: string;
+            refno: string;
+        }[];
+    }>;
 }
 export declare class PurchaseGrnController {
     private readonly service;
@@ -886,6 +913,7 @@ export declare class PurchaseGrnController {
             header: {
                 supplierName: string;
                 godownName: string;
+                areaName: string;
                 receivedBy: {
                     id: string;
                     name: string;
@@ -948,6 +976,7 @@ export declare class PurchaseGrnController {
                 grnCreatedBy: string;
                 grnModifiedOn: Date | null;
                 grnModifiedBy: string | null;
+                grnAreaId: string | null;
             };
             lines: {
                 poRefno: string | null;
@@ -1116,6 +1145,7 @@ export declare class PurchaseGrnController {
             header: {
                 supplierName: string;
                 godownName: string;
+                areaName: string;
                 receivedBy: {
                     id: string;
                     name: string;
@@ -1178,6 +1208,7 @@ export declare class PurchaseGrnController {
                 grnCreatedBy: string;
                 grnModifiedOn: Date | null;
                 grnModifiedBy: string | null;
+                grnAreaId: string | null;
             };
             lines: {
                 poRefno: string | null;
@@ -1298,6 +1329,7 @@ export declare class PurchaseGrnController {
             header: {
                 supplierName: string;
                 godownName: string;
+                areaName: string;
                 receivedBy: {
                     id: string;
                     name: string;
@@ -1360,6 +1392,7 @@ export declare class PurchaseGrnController {
                 grnCreatedBy: string;
                 grnModifiedOn: Date | null;
                 grnModifiedBy: string | null;
+                grnAreaId: string | null;
             };
             lines: {
                 poRefno: string | null;
@@ -1480,6 +1513,7 @@ export declare class PurchaseGrnController {
             header: {
                 supplierName: string;
                 godownName: string;
+                areaName: string;
                 receivedBy: {
                     id: string;
                     name: string;
@@ -1542,6 +1576,7 @@ export declare class PurchaseGrnController {
                 grnCreatedBy: string;
                 grnModifiedOn: Date | null;
                 grnModifiedBy: string | null;
+                grnAreaId: string | null;
             };
             lines: {
                 poRefno: string | null;
@@ -1653,6 +1688,21 @@ export declare class PurchaseGrnController {
                 provisionalValue: string;
                 total: string;
             };
+        };
+    }>;
+    remove(dto: GrnDeleteDto): Promise<{
+        success: boolean;
+        message: string;
+        data: {
+            grnId: string;
+            grnAccYear: string;
+            grnRefno: string;
+            deleted: true;
+            poRefs: {
+                poId: string;
+                accYear: string;
+                refno: string;
+            }[];
         };
     }>;
 }

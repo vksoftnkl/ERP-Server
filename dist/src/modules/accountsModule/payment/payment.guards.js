@@ -15,7 +15,9 @@ Object.defineProperty(exports, "lockBills", { enumerable: true, get: function ()
 const payment_enum_1 = require("./types/payment-enum");
 const acc_error_codes_1 = require("../receipt/types/acc-error-codes");
 const vouchers_errors_1 = require("../vouchers/vouchers.errors");
+const purchase_unknown_supplier_1 = require("../../purchase/common/purchase-unknown-supplier");
 async function loadPayee(client, companyId, partyId, field = 'avhPartyId', options = {}) {
+    await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(client, [{ id: partyId, field }]);
     const facts = (await (0, voucher_facts_1.loadLedgerFacts)(client, companyId, [partyId])).get(partyId);
     if (!facts || facts.isDeleted) {
         (0, module_service_utils_1.throwAccountsNotFound)('Party not found', field, `No ledger ${partyId} is visible to this company`, vouchers_errors_1.VCH.PARTY_NOT_FOUND);

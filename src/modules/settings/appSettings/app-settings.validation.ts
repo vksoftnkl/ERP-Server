@@ -172,6 +172,9 @@ export const BULK_GODOWN_SETTING_KEY = 'inventory.bulk_godown';
 /** Kit phase 1 B1 (N4) — the empty-bag scrap item a Make suggests (UUID, max scope COMPANY; checked by the service). */
 export const EMPTY_BAG_ITEM_SETTING_KEY = 'inventory.empty_bag_item';
 
+/** Pending GRNs (S-A) — the placeholder supplier a GRN is posted under when the real one is not known (UUID, max scope COMPANY; checked by the service). One spelling: purchase/common. */
+export { GRN_UNKNOWN_SUPPLIER_KEY as GRN_UNKNOWN_SUPPLIER_SETTING_KEY } from '../../purchase/common/purchase-unknown-supplier';
+
 /**
  * A key's own spelling of its value, before it is checked and stored. Only
  * the cost-code letters have one: upper-cased and trimmed ("blackhorse" is

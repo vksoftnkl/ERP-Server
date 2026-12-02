@@ -1,8 +1,22 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.lowestMrp = lowestMrp;
 exports.grnShelfLife = grnShelfLife;
 exports.judgeGrnLines = judgeGrnLines;
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
+const purchase_errors_1 = require("../common/purchase.errors");
+function lowestMrp(lineMrp, rowMrps) {
+    let low = null;
+    for (const v of [lineMrp, ...rowMrps.map((m) => m ?? lineMrp)]) {
+        if (v == null)
+            continue;
+        const d = (0, purchase_doc_helpers_1.D)(v);
+        if (d.greaterThan(0) && (low == null || d.lessThan(low)))
+            low = d;
+    }
+    return low;
+}
+const money = (v) => (v.decimalPlaces() > 2 ? v.toString() : v.toFixed(2));
 const DAY = 86400000;
 async function grnShelfLife(tx, minPctSetting, receipt, facts) {
     const out = new Map();
@@ -68,6 +82,10 @@ function judgeGrnLines(facts, shelf, shelfMode, tracked) {
                     message: sl.expired ? `Line ${f.lineNo}${name}: the goods have already expired.`
                         : `Line ${f.lineNo}${name}: ${sl.pct} % of its shelf life left — the minimum is ${sl.min} %.` });
             }
+        }
+        if (f.rate && f.mrp && f.mrp.greaterThan(0) && f.rate.greaterThan(f.mrp)) {
+            issues.push({ code: purchase_errors_1.PUR.RATE_ABOVE_MRP, level: 'WARN', lineNo: f.lineNo, field: `lines.${f.index}.rate`, needsRight: null,
+                message: `Line ${f.lineNo}${name}: rate ${money(f.rate)} is above the MRP ${money(f.mrp)}.` });
         }
         let serials = null;
         if (tracked.has(f.itemId)) {

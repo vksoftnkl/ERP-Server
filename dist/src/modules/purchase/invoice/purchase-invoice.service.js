@@ -10,6 +10,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PurchaseInvoiceService = void 0;
+exports.grnOpenFigures = grnOpenFigures;
 const common_1 = require("@nestjs/common");
 const purchase_value_slab_1 = require("../common/purchase-value-slab");
 const purchase_rcm_1 = require("../common/purchase-rcm");
@@ -42,6 +43,8 @@ const purchase_lookup_1 = require("../lookup/purchase-lookup");
 const purchase_bill_from_1 = require("../common/purchase-bill-from");
 const transport_band_service_1 = require("../../sales/posting/transport-band.service");
 const module_shared_utils_1 = require("../../../common/utils/module-shared.utils");
+const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
+const purchase_invoice_repoint_1 = require("./purchase-invoice-repoint");
 const D = (v) => new client_1.Prisma.Decimal(v ?? 0);
 const ZERO = D(0);
 const num = (v) => Number(v.toFixed(2));
@@ -55,6 +58,16 @@ function grnKept(g) {
     const openShort = g.short_qty_base == null ? ZERO : client_1.Prisma.Decimal.max(0, g.short_qty_base.minus(g.short_rcv_base).minus(g.short_closed_base).dividedBy(f));
     const closed = g.short_closed_base.dividedBy(f);
     return { f, shortRecv, history, openShort, closed, kept: g.gri_received_qty.plus(g.gri_damaged_qty).plus(shortRecv).minus(g.returned_qty) };
+}
+function grnOpenFigures(g) {
+    const f = D(g.gri_to_base_factor).isZero() ? D(1) : D(g.gri_to_base_factor);
+    const six = (v) => v.toDecimalPlaces(6, client_1.Prisma.Decimal.ROUND_HALF_UP);
+    return {
+        openQty: six(D(g.gri_received_qty).plus(D(g.gri_damaged_qty)).plus(D(g.gri_free_qty)).minus(D(g.returned_qty)).minus(D(g.returned_free)).plus(D(g.short_rcv_base).dividedBy(f))),
+        openValue: D(g.gri_value).minus(D(g.returned_value)).plus(D(g.short_rcv_value)),
+        shortOpenQty: g.short_id == null ? ZERO
+            : six(client_1.Prisma.Decimal.max(0, D(g.short_qty_base).minus(D(g.short_rcv_base)).minus(D(g.short_closed_base))).dividedBy(f)),
+    };
 }
 let PurchaseInvoiceService = class PurchaseInvoiceService {
     prisma;
@@ -78,7 +91,8 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         const p = await this.prepare(db, dto);
         p.settings = await (0, purchase_settings_1.loadPurchaseSettings)(db, dto.header.companyId, dto.header.branchId);
         const { issues, checks } = await this.collectIssues(db, dto, p, p.settings);
-        return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: issues.filter((x) => x.level === 'REFUSE') };
+        return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: issues.filter((x) => x.level === 'REFUSE'),
+            repointGrns: (0, purchase_invoice_repoint_1.repointGrnsOf)(p.grn.values(), p.placeholder?.id, dto.header.supplierId) };
     }
     async setHold(dto) {
         const actor = this.actor();
@@ -446,6 +460,8 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
        WHERE s.sup_id = ${h.supplierId}::uuid AND s.sup_is_deleted = false`;
         if (!supplier)
             (0, purchase_errors_1.purNotFound)(`Supplier ${h.supplierId} not found`, purchase_errors_1.PUR.SUPPLIER_NOT_FOUND, 'header.supplierId');
+        await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: h.supplierId, field: 'header.supplierId' }]);
+        const placeholder = dto.lines.some((l) => l.grnItemId) ? await (0, purchase_unknown_supplier_1.unknownSupplier)(tx, h.companyId, h.branchId) : null;
         const [branch] = await tx.$queryRaw `
       SELECT COALESCE(NULLIF(trim(b.br_state_code), ''), NULLIF(trim(c.comp_state_code), '')) AS state
         FROM public.branch_master b JOIN public.companys c ON c.comp_id = b.br_comp_id
@@ -486,7 +502,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                               ORDER BY b.iuc_unit_slno LIMIT 1) base ON true
          WHERE iuc.iuc_id = ANY(${uomIds}::uuid[]) AND NOT iuc.iuc_is_deleted`).map((r) => [r.iuc_id, r]));
         const problems = [];
-        const grn = await this.loadGrnLines(tx, dto, problems);
+        const grn = await this.loadGrnLines(tx, dto, problems, placeholder?.id ?? null);
         const po = await this.loadPoLines(tx, dto, items, problems);
         dto.lines.forEach((l, i) => {
             const it = items.get(l.uomId);
@@ -649,7 +665,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         });
         if (allocProblems.length)
             (0, purchase_errors_1.purRefuseMany)(allocProblems[0].message, allocProblems);
-        return { supplier, interState, taxMode, items, taxes, charges, calc, allocs, grn, po, info, minPrices,
+        return { supplier, interState, taxMode, items, taxes, charges, calc, allocs, grn, po, placeholder, info, minPrices,
             gstBreakup: (0, purchase_calc_1.gstBreakup)((0, purchase_calc_1.calcGstPieces)(calcIn, calc)),
             billFrom, supplierState: theirState || null, posStcd: ourState || null, reverseCharge, agent };
     }
@@ -691,7 +707,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             if (!l.poItemId)
                 return;
             const field = `lines.${i}.poItemId`;
-            const say = (code, message) => problems.push({ field, code, message: `Line ${l.lineNo}: ${message}` });
+            const say = (code, message, rule) => problems.push({ field, code, message: `Line ${l.lineNo}: ${message}`, ...(rule ? { rule } : {}) });
             if (l.grnItemId)
                 return say(purchase_errors_1.PUR.QTY_INVALID, 'a line comes from a GRN or from a PO, not both');
             const p = byId.get(l.poItemId);
@@ -704,7 +720,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             if (p.po_company_id !== h.companyId || p.po_branch_id !== h.branchId)
                 return say(purchase_errors_1.PUR.GRN_MISMATCH, `${p.po_refno} is another branch's PO`);
             if (p.poi_item_id !== l.itemId)
-                return say(purchase_errors_1.PUR.GRN_MISMATCH, `the item must be the PO line's (${p.po_refno} line ${p.poi_line_no})`);
+                return say(purchase_errors_1.PUR.GRN_MISMATCH, `the item must be the PO line's (${p.po_refno} line ${p.poi_line_no})`, 'ITEM');
             const factor = D(items.get(l.uomId)?.iuc_to_base_factor ?? 1);
             want.set(p.poi_id, (want.get(p.poi_id) ?? ZERO).plus(D(l.billedQty).times(factor)));
             out.set(l.lineNo, p);
@@ -721,7 +737,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         }
         return out;
     }
-    async loadGrnLines(tx, dto, problems) {
+    async loadGrnLines(tx, dto, problems, placeholderId = null) {
         const h = dto.header;
         const out = new Map();
         const named = dto.lines.filter((l) => l.grnItemId);
@@ -735,7 +751,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 return;
             const g = byId.get(l.grnItemId);
             const field = `lines.${i}.grnItemId`;
-            const say = (code, message) => problems.push({ field, code, message: `Line ${l.lineNo}: ${message}` });
+            const say = (code, message, rule) => problems.push({ field, code, message: `Line ${l.lineNo}: ${message}`, ...(rule ? { rule } : {}) });
             if (!g)
                 return say(purchase_errors_1.PUR.NOT_FOUND, 'its GRN line was not found');
             if (seen.has(g.gri_id))
@@ -743,14 +759,14 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             seen.add(g.gri_id);
             if (g.grn_status !== 'POSTED')
                 return say(purchase_errors_1.PUR.NOT_POSTED, `${g.grn_refno} is ${g.grn_status} — only a posted GRN is billed`);
-            if (g.grn_supplier_id !== h.supplierId)
+            if (!(0, purchase_invoice_repoint_1.grnTakeable)(g.grn_supplier_id, h.supplierId, placeholderId))
                 return say(purchase_errors_1.PUR.GRN_MISMATCH, `${g.grn_refno} is another supplier's GRN`);
             if (g.grn_company_id !== h.companyId || g.grn_branch_id !== h.branchId)
                 return say(purchase_errors_1.PUR.GRN_MISMATCH, `${g.grn_refno} was received at another branch — bill it there`);
             if (g.billed_in)
                 return say(purchase_errors_1.PUR.GRN_LINE_BILLED, `${g.grn_refno} line ${g.gri_line_no} is already billed in ${g.billed_in}`);
             if (l.itemId !== g.gri_item_id || l.uomId !== g.gri_uom_id)
-                return say(purchase_errors_1.PUR.GRN_MISMATCH, `the item and unit must be the GRN line's (${g.grn_refno} line ${g.gri_line_no})`);
+                return say(purchase_errors_1.PUR.GRN_MISMATCH, `the item and unit must be the GRN line's (${g.grn_refno} line ${g.gri_line_no})`, 'ITEM');
             const k = grnKept(g);
             const kept = k.kept;
             g.free_kept = client_1.Prisma.Decimal.max(0, kept.minus(D(l.billedQty)));
@@ -821,10 +837,14 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
        WHERE gri.gri_id = ANY(${griIds}::uuid[]) AND NOT gri.gri_is_deleted AND NOT g.grn_is_deleted`;
     }
     async grnLines(q) {
+        const placeholder = await (0, purchase_unknown_supplier_1.unknownSupplier)(this.prisma, q.companyId, q.branchId);
+        const suppliers = [q.supplierId, ...(placeholder ? [placeholder.id] : [])];
+        const only = q.grnItemIds?.length ? q.grnItemIds : null;
         const ids = await this.prisma.$queryRaw `
       SELECT gri.gri_id FROM purchase.pur_grn_item gri
         JOIN purchase.pur_grn g ON g.grn_id = gri.gri_grn_id AND g.grn_acc_year = gri.gri_acc_year
-       WHERE g.grn_company_id = ${q.companyId}::uuid AND g.grn_branch_id = ${q.branchId}::uuid AND g.grn_supplier_id = ${q.supplierId}::uuid
+       WHERE g.grn_company_id = ${q.companyId}::uuid AND g.grn_branch_id = ${q.branchId}::uuid AND g.grn_supplier_id = ANY(${suppliers}::uuid[])
+         AND (${only}::uuid[] IS NULL OR gri.gri_id = ANY(${only}::uuid[]))
          AND g.grn_status = 'POSTED' AND NOT g.grn_is_deleted AND NOT gri.gri_is_deleted`;
         if (!ids.length)
             return [];
@@ -834,9 +854,12 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         const extra = await this.prisma.$queryRaw `
       SELECT gri.gri_id, gri.gri_provisional_rate, gri.gri_mrp, gri.gri_sell_a, gri.gri_sell_b, gri.gri_sell_c, gri.gri_sell_d, po.po_refno AS gri_src_doc_refno, g.grn_challan_no, g.grn_supplier_inv_no,
              im.item_name_en AS item_name, u.unit_name, im.item_default_tax_id,
-             poi.poi_disc_pct, poi.poi_rate, poi.poi_tax_id
+             poi.poi_disc_pct, poi.poi_rate, poi.poi_tax_id,
+             sp.sup_name, NULLIF(btrim(g.grn_vehicle_no), '') AS grn_vehicle_no, ar.arm_name
         FROM purchase.pur_grn_item gri
         JOIN purchase.pur_grn g ON g.grn_id = gri.gri_grn_id AND g.grn_acc_year = gri.gri_acc_year
+        LEFT JOIN purchase.suppliers sp ON sp.sup_id = g.grn_supplier_id
+        LEFT JOIN sales.area_master ar ON ar.arm_id = g.grn_area_id
         JOIN inventory.item_master im ON im.item_id = gri.gri_item_id
         JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = gri.gri_uom_id
         JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
@@ -844,8 +867,9 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         LEFT JOIN purchase.pur_order po ON po.po_id = poi.poi_po_id AND po.po_acc_year = poi.poi_acc_year
        WHERE gri.gri_id = ANY(${facts.map((f) => f.gri_id)}::uuid[])`;
         const ex = new Map(extra.map((e) => [e.gri_id, e]));
+        const isUnknown = (f) => !!placeholder && (0, purchase_unknown_supplier_1.sameId)(f.grn_supplier_id, placeholder.id) && !(0, purchase_unknown_supplier_1.sameId)(q.supplierId, placeholder.id);
         return jsonSafe(facts
-            .sort((a, b) => a.grn_doc_date.getTime() - b.grn_doc_date.getTime() || a.grn_refno.localeCompare(b.grn_refno) || a.gri_line_no - b.gri_line_no)
+            .sort((a, b) => Number(isUnknown(a)) - Number(isUnknown(b)) || a.grn_doc_date.getTime() - b.grn_doc_date.getTime() || a.grn_refno.localeCompare(b.grn_refno) || a.gri_line_no - b.gri_line_no)
             .map((f) => {
             const e = ex.get(f.gri_id);
             const blocked = null;
@@ -859,6 +883,10 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 poRate: e?.poi_rate ?? null, poDiscPct: e?.poi_disc_pct ?? null, taxId: e?.poi_tax_id ?? e?.item_default_tax_id ?? null,
                 mrp: e?.gri_mrp ?? null, sellA: e?.gri_sell_a ?? null,
                 sellB: e?.gri_sell_b ?? null, sellC: e?.gri_sell_c ?? null, sellD: e?.gri_sell_d ?? null, blocked,
+                supplierId: f.grn_supplier_id, supplierName: e?.sup_name ?? null,
+                ...grnOpenFigures(f),
+                isUnknownSupplier: !!placeholder && (0, purchase_unknown_supplier_1.sameId)(f.grn_supplier_id, placeholder.id),
+                vehicleNo: e?.grn_vehicle_no ?? null, areaName: e?.arm_name ?? null,
             };
         }));
     }
@@ -1100,6 +1128,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             (0, purchase_errors_1.purNotFound)(`Purchase invoice ${piId} not found`);
         if (pi.piStatus !== 'DRAFT')
             (0, purchase_errors_1.purConflict)(`${pi.piRefno} is ${pi.piStatus} — only a draft can be posted.`, purchase_errors_1.PUR.NOT_DRAFT, 'piId');
+        await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: pi.piSupplierId, field: 'header.supplierId' }]);
         const diff = pi.piInvoiceAmountPrinted.minus(pi.piNetPayable);
         const policy = (pi.piPolicy ?? {});
         if (!diff.isZero() && policy.invAmountCheck !== 'WARN') {
@@ -1107,6 +1136,9 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         }
         const lines = await tx.purInvoiceItem.findMany({ where: { piiPiId: piId, piiAccYear: accYear, piiIsDeleted: false }, orderBy: { piiLineNo: 'asc' } });
         const allocs = await tx.purItemAlloc.findMany({ where: { piaDocType: DOC_TYPE, piaDocId: piId, piaAccYear: accYear, piaIsDeleted: false }, orderBy: { piaRowNo: 'asc' } });
+        const grnLines = lines.filter((l) => l.piiSrcDocType === 'GRN' && l.piiSrcItemId);
+        if (grnLines.length)
+            await (0, purchase_invoice_repoint_1.lockGrnsOfLines)(tx, grnLines.map((l) => l.piiSrcItemId));
         const postedOn = new Date();
         const docDate = isoDate(pi.piDocDate);
         {
@@ -1187,9 +1219,9 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                     await tx.purItemAlloc.update({ where: { piaId_piaAccYear: { piaId: a.piaId, piaAccYear: accYear } }, data: { piaLotId: r.svi_lot_id, piaSviId: r.svi_id, piaSviAccYear: accYear, piaBatchNo: a.piaBatchNo } });
             }
         }
-        const grnLines = lines.filter((l) => l.piiSrcDocType === 'GRN' && l.piiSrcItemId);
         let grniDr = ZERO, variance = ZERO;
         const grnOf = new Map();
+        const placeholder = grnLines.length ? await (0, purchase_unknown_supplier_1.unknownSupplier)(tx, pi.piCompanyId, pi.piBranchId) : null;
         if (grnLines.length) {
             for (const g of await this.grnFacts(tx, grnLines.map((l) => l.piiSrcItemId), piId))
                 grnOf.set(g.gri_id, g);
@@ -1200,6 +1232,9 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                     (0, purchase_errors_1.purConflict)(`Line ${l.piiLineNo}: its GRN is no longer posted.`, purchase_errors_1.PUR.NOT_POSTED, 'lines');
                 if (g.billed_in)
                     (0, purchase_errors_1.purConflict)(`Line ${l.piiLineNo}: ${g.grn_refno} line ${g.gri_line_no} is already billed in ${g.billed_in}.`, purchase_errors_1.PUR.GRN_LINE_BILLED, 'lines');
+                if (!(0, purchase_invoice_repoint_1.grnTakeable)(g.grn_supplier_id, pi.piSupplierId, placeholder?.id)) {
+                    (0, purchase_errors_1.purConflict)(`Line ${l.piiLineNo}: ${g.grn_refno} is another supplier's GRN now (another bill took it) — take it off this bill.`, purchase_errors_1.PUR.GRN_MISMATCH, 'lines');
+                }
                 const k = grnKept(g);
                 const kept = k.kept;
                 const rejected = client_1.Prisma.Decimal.min(g.returned_qty, client_1.Prisma.Decimal.max(0, l.piiBilledQty.minus(kept)));
@@ -1255,6 +1290,12 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 srcRefno: pi.piRefno, docDate, narration: `Purchase ${pi.piRefno} — bill rate over GRN rate` }, revLines, actor, postedOn);
             for (const v of intoStock.values())
                 variance = variance.minus(v);
+            const repoint = (0, purchase_invoice_repoint_1.repointGrnsOf)(grnOf.values(), placeholder?.id, pi.piSupplierId);
+            if (repoint.length && placeholder) {
+                const [sup] = await tx.$queryRaw `SELECT sup_name FROM purchase.suppliers WHERE sup_id = ${pi.piSupplierId}::uuid`;
+                await (0, purchase_invoice_repoint_1.repointPlaceholderGrns)(tx, { grns: repoint, companyId: pi.piCompanyId, deviceId: pi.piDeviceId, placeholder,
+                    supplier: { id: pi.piSupplierId, name: sup?.sup_name ?? pi.piSupplierId }, billRefno: pi.piRefno, actor });
+            }
         }
         const [vt] = await tx.$queryRaw `SELECT vchr_type_id AS id FROM accounts.acc_voucher_types WHERE vchr_type_code = 'PUR' AND vchr_is_active LIMIT 1`;
         if (!vt)

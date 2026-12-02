@@ -102,6 +102,12 @@ export declare class AccountLedgerMasterPayloadDto {
     ledModifiedOn: string;
     ledModifiedBy: string | null;
     ledgerBankAccount: LedgerBankAccountPayloadDto[];
+    ledOwners?: LedgerOwnerDto[];
+}
+export declare class LedgerOwnerDto {
+    role: string;
+    name: string;
+    master: string;
 }
 export declare class AccountLedgerMasterDeleteResultDto {
     ledId: string;

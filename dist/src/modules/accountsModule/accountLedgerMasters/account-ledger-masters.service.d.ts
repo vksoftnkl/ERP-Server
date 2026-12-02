@@ -2,6 +2,7 @@ import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
 import { SaveAccountLedgerMasterDto } from './dto/save-account-ledger-master.dto';
 import { AccountLedgerMasterPayload, LedgerBankAccountPayload } from './types/account-ledger-master-api.types';
+import type { LedgerOwner } from './types/account-ledger-master-api.types';
 import type { AccountsWriteClient } from "../../../common/utils/module-service.utils";
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 type AccountLedgerWriteClient = AccountsWriteClient;
@@ -24,11 +25,10 @@ export declare class AccountLedgerMastersService {
         deleted: true;
     }>;
     private ensureLedgerHasNoOwner;
-    findLedgerOwners(tx: AccountLedgerWriteClient, ledId: string, ledName: string): Promise<Array<{
-        role: string;
-        name: string;
-        master: string;
-    }>>;
+    findLedgerOwners(tx: AccountLedgerWriteClient, ledId: string, ledName: string): Promise<LedgerOwner[]>;
+    private assertRight;
+    private routeSaveGuards;
+    private assertSezConsistent;
     private createLedger;
     createLedgerWithinTx(saveAccountLedgerMasterDto: SaveAccountLedgerMasterDto, tx: AccountLedgerWriteClient): Promise<AccountLedgerMasterPayload>;
     private updateLedger;

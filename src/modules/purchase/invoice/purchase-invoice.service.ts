@@ -29,7 +29,7 @@ import { closePosOnFirstBill } from '../order/purchase-order';
 import { loadPurchaseSettings, type PurchaseSettings } from '../common/purchase-settings';
 import { calcGstPieces, calcPurchase, gstBreakup, rateFromInclusiveCost, sellLevel, type CalcChargeIn, type CalcIn, type CalcOut, type GstBreakupRow, type ItcClass } from '../common/purchase-calc';
 import { loadPurchaseChargeMasters, purchaseChargeInput, type PurchaseChargeMaster } from '../common/purchase-charges';
-import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany } from '../common/purchase.errors';
+import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
   allocateDocNumber, assertBillsUnsettled, assertNoLiveReturns, assertShortagesUntouched, numberTextileBatches, payeeLedgers, raiseBillRow, writeTextileDetails, statusLog, voucherTypeId, withdrawBillRows,
   shelfLifeIssues,
@@ -41,6 +41,8 @@ import { msmeDueDays } from '../lookup/purchase-lookup';
 import { supplierBillFrom, type BillFromRow } from '../common/purchase-bill-from';
 import { TransportBandService, type TransportBandInput } from 'src/modules/sales/posting/transport-band.service';
 import { isPresentField } from 'src/common/utils/module-shared.utils';
+import { assertNotUnknownSupplier, sameId, unknownSupplier } from '../common/purchase-unknown-supplier';
+import { grnTakeable, lockGrnsOfLines, repointGrnsOf, repointPlaceholderGrns } from './purchase-invoice-repoint';
 
 /**
  * Purchase Invoice — save (draft), save + post, get, preview, cancel.
@@ -144,6 +146,29 @@ function grnKept(g: GrnFacts) {
   return { f, shortRecv, history, openShort, closed, kept: g.gri_received_qty.plus(g.gri_damaged_qty).plus(shortRecv).minus(g.returned_qty) };
 }
 
+/**
+ * Pending GRNs review N7 — a GRN line's open figures, in the line's unit, EXACTLY as grid 232 (Pending GRNs desk) states
+ * them from the same facts (the first open SHORT_CHALLAN row, posted returns / Shortage Receipts, closes):
+ *   openQty      = round(received + damaged + free − returned − returned free + short_rcv_base ÷ factor, 6)      (grid 232 `qty`)
+ *   openValue    = gri_value − returned_value + short_rcv_value — the bill post's grniOpen                       (grid 232 `open_value`)
+ *   shortOpenQty = no short row → 0, else round(max(0, short_qty_base − short_rcv_base − short_closed_base) ÷ factor, 6)
+ * A factor of 0 reads as 1, as the grid's COALESCE(NULLIF(factor, 0), 1).
+ */
+export function grnOpenFigures(g: {
+  gri_received_qty: Prisma.Decimal; gri_damaged_qty: Prisma.Decimal; gri_free_qty: Prisma.Decimal; gri_to_base_factor: Prisma.Decimal; gri_value: Prisma.Decimal;
+  returned_qty: Prisma.Decimal; returned_free: Prisma.Decimal; returned_value: Prisma.Decimal;
+  short_id: string | null; short_qty_base: Prisma.Decimal | null; short_rcv_base: Prisma.Decimal; short_rcv_value: Prisma.Decimal; short_closed_base: Prisma.Decimal;
+}) {
+  const f = D(g.gri_to_base_factor).isZero() ? D(1) : D(g.gri_to_base_factor);
+  const six = (v: Prisma.Decimal) => v.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+  return {
+    openQty: six(D(g.gri_received_qty).plus(D(g.gri_damaged_qty)).plus(D(g.gri_free_qty)).minus(D(g.returned_qty)).minus(D(g.returned_free)).plus(D(g.short_rcv_base).dividedBy(f))),
+    openValue: D(g.gri_value).minus(D(g.returned_value)).plus(D(g.short_rcv_value)),
+    shortOpenQty: g.short_id == null ? ZERO
+      : six(Prisma.Decimal.max(0, D(g.short_qty_base).minus(D(g.short_rcv_base)).minus(D(g.short_closed_base))).dividedBy(f)),
+  };
+}
+
 /** DOC-04 — the PO line a direct bill line receives (goods came with the bill). */
 interface PoFacts {
   poi_id: string; poi_acc_year: string; poi_line_no: number; poi_item_id: string; poi_to_base_factor: Prisma.Decimal;
@@ -176,6 +201,8 @@ interface Prepared {
   grn: Map<number, GrnFacts>;
   /** lineNo → the PO line it receives (DOC-04) */
   po: Map<number, PoFacts>;
+  /** Pending GRNs S-D: the company's placeholder supplier (SUPPLIER NOT KNOWN) when the bill takes GRN lines and one is set */
+  placeholder: { id: string; name: string } | null;
   info: LineInfo[];
   /** P9 — per line (dto order), the MSP the line SHOWS: typed, else the item's current minimum here, else null.
    *  The line SAVES only a typed one (purchase-invoice-msp). */
@@ -214,7 +241,9 @@ export class PurchaseInvoiceService {
     const p = await this.prepare(db, dto);
     p.settings = await loadPurchaseSettings(db, dto.header.companyId, dto.header.branchId);
     const { issues, checks } = await this.collectIssues(db, dto, p, p.settings);
-    return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: issues.filter((x) => x.level === 'REFUSE') };
+    return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: issues.filter((x) => x.level === 'REFUSE'),
+             // Pending GRNs S-D: the GRNs the post will move from SUPPLIER NOT KNOWN to this supplier (the Post confirm names them)
+             repointGrns: repointGrnsOf(p.grn.values(), p.placeholder?.id, dto.header.supplierId) };
   }
 
   /**
@@ -634,6 +663,9 @@ export class PurchaseInvoiceService {
         FROM purchase.suppliers s LEFT JOIN accounts.acc_ledger_master l ON l.led_id = s.sup_id
        WHERE s.sup_id = ${h.supplierId}::uuid AND s.sup_is_deleted = false`;
     if (!supplier) purNotFound(`Supplier ${h.supplierId} not found`, PUR.SUPPLIER_NOT_FOUND, 'header.supplierId');
+    // Pending GRNs S-D (N4): the bill's supplier is never the placeholder (SUPPLIER NOT KNOWN) — save, validate and post
+    await assertNotUnknownSupplier(tx, [{ id: h.supplierId, field: 'header.supplierId' }]);
+    const placeholder = dto.lines.some((l) => l.grnItemId) ? await unknownSupplier(tx, h.companyId, h.branchId) : null;
     const [branch] = await tx.$queryRaw<{ state: string | null }[]>`
       SELECT COALESCE(NULLIF(trim(b.br_state_code), ''), NULLIF(trim(c.comp_state_code), '')) AS state
         FROM public.branch_master b JOIN public.companys c ON c.comp_id = b.br_comp_id
@@ -680,8 +712,8 @@ export class PurchaseInvoiceService {
          WHERE iuc.iuc_id = ANY(${uomIds}::uuid[]) AND NOT iuc.iuc_is_deleted`
       ).map((r) => [r.iuc_id, r]),
     );
-    const problems: { field: string; code: string; message: string }[] = [];
-    const grn = await this.loadGrnLines(tx, dto, problems);
+    const problems: PurErrorDetail[] = [];
+    const grn = await this.loadGrnLines(tx, dto, problems, placeholder?.id ?? null);
     const po = await this.loadPoLines(tx, dto, items, problems);
     dto.lines.forEach((l, i) => {
       const it = items.get(l.uomId);
@@ -837,7 +869,7 @@ export class PurchaseInvoiceService {
     });
     if (allocProblems.length) purRefuseMany(allocProblems[0].message, allocProblems);
 
-    return { supplier, interState, taxMode, items, taxes, charges, calc, allocs, grn, po, info, minPrices,
+    return { supplier, interState, taxMode, items, taxes, charges, calc, allocs, grn, po, placeholder, info, minPrices,
              gstBreakup: gstBreakup(calcGstPieces(calcIn, calc)),
              billFrom, supplierState: theirState || null, posStcd: ourState || null, reverseCharge, agent };
   }
@@ -861,7 +893,7 @@ export class PurchaseInvoiceService {
    * pending: ordered − short-closed − received on GRNs − billed on other live bills (this bill's own
    * saved draft is not counted). Goods come with the bill, so the line is otherwise a direct line.
    */
-  private async loadPoLines(tx: Tx, dto: SavePurchaseInvoiceDto, items: Map<string, ItemRow>, problems: { field: string; code: string; message: string }[]) {
+  private async loadPoLines(tx: Tx, dto: SavePurchaseInvoiceDto, items: Map<string, ItemRow>, problems: PurErrorDetail[]) {
     const h = dto.header;
     const out = new Map<number, PoFacts>();
     const named = dto.lines.filter((l) => l.poItemId);
@@ -885,14 +917,15 @@ export class PurchaseInvoiceService {
     dto.lines.forEach((l, i) => {
       if (!l.poItemId) return;
       const field = `lines.${i}.poItemId`;
-      const say = (code: string, message: string) => problems.push({ field, code, message: `Line ${l.lineNo}: ${message}` });
+      // rule: the catalogue variant when the code means something else here (PUR_GRN_MISMATCH rule=ITEM: the item / unit is not the line's)
+      const say = (code: string, message: string, rule?: string) => problems.push({ field, code, message: `Line ${l.lineNo}: ${message}`, ...(rule ? { rule } : {}) });
       if (l.grnItemId) return say(PUR.QTY_INVALID, 'a line comes from a GRN or from a PO, not both');
       const p = byId.get(l.poItemId);
       if (!p) return say(PUR.NOT_FOUND, 'its PO line was not found');
       if (p.po_status !== 'POSTED') return say(PUR.NOT_POSTED, `${p.po_refno} is ${p.po_status} — only a confirmed PO is received`);
       if (p.po_supplier_id !== h.supplierId) return say(PUR.GRN_MISMATCH, `${p.po_refno} is another supplier's PO`);
       if (p.po_company_id !== h.companyId || p.po_branch_id !== h.branchId) return say(PUR.GRN_MISMATCH, `${p.po_refno} is another branch's PO`);
-      if (p.poi_item_id !== l.itemId) return say(PUR.GRN_MISMATCH, `the item must be the PO line's (${p.po_refno} line ${p.poi_line_no})`);
+      if (p.poi_item_id !== l.itemId) return say(PUR.GRN_MISMATCH, `the item must be the PO line's (${p.po_refno} line ${p.poi_line_no})`, 'ITEM');
       const factor = D(items.get(l.uomId)?.iuc_to_base_factor ?? 1);
       want.set(p.poi_id, (want.get(p.poi_id) ?? ZERO).plus(D(l.billedQty).times(factor)));
       out.set(l.lineNo, p);
@@ -915,7 +948,7 @@ export class PurchaseInvoiceService {
    * damaged and free come from the GRN and overwrite what the client sent. A
    * GRN line is billed whole, by one bill, at the GRN's branch (R2).
    */
-  private async loadGrnLines(tx: Tx, dto: SavePurchaseInvoiceDto, problems: { field: string; code: string; message: string }[]) {
+  private async loadGrnLines(tx: Tx, dto: SavePurchaseInvoiceDto, problems: PurErrorDetail[], placeholderId: string | null = null) {
     const h = dto.header;
     const out = new Map<number, GrnFacts>();
     const named = dto.lines.filter((l) => l.grnItemId);
@@ -927,15 +960,17 @@ export class PurchaseInvoiceService {
       if (!l.grnItemId) return;
       const g = byId.get(l.grnItemId);
       const field = `lines.${i}.grnItemId`;
-      const say = (code: string, message: string) => problems.push({ field, code, message: `Line ${l.lineNo}: ${message}` });
+      // rule: the catalogue variant when the code means something else here (PUR_GRN_MISMATCH rule=ITEM: the item / unit is not the line's)
+      const say = (code: string, message: string, rule?: string) => problems.push({ field, code, message: `Line ${l.lineNo}: ${message}`, ...(rule ? { rule } : {}) });
       if (!g) return say(PUR.NOT_FOUND, 'its GRN line was not found');
       if (seen.has(g.gri_id)) return say(PUR.GRN_LINE_BILLED, `${g.grn_refno} line ${g.gri_line_no} is on this bill twice`);
       seen.add(g.gri_id);
       if (g.grn_status !== 'POSTED') return say(PUR.NOT_POSTED, `${g.grn_refno} is ${g.grn_status} — only a posted GRN is billed`);
-      if (g.grn_supplier_id !== h.supplierId) return say(PUR.GRN_MISMATCH, `${g.grn_refno} is another supplier's GRN`);
+      // PH-04: its own supplier's GRNs and SUPPLIER NOT KNOWN's (re-pointed to this supplier at the post)
+      if (!grnTakeable(g.grn_supplier_id, h.supplierId, placeholderId)) return say(PUR.GRN_MISMATCH, `${g.grn_refno} is another supplier's GRN`);
       if (g.grn_company_id !== h.companyId || g.grn_branch_id !== h.branchId) return say(PUR.GRN_MISMATCH, `${g.grn_refno} was received at another branch — bill it there`);
       if (g.billed_in) return say(PUR.GRN_LINE_BILLED, `${g.grn_refno} line ${g.gri_line_no} is already billed in ${g.billed_in}`);
-      if (l.itemId !== g.gri_item_id || l.uomId !== g.gri_uom_id) return say(PUR.GRN_MISMATCH, `the item and unit must be the GRN line's (${g.grn_refno} line ${g.gri_line_no})`);
+      if (l.itemId !== g.gri_item_id || l.uomId !== g.gri_uom_id) return say(PUR.GRN_MISMATCH, `the item and unit must be the GRN line's (${g.grn_refno} line ${g.gri_line_no})`, 'ITEM');
       const k = grnKept(g);
       const kept = k.kept;
       // billed < kept: the rest is the supplier's free goods (shares the cost); prepare's caller warns
@@ -1015,10 +1050,16 @@ export class PurchaseInvoiceService {
   //  grn-lines — what a supplier's posted GRNs still have to be billed
   // ═══════════════════════════════════════════════════════════════════════
   async grnLines(q: GrnLinesQueryDto) {
+    // Pending GRNs S-E: the supplier's lines AND the placeholder's (SUPPLIER NOT KNOWN — the bill's post makes them his);
+    // grnItemIds (Make bill → openFromGrnLines) keeps only those lines
+    const placeholder = await unknownSupplier(this.prisma as unknown as Tx, q.companyId, q.branchId);
+    const suppliers = [q.supplierId, ...(placeholder ? [placeholder.id] : [])];
+    const only = q.grnItemIds?.length ? q.grnItemIds : null;
     const ids = await this.prisma.$queryRaw<{ gri_id: string }[]>`
       SELECT gri.gri_id FROM purchase.pur_grn_item gri
         JOIN purchase.pur_grn g ON g.grn_id = gri.gri_grn_id AND g.grn_acc_year = gri.gri_acc_year
-       WHERE g.grn_company_id = ${q.companyId}::uuid AND g.grn_branch_id = ${q.branchId}::uuid AND g.grn_supplier_id = ${q.supplierId}::uuid
+       WHERE g.grn_company_id = ${q.companyId}::uuid AND g.grn_branch_id = ${q.branchId}::uuid AND g.grn_supplier_id = ANY(${suppliers}::uuid[])
+         AND (${only}::uuid[] IS NULL OR gri.gri_id = ANY(${only}::uuid[]))
          AND g.grn_status = 'POSTED' AND NOT g.grn_is_deleted AND NOT gri.gri_is_deleted`;
     if (!ids.length) return [];
     const facts = (await this.grnFacts(this.prisma as unknown as Tx, ids.map((r) => r.gri_id), q.piId ?? null)).filter((f) => !f.billed_in);
@@ -1026,12 +1067,16 @@ export class PurchaseInvoiceService {
     const extra = await this.prisma.$queryRaw<{ gri_id: string; gri_provisional_rate: Prisma.Decimal; gri_mrp: Prisma.Decimal | null; gri_sell_a: Prisma.Decimal | null;
                                                  gri_sell_b: Prisma.Decimal | null; gri_sell_c: Prisma.Decimal | null; gri_sell_d: Prisma.Decimal | null;
                                                  gri_src_doc_refno: string | null; grn_challan_no: string | null; grn_supplier_inv_no: string | null;
-                                                 item_name: string; unit_name: string; item_default_tax_id: string | null; poi_disc_pct: Prisma.Decimal | null; poi_rate: Prisma.Decimal | null; poi_tax_id: string | null }[]>`
+                                                 item_name: string; unit_name: string; item_default_tax_id: string | null; poi_disc_pct: Prisma.Decimal | null; poi_rate: Prisma.Decimal | null; poi_tax_id: string | null;
+                                                 sup_name: string | null; grn_vehicle_no: string | null; arm_name: string | null }[]>`
       SELECT gri.gri_id, gri.gri_provisional_rate, gri.gri_mrp, gri.gri_sell_a, gri.gri_sell_b, gri.gri_sell_c, gri.gri_sell_d, po.po_refno AS gri_src_doc_refno, g.grn_challan_no, g.grn_supplier_inv_no,
              im.item_name_en AS item_name, u.unit_name, im.item_default_tax_id,
-             poi.poi_disc_pct, poi.poi_rate, poi.poi_tax_id
+             poi.poi_disc_pct, poi.poi_rate, poi.poi_tax_id,
+             sp.sup_name, NULLIF(btrim(g.grn_vehicle_no), '') AS grn_vehicle_no, ar.arm_name
         FROM purchase.pur_grn_item gri
         JOIN purchase.pur_grn g ON g.grn_id = gri.gri_grn_id AND g.grn_acc_year = gri.gri_acc_year
+        LEFT JOIN purchase.suppliers sp ON sp.sup_id = g.grn_supplier_id
+        LEFT JOIN sales.area_master ar ON ar.arm_id = g.grn_area_id
         JOIN inventory.item_master im ON im.item_id = gri.gri_item_id
         JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = gri.gri_uom_id
         JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
@@ -1039,9 +1084,11 @@ export class PurchaseInvoiceService {
         LEFT JOIN purchase.pur_order po ON po.po_id = poi.poi_po_id AND po.po_acc_year = poi.poi_acc_year
        WHERE gri.gri_id = ANY(${facts.map((f) => f.gri_id)}::uuid[])`;
     const ex = new Map(extra.map((e) => [e.gri_id, e]));
+    const isUnknown = (f: GrnFacts) => !!placeholder && sameId(f.grn_supplier_id, placeholder.id) && !sameId(q.supplierId, placeholder.id);
     return jsonSafe(
       facts
-        .sort((a, b) => a.grn_doc_date.getTime() - b.grn_doc_date.getTime() || a.grn_refno.localeCompare(b.grn_refno) || a.gri_line_no - b.gri_line_no)
+        // the supplier's own lines first, SUPPLIER NOT KNOWN's after them (Ctrl+L's second heading); each by GRN date, number, line
+        .sort((a, b) => Number(isUnknown(a)) - Number(isUnknown(b)) || a.grn_doc_date.getTime() - b.grn_doc_date.getTime() || a.grn_refno.localeCompare(b.grn_refno) || a.gri_line_no - b.gri_line_no)
         .map((f) => {
           const e = ex.get(f.gri_id);
           const blocked = null;   // WS6: a draft return / a touched challan short no longer stop the bill
@@ -1055,6 +1102,12 @@ export class PurchaseInvoiceService {
             poRate: e?.poi_rate ?? null, poDiscPct: e?.poi_disc_pct ?? null, taxId: e?.poi_tax_id ?? e?.item_default_tax_id ?? null,
             mrp: e?.gri_mrp ?? null, sellA: e?.gri_sell_a ?? null,
             sellB: e?.gri_sell_b ?? null, sellC: e?.gri_sell_c ?? null, sellD: e?.gri_sell_d ?? null, blocked,
+            // Pending GRNs S-E (additive): whose GRN it is now, and the GRN header's vehicle / area
+            supplierId: f.grn_supplier_id, supplierName: e?.sup_name ?? null,
+            // review N7 (additive): the desk's Qty / Open value / short still open, in the line's unit — grid 232's own figures
+            ...grnOpenFigures(f),
+            isUnknownSupplier: !!placeholder && sameId(f.grn_supplier_id, placeholder.id),
+            vehicleNo: e?.grn_vehicle_no ?? null, areaName: e?.arm_name ?? null,
           };
         }),
     );
@@ -1322,6 +1375,8 @@ export class PurchaseInvoiceService {
     const pi = await tx.purInvoice.findFirst({ where: { piId, piAccYear: accYear, piIsDeleted: false } });
     if (!pi) purNotFound(`Purchase invoice ${piId} not found`);
     if (pi.piStatus !== 'DRAFT') purConflict(`${pi.piRefno} is ${pi.piStatus} — only a draft can be posted.`, PUR.NOT_DRAFT, 'piId');
+    // Pending GRNs S-D (N4): never posted for the placeholder supplier (a draft saved before the setting named it)
+    await assertNotUnknownSupplier(tx, [{ id: pi.piSupplierId, field: 'header.supplierId' }]);
     const diff = pi.piInvoiceAmountPrinted.minus(pi.piNetPayable);
     const policy = (pi.piPolicy ?? {}) as { invAmountCheck?: string };
     if (!diff.isZero() && policy.invAmountCheck !== 'WARN') {
@@ -1329,6 +1384,10 @@ export class PurchaseInvoiceService {
     }
     const lines = await tx.purInvoiceItem.findMany({ where: { piiPiId: piId, piiAccYear: accYear, piiIsDeleted: false }, orderBy: { piiLineNo: 'asc' } });
     const allocs = await tx.purItemAlloc.findMany({ where: { piaDocType: DOC_TYPE, piaDocId: piId, piaAccYear: accYear, piaIsDeleted: false }, orderBy: { piaRowNo: 'asc' } });
+    // Pending GRNs PH-04 / PH-05 (review N4): the bill's GRN headers held FIRST — before any stock or price row is locked —
+    // so two bills on one GRN queue up here instead of crossing locks later; read again under the lock in 1b
+    const grnLines = lines.filter((l) => l.piiSrcDocType === 'GRN' && l.piiSrcItemId);
+    if (grnLines.length) await lockGrnsOfLines(tx, grnLines.map((l) => l.piiSrcItemId!));
     const postedOn = new Date();
     const docDate = isoDate(pi.piDocDate);
     // ENT-15 under the post too (a draft saved before the setting changed); GRN lines carry no allocation rows here
@@ -1417,9 +1476,10 @@ export class PurchaseInvoiceService {
     }
 
     // ── 1b · lines billed off a GRN: re-check under the post, revalue what is still on hand (R2 / P13) ──
-    const grnLines = lines.filter((l) => l.piiSrcDocType === 'GRN' && l.piiSrcItemId);
     let grniDr = ZERO, variance = ZERO;
     const grnOf = new Map<string, GrnFacts>();
+    // Pending GRNs PH-04 / PH-05: the company's placeholder supplier (the GRNs are held since the start of the post)
+    const placeholder = grnLines.length ? await unknownSupplier(tx, pi.piCompanyId, pi.piBranchId) : null;
     if (grnLines.length) {
       for (const g of await this.grnFacts(tx, grnLines.map((l) => l.piiSrcItemId!), piId)) grnOf.set(g.gri_id, g);
       const revLines: CostRevaluationLine[] = [];
@@ -1427,6 +1487,10 @@ export class PurchaseInvoiceService {
         const g = grnOf.get(l.piiSrcItemId!);
         if (!g || g.grn_status !== 'POSTED') purConflict(`Line ${l.piiLineNo}: its GRN is no longer posted.`, PUR.NOT_POSTED, 'lines');
         if (g.billed_in) purConflict(`Line ${l.piiLineNo}: ${g.grn_refno} line ${g.gri_line_no} is already billed in ${g.billed_in}.`, PUR.GRN_LINE_BILLED, 'lines');
+        // PH-04 under the post: a placeholder GRN another bill re-pointed since this draft was saved is that supplier's now
+        if (!grnTakeable(g.grn_supplier_id, pi.piSupplierId, placeholder?.id)) {
+          purConflict(`Line ${l.piiLineNo}: ${g.grn_refno} is another supplier's GRN now (another bill took it) — take it off this bill.`, PUR.GRN_MISMATCH, 'lines');
+        }
         // R18 + WS6: what the draft was saved with (rejected qty; received + damaged incl. a shortage received meanwhile)
         // must still be what the GRN's returns / shortage receipts / closes say
         const k = grnKept(g);
@@ -1487,6 +1551,13 @@ export class PurchaseInvoiceService {
           srcRefno: pi.piRefno, docDate, narration: `Purchase ${pi.piRefno} — bill rate over GRN rate` },
         revLines, actor, postedOn);
       for (const v of intoStock.values()) variance = variance.minus(v);
+      // PH-05: the placeholder GRNs become this supplier's (GRN, voucher party, short rows, band, stock party columns) + SUPPLIER_SET
+      const repoint = repointGrnsOf(grnOf.values(), placeholder?.id, pi.piSupplierId);
+      if (repoint.length && placeholder) {
+        const [sup] = await tx.$queryRaw<{ sup_name: string }[]>`SELECT sup_name FROM purchase.suppliers WHERE sup_id = ${pi.piSupplierId}::uuid`;
+        await repointPlaceholderGrns(tx, { grns: repoint, companyId: pi.piCompanyId, deviceId: pi.piDeviceId, placeholder,
+          supplier: { id: pi.piSupplierId, name: sup?.sup_name ?? pi.piSupplierId }, billRefno: pi.piRefno, actor });
+      }
     }
 
     // ── 2 · books ───────────────────────────────────────────────────────

@@ -27,13 +27,30 @@ export declare const PUR: {
     readonly PO_DISC_OVER_100: "PUR_PO_DISC_OVER_100";
     readonly PO_EXPECTED_BEFORE_DATE: "PUR_PO_EXPECTED_BEFORE_DATE";
     readonly PO_CREDIT_DAYS_MAX: "PUR_PO_CREDIT_DAYS_MAX";
+    readonly SUPPLIER_OTHER_COMPANY: "PUR_SUPPLIER_OTHER_COMPANY";
+    readonly GRN_CHALLAN_DUPLICATE: "PUR_GRN_CHALLAN_DUPLICATE";
+    readonly RATE_ABOVE_MRP: "PUR_RATE_ABOVE_MRP";
+    readonly GRN_DELETE_NOT_DRAFT: "PUR_GRN_DELETE_NOT_DRAFT";
+    readonly AREA_NOT_FOUND: "PUR_AREA_NOT_FOUND";
+    readonly UNKNOWN_SUPPLIER_NOT_HERE: "PUR_UNKNOWN_SUPPLIER_NOT_HERE";
+    readonly UNKNOWN_SUPPLIER_TRACKED: "PUR_UNKNOWN_SUPPLIER_TRACKED";
+    readonly RETURN_UNKNOWN_SUPPLIER: "PUR_RETURN_UNKNOWN_SUPPLIER";
+    readonly GRNI_LEDGER_MISSING: "PUR_GRNI_LEDGER_MISSING";
+    readonly GRNI_BOOKS_TODAY_ONLY: "PUR_GRNI_BOOKS_TODAY_ONLY";
+    readonly GRN_REAL_SUPPLIER_REQUIRED: "PUR_GRN_REAL_SUPPLIER_REQUIRED";
+    readonly GRN_UNKNOWN_SUPPLIER_ASK: "PUR_GRN_UNKNOWN_SUPPLIER_ASK";
+    readonly UNKNOWN_SUPPLIER_NOT_SET: "PUR_UNKNOWN_SUPPLIER_NOT_SET";
 };
 export interface PurErrorDetail {
     field: string;
     code: string;
     message: string;
+    params?: Record<string, string | number>;
+    rule?: string;
 }
 export declare function purRefuse(message: string, code: string, field?: string, status?: HttpStatus): never;
+export declare function purRefuseWith(message: string, code: string, field: string, params: Record<string, string | number>, status?: HttpStatus): never;
 export declare function purRefuseMany(message: string, errors: PurErrorDetail[], status?: HttpStatus): never;
 export declare function purNotFound(message: string, code?: string, field?: string): never;
 export declare function purConflict(message: string, code: string, field?: string): never;
+export declare function purConflictMany(message: string, errors: (PurErrorDetail & Record<string, unknown>)[]): never;

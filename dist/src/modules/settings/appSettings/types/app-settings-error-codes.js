@@ -20,5 +20,8 @@ var AppSettingsErrorCode;
     AppSettingsErrorCode["COST_CODE_INVALID"] = "APP_SETTING_COST_CODE_INVALID";
     AppSettingsErrorCode["BULK_GODOWN_INVALID"] = "APP_SETTING_BULK_GODOWN_INVALID";
     AppSettingsErrorCode["EMPTY_BAG_ITEM_INVALID"] = "APP_SETTING_EMPTY_BAG_ITEM_INVALID";
+    AppSettingsErrorCode["UNKNOWN_SUPPLIER_INVALID"] = "APP_SETTING_UNKNOWN_SUPPLIER_INVALID";
+    AppSettingsErrorCode["UNKNOWN_SUPPLIER_IN_USE"] = "APP_SETTING_UNKNOWN_SUPPLIER_IN_USE";
+    AppSettingsErrorCode["UNKNOWN_SUPPLIER_HAS_HISTORY"] = "APP_SETTING_UNKNOWN_SUPPLIER_HAS_HISTORY";
 })(AppSettingsErrorCode || (exports.AppSettingsErrorCode = AppSettingsErrorCode = {}));
 //# sourceMappingURL=app-settings-error-codes.js.map

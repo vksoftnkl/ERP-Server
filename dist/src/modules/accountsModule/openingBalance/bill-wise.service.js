@@ -20,6 +20,7 @@ const opening_balance_guards_1 = require("./opening-balance.guards");
 const opening_balance_utils_1 = require("./opening-balance.utils");
 const opening_balance_api_types_1 = require("./types/opening-balance-api.types");
 const opening_balance_error_codes_1 = require("./types/opening-balance-error-codes");
+const purchase_unknown_supplier_1 = require("../../purchase/common/purchase-unknown-supplier");
 const BILL_SELECT = {
     ablId: true,
     ablDocRefno: true,
@@ -62,6 +63,7 @@ let BillWiseService = class BillWiseService {
         const actor = this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR;
         return this.prisma.$transaction(async (tx) => {
             await (0, opening_balance_guards_1.assertAccYearWritable)(tx, dto.companyId, accYear, 'accYear');
+            await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: dto.partyId, field: 'partyId' }]);
             const party = await this.requireParty(tx, dto.companyId, dto.partyId);
             if (!party.ledIsBillByBill) {
                 (0, module_service_utils_1.throwAccountsBadRequest)('Validation failed', [

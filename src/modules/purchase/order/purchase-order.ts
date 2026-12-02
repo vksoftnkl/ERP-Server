@@ -19,6 +19,7 @@ import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorD
 import {
   allocateDocNumber, D, isInterState, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
 } from '../common/purchase-doc.helpers';
+import { assertNotUnknownSupplier } from '../common/purchase-unknown-supplier';
 
 /**
  * Purchase Order — menu 23 (plan §3.1). Posts nothing. "Post" CONFIRMS it (open
@@ -416,6 +417,8 @@ export class PurchaseOrderService {
     // which save through here); /validate keeps answering figures
     const otherCompany = supplierCompanyProblem(sup, h.companyId);
     if (otherCompany) purRefuse(otherCompany.message, otherCompany.code, otherCompany.field);
+    // Pending GRNs S-F (N4): the placeholder supplier (SUPPLIER NOT KNOWN) has no POs — save, confirm, amend, clone, merge
+    await assertNotUnknownSupplier(tx, [{ id: h.supplierId, field: 'header.supplierId' }]);
     let poId = h.poId ?? null;
     let slno: bigint, refno: string, isNew = false;
     let cur: Awaited<ReturnType<typeof tx.purOrder.findFirst>> = null;

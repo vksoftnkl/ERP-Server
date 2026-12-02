@@ -19,19 +19,21 @@ import { PurchaseShortageController, PurchaseShortageService } from './shortage/
 import { TransportBandService } from 'src/modules/sales/posting/transport-band.service';
 import { PurchaseSupplierDuesController, PurchaseSupplierDuesService } from './dues/purchase-supplier-dues';
 import { PurchaseTermsController, PurchaseTermsService } from './terms/purchase-terms';
+import { PurchaseGrnPendingController, PurchaseGrnPendingService } from './grn-pending/purchase-grn-pending';
 
 /**
  * Purchase — plan-purchase-backend.md. B2 calc (common/purchase-calc.ts), B6
  * Purchase Invoice (direct bill), B4 Purchase Order, B5 GRN, B8 Return / claim, B7 Shortages.
  * Masters: supplier–item map (MST-02, menu 295), agents (MST-05, menu 28), PO terms (pur_terms, rights on menu 23). B9 lookups (supplier / item context).
+ * Pending GRNs (menu 310): GET /purchase/grn-pending/books — the GRNI books vs the open list (the lists are grids 232–234).
  */
 @Module({
   imports: [AuditLogModule, CommonPostingModule, StockPostingModule, AccountLedgerMastersModule, SellingPriceBulkModule],
   controllers: [PurchaseReorderController, PurchaseInvoiceController, PurchaseOrderController, PurchaseGrnController, PurchaseReturnController, PurchaseShortageController,
                 PurchaseAgentController, PurchaseSupplierItemController, PurchaseLookupController, PurchaseSisterController, PurchaseAttachmentController, PurchaseSupplierDuesController,
-                PurchaseTermsController],
+                PurchaseTermsController, PurchaseGrnPendingController],
   providers: [PurchaseReorderService, PurchaseInvoiceService, PurchaseOrderService, PurchaseGrnService, PurchaseReturnService, PurchaseShortageService,
               PurchaseAgentService, PurchaseSupplierItemService, PurchaseLookupService, PurchaseSisterService, PurchaseAttachmentService,
-              TransportBandService, PurchaseSupplierDuesService, PurchaseTermsService],
+              TransportBandService, PurchaseSupplierDuesService, PurchaseTermsService, PurchaseGrnPendingService],
 })
 export class PurchaseModule {}

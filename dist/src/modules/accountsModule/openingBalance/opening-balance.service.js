@@ -22,6 +22,7 @@ const opening_balance_guards_1 = require("./opening-balance.guards");
 const opening_balance_utils_1 = require("./opening-balance.utils");
 const opening_balance_api_types_1 = require("./types/opening-balance-api.types");
 const opening_balance_error_codes_1 = require("./types/opening-balance-error-codes");
+const purchase_unknown_supplier_1 = require("../../purchase/common/purchase-unknown-supplier");
 const OPENING_ROW_SELECT = {
     opId: true,
     opLedgerId: true,
@@ -109,6 +110,9 @@ let OpeningBalanceService = class OpeningBalanceService {
             await (0, opening_balance_guards_1.assertAccYearWritable)(tx, dto.opCompanyId, accYear, 'opAccYear');
             const ledgers = await (0, opening_balance_guards_1.loadVisibleLedgers)(tx, dto.opCompanyId);
             this.assertRowsAreWritable(dto.rows, ledgers);
+            await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, dto.rows
+                .map((row, i) => ({ id: row.opLedgerId, field: `rows.${i}.opLedgerId`, zero: (0, opening_balance_utils_1.money)(row.opAmount).isZero() }))
+                .filter((r) => !r.zero));
             await this.assertInventoryNotOpenedHere(tx, dto.opCompanyId, branchId, dto.rows);
             const stored = await tx.accOpeningBalance.findMany({
                 where: this.scopeWhere(dto.opCompanyId, branchId, accYear),

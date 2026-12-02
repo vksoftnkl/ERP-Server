@@ -20,6 +20,7 @@ import {
 } from './types/payment-enum';
 import { ACC } from '../receipt/types/acc-error-codes';
 import { VCH } from '../vouchers/vouchers.errors';
+import { assertNotUnknownSupplier } from 'src/modules/purchase/common/purchase-unknown-supplier';
 
 /**
  * The checks shared by the payment's services. The year, the partition and
@@ -66,6 +67,9 @@ export async function loadPayee(
   field = 'avhPartyId',
   options: { allowMoneyLedger?: boolean } = {},
 ): Promise<PaymentParty> {
+  // Pending GRNs S-F (N4): the placeholder supplier (SUPPLIER NOT KNOWN) is never paid — its ledger stays at zero.
+  // 422 PUR_UNKNOWN_SUPPLIER_NOT_HERE on every payment route that names a party.
+  await assertNotUnknownSupplier(client as Prisma.TransactionClient, [{ id: partyId, field }]);
   const facts = (
     await loadLedgerFacts(client as Prisma.TransactionClient, companyId, [partyId])
   ).get(partyId);

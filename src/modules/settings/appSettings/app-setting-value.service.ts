@@ -19,6 +19,7 @@ import { SaveAppSettingValueDto } from './dto/save-app-setting-value.dto';
 import {
   BULK_GODOWN_SETTING_KEY,
   EMPTY_BAG_ITEM_SETTING_KEY,
+  GRN_UNKNOWN_SUPPLIER_SETTING_KEY,
   isScopeWithinMax,
   keyRuleErrors,
   normalizeKeyedValue,
@@ -40,6 +41,7 @@ import {
   AppSettingsErrorDetail,
 } from './types/app-settings-api.types';
 import { AppSettingsErrorCode } from './types/app-settings-error-codes';
+import { placeholderIdOf } from '../../purchase/common/purchase-unknown-supplier';
 
 /**
  * One row of `public.fn_app_settings_effective`, verbatim.
@@ -194,6 +196,11 @@ export class AppSettingValueService {
       if (!existing) {
         this.throwNotFound(asvId);
       }
+      // Pending GRNs S-A: a reset is a change of the placeholder too (to the layer above)
+      if (existing.asvSettingKey === GRN_UNKNOWN_SUPPLIER_SETTING_KEY) {
+        await this.ensureUnknownSupplierFree(tx, existing.asvValue, await this.unknownSupplierAbove(tx, existing.asvCompanyId),
+                                             existing.asvCompanyId, 'asvId');
+      }
       const actor = this.requestContextService.getUserId() ?? DEFAULT_ACTOR;
       const deleted = await tx.appSettingValue.update({
         where: { asvId },
@@ -302,6 +309,7 @@ export class AppSettingValueService {
     this.ensureValueIsAllowed(value, def, index);
     await this.ensureBulkGodown(tx, def.asdKey, value, asvScope, target.asvBranchId, index);
     await this.ensureEmptyBagItem(tx, def.asdKey, value, target.asvCompanyId, index);
+    await this.ensureUnknownSupplier(tx, def.asdKey, value, target.asvCompanyId, index);
 
     const existing = await tx.appSettingValue.findFirst({
       where: { asvSettingKey, asvIsDeleted: false, ...target },
@@ -370,6 +378,7 @@ export class AppSettingValueService {
       index,
     );
     await this.ensureEmptyBagItem(tx, def.asdKey, value, existing.asvCompanyId, index);
+    await this.ensureUnknownSupplier(tx, def.asdKey, value, existing.asvCompanyId, index, { from: existing.asvValue });
     return this.applyUpdate(tx, existing, saveDto, value, actor, 'Override updated');
   }
 
@@ -663,6 +672,177 @@ export class AppSettingValueService {
         params: { item },
       },
     ]);
+  }
+
+  /**
+   * Pending GRNs (plan 2026-12-02 §4.3 S-A) — `purchase.grn_unknown_supplier_id`, the placeholder supplier
+   * ("SUPPLIER NOT KNOWN") a GRN is posted under when the real supplier is not known at the gate:
+   *  - a value names an active, live SHARED supplier (sup_company_id NULL) — 422 APP_SETTING_UNKNOWN_SUPPLIER_INVALID,
+   *    params.supplier; null / blank (no placeholder) is always legal;
+   *  - a change or a clear while POSTED or DRAFT GRNs are still under the placeholder in force now — 409
+   *    APP_SETTING_UNKNOWN_SUPPLIER_IN_USE, params.count / params.name (ensureUnknownSupplierFree).
+   * `companyId` is the override's company; null = a GLOBAL override. `opts.from` = the value being replaced when the
+   * caller has it (an edit of a row); otherwise the effective value at that target now.
+   */
+  private async ensureUnknownSupplier(
+    tx: SettingsWriteClient,
+    key: string,
+    value: string | null,
+    companyId: string | null,
+    index: number,
+    opts: { from?: string | null } = {},
+  ): Promise<void> {
+    if (key !== GRN_UNKNOWN_SUPPLIER_SETTING_KEY) {
+      return;
+    }
+    const next = placeholderIdOf(value);
+    if (value !== null && value.trim() !== '') {
+      const [row] = await tx.$queryRaw<Array<{ name: string | null; ok: boolean | null }>>`
+        SELECT s.sup_name AS "name",
+               (s.sup_is_active AND NOT s.sup_is_deleted AND s.sup_company_id IS NULL) AS "ok"
+          FROM (SELECT 1) one
+          LEFT JOIN purchase.suppliers s ON s.sup_id = ${next}::uuid`;
+      if (row?.ok !== true) {
+        const supplier = row?.name ?? value.trim();
+        throwUnprocessable<AppSettingsErrorDetail & { params: Record<string, string> }>('Invalid setting value', [
+          {
+            field: this.fieldPath(index, 'asvValue'),
+            code: AppSettingsErrorCode.UNKNOWN_SUPPLIER_INVALID,
+            message: `${supplier} cannot be SUPPLIER NOT KNOWN: ${key} takes an active shared supplier (no company).`,
+            params: { supplier },
+          },
+        ]);
+      }
+    }
+    const from = opts.from !== undefined ? opts.from : await this.unknownSupplierAt(tx, companyId);
+    // S1: a new placeholder must be a supplier with no history of its own (re-saving the value in force is no change)
+    if (next && next !== placeholderIdOf(from)) {
+      await this.ensureUnknownSupplierHasNoHistory(tx, next, this.fieldPath(index, 'asvValue'));
+    }
+    await this.ensureUnknownSupplierFree(tx, from, next, companyId, this.fieldPath(index, 'asvValue'));
+  }
+
+  /**
+   * Pending GRNs S1 (user 2026-12-02 evening) — the supplier proposed as SUPPLIER NOT KNOWN must have no history: no live
+   * (not deleted, not cancelled) PO, GRN, purchase bill (draft or posted), purchase return, Shortage Receipt; no live
+   * shortage row; no voucher line on its ledger; no non-zero opening balance. Documents of a company whose effective
+   * setting already IS this supplier are not history (one shared SUPPLIER NOT KNOWN may serve several companies: their
+   * GRNs under it are its job). 422 APP_SETTING_UNKNOWN_SUPPLIER_HAS_HISTORY, params.name / params.what (the first kind
+   * found: "2 purchase bills"). A cancelled document is not counted — its effect is undone (a cancelled bill's voucher
+   * lines still are).
+   */
+  private async ensureUnknownSupplierHasNoHistory(tx: SettingsWriteClient, supplierId: string, field: string): Promise<void> {
+    const [h] = await tx.$queryRaw<Array<{ name: string | null; po: bigint; grn: bigint; pi: bigint; pr: bigint; psr: bigint; psh: bigint; av: bigint; op: bigint }>>`
+      WITH o AS (
+        SELECT v.asv_scope, v.asv_company_id, lower(btrim(v.asv_value)) AS v
+          FROM public.app_setting_value v
+         WHERE v.asv_setting_key = ${GRN_UNKNOWN_SUPPLIER_SETTING_KEY} AND NOT v.asv_is_deleted
+      ), served AS (
+        SELECT c.comp_id
+          FROM public.companys c
+          LEFT JOIN o co ON co.asv_scope = 'COMPANY' AND co.asv_company_id = c.comp_id
+         WHERE (CASE WHEN co.asv_company_id IS NOT NULL THEN co.v
+                     WHEN EXISTS (SELECT 1 FROM o WHERE o.asv_scope = 'GLOBAL') THEN (SELECT o.v FROM o WHERE o.asv_scope = 'GLOBAL' LIMIT 1)
+                     ELSE (SELECT lower(btrim(d.asd_default_value)) FROM public.app_setting_def d WHERE d.asd_key = ${GRN_UNKNOWN_SUPPLIER_SETTING_KEY}) END)
+               = ${supplierId}
+      )
+      SELECT (SELECT s.sup_name FROM purchase.suppliers s WHERE s.sup_id = ${supplierId}::uuid) AS name,
+             (SELECT count(*) FROM purchase.pur_order x WHERE x.po_supplier_id = ${supplierId}::uuid AND NOT x.po_is_deleted AND x.po_status <> 'CANCELLED'
+                 AND x.po_company_id NOT IN (SELECT comp_id FROM served)) AS po,
+             (SELECT count(*) FROM purchase.pur_grn x WHERE x.grn_supplier_id = ${supplierId}::uuid AND NOT x.grn_is_deleted AND x.grn_status <> 'CANCELLED'
+                 AND x.grn_company_id NOT IN (SELECT comp_id FROM served)) AS grn,
+             (SELECT count(*) FROM purchase.pur_invoice x WHERE x.pi_supplier_id = ${supplierId}::uuid AND NOT x.pi_is_deleted AND x.pi_status <> 'CANCELLED'
+                 AND x.pi_company_id NOT IN (SELECT comp_id FROM served)) AS pi,
+             (SELECT count(*) FROM purchase.pur_return x WHERE x.pr_supplier_id = ${supplierId}::uuid AND NOT x.pr_is_deleted AND x.pr_status <> 'CANCELLED'
+                 AND x.pr_company_id NOT IN (SELECT comp_id FROM served)) AS pr,
+             (SELECT count(*) FROM purchase.pur_shortage_receipt x WHERE x.psr_supplier_id = ${supplierId}::uuid AND NOT x.psr_is_deleted AND x.psr_status <> 'CANCELLED'
+                 AND x.psr_company_id NOT IN (SELECT comp_id FROM served)) AS psr,
+             (SELECT count(*) FROM purchase.pur_shortage x WHERE x.psh_supplier_id = ${supplierId}::uuid AND NOT x.psh_is_deleted
+                 AND x.psh_company_id NOT IN (SELECT comp_id FROM served)) AS psh,
+             (SELECT count(*) FROM accounts.acc_vouchers x WHERE x.av_ledger_id = ${supplierId}::uuid AND NOT x.av_is_deleted
+                 AND x.av_company_id NOT IN (SELECT comp_id FROM served)) AS av,
+             (SELECT count(*) FROM accounts.acc_opening_balance x WHERE x.op_ledger_id = ${supplierId}::uuid AND NOT x.op_is_deleted AND x.op_amount <> 0
+                 AND x.op_company_id NOT IN (SELECT comp_id FROM served)) AS op`;
+    const kinds: Array<[bigint | undefined, string, string]> = [
+      [h?.po, 'purchase order', 'purchase orders'], [h?.grn, 'GRN', 'GRNs'], [h?.pi, 'purchase bill', 'purchase bills'],
+      [h?.pr, 'purchase return', 'purchase returns'], [h?.psr, 'Shortage Receipt', 'Shortage Receipts'], [h?.psh, 'shortage row', 'shortage rows'],
+      [h?.av, 'voucher line', 'voucher lines'], [h?.op, 'opening balance', 'opening balances'],
+    ];
+    const hit = kinds.find(([n]) => Number(n ?? 0) > 0);
+    if (!hit) {
+      return;
+    }
+    const n = Number(hit[0]);
+    const what = `${n} ${n === 1 ? hit[1] : hit[2]}`;
+    const name = h?.name ?? supplierId;
+    throwUnprocessable<AppSettingsErrorDetail & { params: Record<string, string> }>('Invalid setting value', [
+      {
+        field,
+        code: AppSettingsErrorCode.UNKNOWN_SUPPLIER_HAS_HISTORY,
+        message: `${name} already has ${what} — SUPPLIER NOT KNOWN must be a supplier of its own: make a new shared supplier for it.`,
+        params: { name, what },
+      },
+    ]);
+  }
+
+  /**
+   * S-A IN_USE: `from` → `next` moves the placeholder; refused while live GRNs are under `from` — POSTED ones (a GRN under
+   * the placeholder is never billed: its bill's post re-points it) and DRAFT ones (review N6: their post would no longer
+   * see a placeholder). COMPANY override: that company's GRNs; GLOBAL (null):
+   * the GRNs of every company with no COMPANY override of its own.
+   */
+  private async ensureUnknownSupplierFree(
+    tx: SettingsWriteClient,
+    fromValue: string | null,
+    next: string | null,
+    companyId: string | null,
+    field: string,
+  ): Promise<void> {
+    const from = placeholderIdOf(fromValue);
+    if (!from || from === placeholderIdOf(next)) {
+      return;
+    }
+    const [used] = await tx.$queryRaw<Array<{ n: bigint; name: string | null }>>`
+      SELECT count(*) AS "n", (SELECT s.sup_name FROM purchase.suppliers s WHERE s.sup_id = ${from}::uuid) AS "name"
+        FROM purchase.pur_grn g
+       WHERE g.grn_supplier_id = ${from}::uuid AND g.grn_status IN ('POSTED', 'DRAFT') AND NOT g.grn_is_deleted
+         AND (g.grn_company_id = ${companyId}::uuid
+              OR (${companyId}::uuid IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM public.app_setting_value v
+                     WHERE v.asv_setting_key = ${GRN_UNKNOWN_SUPPLIER_SETTING_KEY} AND v.asv_scope = 'COMPANY'
+                       AND v.asv_company_id = g.grn_company_id AND NOT v.asv_is_deleted)))`;
+    const count = Number(used?.n ?? 0);
+    if (count === 0) {
+      return;
+    }
+    const name = used?.name ?? 'SUPPLIER NOT KNOWN';
+    throwSettingsConflict<AppSettingsErrorDetail & { params: Record<string, string | number> }>('Setting in use', [
+      {
+        field,
+        code: AppSettingsErrorCode.UNKNOWN_SUPPLIER_IN_USE,
+        message: `${count} GRN(s) are still under ${name} and not billed — bill them first, then change ${GRN_UNKNOWN_SUPPLIER_SETTING_KEY}.`,
+        params: { count, name },
+      },
+    ]);
+  }
+
+  /** The placeholder in force at an override's target now: the company's effective value, or the GLOBAL one (null). */
+  private async unknownSupplierAt(tx: SettingsWriteClient, companyId: string | null): Promise<string | null> {
+    const [row] = await tx.$queryRaw<Array<{ value: string | null }>>`
+      SELECT out_effective_value AS "value"
+        FROM public.fn_app_settings_effective(${companyId}::uuid, NULL::uuid, NULL::uuid, NULL::uuid)
+       WHERE out_asd_key = ${GRN_UNKNOWN_SUPPLIER_SETTING_KEY}`;
+    return row?.value ?? null;
+  }
+
+  /** What a reset falls back to: a COMPANY override → the GLOBAL layer (or the catalog default); a GLOBAL one → the default. */
+  private async unknownSupplierAbove(tx: SettingsWriteClient, companyId: string | null): Promise<string | null> {
+    if (companyId) {
+      return this.unknownSupplierAt(tx, null);
+    }
+    const [def] = await tx.$queryRaw<Array<{ value: string | null }>>`
+      SELECT asd_default_value AS "value" FROM public.app_setting_def WHERE asd_key = ${GRN_UNKNOWN_SUPPLIER_SETTING_KEY}`;
+    return def?.value ?? null;
   }
 
   /**

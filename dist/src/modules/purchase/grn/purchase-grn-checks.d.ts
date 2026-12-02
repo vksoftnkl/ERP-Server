@@ -20,7 +20,10 @@ export interface GrnLineFact {
         expiryDate: Date | null;
         serialNo: string | null;
     }[];
+    rate?: Prisma.Decimal | null;
+    mrp?: Prisma.Decimal | null;
 }
+export declare function lowestMrp(lineMrp: Prisma.Decimal.Value | null | undefined, rowMrps: (Prisma.Decimal.Value | null | undefined)[]): Prisma.Decimal | null;
 export interface GrnChip {
     code: 'OK' | 'SHORT' | 'DAMAGED' | 'SHELF_LIFE' | 'SERIALS' | 'EXCESS';
     text: string;

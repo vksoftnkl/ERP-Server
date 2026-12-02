@@ -72,6 +72,10 @@ let PurchaseInvoiceController = class PurchaseInvoiceController {
         await this.right('view', 'list GRN lines to bill');
         return { success: true, message: 'GRN lines to bill', data: await this.service.grnLines(q) };
     }
+    async grnLinesPost(q) {
+        await this.right('view', 'list GRN lines to bill');
+        return { success: true, message: 'GRN lines to bill', data: await this.service.grnLines(q) };
+    }
     async cancel(dto) {
         await this.right('cancel', 'cancel a purchase invoice');
         const data = await this.service.cancel(dto);
@@ -145,6 +149,16 @@ __decorate([
     __metadata("design:paramtypes", [save_purchase_invoice_dto_1.GrnLinesQueryDto]),
     __metadata("design:returntype", Promise)
 ], PurchaseInvoiceController.prototype, "grnLines", null);
+__decorate([
+    (0, common_1.Post)('grn-lines'),
+    (0, common_1.Version)(api_version_1.API_VERSION),
+    (0, swagger_1.ApiOperation)({ summary: 'The same answer as GET grn-lines, the query in a JSON body — for a long grnItemIds list (Pending GRNs Make bill → openFromGrnLines).',
+        description: 'Body: { companyId, branchId, supplierId, piId?, grnItemIds?: [gri_id, …] } (grnItemIds may also be a comma string). Rows as GET grn-lines.' }),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [save_purchase_invoice_dto_1.GrnLinesQueryDto]),
+    __metadata("design:returntype", Promise)
+], PurchaseInvoiceController.prototype, "grnLinesPost", null);
 __decorate([
     (0, common_1.Post)('cancel'),
     (0, common_1.Version)(api_version_1.API_VERSION),

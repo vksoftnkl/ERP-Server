@@ -815,11 +815,18 @@ __decorate([
     (0, class_validator_1.MaxLength)(250),
     __metadata("design:type", String)
 ], CancelPurchaseInvoiceDto.prototype, "reason", void 0);
+const toIdList = (value) => {
+    if (value === undefined || value === null)
+        return undefined;
+    const parts = Array.isArray(value) ? value.flatMap((v) => String(v).split(',')) : String(value).split(',');
+    return parts.map((x) => x.trim()).filter((x) => x.length > 0);
+};
 class GrnLinesQueryDto {
     companyId;
     branchId;
     supplierId;
     piId;
+    grnItemIds;
 }
 exports.GrnLinesQueryDto = GrnLinesQueryDto;
 __decorate([
@@ -843,6 +850,15 @@ __decorate([
     (0, class_validator_1.IsUUID)(),
     __metadata("design:type", String)
 ], GrnLinesQueryDto.prototype, "piId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: String, description: 'Pending GRNs PE-S2 (Make bill → openFromGrnLines): only these GRN lines (pur_grn_item.gri_id), a comma list. Omit = every pending line of the supplier and of SUPPLIER NOT KNOWN.',
+        example: '01a2…,01a3…' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Transform)(({ value }) => toIdList(value)),
+    (0, class_validator_1.IsArray)(),
+    (0, class_validator_1.IsUUID)('all', { each: true }),
+    __metadata("design:type", Array)
+], GrnLinesQueryDto.prototype, "grnItemIds", void 0);
 class PurchaseInvoiceHoldDto {
     piId;
     accYear;

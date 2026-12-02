@@ -27,6 +27,7 @@ const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const stock_posting_service_1 = require("../../stocks/posting/stock-posting.service");
 const purchase_errors_1 = require("../common/purchase.errors");
 const purchase_claim_locks_1 = require("../common/purchase-claim-locks");
+const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
 const save_purchase_invoice_dto_1 = require("../invoice/dto/save-purchase-invoice.dto");
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
 exports.SHORTAGE_MENU_ID = 195;
@@ -553,6 +554,7 @@ let PurchaseShortageService = class PurchaseShortageService {
         const actor = this.actor();
         const h = dto.header;
         const id = await this.prisma.$transaction(async (tx) => {
+            await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: h.supplierId, field: 'header.supplierId' }]);
             const facts = await this.facts(tx, dto.lines.map((l) => l.shortageId), h.psrId);
             const want = new Map();
             const problems = [];
@@ -663,6 +665,7 @@ let PurchaseShortageService = class PurchaseShortageService {
             (0, purchase_errors_1.purNotFound)(`Shortage receipt ${psrId} not found`);
         if (r.psrStatus !== 'DRAFT')
             (0, purchase_errors_1.purConflict)(`${r.psrRefno} is ${r.psrStatus} — only a draft can be posted.`, purchase_errors_1.PUR.NOT_DRAFT, 'psrId');
+        await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: r.psrSupplierId, field: 'header.supplierId' }]);
         const lines = await tx.purShortageReceiptItem.findMany({ where: { psriPsrId: psrId, psriAccYear: accYear, psriIsDeleted: false }, orderBy: { psriLineNo: 'asc' } });
         const allocs = await tx.purItemAlloc.findMany({ where: { piaDocType: DOC, piaDocId: psrId, piaAccYear: accYear, piaIsDeleted: false }, orderBy: { piaRowNo: 'asc' } });
         for (const l of lines)
@@ -812,6 +815,10 @@ let PurchaseShortageService = class PurchaseShortageService {
             const reserved = (await this.facts(tx, [dto.shortageId])).get(dto.shortageId);
             if (!f)
                 (0, purchase_errors_1.purNotFound)(`Shortage ${dto.shortageId} not found`);
+            if (dto.kind === 'SUPPLIER_CN')
+                await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: f.supplierId, field: 'shortageId' }]);
+            if (dto.kind === 'CLAIM')
+                await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: dto.partyId, field: 'partyId' }]);
             if (!f.open.greaterThan(0))
                 (0, purchase_errors_1.purConflict)('Nothing of that shortage is open.', purchase_errors_1.PUR.QTY_INVALID, 'shortageId');
             const q = dto.qty == null ? (reserved?.open ?? purchase_doc_helpers_1.ZERO) : (0, purchase_doc_helpers_1.D)(dto.qty);

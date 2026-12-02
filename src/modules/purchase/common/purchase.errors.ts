@@ -49,12 +49,36 @@ export const PUR = {
   GRN_DELETE_NOT_DRAFT: 'PUR_GRN_DELETE_NOT_DRAFT',
   /** 422 header.areaId — GRN-12: the area is not in sales.area_master, or deleted / inactive (Error_Messages.json 2026-12-02.2). */
   AREA_NOT_FOUND: 'PUR_AREA_NOT_FOUND',
+  // Pending GRNs + the placeholder supplier (purchase/mockup-grn-pending-v3-2026-12-02.md §4.3–4.4; Error_Messages.json 2026-12-02.4)
+  /** 422 — the placeholder ("SUPPLIER NOT KNOWN", purchase.grn_unknown_supplier_id) named on a money document: a bill's
+   *  header.supplierId, a PO, a return, a Shortage Receipt / SUPPLIER_CN close, a payment, a voucher leg / party, an opening balance (N4). */
+  UNKNOWN_SUPPLIER_NOT_HERE: 'PUR_UNKNOWN_SUPPLIER_NOT_HERE',
+  /** 422 lines.{i}.itemId, params.line — a GRN under the placeholder with an item whose stock is kept supplier-wise (N2). */
+  UNKNOWN_SUPPLIER_TRACKED: 'PUR_UNKNOWN_SUPPLIER_TRACKED',
+  /** 409 header.srcDocId, params.grn — a return against a GRN still under the placeholder (bill it first). */
+  RETURN_UNKNOWN_SUPPLIER: 'PUR_RETURN_UNKNOWN_SUPPLIER',
+  /** 422 — no ledger is mapped to the GRNI role (GET /purchase/grn-pending/books). */
+  GRNI_LEDGER_MISSING: 'PUR_GRNI_LEDGER_MISSING',
+  /** 422 asOn, params.today — GET /purchase/grn-pending/books compares as on today only (review S4; catalogue 2026-12-02.5). */
+  GRNI_BOOKS_TODAY_ONLY: 'PUR_GRNI_BOOKS_TODAY_ONLY',
+  // the company switch purchase.grn_supplier_required (user 2026-12-02 evening; catalogue 2026-12-02.6)
+  /** 422 header.supplierId — switch ON (the default): SUPPLIER NOT KNOWN is refused as a GRN's supplier (save draft / post, /grns/post). */
+  GRN_REAL_SUPPLIER_REQUIRED: 'PUR_GRN_REAL_SUPPLIER_REQUIRED',
+  /** 409 header.supplierId, confirmable, params.name — switch OFF + a placeholder set: a GRN posted with no supplier is asked; re-send with
+   *  header.unknownSupplierConfirmed (save) / unknownSupplierConfirmed (/grns/post) and it posts under the placeholder. */
+  GRN_UNKNOWN_SUPPLIER_ASK: 'PUR_GRN_UNKNOWN_SUPPLIER_ASK',
+  /** 422 header.supplierId — switch OFF and no placeholder set: a GRN posted with no supplier. */
+  UNKNOWN_SUPPLIER_NOT_SET: 'PUR_UNKNOWN_SUPPLIER_NOT_SET',
 } as const;
 
 export interface PurErrorDetail {
   field: string;
   code: string;
   message: string;
+  /** The wording's placeholders ({grn}, {line}, {count} …), when it has any. */
+  params?: Record<string, string | number>;
+  /** The catalogue variant (`rule=<value>` rows), when the code has more than one meaning — e.g. PUR_GRN_MISMATCH ITEM / PLACEHOLDER_PO. */
+  rule?: string;
 }
 
 function body(message: string, errors: PurErrorDetail[]) {
@@ -63,6 +87,11 @@ function body(message: string, errors: PurErrorDetail[]) {
 
 export function purRefuse(message: string, code: string, field = 'request', status = HttpStatus.UNPROCESSABLE_ENTITY): never {
   throw new HttpException(body(message, [{ field, code, message }]), status);
+}
+
+/** A refusal whose wording has placeholders: errors[0].params carries their values ({grn}, {line}, …). */
+export function purRefuseWith(message: string, code: string, field: string, params: Record<string, string | number>, status = HttpStatus.UNPROCESSABLE_ENTITY): never {
+  throw new HttpException(body(message, [{ field, code, message, params }]), status);
 }
 
 export function purRefuseMany(message: string, errors: PurErrorDetail[], status = HttpStatus.UNPROCESSABLE_ENTITY): never {

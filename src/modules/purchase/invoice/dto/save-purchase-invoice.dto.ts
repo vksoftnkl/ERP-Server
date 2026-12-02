@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
@@ -180,11 +180,21 @@ export class CancelPurchaseInvoiceDto {
   @ApiProperty() @IsString() @MaxLength(250) reason!: string;
 }
 
+/** "a,b , c" (or a repeated query key) → ['a', 'b', 'c']; blank → []. */
+const toIdList = (value: unknown): string[] | undefined => {
+  if (value === undefined || value === null) return undefined;
+  const parts = Array.isArray(value) ? value.flatMap((v) => String(v).split(',')) : String(value).split(',');
+  return parts.map((x) => x.trim()).filter((x) => x.length > 0);
+};
+
 export class GrnLinesQueryDto {
   @ApiProperty() @IsUUID() companyId!: string;
   @ApiProperty() @IsUUID() branchId!: string;
   @ApiProperty() @IsUUID() supplierId!: string;
   @ApiPropertyOptional({ description: 'The draft being edited — its own GRN lines are listed as free.' }) @IsOptional() @IsUUID() piId?: string;
+  @ApiPropertyOptional({ type: String, description: 'Pending GRNs PE-S2 (Make bill → openFromGrnLines): only these GRN lines (pur_grn_item.gri_id), a comma list. Omit = every pending line of the supplier and of SUPPLIER NOT KNOWN.',
+                         example: '01a2…,01a3…' })
+  @IsOptional() @Transform(({ value }: { value: unknown }) => toIdList(value)) @IsArray() @IsUUID('all', { each: true }) grnItemIds?: string[];
 }
 
 export class PurchaseInvoiceHoldDto {

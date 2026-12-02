@@ -149,6 +149,12 @@
 -- 1600 px wide screen): 94 5 To make, 10 Packing / 1 (5.20), 15 Shelf min (4.65), from 1 Item made (12.16) and 17
 -- Value (6.52); 95 7 Same-mat. scrap; 96 3 Same mat. (10.50), from 1 Scrap item (19.56) and 2 From input (20.47).
 -- Each table's shown widths still add up to 100.00.
+-- 99 / 100 Pending GRNs (menu 310) Lines / Item-wise as 20261202130000_grn_pending created them (ids 3014-3029 /
+-- 3030-3037; mockup-grn-pending-v3 section 3): numbers are the desk's column enums; 99 0..15 (tick, GRN no, Date, Days,
+-- Supplier, Vehicle no, Area, Item, Unit, Qty, Rate, Open value, Status, Challan no, PO no, Notes), 100 0..7 (Item,
+-- Unit, Supplier, GRN lines, Qty, Open value, Oldest GRN, Days); every column shown, read-only (no focus, no
+-- necessity); widths the mockup v3 pixel widths in proportion, 97.00 per table (as 80-85), the rounding rest to
+-- Supplier.
 -- 51-55, 60, 61, 63, 64 were registered through the API and are not carried here yet.
 --
 -- A grid column exists for the client only if it has a row here: the entry screens
@@ -2602,6 +2608,32 @@ SELECT v.* FROM (VALUES
     ,(3010, 98  , 9  , 'InputItemId'             , 0.00             , false, false, 9  , false, NULL, NULL, true , false, 'system')
     ,(3011, 98  , 10 , 'UnitId'                  , 0.00             , false, false, 10 , false, NULL, NULL, true , false, 'system')
     ,(3012, 98  , 11 , 'LotId'                   , 0.00             , false, false, 11 , false, NULL, NULL, true , false, 'system')
+    -- ============ PENDING GRNS - LINES (id 99) ============
+    ,(3014, 99  , 0  , ''                       , 1.81             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3015, 99  , 1  , 'GRN no'                 , 10.06            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3016, 99  , 2  , 'Date'                   , 5.03             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3017, 99  , 3  , 'Days'                   , 2.71             , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3018, 99  , 4  , 'Supplier'               , 10.58            , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3019, 99  , 5  , 'Vehicle no'             , 6.19             , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3020, 99  , 6  , 'Area'                   , 5.93             , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3021, 99  , 7  , 'Item'                   , 9.93             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(3022, 99  , 8  , 'Unit'                   , 3.35             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(3023, 99  , 9  , 'Qty'                    , 3.22             , true , false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(3024, 99  , 10 , 'Rate'                   , 4.13             , true , false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(3025, 99  , 11 , 'Open value'             , 5.42             , true , false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(3026, 99  , 12 , 'Status'                 , 6.71             , true , false, 12 , false, NULL, NULL, true , false, 'system')
+    ,(3027, 99  , 13 , 'Challan no'             , 5.55             , true , false, 13 , false, NULL, NULL, true , false, 'system')
+    ,(3028, 99  , 14 , 'PO no'                  , 9.67             , true , false, 14 , false, NULL, NULL, true , false, 'system')
+    ,(3029, 99  , 15 , 'Notes'                  , 6.71             , true , false, 15 , false, NULL, NULL, true , false, 'system')
+    -- ============ PENDING GRNS - ITEMS (id 100) ============
+    ,(3030, 100 , 0  , 'Item'                   , 23.63            , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3031, 100 , 1  , 'Unit'                   , 6.58             , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3032, 100 , 2  , 'Supplier'               , 25.70            , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3033, 100 , 3  , 'GRN lines'              , 8.01             , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3034, 100 , 4  , 'Qty'                    , 7.19             , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3035, 100 , 5  , 'Open value'             , 10.28            , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3036, 100 , 6  , 'Oldest GRN'             , 9.86             , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3037, 100 , 7  , 'Days'                   , 5.75             , true , false, 7  , false, NULL, NULL, true , false, 'system')
     -- ============ (unnamed) (id null) ============
     ,(879 , NULL, 0  , '#'                     , 48               , false, false, 0  , false, NULL, NULL, true , false, 'system')
     ,(1   , NULL, 1  , 'Unit'                  , 325              , true , false, 1  , false, NULL, NULL, true , false, 'system')

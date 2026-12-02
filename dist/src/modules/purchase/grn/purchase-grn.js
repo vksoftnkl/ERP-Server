@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PurchaseGrnController = exports.PurchaseGrnService = exports.GrnCancelDto = exports.GrnPostDto = exports.GrnRefDto = exports.SaveGrnDto = exports.GrnHeaderDto = exports.GrnLineDto = exports.GRN_AMEND_STOCK_MOVED = exports.GRN_AMEND_BILLED = exports.GRN_MENU_ID = void 0;
+exports.PurchaseGrnController = exports.PurchaseGrnService = exports.GrnCancelDto = exports.GrnDeleteDto = exports.GrnPostDto = exports.GrnRefDto = exports.SaveGrnDto = exports.GrnHeaderDto = exports.GrnLineDto = exports.GRN_AMEND_STOCK_MOVED = exports.GRN_AMEND_BILLED = exports.GRN_MENU_ID = void 0;
 const common_1 = require("@nestjs/common");
 const purchase_order_1 = require("../order/purchase-order");
 const swagger_1 = require("@nestjs/swagger");
@@ -35,9 +35,11 @@ const save_purchase_invoice_dto_1 = require("../invoice/dto/save-purchase-invoic
 const purchase_invoice_checks_1 = require("../invoice/purchase-invoice-checks");
 const transport_band_service_1 = require("../../sales/posting/transport-band.service");
 const purchase_grn_checks_1 = require("./purchase-grn-checks");
+const purchase_grn_challan_1 = require("./purchase-grn-challan");
+const purchase_grn_unknown_supplier_1 = require("./purchase-grn-unknown-supplier");
+const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
 exports.GRN_MENU_ID = 196;
 const DOC = 'GRN';
-const SUPPLIER_REQUIRED = { field: 'header.supplierId', code: 'PUR_SUPPLIER_REQUIRED', message: 'Pick the supplier — a GRN posts against its supplier.' };
 exports.GRN_AMEND_BILLED = 'PUR_GRN_AMEND_BILLED';
 exports.GRN_AMEND_STOCK_MOVED = 'PUR_GRN_AMEND_STOCK_MOVED';
 const priceKey = (l) => `${l.griLineNo}|${l.griItemId}|${l.griUomId}`;
@@ -218,6 +220,7 @@ class GrnHeaderDto {
     receivedBy;
     payCoolie;
     supervisorId;
+    areaId;
     vehicleNo;
     driverName;
     ewbNo;
@@ -230,6 +233,8 @@ class GrnHeaderDto {
     remarks;
     post;
     amendReason;
+    challanDupConfirmed;
+    unknownSupplierConfirmed;
 }
 exports.GrnHeaderDto = GrnHeaderDto;
 __decorate([
@@ -321,6 +326,12 @@ __decorate([
     __metadata("design:type", String)
 ], GrnHeaderDto.prototype, "supervisorId", void 0);
 __decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'GRN-12 (user 2026-12-02): the area (sales.area_master.arm_id; live and active). Omit / null = none. Every save writes it (an omitted one clears it, as the other header fields).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", Object)
+], GrnHeaderDto.prototype, "areaId", void 0);
+__decorate([
     (0, swagger_1.ApiPropertyOptional)(),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsString)(),
@@ -401,6 +412,18 @@ __decorate([
     (0, class_validator_1.MaxLength)(250),
     __metadata("design:type", String)
 ], GrnHeaderDto.prototype, "amendReason", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'D6: the operator saw 409 PUR_GRN_CHALLAN_DUPLICATE (confirmable: the challan / supplier invoice no is already on another live GRN of the supplier, errors[].holders) and said Yes — save / post anyway.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], GrnHeaderDto.prototype, "challanDupConfirmed", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'purchase.grn_supplier_required OFF + a placeholder set: the operator saw 409 PUR_GRN_UNKNOWN_SUPPLIER_ASK (a post with no supplier; confirmable, errors[].params.name) and said Yes — post the GRN under SUPPLIER NOT KNOWN.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], GrnHeaderDto.prototype, "unknownSupplierConfirmed", void 0);
 class SaveGrnDto {
     header;
     lines;
@@ -448,6 +471,8 @@ __decorate([
 class GrnPostDto extends GrnRefDto {
     overrideWarnings;
     overrideReason;
+    challanDupConfirmed;
+    unknownSupplierConfirmed;
 }
 exports.GrnPostDto = GrnPostDto;
 __decorate([
@@ -463,6 +488,29 @@ __decorate([
     (0, class_validator_1.MaxLength)(250),
     __metadata("design:type", String)
 ], GrnPostDto.prototype, "overrideReason", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'D6: post although the challan / supplier invoice no is already on another live GRN of the supplier (the 409 PUR_GRN_CHALLAN_DUPLICATE answered Yes).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], GrnPostDto.prototype, "challanDupConfirmed", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'purchase.grn_supplier_required OFF + a placeholder set: post a draft that has no supplier under SUPPLIER NOT KNOWN (the 409 PUR_GRN_UNKNOWN_SUPPLIER_ASK answered Yes).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], GrnPostDto.prototype, "unknownSupplierConfirmed", void 0);
+class GrnDeleteDto extends GrnRefDto {
+    reason;
+}
+exports.GrnDeleteDto = GrnDeleteDto;
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'Why — kept on the trail (DELETED).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(250),
+    __metadata("design:type", String)
+], GrnDeleteDto.prototype, "reason", void 0);
 class GrnCancelDto extends GrnRefDto {
     reason;
 }
@@ -510,12 +558,24 @@ let PurchaseGrnService = class PurchaseGrnService {
                 problems.push({ field: `lines.${i}.receivedQty`, code: purchase_errors_1.PUR.QTY_INVALID, message: `Line ${l.lineNo}: nothing received` });
         });
         if (problems.length)
-            return { problems, warnings, sup, units, excessOf: [], settings: null, priceAtGrn: false, calc: null, issues: [], checks: new Map() };
+            return { problems, warnings, sup, units, excessOf: [], settings: null, priceAtGrn: false, calc: null, issues: [], checks: new Map(), underPlaceholder: false };
         if (h.supervisorId) {
             const [e] = await db.$queryRaw `SELECT count(*) AS n FROM public.employee_master WHERE emp_id = ${h.supervisorId}::uuid`;
             if (!Number(e?.n))
                 problems.push({ field: 'header.supervisorId', code: 'PUR_SUPERVISOR_NOT_FOUND', message: 'That supervisor is not an employee' });
         }
+        if (h.areaId) {
+            const [a] = await db.$queryRaw `SELECT count(*) AS n FROM sales.area_master WHERE arm_id = ${h.areaId}::uuid AND NOT arm_is_deleted AND arm_is_active`;
+            if (!Number(a?.n))
+                problems.push({ field: 'header.areaId', code: purchase_errors_1.PUR.AREA_NOT_FOUND, message: 'That area is not in the Area master (or it is deleted / inactive)' });
+        }
+        const otherCompany = (0, purchase_doc_helpers_1.supplierCompanyProblem)(sup, h.companyId);
+        if (otherCompany)
+            problems.push(otherCompany);
+        const supplierRules = await (0, purchase_grn_unknown_supplier_1.grnSupplierRules)(db, { companyId: h.companyId, branchId: h.branchId, docDate: h.docDate, supplierId: h.supplierId ?? null,
+            lines: dto.lines.map((l, i) => ({ index: i, lineNo: l.lineNo, itemId: l.itemId, poItemId: l.poItemId ?? null })) });
+        problems.push(...supplierRules.problems);
+        const underPlaceholder = supplierRules.underPlaceholder;
         const reasonIds = [...new Set(dto.lines.map((l) => l.damageReasonId).filter((x) => !!x))];
         if (reasonIds.length) {
             const found = await db.$queryRaw `SELECT srm_id FROM stock.stock_reason_master WHERE srm_id = ANY(${reasonIds}::uuid[]) AND NOT srm_is_deleted`;
@@ -524,6 +584,8 @@ let PurchaseGrnService = class PurchaseGrnService {
                 problems.push({ field: `lines.${i}.damageReasonId`, code: 'PUR_REASON_NOT_FOUND', message: `Line ${l.lineNo}: that damage reason is not in Stock Reasons` }); });
         }
         const settings = await (0, purchase_settings_1.loadPurchaseSettings)(db, h.companyId, h.branchId);
+        if (underPlaceholder && settings.grnSupplierRequired)
+            problems.push((0, purchase_grn_unknown_supplier_1.realSupplierRequired)());
         const priceAtGrn = false;
         const excessOf = [];
         for (let i = 0; i < dto.lines.length; i++) {
@@ -585,10 +647,11 @@ let PurchaseGrnService = class PurchaseGrnService {
                     { bucket: 'DAMAGED', qty: (0, purchase_doc_helpers_1.D)(l.damagedQty), mfgDate: null, expiryDate: null, serialNo: null }].filter((r) => r.qty.greaterThan(0));
             return { index: i, lineNo: l.lineNo, itemId: l.itemId, itemName: units.get(l.uomId)?.item_name ?? null,
                 challan: (0, purchase_doc_helpers_1.D)(l.challanQty ?? (0, purchase_doc_helpers_1.D)(l.receivedQty).plus((0, purchase_doc_helpers_1.D)(l.damagedQty))), received: (0, purchase_doc_helpers_1.D)(l.receivedQty), damaged: (0, purchase_doc_helpers_1.D)(l.damagedQty), free: (0, purchase_doc_helpers_1.D)(l.freeQty),
-                damageReasonId: l.damageReasonId ?? null, excess: excessOf[i], excessAction: l.excessAction ?? null, rows };
+                damageReasonId: l.damageReasonId ?? null, excess: excessOf[i], excessAction: l.excessAction ?? null, rows,
+                rate: (0, purchase_doc_helpers_1.D)(l.rate), mrp: (0, purchase_grn_checks_1.lowestMrp)(l.mrp, (l.allocs ?? []).map((a) => a.mrp)) };
         });
         const { issues, checks } = await this.judge(db, h.companyId, h.branchId, h.docDate, settings, facts);
-        return { problems, warnings, sup, units, excessOf, settings, priceAtGrn, calc, issues, checks };
+        return { problems, warnings, sup, units, excessOf, settings, priceAtGrn, calc, issues, checks, underPlaceholder };
     }
     async judge(db, companyId, branchId, docDate, settings, facts) {
         const tx = db;
@@ -604,7 +667,8 @@ let PurchaseGrnService = class PurchaseGrnService {
             ...p.problems.map((x) => ({ ...x, level: 'REFUSE', lineNo: lineNoOf(dto, x.field), needsRight: null })),
             ...p.warnings.map((x) => ({ ...x, level: 'WARN', lineNo: lineNoOf(dto, x.field), needsRight: null })),
             ...p.issues,
-            ...(dto.header.supplierId ? [] : [{ ...SUPPLIER_REQUIRED, level: 'REFUSE', lineNo: null, needsRight: null }]),
+            ...(dto.header.supplierId ? [] : [{ ...(0, purchase_grn_unknown_supplier_1.blankSupplierIssue)(await (0, purchase_grn_unknown_supplier_1.blankSupplierOutcome)(this.prisma, dto.header.companyId, dto.header.branchId)),
+                    lineNo: null, needsRight: null }]),
         ];
         const poRefs = await this.poRefsOf(this.prisma, dto.lines.map((l) => l.poItemId).filter((x) => !!x), 'poi');
         const godown = await this.prisma.$queryRaw `SELECT gdl_name FROM inventory.godown_locations WHERE gdl_id = ${dto.header.godownId}::uuid`;
@@ -679,8 +743,9 @@ let PurchaseGrnService = class PurchaseGrnService {
     async save(dto) {
         const actor = this.actor();
         const h = dto.header;
-        if (h.post && !h.supplierId)
-            (0, purchase_errors_1.purRefuse)(SUPPLIER_REQUIRED.message, SUPPLIER_REQUIRED.code, SUPPLIER_REQUIRED.field);
+        if (h.post && !h.supplierId) {
+            h.supplierId = await (0, purchase_grn_unknown_supplier_1.resolveBlankSupplier)(this.prisma, { companyId: h.companyId, branchId: h.branchId, confirmed: h.unknownSupplierConfirmed === true });
+        }
         const warnings = [];
         const id = await this.prisma.$transaction(async (tx) => {
             let grnId = h.grnId ?? null;
@@ -708,9 +773,13 @@ let PurchaseGrnService = class PurchaseGrnService {
             const refusals = p.issues.filter((x) => x.level === 'REFUSE' && !(h.overrideWarnings && x.needsRight === 'OVERRIDE'));
             if (h.post && refusals.length)
                 (0, purchase_errors_1.purRefuseMany)(refusals[0].message, refusals.map((x) => ({ field: x.field, code: x.code, message: x.message })));
+            if (!p.underPlaceholder)
+                await (0, purchase_grn_challan_1.assertChallanFree)(tx, { companyId: h.companyId, supplierId: h.supplierId ?? null, challanNo: h.challanNo, supplierInvNo: h.supplierInvNo,
+                    excludeGrnId: cur?.grnId ?? null, confirmed: h.challanDupConfirmed,
+                    fields: (0, purchase_grn_challan_1.challanFieldsToAsk)(cur ? { supplierId: cur.grnSupplierId, challanNo: cur.grnChallanNo, supplierInvNo: cur.grnSupplierInvNo, status: cur.grnStatus } : null, { supplierId: h.supplierId ?? null, challanNo: h.challanNo, supplierInvNo: h.supplierInvNo, post: !!h.post }) });
             warnings.push(...p.warnings.map((x) => ({ ...x, level: 'WARN', lineNo: lineNoOf(dto, x.field), needsRight: null })), ...p.issues);
             if (!h.supplierId)
-                warnings.push({ ...SUPPLIER_REQUIRED, level: 'REFUSE', lineNo: null, needsRight: null });
+                warnings.push({ ...(0, purchase_grn_unknown_supplier_1.blankSupplierIssue)(await (0, purchase_grn_unknown_supplier_1.blankSupplierOutcome)(tx, h.companyId, h.branchId)), lineNo: null, needsRight: null });
             let slno, refno, isNew = false;
             let receivedAt = h.receivedAt ? new Date(h.receivedAt) : new Date();
             let amend = null;
@@ -734,7 +803,7 @@ let PurchaseGrnService = class PurchaseGrnService {
                 grnCompanyId: h.companyId, grnBranchId: h.branchId, grnAccYear: h.accYear, grnDeviceId: cur?.grnDeviceId ?? h.deviceId, grnSlno: slno, grnRefno: refno,
                 grnDocDate: (0, purchase_doc_helpers_1.dateOf)(h.docDate), grnSupplierId: h.supplierId ?? null, grnGodownId: h.godownId, grnChallanNo: h.challanNo ?? null,
                 grnChallanDate: (0, purchase_doc_helpers_1.dateOf)(h.challanDate), grnSupplierInvNo: h.supplierInvNo ?? null,
-                grnReceivedAt: receivedAt, grnReceivedBy: h.receivedBy ?? [], grnSupervisorId: h.supervisorId ?? null,
+                grnReceivedAt: receivedAt, grnReceivedBy: h.receivedBy ?? [], grnSupervisorId: h.supervisorId ?? null, grnAreaId: h.areaId ?? null,
                 grnVehicleNo: h.vehicleNo ?? null, grnDriverName: h.driverName ?? null, grnEwbNo: h.ewbNo ?? null, grnEwbDate: (0, purchase_doc_helpers_1.dateOf)(h.ewbDate),
                 grnPackagesSent: h.packagesSent ?? null, grnPackagesReceived: h.packagesReceived ?? null,
                 grnProvisionalValue: provisional, grnOffbillCharges: calc.offbillCharges, grnRemarks: h.remarks ?? null, grnStatus: amending ? 'POSTED' : 'DRAFT',
@@ -782,7 +851,7 @@ let PurchaseGrnService = class PurchaseGrnService {
                 await (0, purchase_doc_helpers_1.statusLog)(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, docType: purchase_doc_helpers_1.TxnStatusDocType.GRN, docId: grnId, refno, event: purchase_doc_helpers_1.TxnStatusEvent.CREATED, from: null, to: 'DRAFT', actor, deviceId: h.deviceId });
             if (h.post) {
                 const notes = await this.postInTx(tx, grnId, h.accYear, actor, { override: !!h.overrideWarnings, reason: h.overrideReason ?? null }, amend);
-                warnings.push(...notes.filter((n) => n.code !== 'PUR_SHELF_LIFE').map((n) => ({ ...n, level: 'WARN', lineNo: lineNoOf(dto, n.field), needsRight: null })));
+                warnings.push(...notes.filter((n) => n.code !== 'PUR_SHELF_LIFE' && n.code !== purchase_errors_1.PUR.RATE_ABOVE_MRP).map((n) => ({ ...n, level: 'WARN', lineNo: lineNoOf(dto, n.field), needsRight: null })));
             }
             return grnId;
         }, { timeout: 60000, maxWait: 10000 });
@@ -953,12 +1022,12 @@ let PurchaseGrnService = class PurchaseGrnService {
             }
         }
     }
-    async post(grnId, accYear, ov = { override: false, reason: null }) {
+    async post(grnId, accYear, ov = { override: false, reason: null }, challanDupConfirmed = false, unknownSupplierConfirmed = false) {
         const actor = this.actor();
-        const warnings = await this.prisma.$transaction((tx) => this.postInTx(tx, grnId, accYear, actor, ov), { timeout: 60000, maxWait: 10000 });
+        const warnings = await this.prisma.$transaction((tx) => this.postInTx(tx, grnId, accYear, actor, ov, null, { confirmed: challanDupConfirmed }, { unknownSupplierConfirmed }), { timeout: 60000, maxWait: 10000 });
         return { ...(await this.get(grnId, accYear)), warnings };
     }
-    async postInTx(tx, grnId, accYear, actor, ov = { override: false, reason: null }, amend = null) {
+    async postInTx(tx, grnId, accYear, actor, ov = { override: false, reason: null }, amend = null, challanDup = null, ack = {}) {
         const notes = [];
         const g = await tx.purGrn.findFirst({ where: { grnId, grnAccYear: accYear, grnIsDeleted: false } });
         if (!g)
@@ -967,16 +1036,32 @@ let PurchaseGrnService = class PurchaseGrnService {
             (0, purchase_errors_1.purConflict)(`${g.grnRefno} is ${g.grnStatus} — only a posted GRN is amended.`, purchase_errors_1.PUR.NOT_POSTED, 'grnId');
         if (!amend && g.grnStatus !== 'DRAFT')
             (0, purchase_errors_1.purConflict)(`${g.grnRefno} is ${g.grnStatus} — only a draft can be posted.`, purchase_errors_1.PUR.NOT_DRAFT, 'grnId');
-        const supplierId = g.grnSupplierId;
-        if (!supplierId)
-            (0, purchase_errors_1.purRefuse)(SUPPLIER_REQUIRED.message, SUPPLIER_REQUIRED.code, SUPPLIER_REQUIRED.field);
+        let supplierId = g.grnSupplierId;
+        if (!supplierId) {
+            supplierId = await (0, purchase_grn_unknown_supplier_1.resolveBlankSupplier)(tx, { companyId: g.grnCompanyId, branchId: g.grnBranchId, confirmed: ack.unknownSupplierConfirmed === true });
+            await tx.purGrn.update({ where: { grnId_grnAccYear: { grnId, grnAccYear: accYear } }, data: { grnSupplierId: supplierId, grnModifiedBy: actor, grnModifiedOn: new Date() } });
+        }
+        await (0, purchase_doc_helpers_1.assertSupplierOfCompany)(tx, supplierId, g.grnCompanyId);
+        const placeholderId = await (0, purchase_unknown_supplier_1.unknownSupplierId)(tx, g.grnCompanyId, g.grnBranchId);
+        const underPlaceholder = (0, purchase_unknown_supplier_1.sameId)(supplierId, placeholderId);
+        const settings = await (0, purchase_settings_1.loadPurchaseSettings)(tx, g.grnCompanyId, g.grnBranchId);
+        if (underPlaceholder && settings.grnSupplierRequired) {
+            const e = (0, purchase_grn_unknown_supplier_1.realSupplierRequired)();
+            (0, purchase_errors_1.purRefuse)(e.message, e.code, e.field);
+        }
+        if (challanDup && !underPlaceholder)
+            await (0, purchase_grn_challan_1.assertChallanFree)(tx, { companyId: g.grnCompanyId, supplierId, challanNo: g.grnChallanNo, supplierInvNo: g.grnSupplierInvNo,
+                excludeGrnId: g.grnId, confirmed: challanDup.confirmed });
         const fromStatus = amend ? 'POSTED' : 'DRAFT';
         const lines = await tx.purGrnItem.findMany({ where: { griGrnId: grnId, griAccYear: accYear, griIsDeleted: false }, orderBy: { griLineNo: 'asc' } });
         const allocs = await tx.purItemAlloc.findMany({ where: { piaDocType: DOC, piaDocId: grnId, piaAccYear: accYear, piaIsDeleted: false }, orderBy: { piaRowNo: 'asc' } });
         const byLine = new Map(lines.map((l) => [l.griId, l]));
         const postedOn = new Date();
         const docDate = (0, purchase_doc_helpers_1.isoDate)(g.grnDocDate);
-        const settings = await (0, purchase_settings_1.loadPurchaseSettings)(tx, g.grnCompanyId, g.grnBranchId);
+        const supplierRules = await (0, purchase_grn_unknown_supplier_1.grnSupplierRules)(tx, { companyId: g.grnCompanyId, branchId: g.grnBranchId, docDate, supplierId, placeholderId,
+            lines: lines.map((l, i) => ({ index: i, lineNo: l.griLineNo, itemId: l.griItemId, poItemId: l.griSrcDocType === 'PURCHASE_ORDER' ? l.griSrcItemId : null })) });
+        if (supplierRules.problems.length)
+            (0, purchase_errors_1.purRefuseMany)(supplierRules.problems[0].message, supplierRules.problems);
         const shelf = await (0, purchase_doc_helpers_1.shelfLifeIssues)(tx, settings.shelfLifeMode, settings.minShelfLifePct, docDate, allocs.map((a) => { const l = byLine.get(a.piaLineId); return { lineNo: l.griLineNo, index: l.griLineNo - 1, itemId: l.griItemId, bucket: a.piaBucket, mfgDate: a.piaMfgDate, expiryDate: a.piaExpiryDate }; }));
         if (shelf.length && settings.shelfLifeMode === 'REFUSE' && !ov.override)
             (0, purchase_errors_1.purRefuseMany)(shelf[0].message, shelf);
@@ -1020,7 +1105,8 @@ let PurchaseGrnService = class PurchaseGrnService {
             legs.push({ ledgerId: c.cd_party_id ?? c.cd_ledger_code, drCr: 'CR', amount: (0, purchase_doc_helpers_1.num2)(c.cd_amount), remarks: `${c.cd_chg_name} · ${g.grnRefno}` });
         const posted = await this.vouchers.postLegs(tx, {
             header: { companyId: g.grnCompanyId, branchId: g.grnBranchId, accYear, voucherTypeId: vt, voucherDate: docDate, srcModule: 'PURCHASE', srcDocType: DOC, srcDocId: grnId,
-                docLabel: 'GRN', docRefno: g.grnRefno, docDate, usrRefno: g.grnChallanNo, docAmount: (0, purchase_doc_helpers_1.num2)(g.grnProvisionalValue), partyId: supplierId,
+                docLabel: 'GRN', docRefno: g.grnRefno, docDate, usrRefno: g.grnChallanNo, docAmount: (0, purchase_doc_helpers_1.num2)(g.grnProvisionalValue),
+                partyId: underPlaceholder ? null : supplierId,
                 userId: actor, sessionId: g.grnSessionId, deviceId: g.grnDeviceId, remarks: g.grnRemarks ?? `GRN ${g.grnRefno}`, createdBy: actor,
                 presetRefno: g.grnRefno,
                 restateVoucherId: amend?.restateVoucherId ?? null },
@@ -1046,7 +1132,8 @@ let PurchaseGrnService = class PurchaseGrnService {
         await (0, purchase_doc_helpers_1.statusLog)(tx, { companyId: g.grnCompanyId, branchId: g.grnBranchId, accYear, docType: purchase_doc_helpers_1.TxnStatusDocType.GRN, docId: grnId, refno: g.grnRefno,
             ...(amend ? { event: purchase_doc_helpers_1.TxnStatusEvent.AMENDED, remarks: `Revision ${g.grnRevisionNo}${amend.reason ? `: ${amend.reason}` : ''}`.slice(0, 250) } : { event: purchase_doc_helpers_1.TxnStatusEvent.POSTED }),
             from: fromStatus, to: 'POSTED', actor, deviceId: g.grnDeviceId });
-        return [...shelf, ...notes];
+        const aboveMrp = issues.filter((x) => x.code === purchase_errors_1.PUR.RATE_ABOVE_MRP).map((x) => ({ field: x.field, code: x.code, message: x.message }));
+        return [...shelf, ...aboveMrp, ...notes];
     }
     async factsOfSaved(db, _companyId, _branchId, lines, allocs) {
         const names = lines.length ? await db.$queryRaw `
@@ -1056,6 +1143,7 @@ let PurchaseGrnService = class PurchaseGrnService {
             index: i, lineNo: l.griLineNo, itemId: l.griItemId, itemName: nameOf.get(l.griItemId) ?? null, challan: l.griChallanQty, received: l.griReceivedQty,
             damaged: l.griDamagedQty, free: l.griFreeQty, damageReasonId: l.griDamageReasonId, excess: l.griExcessQty ?? purchase_doc_helpers_1.ZERO, excessAction: l.griExcessAction,
             rows: allocs.filter((a) => a.piaLineId === l.griId).map((a) => ({ bucket: a.piaBucket, qty: a.piaQty.plus(a.piaFreeQty), mfgDate: a.piaMfgDate, expiryDate: a.piaExpiryDate, serialNo: a.piaSerialNo })),
+            rate: l.griProvisionalRate, mrp: (0, purchase_grn_checks_1.lowestMrp)(l.griMrp, allocs.filter((a) => a.piaLineId === l.griId).map((a) => a.piaMrp)),
         }));
     }
     async get(grnId, accYear) {
@@ -1085,6 +1173,7 @@ let PurchaseGrnService = class PurchaseGrnService {
       SELECT usr_id::text AS id, usr_login_name AS name FROM public.user_master WHERE usr_id::text = ANY(${auditIds}::text[])` : [];
         const userName = new Map(users.map((u) => [u.id.toLowerCase(), u.name]));
         const [gd] = await this.prisma.$queryRaw `SELECT gdl_name FROM inventory.godown_locations WHERE gdl_id = ${header.grnGodownId}::uuid`;
+        const [ar] = header.grnAreaId ? await this.prisma.$queryRaw `SELECT arm_name FROM sales.area_master WHERE arm_id = ${header.grnAreaId}::uuid` : [];
         const reasons = await this.prisma.$queryRaw `
       SELECT srm_id, srm_name FROM stock.stock_reason_master WHERE srm_id = ANY(${lines.map((l) => l.griDamageReasonId).filter((x) => !!x)}::uuid[])`;
         const reasonName = new Map(reasons.map((r) => [r.srm_id, r.srm_name]));
@@ -1109,7 +1198,7 @@ let PurchaseGrnService = class PurchaseGrnService {
         const { checks } = await this.judge(this.prisma, header.grnCompanyId, header.grnBranchId, (0, purchase_doc_helpers_1.isoDate)(header.grnDocDate), settings, facts);
         const amendBlock = header.grnStatus === 'POSTED' ? await this.amendBlockOf(this.prisma, header) : null;
         return (0, purchase_doc_helpers_1.jsonSafe)({
-            header: { ...header, supplierName: sup[0]?.sup_name ?? null, godownName: gd?.gdl_name ?? null,
+            header: { ...header, supplierName: sup[0]?.sup_name ?? null, godownName: gd?.gdl_name ?? null, areaName: ar?.arm_name ?? null,
                 receivedBy: header.grnReceivedBy.map((id) => ({ id, name: manName.get(id) ?? id })),
                 supervisorName: header.grnSupervisorId ? manName.get(header.grnSupervisorId) ?? null : null,
                 createdByName: userName.get(header.grnCreatedBy.toLowerCase()) ?? null,
@@ -1156,6 +1245,40 @@ let PurchaseGrnService = class PurchaseGrnService {
         }, { timeout: 60000, maxWait: 10000 });
         return this.get(dto.grnId, dto.accYear);
     }
+    async deleteDraft(dto) {
+        const actor = this.actor();
+        return this.prisma.$transaction(async (tx) => {
+            await tx.$executeRaw `SELECT 1 FROM purchase.pur_grn WHERE grn_id = ${dto.grnId}::uuid AND grn_acc_year = ${dto.accYear}::bpchar FOR UPDATE`;
+            const g = await tx.purGrn.findFirst({ where: { grnId: dto.grnId, grnAccYear: dto.accYear, grnIsDeleted: false } });
+            if (!g)
+                (0, purchase_errors_1.purNotFound)(`GRN ${dto.grnId} not found`);
+            if (g.grnStatus !== 'DRAFT') {
+                const message = g.grnStatus === 'POSTED'
+                    ? `${g.grnRefno} is POSTED — only a draft is deleted; a posted GRN is cancelled (Cancel).`
+                    : `${g.grnRefno} is ${g.grnStatus} — only a draft is deleted.`;
+                (0, purchase_errors_1.purConflictMany)(message, [{ field: 'grnId', code: purchase_errors_1.PUR.GRN_DELETE_NOT_DRAFT, message, status: g.grnStatus }]);
+            }
+            const lines = await tx.purGrnItem.findMany({ where: { griGrnId: g.grnId, griAccYear: g.grnAccYear, griIsDeleted: false }, select: { griSrcDocId: true } });
+            const poRefs = await this.poRefsOf(tx, lines.map((l) => l.griSrcDocId).filter((x) => !!x), 'po');
+            const now = new Date();
+            await tx.purItemAlloc.updateMany({ where: { piaDocType: DOC, piaDocId: g.grnId, piaAccYear: g.grnAccYear, piaIsDeleted: false },
+                data: { piaIsDeleted: true, piaModifiedBy: actor, piaModifiedOn: now } });
+            await tx.purGrnItem.updateMany({ where: { griGrnId: g.grnId, griAccYear: g.grnAccYear, griIsDeleted: false },
+                data: { griIsDeleted: true, griModifiedBy: actor, griModifiedOn: now } });
+            await tx.$executeRaw `
+        UPDATE public.txn_charge_detail SET cd_is_deleted = true, cd_modified_by = ${actor}, cd_modified_on = ${now}
+         WHERE cd_doc_type = ${DOC} AND cd_doc_id = ${g.grnId}::uuid AND cd_acc_year = ${g.grnAccYear}::bpchar AND NOT cd_is_deleted`;
+            await this.transportBand.remove(tx, { docType: 'GRN', docId: g.grnId, accYear: g.grnAccYear }, actor);
+            await tx.$executeRaw `
+        UPDATE public.txn_attachment SET tat_is_deleted = true, tat_modified_by = ${actor}, tat_modified_on = ${now}
+         WHERE tat_src_doc_type = ${DOC} AND tat_src_doc_id = ${g.grnId}::uuid AND NOT tat_is_deleted`;
+            await tx.purGrn.update({ where: { grnId_grnAccYear: { grnId: g.grnId, grnAccYear: g.grnAccYear } },
+                data: { grnIsDeleted: true, grnModifiedBy: actor, grnModifiedOn: now } });
+            await (0, purchase_doc_helpers_1.statusLog)(tx, { companyId: g.grnCompanyId, branchId: g.grnBranchId, accYear: g.grnAccYear, docType: purchase_doc_helpers_1.TxnStatusDocType.GRN, docId: g.grnId, refno: g.grnRefno,
+                event: purchase_doc_helpers_1.TxnStatusEvent.DELETED, from: 'DRAFT', to: 'DRAFT', actor, deviceId: g.grnDeviceId, remarks: dto.reason?.trim() || null });
+            return { grnId: g.grnId, grnAccYear: g.grnAccYear, grnRefno: g.grnRefno, deleted: true, poRefs };
+        }, { timeout: 60000, maxWait: 10000 });
+    }
 };
 exports.PurchaseGrnService = PurchaseGrnService;
 exports.PurchaseGrnService = PurchaseGrnService = __decorate([
@@ -1196,7 +1319,7 @@ let PurchaseGrnController = class PurchaseGrnController {
         await this.right('post', 'post a GRN');
         if (dto.overrideWarnings)
             await this.right('override', 'post a GRN past its warnings');
-        const data = await this.service.post(dto.grnId, dto.accYear, { override: !!dto.overrideWarnings, reason: dto.overrideReason ?? null });
+        const data = await this.service.post(dto.grnId, dto.accYear, { override: !!dto.overrideWarnings, reason: dto.overrideReason ?? null }, dto.challanDupConfirmed === true, dto.unknownSupplierConfirmed === true);
         return { success: true, message: `GRN ${data.header.grnRefno} posted`, data };
     }
     async get(q) {
@@ -1208,12 +1331,19 @@ let PurchaseGrnController = class PurchaseGrnController {
         const data = await this.service.cancel(dto);
         return { success: true, message: `GRN ${data.header.grnRefno} cancelled`, data };
     }
+    async remove(dto) {
+        await this.right('delete', 'delete a GRN draft');
+        const data = await this.service.deleteDraft(dto);
+        return { success: true, message: `GRN ${data.grnRefno} deleted`, data };
+    }
 };
 exports.PurchaseGrnController = PurchaseGrnController;
 __decorate([
     (0, common_1.Post)('save'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Save a GRN draft (supplier optional on a draft); header.post = true saves and posts (stock in, Dr Stock / Cr GRNI, coolie per loadman, challan short; PUR_SUPPLIER_REQUIRED without a supplier). header.grnId of a POSTED GRN + post = true AMENDS it: unwind + re-post in one transaction, same number, revision + 1, trail AMENDED (header.amendReason); 409 PUR_GRN_AMEND_BILLED / PUR_GRN_AMEND_STOCK_MOVED / PUR_EDIT_LOCKED_PAID while blocked (GET header.amendBlock).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Save a GRN draft (supplier optional on a draft); header.post = true saves and posts (stock in, Dr Stock / Cr GRNI, coolie per loadman, challan short; PUR_SUPPLIER_REQUIRED without a supplier). header.grnId of a POSTED GRN + post = true AMENDS it: unwind + re-post in one transaction, same number, revision + 1, trail AMENDED (header.amendReason); 409 PUR_GRN_AMEND_BILLED / PUR_GRN_AMEND_STOCK_MOVED / PUR_EDIT_LOCKED_PAID while blocked (GET header.amendBlock).',
+        description: 'purchase.grn_supplier_required (company switch, default ON): ON — SUPPLIER NOT KNOWN as the supplier → 422 PUR_GRN_REAL_SUPPLIER_REQUIRED (draft and post); a post with no supplier → 422 PUR_SUPPLIER_REQUIRED. OFF — a post with no supplier → 409 PUR_GRN_UNKNOWN_SUPPLIER_ASK (confirmable, params.name) until header.unknownSupplierConfirmed: true, then saved and posted under SUPPLIER NOT KNOWN; no placeholder set → 422 PUR_UNKNOWN_SUPPLIER_NOT_SET. '
+            + 'PO / GRN batch 2026-12-02: 422 PUR_SUPPLIER_OTHER_COMPANY (header.supplierId: another company\'s supplier; a draft too). 409 PUR_GRN_CHALLAN_DUPLICATE, confirmable: true, holders[] { grnId, accYear, refno, docDate, status, number } — the challan / supplier invoice no is on another live GRN of the supplier (asked on a new GRN, on a post of a draft, and when the number or supplier changes); re-send with header.challanDupConfirmed: true. warnings[] PUR_RATE_ABOVE_MRP (lines.{i}.rate above the line\'s MRP; never a refusal).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SaveGrnDto]),
@@ -1231,7 +1361,10 @@ __decorate([
 __decorate([
     (0, common_1.Post)('post'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Post a saved GRN draft (PUR_SUPPLIER_REQUIRED while it has no supplier). overrideWarnings (Override right on menu 196) posts past PUR_SHELF_LIFE in REFUSE mode; logged (WARN_OVERRIDE).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Post a saved GRN draft (PUR_SUPPLIER_REQUIRED while it has no supplier). overrideWarnings (Override right on menu 196) posts past PUR_SHELF_LIFE in REFUSE mode; logged (WARN_OVERRIDE).',
+        description: '422 PUR_SUPPLIER_OTHER_COMPANY; 409 PUR_GRN_CHALLAN_DUPLICATE (confirmable, holders[]) until challanDupConfirmed: true; warnings[] carries PUR_SHELF_LIFE (WARN) and PUR_RATE_ABOVE_MRP. '
+            + 'A draft with no supplier, by purchase.grn_supplier_required: ON (default) 422 PUR_SUPPLIER_REQUIRED; OFF + a placeholder 409 PUR_GRN_UNKNOWN_SUPPLIER_ASK (confirmable, params.name) until unknownSupplierConfirmed: true, then it posts under SUPPLIER NOT KNOWN; OFF + none set 422 PUR_UNKNOWN_SUPPLIER_NOT_SET. '
+            + 'ON: a draft under SUPPLIER NOT KNOWN → 422 PUR_GRN_REAL_SUPPLIER_REQUIRED.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [GrnPostDto]),
@@ -1255,6 +1388,16 @@ __decorate([
     __metadata("design:paramtypes", [GrnCancelDto]),
     __metadata("design:returntype", Promise)
 ], PurchaseGrnController.prototype, "cancel", null);
+__decorate([
+    (0, common_1.Post)('delete'),
+    (0, common_1.Version)(api_version_1.API_VERSION),
+    (0, swagger_1.ApiOperation)({ summary: 'Delete a DRAFT GRN (soft; trail DELETED). Delete right on menu 196 (403 GRN_RIGHT_DELETE). A POSTED / CANCELLED GRN: 409 PUR_GRN_DELETE_NOT_DRAFT (errors[0].status). What the draft held against its PO(s) is freed (received / pending / isConverted are read from live GRNs).',
+        description: 'Answer data: { grnId, grnAccYear, grnRefno, deleted: true, poRefs: [{ poId, accYear, refno }] } — poRefs = the POs whose qty the draft no longer holds.' }),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [GrnDeleteDto]),
+    __metadata("design:returntype", Promise)
+], PurchaseGrnController.prototype, "remove", null);
 exports.PurchaseGrnController = PurchaseGrnController = __decorate([
     (0, swagger_1.ApiTags)('Purchase — GRN'),
     (0, swagger_1.ApiBearerAuth)(),

@@ -14,6 +14,8 @@ import type {
   VoucherPostingResult,
 } from './voucher-leg.types';
 import { coverMoneyLines, retireMoneyLineRows } from './money-lines';
+import { unknownSupplierLedgers } from '../../modules/purchase/common/purchase-unknown-supplier';
+import { PUR, purRefuseMany } from '../../modules/purchase/common/purchase.errors';
 
 /** `ck_avh_device_type` accepts these; anything else becomes NULL. */
 const DEVICE_TYPES = new Set(['PC', 'WEB', 'MOBILE', 'POS', 'DESKTOP']);
@@ -69,6 +71,7 @@ export class VoucherPostingService {
     }
 
     const ledgerByLeg = await this.resolveLegLedgers(tx, doc.header, legs);
+    await this.assertNoPlaceholderLeg(tx, doc.header, legs, ledgerByLeg);
     this.assertBalanced(doc.header, legs);
 
     if (doc.header.restateVoucherId) {
@@ -641,6 +644,33 @@ export class VoucherPostingService {
         )?.ledgerId ?? null
       );
     });
+  }
+
+  /**
+   * Pending GRNs S-F backstop (N4, user 2026-12-02): no leg — of any document, from any module — lands on the placeholder
+   * supplier's ledger ("SUPPLIER NOT KNOWN", a live purchase.grn_unknown_supplier_id override), so its ledger stays at
+   * zero. A GRN posted under it names it only as the HEADER party (avh_party_id), which stays allowed. The screens refuse
+   * it first with their own field; this is the last line. 422 PUR_UNKNOWN_SUPPLIER_NOT_HERE, field legs.{i}.
+   */
+  private async assertNoPlaceholderLeg(
+    tx: Prisma.TransactionClient,
+    header: VoucherHeaderInput,
+    legs: VoucherLeg[],
+    ledgerByLeg: (string | null)[],
+  ): Promise<void> {
+    const hits = await unknownSupplierLedgers(tx, ledgerByLeg);
+    if (hits.size === 0) {
+      return;
+    }
+    const errors = legs
+      .map((leg, i) => ({ leg, i, id: (ledgerByLeg[i] ?? '').toLowerCase() }))
+      .filter((x) => hits.has(x.id))
+      .map((x) => ({
+        field: `legs.${x.i}`,
+        code: PUR.UNKNOWN_SUPPLIER_NOT_HERE,
+        message: `${describe(header)}: a ${x.leg.drCr} leg on SUPPLIER NOT KNOWN — that supplier is only for goods received on a GRN; pick the real supplier.`,
+      }));
+    purRefuseMany(errors[0].message, errors);
   }
 
   /** The readable half of `ck_avh_balanced`. */

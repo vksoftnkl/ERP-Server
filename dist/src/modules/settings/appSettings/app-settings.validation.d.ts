@@ -13,5 +13,6 @@ export declare function isScopeWithinMax(scope: AppSettingScope, maxScope: AppSe
 export declare const LABEL_COST_CODE_KEY = "inventory.label_cost_code";
 export declare const BULK_GODOWN_SETTING_KEY = "inventory.bulk_godown";
 export declare const EMPTY_BAG_ITEM_SETTING_KEY = "inventory.empty_bag_item";
+export { GRN_UNKNOWN_SUPPLIER_KEY as GRN_UNKNOWN_SUPPLIER_SETTING_KEY } from '../../purchase/common/purchase-unknown-supplier';
 export declare function normalizeKeyedValue(key: string, value: string | null): string | null;
 export declare function keyRuleErrors(key: string, value: string | null | undefined, field: string): AppSettingsErrorDetail[];

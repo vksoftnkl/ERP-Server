@@ -18,6 +18,7 @@ const module_service_utils_1 = require("../../../common/utils/module-service.uti
 const app_settings_validation_1 = require("./app-settings.validation");
 const app_settings_api_types_1 = require("./types/app-settings-api.types");
 const app_settings_error_codes_1 = require("./types/app-settings-error-codes");
+const purchase_unknown_supplier_1 = require("../../purchase/common/purchase-unknown-supplier");
 const APP_SETTING_VALUE_TABLE_NAME = 'app setting value';
 const APP_SETTING_VALUE_AUDIT_SCREEN_NAME = 'App Settings';
 const APP_SETTING_VALUE_TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 30_000 };
@@ -70,6 +71,9 @@ let AppSettingValueService = class AppSettingValueService {
             });
             if (!existing) {
                 this.throwNotFound(asvId);
+            }
+            if (existing.asvSettingKey === app_settings_validation_1.GRN_UNKNOWN_SUPPLIER_SETTING_KEY) {
+                await this.ensureUnknownSupplierFree(tx, existing.asvValue, await this.unknownSupplierAbove(tx, existing.asvCompanyId), existing.asvCompanyId, 'asvId');
             }
             const actor = this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR;
             const deleted = await tx.appSettingValue.update({
@@ -146,6 +150,7 @@ let AppSettingValueService = class AppSettingValueService {
         this.ensureValueIsAllowed(value, def, index);
         await this.ensureBulkGodown(tx, def.asdKey, value, asvScope, target.asvBranchId, index);
         await this.ensureEmptyBagItem(tx, def.asdKey, value, target.asvCompanyId, index);
+        await this.ensureUnknownSupplier(tx, def.asdKey, value, target.asvCompanyId, index);
         const existing = await tx.appSettingValue.findFirst({
             where: { asvSettingKey, asvIsDeleted: false, ...target },
         });
@@ -193,6 +198,7 @@ let AppSettingValueService = class AppSettingValueService {
         this.ensureValueIsAllowed(value, def, index);
         await this.ensureBulkGodown(tx, def.asdKey, value, existing.asvScope, existing.asvBranchId, index);
         await this.ensureEmptyBagItem(tx, def.asdKey, value, existing.asvCompanyId, index);
+        await this.ensureUnknownSupplier(tx, def.asdKey, value, existing.asvCompanyId, index, { from: existing.asvValue });
         return this.applyUpdate(tx, existing, saveDto, value, actor, 'Override updated');
     }
     async applyUpdate(tx, existing, saveDto, value, actor, notes) {
@@ -393,6 +399,131 @@ let AppSettingValueService = class AppSettingValueService {
                 params: { item },
             },
         ]);
+    }
+    async ensureUnknownSupplier(tx, key, value, companyId, index, opts = {}) {
+        if (key !== app_settings_validation_1.GRN_UNKNOWN_SUPPLIER_SETTING_KEY) {
+            return;
+        }
+        const next = (0, purchase_unknown_supplier_1.placeholderIdOf)(value);
+        if (value !== null && value.trim() !== '') {
+            const [row] = await tx.$queryRaw `
+        SELECT s.sup_name AS "name",
+               (s.sup_is_active AND NOT s.sup_is_deleted AND s.sup_company_id IS NULL) AS "ok"
+          FROM (SELECT 1) one
+          LEFT JOIN purchase.suppliers s ON s.sup_id = ${next}::uuid`;
+            if (row?.ok !== true) {
+                const supplier = row?.name ?? value.trim();
+                (0, module_service_utils_1.throwUnprocessable)('Invalid setting value', [
+                    {
+                        field: this.fieldPath(index, 'asvValue'),
+                        code: app_settings_error_codes_1.AppSettingsErrorCode.UNKNOWN_SUPPLIER_INVALID,
+                        message: `${supplier} cannot be SUPPLIER NOT KNOWN: ${key} takes an active shared supplier (no company).`,
+                        params: { supplier },
+                    },
+                ]);
+            }
+        }
+        const from = opts.from !== undefined ? opts.from : await this.unknownSupplierAt(tx, companyId);
+        if (next && next !== (0, purchase_unknown_supplier_1.placeholderIdOf)(from)) {
+            await this.ensureUnknownSupplierHasNoHistory(tx, next, this.fieldPath(index, 'asvValue'));
+        }
+        await this.ensureUnknownSupplierFree(tx, from, next, companyId, this.fieldPath(index, 'asvValue'));
+    }
+    async ensureUnknownSupplierHasNoHistory(tx, supplierId, field) {
+        const [h] = await tx.$queryRaw `
+      WITH o AS (
+        SELECT v.asv_scope, v.asv_company_id, lower(btrim(v.asv_value)) AS v
+          FROM public.app_setting_value v
+         WHERE v.asv_setting_key = ${app_settings_validation_1.GRN_UNKNOWN_SUPPLIER_SETTING_KEY} AND NOT v.asv_is_deleted
+      ), served AS (
+        SELECT c.comp_id
+          FROM public.companys c
+          LEFT JOIN o co ON co.asv_scope = 'COMPANY' AND co.asv_company_id = c.comp_id
+         WHERE (CASE WHEN co.asv_company_id IS NOT NULL THEN co.v
+                     WHEN EXISTS (SELECT 1 FROM o WHERE o.asv_scope = 'GLOBAL') THEN (SELECT o.v FROM o WHERE o.asv_scope = 'GLOBAL' LIMIT 1)
+                     ELSE (SELECT lower(btrim(d.asd_default_value)) FROM public.app_setting_def d WHERE d.asd_key = ${app_settings_validation_1.GRN_UNKNOWN_SUPPLIER_SETTING_KEY}) END)
+               = ${supplierId}
+      )
+      SELECT (SELECT s.sup_name FROM purchase.suppliers s WHERE s.sup_id = ${supplierId}::uuid) AS name,
+             (SELECT count(*) FROM purchase.pur_order x WHERE x.po_supplier_id = ${supplierId}::uuid AND NOT x.po_is_deleted AND x.po_status <> 'CANCELLED'
+                 AND x.po_company_id NOT IN (SELECT comp_id FROM served)) AS po,
+             (SELECT count(*) FROM purchase.pur_grn x WHERE x.grn_supplier_id = ${supplierId}::uuid AND NOT x.grn_is_deleted AND x.grn_status <> 'CANCELLED'
+                 AND x.grn_company_id NOT IN (SELECT comp_id FROM served)) AS grn,
+             (SELECT count(*) FROM purchase.pur_invoice x WHERE x.pi_supplier_id = ${supplierId}::uuid AND NOT x.pi_is_deleted AND x.pi_status <> 'CANCELLED'
+                 AND x.pi_company_id NOT IN (SELECT comp_id FROM served)) AS pi,
+             (SELECT count(*) FROM purchase.pur_return x WHERE x.pr_supplier_id = ${supplierId}::uuid AND NOT x.pr_is_deleted AND x.pr_status <> 'CANCELLED'
+                 AND x.pr_company_id NOT IN (SELECT comp_id FROM served)) AS pr,
+             (SELECT count(*) FROM purchase.pur_shortage_receipt x WHERE x.psr_supplier_id = ${supplierId}::uuid AND NOT x.psr_is_deleted AND x.psr_status <> 'CANCELLED'
+                 AND x.psr_company_id NOT IN (SELECT comp_id FROM served)) AS psr,
+             (SELECT count(*) FROM purchase.pur_shortage x WHERE x.psh_supplier_id = ${supplierId}::uuid AND NOT x.psh_is_deleted
+                 AND x.psh_company_id NOT IN (SELECT comp_id FROM served)) AS psh,
+             (SELECT count(*) FROM accounts.acc_vouchers x WHERE x.av_ledger_id = ${supplierId}::uuid AND NOT x.av_is_deleted
+                 AND x.av_company_id NOT IN (SELECT comp_id FROM served)) AS av,
+             (SELECT count(*) FROM accounts.acc_opening_balance x WHERE x.op_ledger_id = ${supplierId}::uuid AND NOT x.op_is_deleted AND x.op_amount <> 0
+                 AND x.op_company_id NOT IN (SELECT comp_id FROM served)) AS op`;
+        const kinds = [
+            [h?.po, 'purchase order', 'purchase orders'], [h?.grn, 'GRN', 'GRNs'], [h?.pi, 'purchase bill', 'purchase bills'],
+            [h?.pr, 'purchase return', 'purchase returns'], [h?.psr, 'Shortage Receipt', 'Shortage Receipts'], [h?.psh, 'shortage row', 'shortage rows'],
+            [h?.av, 'voucher line', 'voucher lines'], [h?.op, 'opening balance', 'opening balances'],
+        ];
+        const hit = kinds.find(([n]) => Number(n ?? 0) > 0);
+        if (!hit) {
+            return;
+        }
+        const n = Number(hit[0]);
+        const what = `${n} ${n === 1 ? hit[1] : hit[2]}`;
+        const name = h?.name ?? supplierId;
+        (0, module_service_utils_1.throwUnprocessable)('Invalid setting value', [
+            {
+                field,
+                code: app_settings_error_codes_1.AppSettingsErrorCode.UNKNOWN_SUPPLIER_HAS_HISTORY,
+                message: `${name} already has ${what} — SUPPLIER NOT KNOWN must be a supplier of its own: make a new shared supplier for it.`,
+                params: { name, what },
+            },
+        ]);
+    }
+    async ensureUnknownSupplierFree(tx, fromValue, next, companyId, field) {
+        const from = (0, purchase_unknown_supplier_1.placeholderIdOf)(fromValue);
+        if (!from || from === (0, purchase_unknown_supplier_1.placeholderIdOf)(next)) {
+            return;
+        }
+        const [used] = await tx.$queryRaw `
+      SELECT count(*) AS "n", (SELECT s.sup_name FROM purchase.suppliers s WHERE s.sup_id = ${from}::uuid) AS "name"
+        FROM purchase.pur_grn g
+       WHERE g.grn_supplier_id = ${from}::uuid AND g.grn_status IN ('POSTED', 'DRAFT') AND NOT g.grn_is_deleted
+         AND (g.grn_company_id = ${companyId}::uuid
+              OR (${companyId}::uuid IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM public.app_setting_value v
+                     WHERE v.asv_setting_key = ${app_settings_validation_1.GRN_UNKNOWN_SUPPLIER_SETTING_KEY} AND v.asv_scope = 'COMPANY'
+                       AND v.asv_company_id = g.grn_company_id AND NOT v.asv_is_deleted)))`;
+        const count = Number(used?.n ?? 0);
+        if (count === 0) {
+            return;
+        }
+        const name = used?.name ?? 'SUPPLIER NOT KNOWN';
+        (0, module_service_utils_1.throwSettingsConflict)('Setting in use', [
+            {
+                field,
+                code: app_settings_error_codes_1.AppSettingsErrorCode.UNKNOWN_SUPPLIER_IN_USE,
+                message: `${count} GRN(s) are still under ${name} and not billed — bill them first, then change ${app_settings_validation_1.GRN_UNKNOWN_SUPPLIER_SETTING_KEY}.`,
+                params: { count, name },
+            },
+        ]);
+    }
+    async unknownSupplierAt(tx, companyId) {
+        const [row] = await tx.$queryRaw `
+      SELECT out_effective_value AS "value"
+        FROM public.fn_app_settings_effective(${companyId}::uuid, NULL::uuid, NULL::uuid, NULL::uuid)
+       WHERE out_asd_key = ${app_settings_validation_1.GRN_UNKNOWN_SUPPLIER_SETTING_KEY}`;
+        return row?.value ?? null;
+    }
+    async unknownSupplierAbove(tx, companyId) {
+        if (companyId) {
+            return this.unknownSupplierAt(tx, null);
+        }
+        const [def] = await tx.$queryRaw `
+      SELECT asd_default_value AS "value" FROM public.app_setting_def WHERE asd_key = ${app_settings_validation_1.GRN_UNKNOWN_SUPPLIER_SETTING_KEY}`;
+        return def?.value ?? null;
     }
     resolveTarget(asvScope, saveDto, index) {
         const required = app_settings_api_types_1.APP_SETTING_SCOPE_ID_FIELD[asvScope];

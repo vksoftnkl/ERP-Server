@@ -271,6 +271,7 @@ export declare class PurchaseInvoiceController {
         data: {
             warnings: import("./purchase-invoice-checks").PurIssue[];
             refusals: import("./purchase-invoice-checks").PurIssue[];
+            repointGrns: import("./purchase-invoice-repoint").RepointGrn[];
             interState: boolean;
             supplierTaxMode: "REGULAR" | "COMPOSITION" | "UNREGISTERED";
             header: {
@@ -1119,6 +1120,12 @@ export declare class PurchaseInvoiceController {
         success: boolean;
         message: string;
         data: {
+            isUnknownSupplier: boolean;
+            vehicleNo: string | null;
+            areaName: string | null;
+            openQty: import("@prisma/client/runtime/library").Decimal;
+            openValue: import("@prisma/client/runtime/library").Decimal;
+            shortOpenQty: import("@prisma/client/runtime/library").Decimal;
             grnItemId: string;
             grnItemAccYear: string;
             grnId: string;
@@ -1149,6 +1156,52 @@ export declare class PurchaseInvoiceController {
             sellC: import("@prisma/client/runtime/library").Decimal | null;
             sellD: import("@prisma/client/runtime/library").Decimal | null;
             blocked: null;
+            supplierId: string;
+            supplierName: string | null;
+        }[];
+    }>;
+    grnLinesPost(q: GrnLinesQueryDto): Promise<{
+        success: boolean;
+        message: string;
+        data: {
+            isUnknownSupplier: boolean;
+            vehicleNo: string | null;
+            areaName: string | null;
+            openQty: import("@prisma/client/runtime/library").Decimal;
+            openValue: import("@prisma/client/runtime/library").Decimal;
+            shortOpenQty: import("@prisma/client/runtime/library").Decimal;
+            grnItemId: string;
+            grnItemAccYear: string;
+            grnId: string;
+            grnRefno: string;
+            grnDate: string;
+            lineNo: number;
+            challanNo: string | null;
+            supplierInvNo: string | null;
+            poRefno: string | null;
+            itemId: string;
+            itemName: string | null;
+            uomId: string;
+            unitName: string | null;
+            challanQty: import("@prisma/client/runtime/library").Decimal;
+            receivedQty: import("@prisma/client/runtime/library").Decimal;
+            damagedQty: import("@prisma/client/runtime/library").Decimal;
+            freeQty: import("@prisma/client/runtime/library").Decimal;
+            returnedQty: import("@prisma/client/runtime/library").Decimal;
+            returnedFreeQty: import("@prisma/client/runtime/library").Decimal;
+            provisionalRate: import("@prisma/client/runtime/library").Decimal | null;
+            provisionalValue: import("@prisma/client/runtime/library").Decimal;
+            poRate: import("@prisma/client/runtime/library").Decimal | null;
+            poDiscPct: import("@prisma/client/runtime/library").Decimal | null;
+            taxId: string | null;
+            mrp: import("@prisma/client/runtime/library").Decimal | null;
+            sellA: import("@prisma/client/runtime/library").Decimal | null;
+            sellB: import("@prisma/client/runtime/library").Decimal | null;
+            sellC: import("@prisma/client/runtime/library").Decimal | null;
+            sellD: import("@prisma/client/runtime/library").Decimal | null;
+            blocked: null;
+            supplierId: string;
+            supplierName: string | null;
         }[];
     }>;
     cancel(dto: CancelPurchaseInvoiceDto): Promise<{

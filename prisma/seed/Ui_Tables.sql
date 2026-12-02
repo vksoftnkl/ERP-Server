@@ -21,6 +21,7 @@
 --        (migration 20261129100000_kit_p1_made_from).
 -- 94-98: Stock Conversion (menu 43) Items made / What goes in / Scrap / Break items / What comes
 --        back grids (migration 20261130100000_kit_p1_b1_stock_conversion).
+-- 99-100: Pending GRNs (menu 310) Lines / Item-wise grids (migration 20261202130000_grn_pending).
 -- 51-55, 60, 61, 63, 64 were registered through the API and are not carried here yet.
 --
 -- Every "Quotation-item"/"Sale bill item" style grid the entry screens render is a
@@ -129,6 +130,8 @@ VALUES
     ,(96, 'STOCK CONVERSION - SCRAP'            , true , 'Desktop', true , false, 'system')
     ,(97, 'STOCK CONVERSION - BREAK ITEMS'      , true , 'Desktop', true , false, 'system')
     ,(98, 'STOCK CONVERSION - WHAT COMES BACK'  , true , 'Desktop', true , false, 'system')
+    ,(99, 'PENDING GRNS - LINES'                , false, 'Desktop', true , false, 'system')
+    ,(100, 'PENDING GRNS - ITEMS'               , false, 'Desktop', true , false, 'system')
 ON CONFLICT (ui_tbl_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

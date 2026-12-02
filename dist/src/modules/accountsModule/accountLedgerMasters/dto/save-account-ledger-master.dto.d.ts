@@ -3,7 +3,7 @@ import { LedgerBankAccountItemDto } from './ledger-bank-account-item.dto';
 export declare const normalizeBankAccountItems: (value: unknown) => unknown;
 export declare class SaveAccountLedgerMasterDto {
     ledId?: string;
-    ledCompanyId?: string;
+    ledCompanyId?: string | null;
     ledBranchId?: string;
     ledGroupId: string;
     ledName: string;
@@ -44,6 +44,7 @@ export declare class SaveAccountLedgerMasterDto {
     ledRegionCountry?: string | null;
     ledGstPartyRegType?: LedGstPartyRegType | null;
     ledGstinNo?: string | null;
+    ledGstinConfirmed?: boolean;
     ledPanNo?: string | null;
     ledAadharNo?: string | null;
     ledEcommerceGstin?: string | null;

@@ -135,6 +135,11 @@ export interface SettleResult {
     accYear: string;
     voucherRefno: string | null;
 }
+export declare function assertReturnSupplierKnown(db: Pick<Tx, '$queryRaw'>, src: {
+    docType: 'PURCHASE_BILL' | 'GRN';
+    supplierId: string;
+    refno: string;
+}): Promise<void>;
 export declare class PurchaseReturnService {
     private readonly prisma;
     private readonly ctx;
@@ -381,8 +386,10 @@ export declare class PurchaseReturnService {
             itemName?: string | undefined;
             unitName?: string | undefined;
             priId: string;
+            priPrId: string;
             priCompanyId: string;
             priBranchId: string;
+            priAccYear: string;
             priLineNo: number;
             priItemId: string;
             priUomId: string;
@@ -433,8 +440,6 @@ export declare class PurchaseReturnService {
             priCreatedBy: string;
             priModifiedOn: Date | null;
             priModifiedBy: string | null;
-            priPrId: string;
-            priAccYear: string;
         }[];
         totals: {
             rows: number;
@@ -550,8 +555,10 @@ export declare class PurchaseReturnService {
             itemName?: string | undefined;
             unitName?: string | undefined;
             priId: string;
+            priPrId: string;
             priCompanyId: string;
             priBranchId: string;
+            priAccYear: string;
             priLineNo: number;
             priItemId: string;
             priUomId: string;
@@ -602,8 +609,6 @@ export declare class PurchaseReturnService {
             priCreatedBy: string;
             priModifiedOn: Date | null;
             priModifiedBy: string | null;
-            priPrId: string;
-            priAccYear: string;
         }[];
         totals: {
             rows: number;
@@ -720,8 +725,10 @@ export declare class PurchaseReturnService {
             itemName?: string | undefined;
             unitName?: string | undefined;
             priId: string;
+            priPrId: string;
             priCompanyId: string;
             priBranchId: string;
+            priAccYear: string;
             priLineNo: number;
             priItemId: string;
             priUomId: string;
@@ -772,8 +779,6 @@ export declare class PurchaseReturnService {
             priCreatedBy: string;
             priModifiedOn: Date | null;
             priModifiedBy: string | null;
-            priPrId: string;
-            priAccYear: string;
         }[];
         totals: {
             rows: number;
@@ -889,8 +894,10 @@ export declare class PurchaseReturnService {
             itemName?: string | undefined;
             unitName?: string | undefined;
             priId: string;
+            priPrId: string;
             priCompanyId: string;
             priBranchId: string;
+            priAccYear: string;
             priLineNo: number;
             priItemId: string;
             priUomId: string;
@@ -941,8 +948,6 @@ export declare class PurchaseReturnService {
             priCreatedBy: string;
             priModifiedOn: Date | null;
             priModifiedBy: string | null;
-            priPrId: string;
-            priAccYear: string;
         }[];
         totals: {
             rows: number;
@@ -1122,8 +1127,10 @@ export declare class PurchaseReturnController {
                 itemName?: string | undefined;
                 unitName?: string | undefined;
                 priId: string;
+                priPrId: string;
                 priCompanyId: string;
                 priBranchId: string;
+                priAccYear: string;
                 priLineNo: number;
                 priItemId: string;
                 priUomId: string;
@@ -1174,8 +1181,6 @@ export declare class PurchaseReturnController {
                 priCreatedBy: string;
                 priModifiedOn: Date | null;
                 priModifiedBy: string | null;
-                priPrId: string;
-                priAccYear: string;
             }[];
             totals: {
                 rows: number;
@@ -1369,8 +1374,10 @@ export declare class PurchaseReturnController {
                 itemName?: string | undefined;
                 unitName?: string | undefined;
                 priId: string;
+                priPrId: string;
                 priCompanyId: string;
                 priBranchId: string;
+                priAccYear: string;
                 priLineNo: number;
                 priItemId: string;
                 priUomId: string;
@@ -1421,8 +1428,6 @@ export declare class PurchaseReturnController {
                 priCreatedBy: string;
                 priModifiedOn: Date | null;
                 priModifiedBy: string | null;
-                priPrId: string;
-                priAccYear: string;
             }[];
             totals: {
                 rows: number;
@@ -1542,8 +1547,10 @@ export declare class PurchaseReturnController {
                 itemName?: string | undefined;
                 unitName?: string | undefined;
                 priId: string;
+                priPrId: string;
                 priCompanyId: string;
                 priBranchId: string;
+                priAccYear: string;
                 priLineNo: number;
                 priItemId: string;
                 priUomId: string;
@@ -1594,8 +1601,6 @@ export declare class PurchaseReturnController {
                 priCreatedBy: string;
                 priModifiedOn: Date | null;
                 priModifiedBy: string | null;
-                priPrId: string;
-                priAccYear: string;
             }[];
             totals: {
                 rows: number;
@@ -1715,8 +1720,10 @@ export declare class PurchaseReturnController {
                 itemName?: string | undefined;
                 unitName?: string | undefined;
                 priId: string;
+                priPrId: string;
                 priCompanyId: string;
                 priBranchId: string;
+                priAccYear: string;
                 priLineNo: number;
                 priItemId: string;
                 priUomId: string;
@@ -1767,8 +1774,6 @@ export declare class PurchaseReturnController {
                 priCreatedBy: string;
                 priModifiedOn: Date | null;
                 priModifiedBy: string | null;
-                priPrId: string;
-                priAccYear: string;
             }[];
             totals: {
                 rows: number;

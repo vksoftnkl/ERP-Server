@@ -91,6 +91,7 @@ import {
   type RaisedBill,
 } from './voucher-billwise.helper';
 import { VoucherTypesService } from './voucher-types.service';
+import { assertNotUnknownSupplier, unknownSupplierLedgers } from 'src/modules/purchase/common/purchase-unknown-supplier';
 import { coverPostedVoucher } from '../../../common/posting/money-lines';
 import {
   newGuardContext,
@@ -218,6 +219,11 @@ export class VoucherRegisterService {
           'header.partyId',
         );
       }
+      // Pending GRNs S-F (N4): the placeholder supplier (SUPPLIER NOT KNOWN) is no voucher's party or leg — a draft neither
+      await assertNotUnknownSupplier(tx, [
+        { id: dto.header.partyId, field: 'header.partyId' },
+        ...dto.lines.map((l, i) => ({ id: l.ledgerId, field: `lines.${i}.ledgerId` })),
+      ]);
 
       const existing = dto.header.voucherId
         ? await this.lockHeader(tx, dto.header.voucherId, dto.header.accYear)
@@ -1299,6 +1305,15 @@ export class VoucherRegisterService {
       ),
     ]);
     const party = h.partyId ? (ledgers.get(h.partyId) ?? null) : null;
+    // Pending GRNs S-F (N4): the placeholder supplier (SUPPLIER NOT KNOWN) on the header or any line — /validate lists it, /post refuses it
+    const placeholders = await unknownSupplierLedgers(tx, ledgerIds);
+    if (placeholders.size) {
+      const isPh = (id: string | null | undefined) => !!id && placeholders.has(id.toLowerCase());
+      if (isPh(h.partyId)) refuse(ctx, 'PUR_UNKNOWN_SUPPLIER_NOT_HERE', 'SUPPLIER NOT KNOWN is only for goods received on a GRN — pick the real supplier.', { field: 'header.partyId' });
+      lines.forEach((l, i) => {
+        if (isPh(l.ledgerId)) refuse(ctx, 'PUR_UNKNOWN_SUPPLIER_NOT_HERE', 'SUPPLIER NOT KNOWN is only for goods received on a GRN — pick the real supplier.', { field: `lines.${i}.ledgerId`, line: l.rowNo });
+      });
+    }
 
     // every (role, rate, nature) the band could ask for — one round trip
     const asks: RoleLedgerAsk[] = [];

@@ -11,6 +11,25 @@ import { type LineCheck, type PurIssue } from './purchase-invoice-checks';
 import { type BillFromRow } from '../common/purchase-bill-from';
 import { TransportBandService, type TransportBandInput } from "../../sales/posting/transport-band.service";
 type Tx = Prisma.TransactionClient;
+export declare function grnOpenFigures(g: {
+    gri_received_qty: Prisma.Decimal;
+    gri_damaged_qty: Prisma.Decimal;
+    gri_free_qty: Prisma.Decimal;
+    gri_to_base_factor: Prisma.Decimal;
+    gri_value: Prisma.Decimal;
+    returned_qty: Prisma.Decimal;
+    returned_free: Prisma.Decimal;
+    returned_value: Prisma.Decimal;
+    short_id: string | null;
+    short_qty_base: Prisma.Decimal | null;
+    short_rcv_base: Prisma.Decimal;
+    short_rcv_value: Prisma.Decimal;
+    short_closed_base: Prisma.Decimal;
+}): {
+    openQty: Prisma.Decimal;
+    openValue: Prisma.Decimal;
+    shortOpenQty: Prisma.Decimal;
+};
 export declare class PurchaseInvoiceService {
     private readonly prisma;
     private readonly requestContext;
@@ -23,6 +42,7 @@ export declare class PurchaseInvoiceService {
     preview(dto: SavePurchaseInvoiceDto): Promise<{
         warnings: PurIssue[];
         refusals: PurIssue[];
+        repointGrns: import("./purchase-invoice-repoint").RepointGrn[];
         interState: boolean;
         supplierTaxMode: "REGULAR" | "COMPOSITION" | "UNREGISTERED";
         header: {
@@ -1371,6 +1391,12 @@ export declare class PurchaseInvoiceService {
     private loadGrnLines;
     private grnFacts;
     grnLines(q: GrnLinesQueryDto): Promise<{
+        isUnknownSupplier: boolean;
+        vehicleNo: string | null;
+        areaName: string | null;
+        openQty: Prisma.Decimal;
+        openValue: Prisma.Decimal;
+        shortOpenQty: Prisma.Decimal;
         grnItemId: string;
         grnItemAccYear: string;
         grnId: string;
@@ -1401,6 +1427,8 @@ export declare class PurchaseInvoiceService {
         sellC: Prisma.Decimal | null;
         sellD: Prisma.Decimal | null;
         blocked: null;
+        supplierId: string;
+        supplierName: string | null;
     }[]>;
     private calcPayload;
     private panelTotals;
