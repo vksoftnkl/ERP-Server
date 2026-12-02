@@ -11110,6 +11110,9 @@ model PurGrn {
   grnCreatedBy        String       @db.VarChar(50) @map("grn_created_by")
   grnModifiedOn       DateTime?    @db.Timestamptz(6) @map("grn_modified_on")
   grnModifiedBy       String?      @db.VarChar(50) @map("grn_modified_by")
+  /// Area picked on the header (sales.area_master); NULL = none. Stored only (GRN-12, 2026-12-02). ix_grn_area is partial (DB-only).
+  grnAreaId           String?      @db.Uuid @map("grn_area_id")
+  area                AreaMaster?  @relation(fields: [grnAreaId], references: [armId], onDelete: Restrict, onUpdate: Cascade, map: "fk_grn_area")
   purGrnItem          PurGrnItem[]
 
   @@id([grnId, grnAccYear], map: "pk_pur_grn")
@@ -11858,6 +11861,7 @@ model AreaMaster {
   city              CityMaster @relation(fields: [armCityId], references: [ctmId])
   customers         Customer[]
   saleQuotations    SaleQuotation[]
+  purGrns           PurGrn[]
   promotionSchemeParties PromotionSchemeParty[] @relation("PromotionPartyArea")
   @@index([armCityId],   name: "idx_arm_city")
   @@index([armIsActive], name: "idx_arm_active")

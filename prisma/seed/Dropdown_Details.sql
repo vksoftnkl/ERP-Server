@@ -22,6 +22,8 @@
 -- 85 ITEMS - SCRAP (Stock Conversion Scrap item picker; App Settings inventory.empty_bag_item), 86 ITEMS - MADE
 -- FROM (Stock Conversion Item made picker) and 87 ITEMS - USED AS INPUT (Quick fill input picker) as migration
 -- 20261130100000_kit_p1_b1_stock_conversion inserts them.
+-- 88 SUPPLIERS - THIS COMPANY (Purchase Order and GRN Supplier picker: dropdown 35's columns, this company's
+-- suppliers and the shared ones; param icompany_id) as migration 20261202100000_po_grn_supplier_dropdown inserts it.
 -- 48 PRINT PURPOSES - DESKTOP returns ppo_company_id (Voucher Types decision 61) as migration
 -- 20261116130000_print_purpose_dropdown_company sets it.
 -- 8 company and 5 branch list active, not-deleted rows only, regional SQL NULL (review list
@@ -770,6 +772,15 @@ ORDER BY e.emp_name$seed$, NULL)
    AND i.item_is_active = true
    AND (i.item_company_id IS NULL OR i.item_company_id::text = 'icompany_id')
  ORDER BY i.item_name_en$seed$, NULL)
+    ,(88, 'SUPPLIERS - THIS COMPANY', 'Purchase Order (menu 23) and GRN (menu 196) Supplier picker (PO / GRN batch 2026-12-02, D4): dropdown 35 SUPPLIERS'' columns and order (active, not deleted, by name), but only this company''s suppliers and the shared ones (sup_company_id NULL). Dropdown 35 stays for the other purchase forms. Param icompany_id, always sent; compared as text, never cast.', 'sup_name'           , 'asc'      , 10, false, 0   , 'Desktop', 'sup_name'          , 'system', $seed$SELECT sup_id,
+       sup_short,
+       sup_name,
+       sup_region_name
+  FROM purchase.suppliers
+ WHERE sup_is_active = true
+   AND sup_is_deleted = false
+   AND (sup_company_id IS NULL OR sup_company_id::text = 'icompany_id')
+ ORDER BY sup_name$seed$, NULL)
 ON CONFLICT (dropdown_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

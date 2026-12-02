@@ -80,10 +80,31 @@ export async function loadTaxRates(tx: Tx, taxIds: (string | null | undefined)[]
 }
 
 export async function supplierRow(tx: Tx, supplierId: string) {
-  const [s] = await tx.$queryRaw<{ sup_id: string; sup_name: string; sup_state_code: string | null; sup_gst_type: string | null; sup_gst_no: string | null; sup_credit_days: number | null }[]>`
-    SELECT sup_id, sup_name, sup_state_code, sup_gst_type, sup_gst_no, sup_credit_days FROM purchase.suppliers WHERE sup_id = ${supplierId}::uuid AND NOT sup_is_deleted`;
+  const [s] = await tx.$queryRaw<{ sup_id: string; sup_name: string; sup_state_code: string | null; sup_gst_type: string | null; sup_gst_no: string | null; sup_credit_days: number | null;
+                                   sup_company_id: string | null }[]>`
+    SELECT sup_id, sup_name, sup_state_code, sup_gst_type, sup_gst_no, sup_credit_days, sup_company_id FROM purchase.suppliers WHERE sup_id = ${supplierId}::uuid AND NOT sup_is_deleted`;
   if (!s) purRefuse(`Supplier ${supplierId} not found`, PUR.SUPPLIER_NOT_FOUND, 'header.supplierId', 404);
   return s;
+}
+
+/**
+ * D5 (user 2026-12-02, GRN test PN-J02): a supplier of ANOTHER company — sup_company_id set and not the document's — is
+ * refused on a GRN (draft save, post, amend) and a PO (save, confirm, amend); a shared supplier (sup_company_id NULL)
+ * passes. Null = fine.
+ */
+export function supplierCompanyProblem(sup: { sup_name: string; sup_company_id?: string | null } | null | undefined, companyId: string,
+                                       field = 'header.supplierId'): { field: string; code: string; message: string } | null {
+  if (!sup?.sup_company_id || sup.sup_company_id.toLowerCase() === companyId.toLowerCase()) return null;
+  return { field, code: PUR.SUPPLIER_OTHER_COMPANY,
+    message: `${sup.sup_name} is a supplier of another company — pick one of this company's suppliers, or a shared one.` };
+}
+
+/** D5 on a stored document (GRN /post, PO approve): 422 PUR_SUPPLIER_OTHER_COMPANY when its supplier is another company's. Reads the row as it is (deleted too). */
+export async function assertSupplierOfCompany(tx: Pick<Tx, '$queryRaw'>, supplierId: string, companyId: string): Promise<void> {
+  const [s] = await tx.$queryRaw<{ sup_name: string; sup_company_id: string | null }[]>`
+    SELECT sup_name, sup_company_id FROM purchase.suppliers WHERE sup_id = ${supplierId}::uuid`;
+  const p = supplierCompanyProblem(s, companyId);
+  if (p) purRefuse(p.message, p.code, p.field);
 }
 
 /** A payee may be named by EMPLOYEE (loadmen): the charge is owed to that employee's staff ledger. Ids that are not employees pass through as ledgers. */

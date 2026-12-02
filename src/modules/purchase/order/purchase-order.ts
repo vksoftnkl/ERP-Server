@@ -17,7 +17,7 @@ import { pickableTermsId, termsOf } from '../terms/purchase-terms';
 import { isPresentField } from 'src/common/utils/module-shared.utils';
 import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
-  allocateDocNumber, D, isInterState, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
+  allocateDocNumber, D, isInterState, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
 } from '../common/purchase-doc.helpers';
 
 /**
@@ -412,6 +412,10 @@ export class PurchaseOrderService {
   async saveIn(tx: Prisma.TransactionClient, dto: SavePurchaseOrderDto, actor: string, opts: { auditNote?: string } = {}) {
     const h = dto.header;
     const { sup, units, inter, taxMode, lineIns, calc, figures, charges, agent } = await this.compute(tx, dto);
+    // D5 (user 2026-12-02): another company's supplier is refused on a save, a confirm and an amend (also clone / merge,
+    // which save through here); /validate keeps answering figures
+    const otherCompany = supplierCompanyProblem(sup, h.companyId);
+    if (otherCompany) purRefuse(otherCompany.message, otherCompany.code, otherCompany.field);
     let poId = h.poId ?? null;
     let slno: bigint, refno: string, isNew = false;
     let cur: Awaited<ReturnType<typeof tx.purOrder.findFirst>> = null;
@@ -702,6 +706,8 @@ export class PurchaseOrderService {
       if (!cur) purNotFound(`Purchase order ${dto.poId} not found`);
       if (cur.poStatus !== 'POSTED' || cur.poApprovalStatus !== 'AWAITING')
         purConflict(`${cur.poRefno} is not waiting for approval.`, 'PUR_PO_NOT_AWAITING', 'poId');
+      // D5: approving opens the PO for GRNs / bills — not for another company's supplier (a reject stays allowed: it closes the PO off)
+      if (approve) await assertSupplierOfCompany(tx, cur.poSupplierId, cur.poCompanyId);
       await tx.purOrder.update({ where: { poId_poAccYear: { poId: dto.poId, poAccYear: dto.accYear } },
         data: { poApprovalStatus: approve ? 'APPROVED' : 'REJECTED', poModifiedBy: actor, poModifiedOn: new Date() } });
       await statusLog(tx, { companyId: cur.poCompanyId, branchId: cur.poBranchId, accYear: dto.accYear, docType: TxnStatusDocType.PURCHASE_ORDER, docId: dto.poId,

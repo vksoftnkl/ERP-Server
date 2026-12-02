@@ -7027,6 +7027,8 @@ Table pur_grn {
   grnCreatedBy String [not null]
   grnModifiedOn DateTime
   grnModifiedBy String
+  grnAreaId String [note: 'Area picked on the header (sales.area_master); NULL = none. Stored only (GRN-12, 2026-12-02). ix_grn_area is partial (DB-only).']
+  area area_master
   purGrnItem pur_grn_item [not null]
 
   indexes {
@@ -7736,6 +7738,7 @@ Table area_master {
   city city_master [not null]
   customers customers [not null]
   saleQuotations sale_quotation [not null]
+  purGrns pur_grn [not null]
   promotionSchemeParties promotion_scheme_party [not null]
 }
 
@@ -14366,6 +14369,8 @@ Ref: pur_order.poAgentId > pur_agent.pagId [delete: Restrict]
 Ref: pur_order.poTermsId > pur_terms.pteId [delete: Restrict]
 
 Ref: pur_order_item.(poiPoId, poiAccYear) > pur_order.(poId, poAccYear)
+
+Ref: pur_grn.grnAreaId > area_master.armId [delete: Restrict]
 
 Ref: pur_grn_item.(griGrnId, griAccYear) > pur_grn.(grnId, grnAccYear)
 

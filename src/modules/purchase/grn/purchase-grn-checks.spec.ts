@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { judgeGrnLines, type GrnLineFact } from './purchase-grn-checks';
+import { judgeGrnLines, lowestMrp, type GrnLineFact } from './purchase-grn-checks';
 
 const D = (v: number) => new Prisma.Decimal(v);
 const fact = (o: Partial<GrnLineFact>): GrnLineFact => ({
@@ -36,5 +36,36 @@ describe('GRN strip + Check column', () => {
   it('serial-tracked with one serial per piece: no issue', () => {
     const f = fact({ received: D(2), challan: D(2), rows: [{ bucket: 'SALEABLE', qty: D(1), mfgDate: null, expiryDate: null, serialNo: 'S1' }, { bucket: 'SALEABLE', qty: D(1), mfgDate: null, expiryDate: null, serialNo: 'S2' }] });
     expect(judgeGrnLines([f], new Map(), 'WARN', new Set(['i1'])).issues).toEqual([]);
+  });
+});
+
+// PO / GRN batch 2026-12-02, D7 (PN-D04): a rate above the MRP is a WARN in the strip (the Post popup), never a refusal
+describe('GRN strip — rate above the MRP (D7)', () => {
+  it('rate 160 against MRP 150: one WARN naming the line, the item and both figures; the line stays OK', () => {
+    const { issues, checks } = judgeGrnLines([fact({ itemName: 'HAMAM Soap', rate: D(160), mrp: D(150) })], new Map(), 'WARN', new Set());
+    expect(issues).toEqual([{ code: 'PUR_RATE_ABOVE_MRP', level: 'WARN', lineNo: 1, field: 'lines.0.rate', needsRight: null,
+      message: 'Line 1 HAMAM Soap: rate 160.00 is above the MRP 150.00.' }]);
+    expect(checks.get(1)!.chips.map((c) => c.code)).toEqual(['OK']);
+  });
+  it('equal, below, no MRP or MRP 0: nothing', () => {
+    for (const o of [{ rate: D(150), mrp: D(150) }, { rate: D(140), mrp: D(150) }, { rate: D(160), mrp: null }, { rate: D(160), mrp: D(0) }, {}])
+      expect(judgeGrnLines([fact(o)], new Map(), 'WARN', new Set()).issues).toEqual([]);
+  });
+  it('a rate just above keeps its places, so it never reads equal to the MRP', () => {
+    expect(judgeGrnLines([fact({ rate: new Prisma.Decimal('12.341'), mrp: new Prisma.Decimal('12.34') })], new Map(), 'WARN', new Set()).issues[0].message)
+      .toBe('Line 1 Soap: rate 12.341 is above the MRP 12.34.');
+  });
+  it('comes after shelf life and before serials, whatever the shelf-life mode', () => {
+    const shelf = new Map([[1, { pct: 0, min: 60, expired: true }]]);
+    const f = fact({ rate: D(30), mrp: D(25), rows: [{ bucket: 'SALEABLE', qty: D(10), mfgDate: null, expiryDate: new Date('2026-09-30T00:00:00Z'), serialNo: null }] });
+    expect(judgeGrnLines([f], shelf, 'REFUSE', new Set(['i1'])).issues.map((i) => [i.code, i.level]))
+      .toEqual([['PUR_SHELF_LIFE', 'REFUSE'], ['PUR_RATE_ABOVE_MRP', 'WARN'], ['PUR_SERIAL_COUNT', 'REFUSE']]);
+  });
+  it('lowestMrp: the lowest MRP above 0 of the line and its rows (a row without one takes the line\'s)', () => {
+    expect(lowestMrp(150, [])!.toString()).toBe('150');
+    expect(lowestMrp(150, [170, null, 140])!.toString()).toBe('140');
+    expect(lowestMrp(null, [null, 0, 180])!.toString()).toBe('180');
+    expect(lowestMrp(undefined, [])).toBeNull();
+    expect(lowestMrp(0, [null])).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { D, ZERO, type Tx } from '../common/purchase-doc.helpers';
+import { PUR } from '../common/purchase.errors';
 import type { PurIssue } from '../invoice/purchase-invoice-checks';
 
 /**
@@ -22,7 +23,25 @@ export interface GrnLineFact {
   excessAction: string | null;
   /** the SALEABLE allocation rows: pieces + expiry / mfg (shelf life is judged on saleable goods only) */
   rows: { bucket: string; qty: Prisma.Decimal; mfgDate: Date | null; expiryDate: Date | null; serialNo: string | null }[];
+  /** D7 (user 2026-12-02, PN-D04): the provisional rate per the line's unit, without tax. */
+  rate?: Prisma.Decimal | null;
+  /** D7: the lowest MRP the line carries (its MRP cell, or a batch row's own MRP); null / 0 = none to judge by. */
+  mrp?: Prisma.Decimal | null;
 }
+
+/** The lowest MRP above 0 among the line's own and its rows' (a row with none takes the line's), else null. */
+export function lowestMrp(lineMrp: Prisma.Decimal.Value | null | undefined, rowMrps: (Prisma.Decimal.Value | null | undefined)[]): Prisma.Decimal | null {
+  let low: Prisma.Decimal | null = null;
+  for (const v of [lineMrp, ...rowMrps.map((m) => m ?? lineMrp)]) {
+    if (v == null) continue;
+    const d = D(v);
+    if (d.greaterThan(0) && (low == null || d.lessThan(low))) low = d;
+  }
+  return low;
+}
+
+/** 160 → "160.00"; 12.3456 keeps its places (so a rate just above the MRP never reads equal to it). */
+const money = (v: Prisma.Decimal) => (v.decimalPlaces() > 2 ? v.toString() : v.toFixed(2));
 
 export interface GrnChip { code: 'OK' | 'SHORT' | 'DAMAGED' | 'SHELF_LIFE' | 'SERIALS' | 'EXCESS'; text: string }
 export interface GrnLineCheck {
@@ -105,6 +124,11 @@ export function judgeGrnLines(
           message: sl.expired ? `Line ${f.lineNo}${name}: the goods have already expired.`
             : `Line ${f.lineNo}${name}: ${sl.pct} % of its shelf life left — the minimum is ${sl.min} %.` });
       }
+    }
+    // D7 (user 2026-12-02): a rate above the MRP is a warning in the Post popup (as the shelf-life WARN), never a refusal
+    if (f.rate && f.mrp && f.mrp.greaterThan(0) && f.rate.greaterThan(f.mrp)) {
+      issues.push({ code: PUR.RATE_ABOVE_MRP, level: 'WARN', lineNo: f.lineNo, field: `lines.${f.index}.rate`, needsRight: null,
+        message: `Line ${f.lineNo}${name}: rate ${money(f.rate)} is above the MRP ${money(f.mrp)}.` });
     }
     let serials: GrnLineCheck['serials'] = null;
     if (tracked.has(f.itemId)) {

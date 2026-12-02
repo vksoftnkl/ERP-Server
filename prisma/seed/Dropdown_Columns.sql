@@ -23,6 +23,10 @@
 -- 85 ITEMS - SCRAP (eight columns, pinned uuids 01a2129c-8500-...0850 - ...0857), 86 ITEMS - MADE FROM
 -- (...8600-...0860 - ...0867) and 87 ITEMS - USED AS INPUT (...8700-...0870 - ...0876) as migration
 -- 20261130100000_kit_p1_b1_stock_conversion inserts them.
+-- 88 SUPPLIERS - THIS COMPANY: dropdown 35's four columns (pinned uuids 01a2129c-8800-...0880 - ...0883) as
+-- migration 20261202100000_po_grn_supplier_dropdown inserts them.
+-- 56 VEHICLES: column 1 Vehicle No (veh_vehicle_no) searchable (dropdown_columns_filter true) as migration
+-- 20261202120000_dropdown56_vehicle_search sets it on the live row.
 -- 48 PRINT PURPOSES - DESKTOP: column 2 Company (ppo_company_id, hidden; pinned uuid ...0482) as
 -- migration 20261116130000_print_purpose_dropdown_company inserts it.
 --
@@ -259,7 +263,7 @@ SELECT v.* FROM (VALUES
     ,('01a0ccba-2755-704b-8ea9-063a44beffc1', 55, 4, 'Phone'               , 'trn_phone'         , NULL                  , 'text'   , 18.00 , NULL    , true , false, 'system')
     -- ============ VEHICLES (id 56) ============
     ,('01a0ccba-27a5-7b86-9ff1-efa2c7073ce7', 56, 0, '#'                   , 'veh_id'            , NULL                  , 'text'   , 10.00 , NULL    , false, false, 'system')
-    ,('01a0ccba-27a6-7584-9f4a-debc7bd93031', 56, 1, 'Vehicle No'          , 'veh_vehicle_no'    , NULL                  , 'text'   , 30.00 , NULL    , true , false, 'system')
+    ,('01a0ccba-27a6-7584-9f4a-debc7bd93031', 56, 1, 'Vehicle No'          , 'veh_vehicle_no'    , NULL                  , 'text'   , 30.00 , NULL    , true , true , 'system')
     ,('01a0ccba-27a6-7d22-ab05-3058de13b3eb', 56, 2, 'Type'                , 'veh_type'          , NULL                  , 'text'   , 20.00 , NULL    , true , false, 'system')
     ,('01a0ccba-27a7-7416-91be-363f08b04725', 56, 3, 'Transporter'         , 'trn_name'          , NULL                  , 'text'   , 35.00 , NULL    , true , false, 'system')
     ,('01a0ccba-27a7-7c9b-ad56-47aabd8c924d', 56, 4, 'Cap. kg'             , 'veh_capacity_kg'   , NULL                  , 'number' , 15.00 , NULL    , true , false, 'system')
@@ -380,6 +384,11 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-8700-7000-8000-000000000874', 87, 4, 'Goes into'        , 'made_text'             , NULL                  , 'Text'   , 15.00 , 'Left' , true , false, 'system')
     ,('01a2129c-8700-7000-8000-000000000875', 87, 5, 'Stock'            , 'stock_qty'             , NULL                  , 'Numeric', 15.00 , 'Right', true , false, 'system')
     ,('01a2129c-8700-7000-8000-000000000876', 87, 6, 'Barcode'          , 'item_default_barcode'  , NULL                  , 'Text'   , 10.00 , 'Left' , false, true , 'system')
+    -- ============ SUPPLIERS - THIS COMPANY (id 88) ============
+    ,('01a2129c-8800-7000-8000-000000000880', 88, 0, '#'                , 'sup_id'                , NULL                  , 'Text'   , 10.00 , 'Left' , false, false, 'system')
+    ,('01a2129c-8800-7000-8000-000000000881', 88, 1, 'Short'            , 'sup_short'             , NULL                  , 'Text'   , 10.00 , 'Left' , false, true , 'system')
+    ,('01a2129c-8800-7000-8000-000000000882', 88, 2, 'Supplier Name'    , 'sup_name'              , NULL                  , 'Text'   , 100.00, 'Left' , true , true , 'system')
+    ,('01a2129c-8800-7000-8000-000000000883', 88, 3, 'Regional Name'    , 'sup_region_name'       , NULL                  , 'Text'   , 10.00 , 'Left' , false, false, 'system')
 ) AS v(dropdown_columns_id, dropdown_columns_dropdown_id, dropdown_columns_no, dropdown_columns_name, dropdown_columns_sql_name, dropdown_columns_alias, dropdown_columns_data_type, dropdown_columns_width, dropdown_columns_allignment, dropdown_columns_visiblity, dropdown_columns_filter, dropdown_columns_created_by)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.dropdown_columns existing
