@@ -62,11 +62,12 @@ describe('SellingPriceBulkService — the sorted locks (review S5 / N1)', () => 
       loadRowCosts: jest.fn(async (_tx: unknown, rows: unknown[]) => rows.map(() => ({}))),
       listNoStock: jest.fn(async () => []),
       snapshotRows: jest.fn(async () => new Map()),
+      branchOfCompany: jest.fn(async () => true),
     };
     service = new SellingPriceBulkService(
       { $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)) } as unknown as PrismaService,
       {} as AuditLogService,
-      { getUserId: () => 'u', getUserType: () => 'SUPER ADMIN', getBranchId: () => BR } as unknown as RequestContextService,
+      { getUserId: () => 'u', getUserType: () => 'SUPER ADMIN', getBranchId: () => BR, getCompanyId: () => CO } as unknown as RequestContextService,
       {} as AppSettingValueService,
       gateway as unknown as PriceBucketGateway,
       {} as PriceMasterWriter,
@@ -117,7 +118,7 @@ describe('SellingPriceBulkService — the sorted locks (review S5 / N1)', () => 
     jest.spyOn(service, 'assertBranchAllowed').mockResolvedValue(undefined);
     jest.spyOn(s as never, 'assertScopeAllowed' as never).mockImplementation((() => undefined) as never);
     jest.spyOn(s as never, 'assertRowScopesAllowed' as never).mockImplementation((() => undefined) as never);
-    jest.spyOn(s as never, 'resolveBelowCostPolicy' as never).mockImplementation((async () => 'warning') as never);
+    jest.spyOn(s as never, 'resolveSavePolicy' as never).mockImplementation((async () => ({ policy: 'warning', skipMrp: false })) as never);
     jest.spyOn(service, 'prepareBulk').mockImplementation(async () => { order.push('prepare'); return p; });
     jest.spyOn(service, 'applyBucketPrice').mockImplementation(async (_tx, c) => {
       order.push(`write:${c.lineNo}`);

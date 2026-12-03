@@ -13,6 +13,11 @@ type RequestContextStore = {
    * (specs, sales-context) stays valid.
    */
   headerBranchId?: string | null;
+  /**
+   * The company on the access token (user_master.usr_company_id at login), never a header's.
+   * Optional like headerBranchId, so every hand-built store stays valid.
+   */
+  homeCompanyId?: string | null;
 };
 /**
  * `request.contextScope`, set by AccessTokenGuard on every guarded request: the company and
@@ -65,6 +70,22 @@ export class RequestContextService {
    */
   getCompanyId(): string | null {
     return this.asyncLocalStorage.getStore()?.companyId ?? null;
+  }
+  /** AccessTokenGuard only: the company the access token carries (its home company). */
+  setHomeCompanyId(companyId: string | null): void {
+    const store = this.asyncLocalStorage.getStore();
+    if (!store) {
+      return;
+    }
+    store.homeCompanyId = companyId;
+  }
+  /**
+   * The login's home company: the token's (user_master.usr_company_id), never the X-Company-Id
+   * an ADMIN / SUPER ADMIN with none picked (getCompanyId answers both). Null for a user bound
+   * to no company. CSP review R1 / D1 (2026-12-03): the companies lookup lists it first.
+   */
+  getHomeCompanyId(): string | null {
+    return this.asyncLocalStorage.getStore()?.homeCompanyId ?? null;
   }
   setBranchId(branchId: string | null): void {
     const store = this.asyncLocalStorage.getStore();

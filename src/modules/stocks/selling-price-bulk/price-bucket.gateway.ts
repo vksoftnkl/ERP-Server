@@ -280,6 +280,23 @@ export interface RowCost {
    */
   stockCostWot?: number | null;
   stockCostBasis?: 'MRP' | 'ITEM' | null;
+  /**
+   * CSP test fixes S2 (owner 2026-12-03, Q3) — `ipm_max_price` of the row that prices this key at
+   * the branch (the key's own line, else the headline): a plain item's stored MRP for the unit.
+   * Null when no row prices the unit; 0 = no MRP typed. Absent on a RowCost built by hand.
+   */
+  storedMaxPrice?: number | null;
+  /**
+   * CSP review R6 (2026-12-03) — whether the resolved row (`storedMaxPrice`, `prices`) is THIS
+   * key's own line (else the resolver fell back to the headline, or found nothing): S2 judges
+   * only the levels a save changes against that line's prices; a new line has none to keep.
+   */
+  exactLine?: boolean;
+  /**
+   * CSP review R5 (2026-12-03) — `ipm_max_price` of the unit's headline at the branch (branch
+   * before chain): the MRP a "sold at" line with none of its own is judged against.
+   */
+  headlineMaxPrice?: number | null;
 }
 
 /** One level's write, after §5.1's server recompute. */
@@ -967,6 +984,9 @@ export class PriceBucketGateway {
         lineRoundOff?: Prisma.Decimal | null;
         stockCostWot?: Prisma.Decimal | null;
         stockCostBasis?: 'MRP' | 'ITEM' | null;
+        maxPrice?: Prisma.Decimal | null;
+        exactLine?: boolean;
+        headlineMaxPrice?: Prisma.Decimal | null;
       }>
     >`
       WITH q AS (
@@ -1021,7 +1041,23 @@ export class PriceBucketGateway {
              CASE WHEN ${exact} THEN p.ipm_cost_wot   END AS "lineCostWot",
              CASE WHEN ${exact} THEN p.ipm_round_off  END AS "lineRoundOff",
              ${stock.wot}   AS "stockCostWot",
-             ${stock.basis} AS "stockCostBasis"
+             ${stock.basis} AS "stockCostBasis",
+             p.ipm_max_price AS "maxPrice",
+             ${exact} AS "exactLine",
+             -- CSP review R5 (2026-12-03): the unit's headline MRP at the branch, the resolver's
+             -- order (branch before chain, company before shared) — a "sold at" line with no MRP
+             -- of its own is judged against it, as the screen does.
+             (SELECT h.ipm_max_price
+                FROM inventory.item_price_master h
+               WHERE h.ipm_item_id    = k.item_id
+                 AND h.ipm_uc_unit_id = k.uom_id
+                 AND h.ipm_is_deleted = false
+                 AND ${daySql(onDate)} BETWEEN h.ipm_effective_from AND h.ipm_effective_to
+                 AND (h.ipm_company_id IS NULL OR h.ipm_company_id = ${companyId}::uuid)
+                 AND (h.ipm_branch_id  IS NULL OR h.ipm_branch_id  = ${branchId}::uuid)
+                 AND h.ipm_key_mrp = -1 AND h.ipm_key_sp = -1
+               ORDER BY (h.ipm_branch_id IS NULL), (h.ipm_company_id IS NULL), h.ipm_id
+               LIMIT 1) AS "headlineMaxPrice"
         FROM keyed k
         LEFT JOIN inventory.item_unit_master u ON u.unit_id = k.iuc_unit_id
         -- Notes 75: an MRP bucket is costed by its own MRP's stock, as the grid
@@ -1072,6 +1108,9 @@ export class PriceBucketGateway {
         lineRoundOff: orNull(row?.lineRoundOff),
         stockCostWot: orNull(row?.stockCostWot),
         stockCostBasis: row?.stockCostBasis ?? null,
+        storedMaxPrice: orNull(row?.maxPrice),
+        exactLine: row?.exactLine === true,
+        headlineMaxPrice: orNull(row?.headlineMaxPrice),
         itemCode: row?.itemCode ?? null,
         itemName: row?.itemName ?? '',
         uomBelongs: row?.uomBelongs ?? false,
@@ -1279,6 +1318,25 @@ export class PriceBucketGateway {
     return new Map(rows.map((row) => [row.id.toLowerCase(), row.label]));
   }
 
+  /**
+   * CSP test fixes S3b (2026-12-03) — is the branch one of the company's own
+   * (branch_master.br_comp_id)? Active or not; an id no branch has is not.
+   */
+  async branchOfCompany(
+    client: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    companyId: string,
+    branchId: string,
+  ): Promise<boolean> {
+    const [row] = await client.$queryRaw<Array<{ ok: boolean }>>`
+      SELECT EXISTS (
+               SELECT 1
+                 FROM public.branch_master
+                WHERE br_id = ${branchId}::uuid
+                  AND br_comp_id = ${companyId}::uuid
+             ) AS "ok"`;
+    return row?.ok === true;
+  }
+
   /** P1 — tax_name per tax id (the item row's "GST 5 %"). */
   async taxNames(
     client: Pick<Prisma.TransactionClient, '$queryRaw'>,
@@ -1462,6 +1520,27 @@ export class PriceBucketGateway {
   }
 
   /**
+   * CSP review D4 (2026-12-03) — whose row a cancel names, read WITHOUT a lock: the cancel
+   * decides ownership on this first, so another company's row is never locked. Null when
+   * there is no such row at all.
+   */
+  async scheduledRowOwner(
+    client: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    ipmId: string,
+  ): Promise<{ companyId: string | null; branchId: string | null; isDeleted: boolean } | null> {
+    const [row] = await client.$queryRaw<
+      Array<{ companyId: string | null; branchId: string | null; isDeleted: boolean }>
+    >`
+      SELECT ipm_company_id AS "companyId",
+             ipm_branch_id  AS "branchId",
+             ipm_is_deleted AS "isDeleted"
+        FROM inventory.item_price_master
+       WHERE ipm_id = ${ipmId}::uuid
+    `;
+    return row ?? null;
+  }
+
+  /**
    * Notes 140 B — the row a cancel names, locked, with what the cancel must
    * know about it. Null when there is no such row at all.
    */
@@ -1470,6 +1549,8 @@ export class PriceBucketGateway {
     ipmId: string,
   ): Promise<{
     ipmId: string;
+    /** CSP test fixes S3 — the row's company (null = a row every company reads). */
+    companyId: string | null;
     branchId: string | null;
     isDeleted: boolean;
     started: boolean;
@@ -1479,6 +1560,7 @@ export class PriceBucketGateway {
     const [row] = await tx.$queryRaw<
       Array<{
         ipmId: string;
+        companyId: string | null;
         branchId: string | null;
         isDeleted: boolean;
         started: boolean;
@@ -1487,6 +1569,7 @@ export class PriceBucketGateway {
       }>
     >`
       SELECT ipm_id                            AS "ipmId",
+             ipm_company_id                    AS "companyId",
              ipm_branch_id                     AS "branchId",
              ipm_is_deleted                    AS "isDeleted",
              ipm_effective_from <= CURRENT_DATE AS "started",

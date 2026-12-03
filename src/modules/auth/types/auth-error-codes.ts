@@ -80,6 +80,10 @@ export enum AuthErrorCode {
    * carries no company and the X-Company-Id header is not a uuid, or names a company that is
    * unknown, inactive or deleted, or (a token with a counter branch) is not that branch's own
    * company (guards/header-scope.ts). Never sent while the token has a company.
+   * Also (CSP test fixes S3, 2026-12-03) every Change Selling Price route (stock/price-bulk,
+   * price-buckets, price-schedule; SellingPriceBulkService.assertCompanyAllowed): field
+   * `companyId` names a company the login does not work in; field `usrCompanyId`: the login
+   * works in no company (review R2, its own wording). Qty-wise Prices (menu 244) too (R4).
    */
   COMPANY_NOT_ALLOWED = 'AUTH_COMPANY_NOT_ALLOWED',
   /**
@@ -87,6 +91,9 @@ export enum AuthErrorCode {
    * X-Branch-Id header is not a uuid, names no active branch of the X-Company-Id company, or
    * came without an X-Company-Id. Never sent while the token has a company or a branch of its
    * own (the header is then not read).
+   * Also (CSP test fixes S3b, 2026-12-03) every Change Selling Price route with a branch
+   * (SellingPriceBulkService.assertBranchOfCompany): field `branchId` is not a branch of the
+   * request's company.
    */
   BRANCH_NOT_ALLOWED = 'AUTH_BRANCH_NOT_ALLOWED',
 }

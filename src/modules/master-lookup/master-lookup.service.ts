@@ -5,6 +5,7 @@ import { MasterLookupErrorCode } from './types/master-lookup-error-codes';
 import { PgService } from '../../database/pg/pg.service';
 import { PrismaService } from '../../database/prisma/prisma.service';
 import { AppSettingValueService } from '../settings/appSettings/app-setting-value.service';
+import { RequestContextService } from '../../common/request-context/request-context.service';
 import { CustomerDetailQueryDto } from './dto/customer-detail-query.dto';
 import { ItemPriceLookupQueryDto } from './dto/item-price-lookup-query.dto';
 import { ItemPriceRefreshQueryDto } from './dto/item-price-refresh-query.dto';
@@ -58,6 +59,8 @@ export class MasterLookupService {
     pg: PgService,
     // Plan 2026-11-05 §4.4 — sales.apply_qty_prices for the item-price lookup's qty_slabs.
     @Optional() appSettings?: AppSettingValueService,
+    // CSP review R1 (2026-12-03) — the login's home company, for the companies lookup.
+    @Optional() private readonly requestContext?: RequestContextService,
   ) {
     this.moduleFetchers = buildModuleFetchers(prisma);
     this.configuredDropdowns = new ConfiguredDropdownLookup(prisma, pg);
@@ -353,10 +356,29 @@ export class MasterLookupService {
     module: LookupModuleKey,
     configuredDropdowns: Map<LookupModuleKey, DropdownLookupConfig>,
   ): Promise<NameIdOption[]> {
-    const items = await this.fetchModuleItemsInSourceOrder(module, configuredDropdowns);
+    const fetched = await this.fetchModuleItemsInSourceOrder(module, configuredDropdowns);
+    const items = module === 'companies' ? this.homeCompanyFirst(fetched) : fetched;
     // An ordinal module is re-ordered by id whichever path produced it: the
     // configured dropdown sorts by its own sort column (see ID_ORDERED_LOOKUP_MODULES).
     return ID_ORDERED_LOOKUP_MODULES.has(module) ? sortOptionsById(items) : items;
+  }
+
+  /**
+   * CSP review R1 / D1 (owner 2026-12-03, "home company first, keep all") — the companies lookup
+   * lists every active company as before (dropdown 8 "company", or the Prisma fallback; dropdown
+   * 8 itself is unchanged), with the login's home company (user_master.usr_company_id, from the
+   * token — never the X-Company-Id an ADMIN picked) moved to the top. The desktop takes the first
+   * row as the session company, so a login starts in its home company and Switch Company still
+   * offers the others. No home company, or one not in the list (inactive / deleted): the list in
+   * its own order, as before.
+   */
+  private homeCompanyFirst(items: NameIdOption[]): NameIdOption[] {
+    const home = this.requestContext?.getHomeCompanyId()?.toLowerCase() ?? null;
+    const at = home === null ? -1 : items.findIndex((item) => String(item.id).toLowerCase() === home);
+    if (at <= 0) {
+      return items;
+    }
+    return [items[at], ...items.slice(0, at), ...items.slice(at + 1)];
   }
 
   private async fetchModuleItemsInSourceOrder(

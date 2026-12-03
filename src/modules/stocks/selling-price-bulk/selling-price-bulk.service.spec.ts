@@ -75,6 +75,7 @@ describe('SellingPriceBulkService', () => {
     getUserType: jest.Mock;
     getDeviceId: jest.Mock;
     getBranchId: jest.Mock;
+    getCompanyId: jest.Mock;
   };
   let appSettingValueService: { resolveEffective: jest.Mock };
   let gateway: {
@@ -95,6 +96,7 @@ describe('SellingPriceBulkService', () => {
     otherBranchStockCosts: jest.Mock;
     branchProblems: jest.Mock;
     branchLabels: jest.Mock;
+    branchOfCompany: jest.Mock;
     taxNames: jest.Mock;
     userBranchId: jest.Mock;
     lockPriceRow: jest.Mock;
@@ -171,6 +173,8 @@ describe('SellingPriceBulkService', () => {
       getDeviceId: jest.fn().mockReturnValue(null),
       // P1 §4.6 — the login's own (device) branch.
       getBranchId: jest.fn().mockReturnValue(BRANCH_ID),
+      // CSP test fixes S3 — the company this login works in.
+      getCompanyId: jest.fn().mockReturnValue(COMPANY_ID),
     };
     appSettingValueService = { resolveEffective: jest.fn() };
     settingIs('warning');
@@ -245,6 +249,8 @@ describe('SellingPriceBulkService', () => {
       branchLabels: jest.fn((_tx: unknown, ids: string[]) =>
         Promise.resolve(new Map(ids.map((id) => [id.toLowerCase(), 'Acme CBE']))),
       ),
+      // S3b: every branch sent is the company's own unless a test says otherwise.
+      branchOfCompany: jest.fn().mockResolvedValue(true),
       taxNames: jest.fn().mockResolvedValue(new Map()),
       userBranchId: jest.fn().mockResolvedValue(null),
       lockPriceRow: jest.fn(),
@@ -626,6 +632,512 @@ describe('SellingPriceBulkService', () => {
   });
 
   // ── §5.5 the HQ check ─────────────────────────────────────────────────────
+  // ── CSP test fixes (owner 2026-12-03, "all recommended") ─────────────────
+  describe('CSP test fixes 2026-12-03 — S1 zero prices, S2 above a plain MRP, S3 the company', () => {
+    const OTHER_COMPANY = '01000000-0000-7000-8000-0000000000c2';
+
+    /** The refusal a call throws: HTTP status and its errors[]. */
+    const refusal = async (call: Promise<unknown>) => {
+      try {
+        await call;
+      } catch (error) {
+        const http = error as HttpException;
+        const body = http.getResponse() as { errors: Array<Record<string, unknown>> };
+        return { status: http.getStatus(), errors: body.errors };
+      }
+      throw new Error('expected a refusal');
+    };
+
+    /** The headline item's row costs with a stored MRP (ipm_max_price of its line). */
+    const storedMrp = (mrp: number | null, extra: Record<string, unknown> = {}) => {
+      const base = gateway.loadRowCosts.getMockImplementation()!;
+      gateway.loadRowCosts.mockImplementation(async (...args: unknown[]) =>
+        ((await base(...(args as [never, never]))) as RowCost[]).map((cost, index) => ({
+          ...cost,
+          unitName: 'PCS',
+          ...((args[1] as Array<{ itemId: string }>)[index].itemId === HEADLINE_ITEM
+            ? { storedMaxPrice: mrp, ...extra }
+            : {}),
+        })),
+      );
+    };
+
+    beforeEach(() => settingIs('allow'));
+
+    describe('S3 — the company this login works in (Q8)', () => {
+      it('refuses a save for another company with 403 AUTH_COMPANY_NOT_ALLOWED, before any read', async () => {
+        const out = await refusal(service.saveBulk(payload({ companyId: OTHER_COMPANY })));
+        expect(out.status).toBe(403);
+        expect(out.errors).toEqual([
+          expect.objectContaining({ field: 'companyId', code: 'AUTH_COMPANY_NOT_ALLOWED' }),
+        ]);
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(appSettingValueService.resolveEffective).not.toHaveBeenCalled();
+        expect(writer.updateBucketPrice).not.toHaveBeenCalled();
+      });
+
+      it('refuses every route when the login works in no company (no home company, none picked)', async () => {
+        requestContext.getCompanyId.mockReturnValue(null);
+        const out = await refusal(service.saveBulk(payload()));
+        // Review R2 — its own field, so its own wording ("Your login has no company").
+        expect(out).toMatchObject({
+          status: 403,
+          errors: [{ field: 'usrCompanyId', code: 'AUTH_COMPANY_NOT_ALLOWED' }],
+        });
+        expect(String(out.errors[0].message)).toContain('no company');
+        await expect(
+          service.listBuckets(BUCKET_ITEM, { companyId: COMPANY_ID, branchId: BRANCH_ID }),
+        ).rejects.toMatchObject({ status: 403 });
+        await expect(service.cancelSchedule(IPM_ID)).rejects.toMatchObject({ status: 403 });
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+      });
+
+      it('takes the company in any letter case (the X-Company-Id / token company as stored)', async () => {
+        requestContext.getCompanyId.mockReturnValue(COMPANY_ID.toUpperCase());
+        await expect(service.saveBulk(payload())).resolves.toMatchObject({ saved: 1 });
+      });
+
+      it.each([
+        ['the grid', (q: { companyId: string; branchId: string }) => service.listPriceLines(q)],
+        ['F12 buckets', (q: { companyId: string; branchId: string }) => service.listBuckets(BUCKET_ITEM, q)],
+        ['the schedule list', (q: { companyId: string; branchId: string }) => service.listSchedule(q)],
+        [
+          'Back to all branches',
+          (q: { companyId: string; branchId: string }) => service.backToAllBranches({ ...q, ipmId: IPM_ID }),
+        ],
+      ])('refuses %s for another company, nothing read', async (_label, call) => {
+        // Every right granted (Back to all branches also needs Delete): the company is what refuses.
+        prisma.$queryRaw.mockResolvedValue([{ um_can_view: true, um_can_edit: true, um_can_delete: true }]);
+        const out = await refusal(call({ companyId: OTHER_COMPANY, branchId: BRANCH_ID }));
+        expect(out).toMatchObject({ status: 403, errors: [{ field: 'companyId', code: 'AUTH_COMPANY_NOT_ALLOWED' }] });
+        expect(gateway.listPriceLines).not.toHaveBeenCalled();
+        expect(gateway.listBuckets).not.toHaveBeenCalled();
+        expect(gateway.lockPriceRow).not.toHaveBeenCalled();
+      });
+
+      /** The row a cancel names: its owner read without a lock (D4), then the same row locked. */
+      const scheduled = (row: Record<string, unknown> | null) => {
+        const scheduledRowOwner = jest.fn().mockResolvedValue(
+          row && { companyId: row.companyId, branchId: row.branchId, isDeleted: row.isDeleted },
+        );
+        const lockScheduledRow = jest.fn().mockResolvedValue(row);
+        Object.assign(gateway, { scheduledRowOwner, lockScheduledRow });
+        return { scheduledRowOwner, lockScheduledRow };
+      };
+
+      it("cancel (R7): another company's row answers exactly like a missing id — 404, no company in it", async () => {
+        scheduled(null);
+        const missing = await refusal(service.cancelSchedule(IPM_ID));
+        const { lockScheduledRow } = scheduled({
+          ipmId: IPM_ID, companyId: OTHER_COMPANY, branchId: null, isDeleted: false, started: false,
+          effectiveFrom: LATEST, effectiveTo: '9999-12-31',
+        });
+        const other = await refusal(service.cancelSchedule(IPM_ID));
+        expect(other).toEqual(missing);
+        expect(other).toMatchObject({ status: 404, errors: [{ field: 'ipmId', code: 'STOCK_PRICE_SCHEDULE_NOT_FOUND' }] });
+        expect(JSON.stringify(other)).not.toContain(OTHER_COMPANY);
+        // D4 — decided on the plain read: another company's row is never locked.
+        expect(lockScheduledRow).not.toHaveBeenCalled();
+        expect(writer.softDeletePriceRow).not.toHaveBeenCalled();
+      });
+
+      it("cancel (R3): a row every company reads, at another company's branch, is the same 404, never locked", async () => {
+        gateway.branchOfCompany.mockResolvedValue(false);
+        const { lockScheduledRow } = scheduled({
+          ipmId: IPM_ID, companyId: null, branchId: '01000000-0000-7000-8000-0000000000b9', isDeleted: false,
+          started: false, effectiveFrom: LATEST, effectiveTo: '9999-12-31',
+        });
+        const out = await refusal(service.cancelSchedule(IPM_ID));
+        expect(out).toMatchObject({ status: 404, errors: [{ field: 'ipmId', code: 'STOCK_PRICE_SCHEDULE_NOT_FOUND' }] });
+        expect(gateway.branchOfCompany).toHaveBeenCalledWith(tx, COMPANY_ID, '01000000-0000-7000-8000-0000000000b9');
+        expect(lockScheduledRow).not.toHaveBeenCalled();
+        expect(writer.softDeletePriceRow).not.toHaveBeenCalled();
+      });
+
+      it("cancel (R3 / D4): a shared row at one of this company's branches is locked, then meets the next rule", async () => {
+        const { scheduledRowOwner, lockScheduledRow } = scheduled({
+          ipmId: IPM_ID, companyId: null, branchId: BRANCH_ID, isDeleted: false, started: true,
+          effectiveFrom: TODAY, effectiveTo: '9999-12-31',
+        });
+        await expect(service.cancelSchedule(IPM_ID)).rejects.toMatchObject({ status: 409 });
+        expect(scheduledRowOwner).toHaveBeenCalledWith(tx, IPM_ID);
+        expect(lockScheduledRow).toHaveBeenCalledWith(tx, IPM_ID);
+        expect(scheduledRowOwner.mock.invocationCallOrder[0]).toBeLessThan(lockScheduledRow.mock.invocationCallOrder[0]);
+      });
+
+      it('cancel: a row every company reads (no company of its own) passes the company check', async () => {
+        scheduled({
+          ipmId: IPM_ID, companyId: null, branchId: null, isDeleted: false, started: true,
+          effectiveFrom: TODAY, effectiveTo: '9999-12-31',
+        });
+        // Past the company check, it meets the next rule: already in force.
+        await expect(service.cancelSchedule(IPM_ID)).rejects.toMatchObject({ status: 409 });
+      });
+
+      it('cancel (D4): an own row deleted between the read and the lock is the same 404', async () => {
+        const { lockScheduledRow } = scheduled({
+          ipmId: IPM_ID, companyId: COMPANY_ID, branchId: null, isDeleted: false, started: false,
+          effectiveFrom: LATEST, effectiveTo: '9999-12-31',
+        });
+        lockScheduledRow.mockResolvedValue({
+          ipmId: IPM_ID, companyId: COMPANY_ID, branchId: null, isDeleted: true, started: false,
+          effectiveFrom: LATEST, effectiveTo: '9999-12-31',
+        });
+        await expect(service.cancelSchedule(IPM_ID)).rejects.toMatchObject({ status: 404 });
+        expect(writer.softDeletePriceRow).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('S3b — the branch must be one of the allowed company\'s own', () => {
+      const OTHER_BRANCH = '01000000-0000-7000-8000-0000000000b9';
+
+      it('refuses a save whose branch is another company\'s with 403 AUTH_BRANCH_NOT_ALLOWED, nothing read', async () => {
+        gateway.branchOfCompany.mockResolvedValue(false);
+        const out = await refusal(service.saveBulk(payload({ branchId: OTHER_BRANCH })));
+        expect(out.status).toBe(403);
+        expect(out.errors).toEqual([
+          expect.objectContaining({ field: 'branchId', code: 'AUTH_BRANCH_NOT_ALLOWED' }),
+        ]);
+        expect(String(out.errors[0].message)).toContain(OTHER_BRANCH);
+        expect(gateway.branchOfCompany).toHaveBeenCalledWith(prisma, COMPANY_ID, OTHER_BRANCH);
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(appSettingValueService.resolveEffective).not.toHaveBeenCalled();
+        expect(writer.updateBucketPrice).not.toHaveBeenCalled();
+      });
+
+      it('runs after the company check: another company is still AUTH_COMPANY_NOT_ALLOWED, the branch not read', async () => {
+        const out = await refusal(
+          service.saveBulk(payload({ companyId: '01000000-0000-7000-8000-0000000000c2', branchId: OTHER_BRANCH })),
+        );
+        expect(out.errors[0]).toMatchObject({ code: 'AUTH_COMPANY_NOT_ALLOWED' });
+        expect(gateway.branchOfCompany).not.toHaveBeenCalled();
+      });
+
+      it('runs before the store user\'s own-branch check (that one is unchanged after it)', async () => {
+        requestContext.getUserType.mockReturnValue('STORE');
+        gateway.branchOfCompany.mockResolvedValue(false);
+        const out = await refusal(service.saveBulk(payload({ branchId: OTHER_BRANCH })));
+        expect(out.errors[0]).toMatchObject({ code: 'AUTH_BRANCH_NOT_ALLOWED' });
+
+        gateway.branchOfCompany.mockResolvedValue(true);
+        const own = await refusal(service.saveBulk(payload({ branchId: OTHER_BRANCH })));
+        expect(own.errors[0]).toMatchObject({ code: 'STOCK_PRICE_BRANCH_HQ_ONLY' });
+      });
+
+      it.each([
+        ['the grid', (q: { companyId: string; branchId: string }) => service.listPriceLines(q)],
+        ['F12 buckets', (q: { companyId: string; branchId: string }) => service.listBuckets(BUCKET_ITEM, q)],
+        ['the schedule list', (q: { companyId: string; branchId: string }) => service.listSchedule(q)],
+        [
+          'Back to all branches',
+          (q: { companyId: string; branchId: string }) => service.backToAllBranches({ ...q, ipmId: IPM_ID }),
+        ],
+      ])('refuses %s with another company\'s branch, nothing read', async (_label, call) => {
+        prisma.$queryRaw.mockResolvedValue([{ um_can_view: true, um_can_edit: true, um_can_delete: true }]);
+        gateway.branchOfCompany.mockResolvedValue(false);
+        const out = await refusal(call({ companyId: COMPANY_ID, branchId: OTHER_BRANCH }));
+        expect(out).toMatchObject({ status: 403, errors: [{ field: 'branchId', code: 'AUTH_BRANCH_NOT_ALLOWED' }] });
+        expect(gateway.listPriceLines).not.toHaveBeenCalled();
+        expect(gateway.listBuckets).not.toHaveBeenCalled();
+        expect(gateway.lockPriceRow).not.toHaveBeenCalled();
+      });
+
+      it('a branch of the company passes (any of its branches, as today)', async () => {
+        await expect(service.saveBulk(payload())).resolves.toMatchObject({ saved: 1 });
+        expect(gateway.branchOfCompany).toHaveBeenCalledWith(prisma, COMPANY_ID, BRANCH_ID);
+      });
+
+      it('no branch sent: no check (today\'s behaviour)', async () => {
+        await service.assertBranchOfCompany(COMPANY_ID, null);
+        await service.assertBranchOfCompany(COMPANY_ID, undefined);
+        expect(gateway.branchOfCompany).not.toHaveBeenCalled();
+      });
+    });
+
+    it('D6: assertRowScopesAllowed takes the caller\'s field path (menu 244 card rows)', () => {
+      requestContext.getUserType.mockReturnValue('STORE');
+      let thrown: unknown;
+      try {
+        service.assertRowScopesAllowed([{ scope: 'BRANCH' }, { scope: 'CHAIN', lineNo: 4 }] as never, (_n, i) => `rates.rows.${i}.scope`);
+      } catch (error) {
+        thrown = error;
+      }
+      const body = (thrown as HttpException).getResponse() as { errors: Array<Record<string, unknown>> };
+      expect((thrown as HttpException).getStatus()).toBe(403);
+      expect(body.errors).toEqual([expect.objectContaining({ field: 'rates.rows.1.scope', code: 'STOCK_PRICE_CHAIN_HQ_ONLY' })]);
+      // the default stays menu 30's path
+      expect(() => service.assertRowScopesAllowed([{ scope: 'CHAIN', lineNo: 4 }] as never)).toThrow();
+    });
+
+    describe('S1 — a level with no price, 0 or below, and a row with no level (Q1 / Q2)', () => {
+      it('refuses a level sent at 0 with 422 STOCK_PRICE_ZERO naming the line, item, unit and level', async () => {
+        storedMrp(null);
+        const out = await refusal(
+          service.saveBulk(payload({ rows: [headlineRow({ levels: [{ level: 1, price: 0 }, { level: 2, price: 120 }] })] })),
+        );
+        expect(out.status).toBe(422);
+        expect(out.errors).toEqual([
+          expect.objectContaining({
+            field: 'rows.2.levels.1.price',
+            code: 'STOCK_PRICE_ZERO',
+            lineNo: 2,
+            level: 1,
+            itemId: HEADLINE_ITEM,
+            uomId: UOM_ID,
+            price: 0,
+            params: { n: 2, item: 'Rice 25 Kg', unit: 'PCS', level: 'WS', price: '0.00' },
+          }),
+        ]);
+        expect(String(out.errors[0].message)).toBe(
+          'Line 2 · Rice 25 Kg · PCS: the WS price cannot be 0.00 — type a price above 0.',
+        );
+        expect(writer.updateBucketPrice).not.toHaveBeenCalled();
+        expect(writer.insertBucketPrice).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['missing', { level: 2 }, null],
+        ['null', { level: 2, price: null }, null],
+        ['below 0', { level: 2, price: -5 }, -5],
+      ])('refuses a price that is %s the same way', async (_label, level, price) => {
+        const out = await refusal(service.saveBulk(payload({ rows: [headlineRow({ levels: [level] })] })));
+        expect(out).toMatchObject({
+          status: 422,
+          errors: [{ field: 'rows.2.levels.2.price', code: 'STOCK_PRICE_ZERO', level: 2, price }],
+        });
+        if (price === null) {
+          expect(out.errors[0].params).toEqual({ n: 2, item: 'Rice 25 Kg', unit: '', level: 'RET' });
+        }
+      });
+
+      it('refuses a row with no level with 422 STOCK_PRICE_NO_LEVELS (no longer the plain 400)', async () => {
+        const out = await refusal(
+          service.saveBulk(payload({ rows: [bucketRow({ levels: [] }), headlineRow({ levels: [{ level: 1, price: 0 }] })] })),
+        );
+        expect(out.status).toBe(422);
+        expect(out.errors.map((e) => [e.field, e.code])).toEqual([
+          ['rows.1.levels', 'STOCK_PRICE_NO_LEVELS'],
+          ['rows.2.levels.1.price', 'STOCK_PRICE_ZERO'],
+        ]);
+        expect(out.errors[0]).toMatchObject({ lineNo: 1, itemId: BUCKET_ITEM, params: { n: 1, item: 'Salt 1 Kg', unit: '' } });
+      });
+
+      it('refuses a scheduled save and a Ctrl+R save (originMenuId) the same way', async () => {
+        for (const extra of [{ effectiveFrom: LATEST }, { originMenuId: 12 }]) {
+          await expect(
+            service.saveBulk(payload({ ...extra, rows: [headlineRow({ levels: [{ level: 1, price: 0 }] })] })),
+          ).rejects.toMatchObject({ status: 422 });
+        }
+        expect(writer.insertSplitPrice).not.toHaveBeenCalled();
+        expect(writer.updateBucketPrice).not.toHaveBeenCalled();
+      });
+
+      it('menu 244 (prepareBulk without menu30Rules) still takes 0 as "no price"', async () => {
+        const prepared = await service.prepareBulk(
+          tx as never,
+          payload({ rows: [headlineRow({ levels: [{ level: 1, price: 0 }, { level: 2, price: 120 }] })] }),
+          { actor: USER_ID, policy: 'allow', activeLevels: [1, 2] },
+        );
+        expect(prepared.candidates[0].levels.map((l) => l.price)).toEqual([0, 120]);
+      });
+    });
+
+    describe('S2 — a plain line above its MRP (Q3)', () => {
+      it('refuses a level above the STORED MRP: 422 STOCK_PRICE_ABOVE_MRP rule TYPED_MRP', async () => {
+        storedMrp(100);
+        const out = await refusal(service.saveBulk(payload({ rows: [headlineRow()] })));
+        expect(out.status).toBe(422);
+        expect(out.errors).toEqual([
+          expect.objectContaining({
+            field: 'rows.2.levels.1.price',
+            code: 'STOCK_PRICE_ABOVE_MRP',
+            rule: 'TYPED_MRP',
+            lineNo: 2,
+            level: 1,
+            itemId: HEADLINE_ITEM,
+            uomId: UOM_ID,
+            price: PRICE,
+            mrp: 100,
+            mrpFrom: 'STORED',
+            params: { n: 2, item: 'Rice 25 Kg', unit: 'PCS', level: 'WS', price: '118.00', mrp: '100.00' },
+          }),
+        ]);
+        expect(writer.updateBucketPrice).not.toHaveBeenCalled();
+        expect(writer.insertBucketPrice).not.toHaveBeenCalled();
+      });
+
+      it('judges the MRP the line SENDS (maxPrice) before the stored one', async () => {
+        storedMrp(200);
+        const out = await refusal(service.saveBulk(payload({ rows: [headlineRow({ maxPrice: 110 })] })));
+        expect(out.errors[0]).toMatchObject({ code: 'STOCK_PRICE_ABOVE_MRP', mrp: 110, mrpFrom: 'SENT' });
+
+        storedMrp(100);
+        await expect(service.saveBulk(payload({ rows: [headlineRow({ maxPrice: 120 })] }))).resolves.toMatchObject({ saved: 1 });
+      });
+
+      it('saves a price equal to the MRP, and a line with no MRP (0 sent or stored)', async () => {
+        storedMrp(PRICE);
+        await expect(service.saveBulk(payload({ rows: [headlineRow()] }))).resolves.toMatchObject({ saved: 1 });
+        storedMrp(100);
+        await expect(service.saveBulk(payload({ rows: [headlineRow({ maxPrice: 0 })] }))).resolves.toMatchObject({ saved: 1 });
+        storedMrp(0);
+        await expect(service.saveBulk(payload({ rows: [headlineRow()] }))).resolves.toMatchObject({ saved: 1 });
+      });
+
+      it('does not refuse under inventory.skip_mrp', async () => {
+        storedMrp(100);
+        appSettingValueService.resolveEffective.mockResolvedValue([
+          { asdKey: 'inventory.below_cost_price', value: 'allow' },
+          { asdKey: 'inventory.skip_mrp', value: 'true' },
+        ]);
+        await expect(service.saveBulk(payload({ rows: [headlineRow()] }))).resolves.toMatchObject({ saved: 1 });
+      });
+
+      it('judges only the active levels', async () => {
+        storedMrp(100);
+        // Level 3 (BWH) is inactive: hidden on the screen, not judged.
+        await expect(
+          service.saveBulk(payload({ rows: [headlineRow({ levels: [{ level: 1, price: 90 }, { level: 3, price: 150 }] })] })),
+        ).resolves.toMatchObject({ saved: 1 });
+      });
+
+      it("R5a: an MRP item's \"other MRPs\" headline is judged against the item card's MRP; its MRP lines are not (Q26)", async () => {
+        const salt = (extra: Record<string, unknown>) =>
+          gateway.loadRowCosts.mockImplementation(async (_tx: unknown, rows: Array<{ itemId: string }>) =>
+            rows.map(() => ({
+              itemCode: 'SALT', itemName: 'Salt 1 Kg', unitName: 'PCS', uomBelongs: true, trackMrp: true,
+              trackSalePrice: false, costRate: COST, costWot: COST / 1.18, costBasis: 'ITEM', minPrice: 0,
+              ...extra,
+            })),
+          );
+        salt({ storedMaxPrice: 100 });
+        const out = await refusal(service.saveBulk(payload({ rows: [bucketRow({ mrp: null })] })));
+        expect(out.errors).toEqual([
+          expect.objectContaining({
+            field: 'rows.1.levels.1.price', code: 'STOCK_PRICE_ABOVE_MRP', rule: 'TYPED_MRP', mrp: 100, mrpFrom: 'STORED',
+          }),
+        ]);
+        expect(String(out.errors[0].message)).toContain("the item's MRP 100.00 (typed on the item card)");
+        // Its MRP 120 line: S2 does not judge it (validateRows / ck_ipm_not_above_mrp do).
+        await expect(service.saveBulk(payload({ rows: [bucketRow()] }))).resolves.toMatchObject({ saved: 1 });
+      });
+
+      it('R5b: a "sold at" line with no MRP of its own is judged against its headline\'s', async () => {
+        const soldAt = headlineRow({ salePrice: 150 });
+        storedMrp(0, { trackSalePrice: true, exactLine: true, prices: [0, 0, 0, 0], headlineMaxPrice: 100 });
+        const out = await refusal(service.saveBulk(payload({ rows: [soldAt] })));
+        expect(out.errors).toEqual([
+          expect.objectContaining({ code: 'STOCK_PRICE_ABOVE_MRP', rule: 'TYPED_MRP', mrp: 100, mrpFrom: 'HEADLINE' }),
+        ]);
+        // Its own MRP, when it has one, comes first.
+        storedMrp(120, { trackSalePrice: true, exactLine: true, prices: [0, 0, 0, 0], headlineMaxPrice: 100 });
+        await expect(service.saveBulk(payload({ rows: [soldAt] }))).resolves.toMatchObject({ saved: 1 });
+        // No MRP anywhere: nothing to judge.
+        storedMrp(0, { trackSalePrice: true, exactLine: true, prices: [0, 0, 0, 0], headlineMaxPrice: null });
+        await expect(service.saveBulk(payload({ rows: [soldAt] }))).resolves.toMatchObject({ saved: 1 });
+      });
+
+      it('D2: an MRP the row moves re-judges EVERY active priced level of the line, sent or not', async () => {
+        // The line's own: MRP 150, WS 118, RET 140 (both under it). The row sends MRP 120 and WS 118 only.
+        storedMrp(150, { exactLine: true, prices: [PRICE, 140, 0, 0] });
+        const out = await refusal(service.saveBulk(payload({ rows: [headlineRow({ maxPrice: 120 })] })));
+        // WS 118 (untouched, under 120): fine. RET 140 (not sent, kept by the writer) is above the new MRP.
+        expect(out.errors).toEqual([
+          expect.objectContaining({
+            field: 'rows.2.levels.2.price', code: 'STOCK_PRICE_ABOVE_MRP', rule: 'TYPED_MRP',
+            price: 140, mrp: 120, mrpFrom: 'SENT', mrpMoved: true,
+          }),
+        ]);
+        // MRP 100: WS 118, untouched, is now judged too.
+        const lower = await refusal(service.saveBulk(payload({ rows: [headlineRow({ maxPrice: 100 })] })));
+        expect(lower.errors.map((e) => [e.field, e.mrpMoved])).toEqual([
+          ['rows.2.levels.1.price', true],
+          ['rows.2.levels.2.price', true],
+        ]);
+      });
+
+      it('D2: the same MRP sent again (2 dp) is no move — untouched prices stay unjudged (R6)', async () => {
+        storedMrp(100, { exactLine: true, prices: [PRICE, 90, 0, 0] });
+        await expect(
+          service.saveBulk(payload({ rows: [headlineRow({ maxPrice: 100.001 })] })),
+        ).resolves.toMatchObject({ saved: 1 });
+        // A line with no MRP of its own (null = 0) that is sent one: a move.
+        storedMrp(null, { exactLine: true, prices: [PRICE, 90, 0, 0] });
+        const out = await refusal(service.saveBulk(payload({ rows: [headlineRow({ maxPrice: 100 })] })));
+        expect(out.errors.map((e) => [e.field, e.mrpMoved])).toEqual([['rows.2.levels.1.price', true]]);
+      });
+
+      it('D2: a branch copy of a chain line compares with the chain row the screen showed (the effective one)', async () => {
+        // At this branch no own row: the resolver answers the chain's line of the key (exactLine,
+        // as loadRowCosts reads it), MRP 100, WS 118 already above it, RET 90.
+        storedMrp(100, { exactLine: true, prices: [PRICE, 90, 0, 0] });
+        const copy = (maxPrice: number, levels: unknown[]) =>
+          payload({ scope: 'BRANCH', rows: [headlineRow({ scope: 'BRANCH', priceScope: 'CHAIN', maxPrice, levels })] });
+        // The chain's MRP sent unchanged: no move, the untouched WS 118 is not judged (R6) — saved.
+        await expect(
+          service.saveBulk(copy(100, [{ level: 1, price: PRICE }, { level: 2, price: 95 }])),
+        ).resolves.toMatchObject({ saved: 1 });
+        // The MRP changed vs the chain's: every priced level judged, WS 118 untouched included.
+        const out = await refusal(service.saveBulk(copy(110, [{ level: 1, price: PRICE }, { level: 2, price: 95 }])));
+        expect(out.errors.map((e) => [e.field, e.mrpMoved])).toEqual([['rows.2.levels.1.price', true]]);
+      });
+
+      it('D2: a key with no line of its own compares with the headline the resolver falls back to; nothing at all = 0', async () => {
+        // No line of the key (exactLine false): the resolver's headline, MRP 100.
+        storedMrp(100, { exactLine: false, prices: [PRICE, 90, 0, 0] });
+        const same = await refusal(service.saveBulk(payload({ rows: [headlineRow({ maxPrice: 100 })] })));
+        // a new line has every level judged (R6), but the MRP did not move
+        expect(same.errors.map((e) => [e.field, e.mrpMoved])).toEqual([['rows.2.levels.1.price', false]]);
+        // nothing prices the unit: none = 0, so any MRP sent is a move
+        storedMrp(null, { exactLine: false });
+        const none = await refusal(service.saveBulk(payload({ rows: [headlineRow({ maxPrice: 100 })] })));
+        expect(none.errors.map((e) => [e.field, e.mrpMoved])).toEqual([['rows.2.levels.1.price', true]]);
+      });
+
+      it('D2: inactive and unpriced stored levels are not judged', async () => {
+        // Level 3 (inactive) stored at 500; level 2 stored at 0 (unpriced).
+        storedMrp(150, { exactLine: true, prices: [PRICE, 0, 500, 0] });
+        await expect(
+          service.saveBulk(payload({ rows: [headlineRow({ maxPrice: 120 })] })),
+        ).resolves.toMatchObject({ saved: 1 });
+      });
+
+      it('R6: only a level the save CHANGES is judged — an old price above the MRP never blocks another edit', async () => {
+        // The line's own stored prices: WS 118 (above the MRP 100 already), RET 90.
+        storedMrp(100, { exactLine: true, prices: [PRICE, 90, 0, 0] });
+        await expect(
+          service.saveBulk(payload({ rows: [headlineRow({ levels: [{ level: 1, price: PRICE }, { level: 2, price: 95 }] })] })),
+        ).resolves.toMatchObject({ saved: 1 });
+        // RET moved above the MRP: that level alone is refused; WS 118, untouched, is not.
+        const out = await refusal(
+          service.saveBulk(payload({ rows: [headlineRow({ levels: [{ level: 1, price: PRICE }, { level: 2, price: 105 }] })] })),
+        );
+        expect(out.errors.map((e) => [e.field, e.code])).toEqual([['rows.2.levels.2.price', 'STOCK_PRICE_ABOVE_MRP']]);
+        // A new line (no line of its own: the resolver fell back to the headline) — every level.
+        storedMrp(100, { exactLine: false, prices: [PRICE, 90, 0, 0] });
+        const fresh = await refusal(service.saveBulk(payload({ rows: [headlineRow()] })));
+        expect(fresh.errors.map((e) => e.field)).toEqual(['rows.2.levels.1.price']);
+      });
+
+      it('is thrown together with Q26 refusals (one 422 lists both)', async () => {
+        storedMrp(100);
+        gateway.validateRows.mockReturnValue([problem({ verdict: 'BELOW_MIN', lineNo: 1, level: 2 })]);
+        const out = await refusal(service.saveBulk(payload({ rows: [bucketRow(), headlineRow()] })));
+        expect(out.errors.map((e) => [e.field, e.code, e.rule ?? null])).toEqual([
+          ['rows.1', 'STOCK_PRICE_BELOW_MIN', null],
+          ['rows.2.levels.1.price', 'STOCK_PRICE_ABOVE_MRP', 'TYPED_MRP'],
+        ]);
+      });
+
+      it('menu 244 (prepareBulk without menu30Rules) is not judged on a plain MRP', async () => {
+        storedMrp(100);
+        await expect(
+          service.prepareBulk(tx as never, payload({ rows: [headlineRow()] }), { actor: USER_ID, policy: 'allow' }),
+        ).resolves.toMatchObject({ candidates: [expect.objectContaining({ itemId: HEADLINE_ITEM })] });
+      });
+    });
+  });
+
   describe('the HQ check — §5.5', () => {
     it('refuses CHAIN from a non-HQ caller with 403 and attempts no write at all', async () => {
       requestContext.getUserType.mockReturnValue('USER');

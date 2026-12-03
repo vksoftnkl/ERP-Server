@@ -85,6 +85,13 @@ record made every valid save a 400).
 | shape, types, level 1–4, scope membership | the DTOs, as 400 |
 | `scope: 'CHAIN'` (body or `rows[].scope`) from a non-HQ caller | `assertScopeAllowed` / `assertRowScopesAllowed`, as **403** — never a silent downgrade |
 | another branch than the login's own | `assertBranchAllowed`, as **403** (head office excepted) |
+| another company than the one the login works in (token home company, else the X-Company-Id an ADMIN / SUPER ADMIN picked; none = refused) — every route | `assertCompanyAllowed`, as **403** `AUTH_COMPANY_NOT_ALLOWED` (CSP test fixes S3, 2026-12-03) |
+| a branch that is not one of the request company's own (`branch_master.br_comp_id`; active or not) — every route with a `branchId` | `assertBranchOfCompany`, right after the company check, as **403** `AUTH_BRANCH_NOT_ALLOWED`, field `branchId` (S3b, 2026-12-03); the store user's own-branch check follows, unchanged |
+| a login that works in no company — every route | `assertCompanyAllowed`, **403** `AUTH_COMPANY_NOT_ALLOWED`, field `usrCompanyId` (review R2, own wording) |
+| cancel of a scheduled row of another company, or at a branch of another company (shared rows too) | `cancelSchedule`, the same **404** `STOCK_PRICE_SCHEDULE_NOT_FOUND` as an id with no row (review R3 / R7: no existence oracle) |
+| Qty-wise Prices (menu 244): another company, or a branch of another company | `ItemQtyRatesService` calls `assertCompanyAllowed` + `assertBranchOfCompany` (review R4) |
+| POST only: a level sent with no price / ≤ 0, a row with no level | `assertLevelsPriced` (prepareBulk, `menu30Rules`), as **422** `STOCK_PRICE_ZERO` / `STOCK_PRICE_NO_LEVELS` (S1) — not menu 244, whose 0 means "no price" |
+| POST only: a line whose key has no MRP (a plain item's headline, an MRP item's "other MRPs" headline, a "sold at" line) above its MRP — the `maxPrice` sent, else its own stored `ipm_max_price`, else ("sold at") the headline's; only the levels the save changes (review R5 / R6) | `aboveLineMrp`, as **422** `STOCK_PRICE_ABOVE_MRP` rule `TYPED_MRP` with Q26's refusals, unless `inventory.skip_mrp` (S2) |
 | which row the edit targets | `resolveTargetScope` (pure) |
 | above MRP / below min | Q26, as 422 with the row list, before any write |
 | below cost — the higher of line cost and stock cost; CHAIN rows at every branch | `inventory.below_cost_price` via `AppSettingValueService.resolveEffective` |

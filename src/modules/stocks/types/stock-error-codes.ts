@@ -428,6 +428,15 @@ export enum StockErrorCode {
    * view loaded (409; params bill, date, item, unit, cost; field rows.<n>). Nothing is written.
    */
   PRICE_LATER_PURCHASE = 'STOCK_PRICE_LATER_PURCHASE',
+  /**
+   * CSP test fixes S1 (owner 2026-12-03, Q1) — POST /stock/price-bulk (menu 30, Ctrl+R, the
+   * purchase view, a scheduled save): a level SENT with no price, a blank one or one ≤ 0 (422;
+   * field rows.<n>.levels.<level>.price; lineNo, level, itemId, uomId, params n, item, unit,
+   * level, price). Nothing is written. Qty-wise Prices (menu 244) keeps its own rule (0 = unpriced).
+   */
+  PRICE_ZERO = 'STOCK_PRICE_ZERO',
+  /** S1 (Q2) — a save row with no level at all (422; field rows.<n>.levels; params n, item, unit). */
+  PRICE_NO_LEVELS = 'STOCK_PRICE_NO_LEVELS',
 
   // ── balance reads and presets ─────────────────────────────────────────────
   /** No item stock balance row for the scope asked. */

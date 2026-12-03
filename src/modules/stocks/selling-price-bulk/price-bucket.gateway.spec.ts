@@ -389,6 +389,11 @@ describe('PriceBucketGateway', () => {
         lineRoundOff: null,
         stockCostWot: null,
         stockCostBasis: null,
+        // CSP test fixes S2 — the pricing row's ipm_max_price; none in these rows.
+        storedMaxPrice: null,
+        // CSP review R6 / R5 — not the key's own line; no headline MRP in these rows.
+        exactLine: false,
+        headlineMaxPrice: null,
       };
       expect(costs).toEqual([
         {

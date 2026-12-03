@@ -2,6 +2,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PgService } from '../../database/pg/pg.service';
 import { PrismaService } from '../../database/prisma/prisma.service';
+import { RequestContextService } from '../../common/request-context/request-context.service';
 import { MasterLookupService } from './master-lookup.service';
 import { DocumentLookupModuleKey } from './types/master-lookup-api.types';
 type PrismaMock = {
@@ -541,6 +542,80 @@ describe('MasterLookupService', () => {
     expect(pg.queryReadOnly).not.toHaveBeenCalled();
     expect(prisma.company.findMany).toHaveBeenCalledTimes(1);
   });
+  describe('CSP review R1 / D1 (2026-12-03): every active company, the home company first', () => {
+    const AMAZON = '019c8ea6-19e9-78a8-b15f-749e1cde7292';
+    const SAW_MILL = '019cc885-d0f4-771b-a7d1-7c98f9ff3ac1';
+    const SILK = '019cc7ec-5744-7d5f-9f9f-1f3b1cd7d4ba';
+    const withHome = (home: string | null) =>
+      new MasterLookupService(prisma as unknown as PrismaService, pg as unknown as PgService, undefined, {
+        getHomeCompanyId: () => home,
+      } as unknown as RequestContextService);
+    beforeEach(() => {
+      prisma.company.findMany.mockResolvedValue([
+        { compId: AMAZON, compName: 'Amazon Retail' },
+        { compId: SAW_MILL, compName: 'CHANDRA SAW MILL' },
+        { compId: SILK, compName: 'THE SCM SILK' },
+      ]);
+    });
+    const ids = (items: Array<{ id: unknown }>) => items.map((item) => item.id);
+
+    it('a login with a home company gets every company, its own first (any letter case), on both routes', async () => {
+      const service = withHome(SAW_MILL.toUpperCase());
+      const one = (await service.getAllAccountsAndMasterNameIds('companies')) as { items: Array<{ id: string }> };
+      expect(ids(one.items)).toEqual([SAW_MILL, AMAZON, SILK]);
+      expect(ids(await service.getAllMasters('companies'))).toEqual([SAW_MILL, AMAZON, SILK]);
+      expect(ids(await withHome(SILK).getAllMasters('companies'))).toEqual([SILK, AMAZON, SAW_MILL]);
+      // already first: unchanged
+      expect(ids(await withHome(AMAZON).getAllMasters('companies'))).toEqual([AMAZON, SAW_MILL, SILK]);
+    });
+
+    it('the configured dropdown (8, "company") is reordered the same way, not changed', async () => {
+      prisma.dropdownDetails.findMany.mockResolvedValue([
+        {
+          dropdownId: 8,
+          dropdownName: 'company',
+          dropdownSql: 'SELECT comp_name, comp_id FROM public.companys',
+          dropdownSqlRegional: null,
+          dropdownSortColumn: null,
+          dropdownSortOrder: null,
+          dropdownColumns: [
+            { dropdownColumnsNo: 1, dropdownColumnsName: 'comp_name', dropdownColumnsAlias: 'Name', dropdownColumnsFilter: true },
+            { dropdownColumnsNo: 2, dropdownColumnsName: 'comp_id', dropdownColumnsAlias: 'Id', dropdownColumnsFilter: false },
+          ],
+        },
+      ]);
+      pg.queryReadOnly.mockResolvedValue(
+        pgRows([
+          { comp_name: 'Amazon Retail', comp_id: AMAZON },
+          { comp_name: 'CHANDRA SAW MILL', comp_id: SAW_MILL },
+        ]),
+      );
+      const result = (await withHome(SAW_MILL).getAllAccountsAndMasterNameIds('companies')) as {
+        items: Array<{ id: string }>;
+      };
+      expect(ids(result.items)).toEqual([SAW_MILL, AMAZON]);
+      expect(pg.queryReadOnly).toHaveBeenCalled();
+      expect(prisma.company.findMany).not.toHaveBeenCalled();
+    });
+
+    it('no home company (ADMIN / SUPER ADMIN, or a user the master left without): the list as before', async () => {
+      expect(ids(await withHome(null).getAllMasters('companies'))).toEqual([AMAZON, SAW_MILL, SILK]);
+      expect(ids(await service.getAllMasters('companies'))).toEqual([AMAZON, SAW_MILL, SILK]);
+    });
+
+    it('a home company not in the list (inactive / deleted) leaves the list and its order as before', async () => {
+      expect(ids(await withHome('01000000-0000-7000-8000-0000000000c9').getAllMasters('companies'))).toEqual([
+        AMAZON,
+        SAW_MILL,
+        SILK,
+      ]);
+    });
+
+    it('?id= still narrows to the one row', async () => {
+      expect(ids(await withHome(SAW_MILL).getAllMasters('companies', AMAZON))).toEqual([AMAZON]);
+    });
+  });
+
   it('lists itemTaxes from tax_rate_master, the table item_default_tax_id references', async () => {
     // The picked id is written into item_default_tax_id; an item_tax_master id
     // would fail its FK to tax_rate_master.

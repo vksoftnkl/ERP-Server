@@ -143,6 +143,10 @@ export class ItemQtyRatesService {
 
   async getWithRates(query: GetItemQtyRatesQueryDto): Promise<QtyRatesView> {
     const qtyRights = await this.slabService.assertRight('view', 'open Qty-wise Prices');
+    // CSP review R4 (owner 2026-12-03) — Change Selling Price's S3 / S3b: the company this login
+    // works in and one of its branches only, before the item or a price is read.
+    this.bulk.assertCompanyAllowed(query.companyId);
+    await this.bulk.assertBranchOfCompany(query.companyId, query.branchId);
     const userId = this.requestContext.getUserId();
     const cardRights = userId
       ? await loadRights(this.prisma, userId, PRICE_MENU_ID.CHANGE_SELLING_PRICE)
@@ -300,6 +304,20 @@ export class ItemQtyRatesService {
 
     // 2 — the shape that needs no read.
     this.assertShape(dto.itemId, cardRows, slabRows, deleteIds);
+
+    // 2b — CSP review R4 (owner 2026-12-03): the company this login works in and one of its
+    // branches only (Change Selling Price's S3 / S3b), before the item or a price is read.
+    this.bulk.assertCompanyAllowed(dto.companyId);
+    await this.bulk.assertBranchOfCompany(dto.companyId, dto.branchId);
+    if (cardRows.length) {
+      // 2c — CSP review D6 (2026-12-03): the card rows are saved by Change Selling Price's
+      // writer (bulkDtoOf passes each row's own scope on), so the same gate as its save: a store
+      // user prices his own branch only (403 STOCK_PRICE_BRANCH_HQ_ONLY) and never a line for
+      // all branches (rows[].scope CHAIN, 403 STOCK_PRICE_CHAIN_HQ_ONLY, field
+      // rates.rows.<index>.scope). The slabs keep their own branch rules.
+      await this.bulk.assertBranchAllowed(dto.branchId);
+      this.bulk.assertRowScopesAllowed(cardRows, (_lineNo, index) => `rates.rows.${index}.scope`);
+    }
 
     const { companyId, branchId, itemId } = dto;
     const policy = await this.belowCostPolicy(companyId, branchId);

@@ -223,6 +223,14 @@ describe('ItemQtyRatesService', () => {
     };
     bulk = {
       assertCanEditPrices: step('right:30'),
+      assertCompanyAllowed: jest.fn(() => {
+        calls.push('company');
+      }),
+      assertBranchOfCompany: step('branch-of-company'),
+      assertBranchAllowed: step('branch:30'),
+      assertRowScopesAllowed: jest.fn(() => {
+        calls.push('row-scopes:30');
+      }),
       describeOriginMenu: jest.fn().mockResolvedValue('via Qty-wise Prices (menu 244)'),
       prepareBulk: step('prepare', prepared([{ level: 1, price: 3600 }])),
       writeBulkInTx: step('write:card', { saved: 1, rows: [] }),
@@ -270,12 +278,16 @@ describe('ItemQtyRatesService', () => {
           }),
         )
         .catch(() => undefined);
-      expect(calls.slice(0, 6)).toEqual([
+      expect(calls.slice(0, 10)).toEqual([
         'right:244:view',
         'right:244:create',
         'right:244:edit',
         'right:244:delete',
         'right:30',
+        'company',
+        'branch-of-company',
+        'branch:30',
+        'row-scopes:30',
         'tx',
       ]);
     });
@@ -697,6 +709,73 @@ describe('ItemQtyRatesService', () => {
       expect(service.buildSaveMessage(result)).toBe(
         'Saved · cost + card rate 1 row · slabs 1 · 1 removed',
       );
+    });
+  });
+
+  // CSP review R4 (owner 2026-12-03) — Change Selling Price's company / branch checks on menu 244.
+  describe('R4 — the company this login works in and one of its branches only', () => {
+    const forbidden = (code: string, field: string) =>
+      new ForbiddenException({ success: false, message: 'no', errors: [{ field, code, message: 'no' }] });
+
+    it('getWithRates: another company is 403 before the item or a price is read', async () => {
+      bulk.assertCompanyAllowed.mockImplementation(() => {
+        throw forbidden('AUTH_COMPANY_NOT_ALLOWED', 'companyId');
+      });
+      await expect(
+        service.getWithRates({ itemId: ITEM, companyId: COMPANY, branchId: BRANCH }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(bulk.assertCompanyAllowed).toHaveBeenCalledWith(COMPANY);
+      expect(costGateway.findItem).not.toHaveBeenCalled();
+      expect(gateway.priceRows).not.toHaveBeenCalled();
+    });
+
+    it('getWithRates: a branch of another company is 403, nothing read', async () => {
+      bulk.assertBranchOfCompany.mockRejectedValueOnce(forbidden('AUTH_BRANCH_NOT_ALLOWED', 'branchId'));
+      await expect(
+        service.getWithRates({ itemId: ITEM, companyId: COMPANY, branchId: BRANCH }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(bulk.assertBranchOfCompany).toHaveBeenCalledWith(COMPANY, BRANCH);
+      expect(costGateway.findItem).not.toHaveBeenCalled();
+    });
+
+    it('saveWithRates: refused before the transaction; the shape 400s keep coming first', async () => {
+      bulk.assertBranchOfCompany.mockRejectedValueOnce(forbidden('AUTH_BRANCH_NOT_ALLOWED', 'branchId'));
+      await expect(service.saveWithRates(body({ slabs: [slabDto()] }))).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(slabs.save).not.toHaveBeenCalled();
+      bulk.assertCompanyAllowed.mockImplementation(() => {
+        throw forbidden('AUTH_COMPANY_NOT_ALLOWED', 'companyId');
+      });
+      // An empty save is still menu 244's own 400 (nothing to save), not the 403.
+      await expect(service.saveWithRates(body())).rejects.toMatchObject({ status: 400 });
+    });
+  });
+
+  // CSP review D6 (2026-12-03) — the card rows pass Change Selling Price's own-branch and line-scope gate.
+  describe('D6 — card rows: a store user prices his own branch only, never a line for all branches', () => {
+    const forbidden = (code: string, field: string) =>
+      new ForbiddenException({ success: false, message: 'no', errors: [{ field, code, message: 'no' }] });
+    const card = { rows: [{ uomId: BOX, levels: [{ level: 1, price: 3600 }] }] } as never;
+
+    it('another branch (not head office) is 403 before the transaction', async () => {
+      bulk.assertBranchAllowed.mockRejectedValueOnce(forbidden('STOCK_PRICE_BRANCH_HQ_ONLY', 'branchId'));
+      await expect(service.saveWithRates(body({ rates: card }))).rejects.toBeInstanceOf(ForbiddenException);
+      expect(bulk.assertBranchAllowed).toHaveBeenCalledWith(BRANCH);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(bulk.prepareBulk).not.toHaveBeenCalled();
+    });
+
+    it('rows[].scope is judged with the screen\'s field path rates.rows.<index>.scope', async () => {
+      await service.saveWithRates(body({ rates: card })).catch(() => undefined);
+      const [rows, fieldOf] = bulk.assertRowScopesAllowed.mock.calls[0] as [unknown[], (n: number, i: number) => string];
+      expect(rows).toHaveLength(1);
+      expect(fieldOf(1, 0)).toBe('rates.rows.0.scope');
+    });
+
+    it('a slabs-only save is not gated by them (the slabs keep their own branch rules)', async () => {
+      await service.saveWithRates(body({ slabs: [slabDto()] }));
+      expect(bulk.assertBranchAllowed).not.toHaveBeenCalled();
+      expect(bulk.assertRowScopesAllowed).not.toHaveBeenCalled();
     });
   });
 

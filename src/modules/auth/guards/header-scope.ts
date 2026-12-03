@@ -66,7 +66,8 @@ export function mayPickCompany(userType: string | null | undefined): boolean {
  *   (vehicle, transporter, voucher types: "a user bound to none may name any live company"):
  *     - X-Company-Id names a company that is active and not deleted
  *       (GET /master-lookups/name-id/all-masters?module=companies lists exactly those, to every
- *       logged-in user: there is no user-to-company table);
+ *       logged-in user — a user's home company first, CSP review D1 12-03; there is no
+ *       user-to-company table);
  *     - X-Branch-Id, read only while the token has no branch of its own, names a branch of THAT
  *       company that is active and not deleted (GET /master-lookups/branches/by-company/:id).
  *   Anything else is 403 AUTH_COMPANY_NOT_ALLOWED / AUTH_BRANCH_NOT_ALLOWED, never a fall-back

@@ -77,6 +77,7 @@ describe('Change Selling Price P1 — SellingPriceBulkService', () => {
     getUserType: jest.Mock;
     getDeviceId: jest.Mock;
     getBranchId: jest.Mock;
+    getCompanyId: jest.Mock;
   };
   let settings: { resolveEffective: jest.Mock };
   let cost: RowCost;
@@ -113,6 +114,8 @@ describe('Change Selling Price P1 — SellingPriceBulkService', () => {
       getUserType: jest.fn().mockReturnValue('SUPER ADMIN'),
       getDeviceId: jest.fn().mockReturnValue(null),
       getBranchId: jest.fn().mockReturnValue(BRANCH),
+      // CSP test fixes S3 — the company this login works in.
+      getCompanyId: jest.fn().mockReturnValue(COMPANY),
     };
     settings = {
       resolveEffective: jest
@@ -139,6 +142,7 @@ describe('Change Selling Price P1 — SellingPriceBulkService', () => {
         { level: 3, name: 'BWH', active: false },
         { level: 4, name: 'HOT', active: false },
       ]),
+      branchOfCompany: jest.fn().mockResolvedValue(true),
       branchLabels: jest.fn((_tx: unknown, ids: string[]) =>
         Promise.resolve(
           new Map(ids.map((id) => [id.toLowerCase(), id === BRANCH ? 'Acme CBE' : 'Counter2'])),
@@ -469,21 +473,39 @@ describe('Change Selling Price P1 — SellingPriceBulkService', () => {
     it('judges the active levels priced above 0 only, and confirmed writes', async () => {
       cost = rowCost({ lineCost: 100 });
       gateway.otherBranchStockCosts.mockResolvedValue([[counter2(140)]]);
+      // CSP test fixes S1 (2026-12-03): menu 30's save refuses a level sent at 0 (STOCK_PRICE_ZERO),
+      // so the "priced above 0" half of this rule is menu 244's (prepareBulk, below).
       const asked = await service.saveBulk(
         save([
           line({
             levels: [
               { level: 1, price: 120 },
-              { level: 2, price: 0 },
               { level: 3, price: 110 },
             ],
           }),
         ]),
       );
-      // the other branch: level 1 only (2 is 0, 3 is not active); review S4 (11-24): the branch on
-      // screen judges the same way — the 0 of level 2 and the hidden level 3 are not asked about
+      // the other branch: level 1 only (3 is not active); review S4 (11-24): the branch on
+      // screen judges the same way — the hidden level 3 is not asked about
       expect(asked.problems.filter((p) => p.rule === 'BRANCHES').map((p) => p.level)).toEqual([1]);
       expect(asked.problems.filter((p) => p.rule !== 'BRANCHES').map((p) => p.level)).toEqual([]);
+      const zeroLevels = save([
+        line({
+          levels: [
+            { level: 1, price: 120 },
+            { level: 2, price: 0 },
+            { level: 3, price: 110 },
+          ],
+        }),
+      ]);
+      await expect(service.saveBulk(zeroLevels)).rejects.toMatchObject({ status: 422 });
+      // menu 244's way in: level 2's 0 means "no price" there — not judged at the other branch
+      const prepared = await service.prepareBulk(tx as never, zeroLevels, {
+        actor: USER,
+        policy: 'warning',
+        activeLevels: [1, 2],
+      });
+      expect(prepared.problems.filter((p) => p.rule === 'BRANCHES').map((p) => p.level)).toEqual([1]);
 
       const saved = await service.saveBulk(save([line()], { confirmed: true }));
       expect(saved.needsConfirm).toBe(false);

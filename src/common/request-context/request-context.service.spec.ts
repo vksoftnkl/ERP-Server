@@ -53,6 +53,20 @@ describe('RequestContextService', () => {
     });
   });
 
+  it('CSP review R1: the home company is the token\'s, apart from the request company a header picked', () => {
+    expect(service.getHomeCompanyId()).toBeNull();
+    service.run(emptyStore(), () => {
+      // A token with no company whose ADMIN picked one at login (AccessTokenGuard).
+      service.setCompanyId(null);
+      service.setHomeCompanyId(null);
+      service.setCompanyId('picked');
+      expect(service.getCompanyId()).toBe('picked');
+      expect(service.getHomeCompanyId()).toBeNull();
+      service.setHomeCompanyId('home');
+      expect(service.getHomeCompanyId()).toBe('home');
+    });
+  });
+
   it('keeps two concurrent requests apart across awaits', async () => {
     const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
     const request = (companyId: string) =>

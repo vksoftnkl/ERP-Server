@@ -67,6 +67,11 @@ export const LEVEL_COLUMN_SUFFIX: Readonly<Record<PriceLevel, 'a' | 'b' | 'c' | 
 
 /** The app setting that decides what a below-cost price does. §0.3. */
 export const BELOW_COST_PRICE_SETTING_KEY = 'inventory.below_cost_price';
+/**
+ * CSP test fixes S2 (owner 2026-12-03, Q3) — a company that prints no MRP: a price above a plain
+ * line's typed / stored MRP is then not refused (the purchase post's U1 reads the same key).
+ */
+export const SKIP_MRP_SETTING_KEY = 'inventory.skip_mrp';
 
 /**
  * Its three values, as SEEDED — `20260812161533_seed_app_setting_def_catalog`

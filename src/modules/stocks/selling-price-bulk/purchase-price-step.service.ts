@@ -503,6 +503,9 @@ export class PurchasePriceStepService {
       codePrefix: 'PUR',
       action: 'open a purchase invoice',
     });
+    // CSP test fixes S3 (Q8) — the company this login works in only (403 AUTH_COMPANY_NOT_ALLOWED).
+    this.bulk.assertCompanyAllowed(q.companyId);
+    await this.bulk.assertBranchOfCompany(q.companyId, q.branchId);
     await this.bulk.assertBranchAllowed(q.branchId);
     const db = this.prisma as unknown as Tx;
     const bill = await this.postedBill(db, q);
@@ -706,6 +709,9 @@ export class PurchasePriceStepService {
   async saveFromPurchase(dto: SaveSellingPriceBulkDto): Promise<SellingPriceSaveResult> {
     const fp = dto.fromPurchase!;
     await this.bulk.assertCanEditPrices();
+    // CSP test fixes S3 — before the bill is read (saveBulk checks it again, harmlessly).
+    this.bulk.assertCompanyAllowed(dto.companyId);
+    await this.bulk.assertBranchOfCompany(dto.companyId, dto.branchId);
     await this.bulk.assertBranchAllowed(dto.branchId);
     const db = this.prisma as unknown as Tx;
     const bill = await this.postedBill(db, { companyId: dto.companyId, branchId: dto.branchId, accYear: fp.accYear, piId: fp.piId });

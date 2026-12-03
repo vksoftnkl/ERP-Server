@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -40,13 +40,19 @@ export class SaveSellingPriceLevelDto {
   level!: number;
 
   @ApiProperty({
+    type: Number,
+    nullable: true,
     example: 118,
     description:
       'The shelf price, inclusive of tax. AUTHORITATIVE — the server recomputes priceWot ' +
-      'and markupPerc from it and ignores whatever those two arrive as.',
+      'and markupPerc from it and ignores whatever those two arrive as. Send it on every level ' +
+      'sent: CSP test fixes S1 (owner 2026-12-03) — absent, null, blank or ≤ 0 is a 422 ' +
+      'STOCK_PRICE_ZERO (field rows.<lineNo>.levels.<level>.price; nothing is written), never ' +
+      'a 400 and never a silent "keep the old price". A level the user did not price is not sent ' +
+      'at all. Qty-wise Prices (menu 244) validates its own levels (≥ 0, 0 = unpriced).',
   })
-  @RequiredNumber(0)
-  price!: number;
+  @NullableNumber()
+  price?: number | null;
 
   @ApiPropertyOptional({
     example: 100,
@@ -61,6 +67,23 @@ export class SaveSellingPriceLevelDto {
   })
   @OptionalNumber()
   markupPerc?: number;
+}
+
+/**
+ * A level as Qty-wise Prices (menu 244) sends it: all four, an unpriced one as 0 — price
+ * required, ≥ 0 (the 400 it always had). Menu 244's card row (SaveQtyRatesCardRowDto) declares
+ * its levels with this class, so S1's 422 for a 0 / missing price (owner 2026-12-03) stays on
+ * menu 30's save and does not reach menu 244, whose 0 legitimately means "no price".
+ */
+export class SaveSellingPriceLevelStrictDto extends OmitType(SaveSellingPriceLevelDto, ['price'] as const) {
+  @ApiProperty({
+    example: 118,
+    description:
+      'The shelf price, inclusive of tax, ≥ 0 (0 = the level is not priced). AUTHORITATIVE — ' +
+      'priceWot and markupPerc are recomputed from it.',
+  })
+  @RequiredNumber(0)
+  price!: number;
 }
 
 export class SaveSellingPriceRowDto {
@@ -129,9 +152,14 @@ export class SaveSellingPriceRowDto {
   @NullableNumber(0)
   salePrice?: number | null;
 
-  @ApiProperty({ type: SaveSellingPriceLevelDto, isArray: true })
+  @ApiProperty({
+    type: SaveSellingPriceLevelDto,
+    isArray: true,
+    description:
+      'The levels with a price. CSP test fixes S1 (owner 2026-12-03, Q2) — an empty list is a ' +
+      '422 STOCK_PRICE_NO_LEVELS (field rows.<lineNo>.levels), no longer the plain 400.',
+  })
   @IsArray()
-  @ArrayNotEmpty()
   @ValidateNested({ each: true })
   @Type(() => SaveSellingPriceLevelDto)
   levels!: SaveSellingPriceLevelDto[];

@@ -155,6 +155,7 @@ describe('PurchasePriceStepService', () => {
     };
     priceGateway = {
       priceLevels: jest.fn(async () => levels),
+      branchOfCompany: jest.fn(async () => true),
       loadRowCosts: jest.fn(async (_tx: unknown, probe: Array<{ itemId: string; uomId: string; mrp: number | null }>) =>
         probe.map((p): RowCost => {
           const row = rows.find((r) => r.uomId === p.uomId && (r.mrp ?? null) === (p.mrp ?? null));
@@ -189,6 +190,7 @@ describe('PurchasePriceStepService', () => {
       getUserType: () => userType,
       getDeviceId: () => null,
       getBranchId: () => BR,
+      getCompanyId: () => CO,
     } as unknown as RequestContextService;
     bulk = new SellingPriceBulkService(
       {} as PrismaService, audit as unknown as AuditLogService, requestContext, {} as AppSettingValueService,
@@ -577,6 +579,37 @@ describe('PurchasePriceStepService', () => {
     await expect(service.purchaseLines({ companyId: CO, branchId: BR2, accYear: BILL.accYear, piId: BILL.piId })).rejects.toMatchObject({
       response: { errors: [expect.objectContaining({ code: 'STOCK_PRICE_BILL_NOT_FOUND' })] },
     });
+  });
+
+  // CSP test fixes S3 (owner 2026-12-03, Q8) — the purchase view and its save: the login's company only.
+  it('S3: purchase-lines / fromPurchase for another company are 403 AUTH_COMPANY_NOT_ALLOWED before the bill is read', async () => {
+    jest.spyOn(bulk, 'assertCanEditPrices').mockResolvedValue(undefined);
+    const saveBulk = jest.spyOn(bulk, 'saveBulk');
+    const OTHER = '01000000-0000-7000-8000-0000000000c2';
+    await expect(service.purchaseLines({ companyId: OTHER, branchId: BR, accYear: BILL.accYear, piId: BILL.piId })).rejects.toMatchObject({
+      status: 403,
+      response: { errors: [expect.objectContaining({ field: 'companyId', code: 'AUTH_COMPANY_NOT_ALLOWED' })] },
+    });
+    await expect(
+      service.saveFromPurchase({ companyId: OTHER, branchId: BR, rows: [], fromPurchase: { piId: BILL.piId, accYear: BILL.accYear } } as never),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(gateway.readBill).not.toHaveBeenCalled();
+    expect(saveBulk).not.toHaveBeenCalled();
+  });
+
+  it('S3b: purchase-lines / fromPurchase with another company\'s branch are 403 AUTH_BRANCH_NOT_ALLOWED before the bill is read', async () => {
+    jest.spyOn(bulk, 'assertCanEditPrices').mockResolvedValue(undefined);
+    const saveBulk = jest.spyOn(bulk, 'saveBulk');
+    priceGateway.branchOfCompany.mockResolvedValue(false);
+    await expect(service.purchaseLines({ companyId: CO, branchId: BR2, accYear: BILL.accYear, piId: BILL.piId })).rejects.toMatchObject({
+      status: 403,
+      response: { errors: [expect.objectContaining({ field: 'branchId', code: 'AUTH_BRANCH_NOT_ALLOWED' })] },
+    });
+    await expect(
+      service.saveFromPurchase({ companyId: CO, branchId: BR2, rows: [], fromPurchase: { piId: BILL.piId, accYear: BILL.accYear } } as never),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(gateway.readBill).not.toHaveBeenCalled();
+    expect(saveBulk).not.toHaveBeenCalled();
   });
 
   // ── the view save's re-check (§7.3) ───────────────────────────────────────

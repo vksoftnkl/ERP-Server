@@ -1,17 +1,30 @@
 import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsOptional, IsUUID, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsOptional, IsUUID, ValidateNested } from 'class-validator';
 import { OptionalBoolean, RequiredUuid } from 'src/common/dto/dtoDecorators';
-import { SaveSellingPriceRowDto } from '../../../stocks/selling-price-bulk/dto/save-selling-price-bulk.dto';
+import {
+  SaveSellingPriceLevelStrictDto,
+  SaveSellingPriceRowDto,
+} from '../../../stocks/selling-price-bulk/dto/save-selling-price-bulk.dto';
 import { SaveItemQtyPriceDto } from '../../items-qty-price-master/dto/save-item-qty-price.dto';
 import { MAX_QTY_RATES_CARD_ROWS, MAX_QTY_RATES_SLABS } from '../types/item-qty-rates.types';
 
 /**
  * One card row: a /stock/price-bulk save row WITHOUT itemId (the form is one
  * item — the server sets it). OmitType, not a `declare`d narrowing: every
- * inherited rule stays (house rule).
+ * inherited rule stays (house rule). `levels` is declared fresh with the STRICT
+ * level (price required, ≥ 0, the list not empty — the rules this form always had):
+ * menu 30's save row allows a missing / 0 price only to refuse it with a 422
+ * (CSP test fixes S1, 2026-12-03), while here 0 means "this level has no price".
  */
-export class SaveQtyRatesCardRowDto extends OmitType(SaveSellingPriceRowDto, ['itemId'] as const) {}
+export class SaveQtyRatesCardRowDto extends OmitType(SaveSellingPriceRowDto, ['itemId', 'levels'] as const) {
+  @ApiProperty({ type: SaveSellingPriceLevelStrictDto, isArray: true })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ValidateNested({ each: true })
+  @Type(() => SaveSellingPriceLevelStrictDto)
+  levels!: SaveSellingPriceLevelStrictDto[];
+}
 
 /** The card band's changed rows. */
 export class SaveQtyRatesCardDto {

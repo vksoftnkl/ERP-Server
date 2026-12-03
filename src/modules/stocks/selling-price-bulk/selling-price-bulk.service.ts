@@ -23,7 +23,7 @@ import {
 import { PriceBucketsQueryDto } from './dto/price-buckets-query.dto';
 import { PriceScheduleQueryDto } from './dto/price-schedule-query.dto';
 import { SaveSellingPriceBulkDto, SaveSellingPriceRowDto } from './dto/save-selling-price-bulk.dto';
-import { resolveBelowCostAction, resolveBelowCostPolicy } from './below-cost-policy.helper';
+import { resolveBelowCostAction, resolveBelowCostPolicy, resolveSkipMrp } from './below-cost-policy.helper';
 import { exclusiveOfTax, markupReproduces, recomputeLevel } from './selling-price-math.helper';
 import { resolveTargetScope, type ScopeResolution } from './selling-price-scope.helper';
 import { stockCostWithGst, stockFirstCostRate } from './stock-cost.reader';
@@ -74,6 +74,7 @@ import {
 } from '../../Inventory/item-price-log/types/price-change-log.types';
 import { assertMenuRight } from '../../../common/posting/rights';
 import { wordingFor } from '../../../common/error-wording/error-wording';
+import { AuthErrorCode } from '../../auth/types/auth-error-codes';
 
 /** Notes 119 — the code each Q26 verdict is refused with. */
 const PRICE_VERDICT_CODES: Readonly<Record<PriceVerdict, StockErrorCode>> = {
@@ -179,6 +180,18 @@ export interface PrepareBulkContext {
     key: { mrp: number | null; salePrice: number | null },
     cost: RowCost,
   ) => boolean;
+  /**
+   * CSP test fixes (owner 2026-12-03, "all recommended") — POST /stock/price-bulk only (saveBulk:
+   * menu 30, the Ctrl+R popup, the purchase view, a scheduled save). Absent (menu 244, whose 0
+   * means "this level has no price"): neither rule runs.
+   *   S1 (Q1 / Q2) — a level sent with no price, a blank one or one ≤ 0 → 422 STOCK_PRICE_ZERO;
+   *      a row with no level → 422 STOCK_PRICE_NO_LEVELS. Before any candidate is built.
+   *   S2 (Q3) — on a line with no MRP bucket of an item that does not track MRP, a level above
+   *      the line's MRP (the maxPrice sent, else the stored ipm_max_price of the row pricing the
+   *      key) → 422 STOCK_PRICE_ABOVE_MRP rule TYPED_MRP, thrown with Q26's refusals — unless
+   *      `skipMrp` (inventory.skip_mrp on). Only the rows and active levels sent are judged.
+   */
+  menu30Rules?: { skipMrp: boolean };
 }
 
 /**
@@ -281,6 +294,8 @@ export class SellingPriceBulkService {
     queryDto: ListSellingPriceQueryDto,
   ): Promise<{ items: SellingPriceGridLineRow[]; meta: SellingPriceLinePageMeta }> {
     await this.assertCanEditPrices();
+    this.assertCompanyAllowed(queryDto.companyId);
+    await this.assertBranchOfCompany(queryDto.companyId, queryDto.branchId);
     await this.assertBranchAllowed(queryDto.branchId);
     const limit = Math.min(queryDto.limit ?? DEFAULT_PRICE_GRID_LIMIT, MAX_PRICE_GRID_LIMIT);
     const offset = Math.max(queryDto.offset ?? 0, 0);
@@ -416,6 +431,8 @@ export class SellingPriceBulkService {
    */
   async listBuckets(itemId: string, queryDto: PriceBucketsQueryDto): Promise<SellingPriceRow[]> {
     await this.assertCanEditPrices();
+    this.assertCompanyAllowed(queryDto.companyId);
+    await this.assertBranchOfCompany(queryDto.companyId, queryDto.branchId);
     await this.assertBranchAllowed(queryDto.branchId);
     const records = await this.gateway.listBuckets(itemId, queryDto.companyId, queryDto.branchId);
     return this.toGridRows(records, 0);
@@ -432,6 +449,9 @@ export class SellingPriceBulkService {
     // the scope. A downgraded scope would be a save that silently did something
     // other than what the header radio said.
     await this.assertCanEditPrices();
+    // CSP test fixes S3 (Q8) — the body's company is the one this login works in.
+    this.assertCompanyAllowed(dto.companyId);
+    await this.assertBranchOfCompany(dto.companyId, dto.branchId);
     // P1 §4.6 — another branch is head office only; then the body's scope and each line's.
     await this.assertBranchAllowed(dto.branchId);
     this.assertScopeAllowed(dto.scope ?? 'BRANCH');
@@ -440,7 +460,7 @@ export class SellingPriceBulkService {
     const via = dto.originMenuId ? await this.describeOriginMenu(dto.originMenuId) : null;
 
     const confirmed = dto.confirmed === true;
-    const policy = await this.resolveBelowCostPolicy(dto);
+    const { policy, skipMrp } = await this.resolveSavePolicy(dto);
     const actor = resolveActor(dto.userId, this.requestContext.getUserId());
 
     return this.prisma.$transaction(async (tx) => {
@@ -450,10 +470,13 @@ export class SellingPriceBulkService {
       }
       // P1 A1 — a line that sends no cost keeps its own (menu 30 / Ctrl+R only). 2026-11-27 — the
       // purchase view's own rows are judged on their own cost only.
+      // CSP test fixes S1 / S2 (owner 2026-12-03) — zero / missing prices and prices above a plain
+      // line's MRP are refused on this route, the purchase view's save included.
       const prepared = await this.prepareBulk(tx, dto, {
         actor,
         policy,
         keepLineCost: true,
+        menu30Rules: { skipMrp },
         ...(purchase?.ownCostOnly ? { ownCostOnly: purchase.ownCostOnly } : {}),
       });
       // P2 §7.3 — a save from the purchase view: the rows locked once, sorted (S5), then B5 (a later
@@ -553,6 +576,10 @@ export class SellingPriceBulkService {
       taxRates,
     );
     this.assertUnitsBelong(dto.rows, costs);
+    // CSP test fixes S1 — before a candidate is built (a missing price has nothing to recompute).
+    if (ctx.menu30Rules) {
+      await this.assertLevelsPriced(tx, dto.rows, costs);
+    }
 
     const candidates = dto.rows.map((row, index) =>
       this.toCandidate(row, index, dto.companyId, ctx.actor, taxRates, costs[index], ctx),
@@ -612,11 +639,16 @@ export class SellingPriceBulkService {
     }
 
     const blocking = problems.filter((problem) => !CONFIRMABLE_VERDICTS.includes(problem.verdict));
-    if (blocking.length) {
+    // CSP test fixes S2 — above a plain line's typed / stored MRP: a refusal too (no CHECK behind it).
+    const aboveLineMrp =
+      ctx.menu30Rules && !ctx.menu30Rules.skipMrp
+        ? this.aboveLineMrp(dto.rows, candidates, costs, { activeLevels, levelNames })
+        : [];
+    if (blocking.length || aboveLineMrp.length) {
       // Above MRP and below min abort ALWAYS — `confirmed` never reaches
       // here. `ck_ipm_not_above_mrp` would refuse the first anyway; the
       // second has NO constraint behind it, so this is its only enforcement.
-      this.throwProblems(blocking, 'These prices cannot be saved');
+      this.throwProblems(blocking, 'These prices cannot be saved', aboveLineMrp);
     }
 
     const belowCost = problems.filter((problem) => problem.verdict === 'BELOW_COST');
@@ -877,6 +909,8 @@ export class SellingPriceBulkService {
   async listSchedule(queryDto: PriceScheduleQueryDto): Promise<SellingPriceScheduleRow[]> {
     // Review S5 — the same rights as the grid: Edit on menu 30, and another branch is head office only.
     await this.assertCanEditPrices();
+    this.assertCompanyAllowed(queryDto.companyId);
+    await this.assertBranchOfCompany(queryDto.companyId, queryDto.branchId);
     await this.assertBranchAllowed(queryDto.branchId);
     const records = await this.gateway.listScheduled(
       queryDto.companyId,
@@ -922,16 +956,36 @@ export class SellingPriceBulkService {
    */
   async cancelSchedule(ipmId: string): Promise<SellingPriceScheduleCancelResult> {
     await this.assertCanEditPrices();
+    // CSP test fixes S3 — a login working in no company cancels nothing (before the row is read).
+    this.assertCompanyAllowed(null);
+    const work = this.requestContext.getCompanyId()!;
     const actor = resolveActor(undefined, this.requestContext.getUserId());
     return this.prisma.$transaction(async (tx) => {
-      const row = await this.gateway.lockScheduledRow(tx, ipmId);
-      if (!row || row.isDeleted) {
+      const notFound: () => never = () =>
         throwStockNotFound<StockErrorDetail>(
           'Scheduled price not found',
           'ipmId',
           `No live price row ${ipmId}.`,
           StockErrorCode.PRICE_SCHEDULE_NOT_FOUND,
         );
+      // CSP review R7 / R3 (2026-12-03) — a row of another company, or one (shared ones too) at
+      // a branch of another company, answers exactly like an id with no row: the same 404 and
+      // message, so the route never tells that another company's row exists. A row every company
+      // reads (ipm_company_id NULL, at no branch or one of this company's) is in this company's
+      // schedule list and may be cancelled. D4 — ownership is decided on a plain read, so
+      // another company's row is never locked; only this company's is (FOR UPDATE) below.
+      const owner = await this.gateway.scheduledRowOwner(tx, ipmId);
+      if (
+        !owner ||
+        owner.isDeleted ||
+        (owner.companyId !== null && owner.companyId.toLowerCase() !== work.toLowerCase()) ||
+        (owner.branchId !== null && !(await this.gateway.branchOfCompany(tx, work, owner.branchId)))
+      ) {
+        notFound();
+      }
+      const row = await this.gateway.lockScheduledRow(tx, ipmId);
+      if (!row || row.isDeleted) {
+        notFound();
       }
       if (row.started) {
         throwStockConflict<StockErrorDetail>('This price is already in force', [
@@ -1200,9 +1254,13 @@ export class SellingPriceBulkService {
 
   /**
    * P1 §4.6 — a line's own scope (rows[].scope) of CHAIN is head office's, as the body's is:
-   * 403 STOCK_PRICE_CHAIN_HQ_ONLY naming the line, before anything is read or written.
+   * 403 STOCK_PRICE_CHAIN_HQ_ONLY naming the line, before anything is read or written. Also
+   * Qty-wise Prices' card rows (menu 244, review D6), with that screen's field path.
    */
-  private assertRowScopesAllowed(rows: readonly SaveSellingPriceRowDto[]): void {
+  assertRowScopesAllowed(
+    rows: ReadonlyArray<Pick<SaveSellingPriceRowDto, 'scope' | 'lineNo'>>,
+    fieldOf: (lineNo: number, index: number) => string = (lineNo) => `rows.${lineNo}.scope`,
+  ): void {
     if (isHqUserType(this.requestContext.getUserType())) {
       return;
     }
@@ -1215,7 +1273,7 @@ export class SellingPriceBulkService {
     throwStockForbidden<StockErrorDetail>(
       'These prices cannot be saved',
       wrong.map(({ row, index }) => ({
-        field: `rows.${row.lineNo ?? index + 1}.scope`,
+        field: fieldOf(row.lineNo ?? index + 1, index),
         code: StockErrorCode.PRICE_CHAIN_HQ_ONLY,
         message:
           `Line ${row.lineNo ?? index + 1}: only an HQ user may save prices for all branches. ` +
@@ -1248,6 +1306,266 @@ export class SellingPriceBulkService {
           : 'This login has no branch of its own (no device branch, no branch on the user), so only head office may work on prices.',
       },
     ]);
+  }
+
+  /**
+   * CSP test fixes S3 (owner 2026-12-03, Q8) — every route of this module works only in the
+   * company this login works in: the token's home company (user_master.usr_company_id), else,
+   * for an ADMIN / SUPER ADMIN with none, the company picked at login (X-Company-Id, checked by
+   * AccessTokenGuard — the 02-12 header rule; RequestContextService.getCompanyId answers both).
+   * The desktop screens send the session company (AppSession::companyId; the filter's branch
+   * list is "this company's branches"). Since review D1 the companies lookup lists every active
+   * company (the home company first), so after a Switch Company the session — and the request —
+   * may name another company: refused here, worded "Switch Company (top bar) to your own
+   * company" (variant field=companyId). A login working in no company (no home company and no
+   * picked one) is refused too. `companyId` null = only "works in a company" (the
+   * schedule's cancel, before its row is read). 403 AUTH_COMPANY_NOT_ALLOWED, field `field`
+   * (companyId on the body / query routes); a login in no company: field `usrCompanyId` (review
+   * R2: its own wording, "Your login has no company"). Before anything is read. Also Qty-wise
+   * Prices (menu 244, review R4).
+   */
+  assertCompanyAllowed(companyId: string | null, field = 'companyId'): void {
+    const work = this.requestContext.getCompanyId();
+    if (!work) {
+      throwStockForbidden<StockErrorDetail>('This login has no company', [
+        {
+          field: 'usrCompanyId',
+          code: AuthErrorCode.COMPANY_NOT_ALLOWED,
+          message:
+            'This login works in no company (no home company, and none picked at login), so it ' +
+            'cannot see or change prices. Ask the admin to set its company.',
+        },
+      ]);
+    }
+    if (companyId === null || companyId.toLowerCase() === work.toLowerCase()) {
+      return;
+    }
+    throwStockForbidden<StockErrorDetail>("Another company's prices", [
+      {
+        field,
+        code: AuthErrorCode.COMPANY_NOT_ALLOWED,
+        message:
+          `Company ${companyId} is not the company this login works in (${work}): its prices ` +
+          'cannot be seen or changed from here.',
+      },
+    ]);
+  }
+
+  /**
+   * CSP test fixes S3b (2026-12-03, the 02-12 header rule's "a branch is its company's") — the
+   * request's branch must be a branch of the request's company, the one S3 allowed (it runs right
+   * after assertCompanyAllowed). Any branch of that company, active or not, passes to today's
+   * store-user check (assertBranchAllowed), unchanged. No branch sent = no check. 403
+   * AUTH_BRANCH_NOT_ALLOWED, field `branchId`, before anything else is read.
+   */
+  async assertBranchOfCompany(companyId: string, branchId: string | null | undefined, field = 'branchId'): Promise<void> {
+    if (!branchId || (await this.gateway.branchOfCompany(this.prisma, companyId, branchId))) {
+      return;
+    }
+    throwStockForbidden<StockErrorDetail>("Another company's branch", [
+      {
+        field,
+        code: AuthErrorCode.BRANCH_NOT_ALLOWED,
+        message:
+          `Branch ${branchId} is not a branch of company ${companyId}: its prices cannot be seen ` +
+          'or changed from here.',
+      },
+    ]);
+  }
+
+  /**
+   * CSP test fixes S1 (owner 2026-12-03, Q1 / Q2) — every row sends at least one level, and every
+   * level sent carries a price above 0. A level priced 0 used to be left out by the screen and
+   * the writer's COALESCE kept the old price ("1 line saved", nothing changed); now 0, blank,
+   * null, missing or below 0 is refused, and so is a row with no level (it was a plain 400).
+   * 422, nothing written: STOCK_PRICE_NO_LEVELS (field rows.<n>.levels) and STOCK_PRICE_ZERO
+   * (field rows.<n>.levels.<level>.price, `level` the ordinal 1–4), each with lineNo, itemId,
+   * uomId and params n / item / unit (+ level, price). The level names are read only to refuse.
+   */
+  private async assertLevelsPriced(
+    tx: Prisma.TransactionClient,
+    rows: readonly SaveSellingPriceRowDto[],
+    costs: readonly RowCost[],
+  ): Promise<void> {
+    const empty: Array<{ index: number }> = [];
+    const unpriced: Array<{ index: number; level: number; price: number | null }> = [];
+    rows.forEach((row, index) => {
+      const levels = row.levels ?? [];
+      if (!levels.length) {
+        empty.push({ index });
+        return;
+      }
+      for (const level of levels) {
+        const price = level.price ?? null;
+        if (price === null || !(price > 0)) {
+          unpriced.push({ index, level: level.level, price });
+        }
+      }
+    });
+    if (!empty.length && !unpriced.length) {
+      return;
+    }
+    const names = new Map((await this.gateway.priceLevels(tx)).map((level) => [level.level, level.name]));
+    const of = (index: number) => {
+      const n = rows[index].lineNo ?? index + 1;
+      const item = costs[index]?.itemName ?? '';
+      const unit = costs[index]?.unitName ?? '';
+      return { n, item, unit, at: `Line ${n} · ${item}${unit ? ` · ${unit}` : ''}` };
+    };
+    const errors: StockErrorDetail[] = [
+      ...empty.map(({ index }) => {
+        const { n, item, unit, at } = of(index);
+        return {
+          field: `rows.${n}.levels`,
+          code: StockErrorCode.PRICE_NO_LEVELS,
+          message: `${at}: no level has a price. Type a price above 0.`,
+          lineNo: n,
+          itemId: rows[index].itemId,
+          uomId: rows[index].uomId,
+          params: { n, item, unit },
+        } as StockErrorDetail;
+      }),
+      ...unpriced.map(({ index, level, price }) => {
+        const { n, item, unit, at } = of(index);
+        const name = names.get(level) ?? `Level ${level}`;
+        return {
+          field: `rows.${n}.levels.${level}.price`,
+          code: StockErrorCode.PRICE_ZERO,
+          message:
+            `${at}: the ${name} price ` +
+            (price === null ? 'is missing' : `cannot be ${new Prisma.Decimal(price).toFixed(2)}`) +
+            ' — type a price above 0.',
+          lineNo: n,
+          level,
+          itemId: rows[index].itemId,
+          uomId: rows[index].uomId,
+          price,
+          params: {
+            n,
+            item,
+            unit,
+            level: name,
+            ...(price === null ? {} : { price: new Prisma.Decimal(price).toFixed(2) }),
+          },
+        } as StockErrorDetail;
+      }),
+    ];
+    throwStockUnprocessable<StockErrorDetail>('These prices cannot be saved', errors);
+  }
+
+  /**
+   * CSP test fixes S2 (owner 2026-12-03, Q3) — a line priced above the MRP the screen shows it
+   * against (review R5, the screen is the reference: SellingPriceLinesGrid::shownMrp). Judged: a
+   * row of this save whose key has no MRP after the item's policy — a plain item's headline, an
+   * MRP item's "other MRPs" headline, a "sold at" line. An MRP line keeps its own rule
+   * (validateRows' ABOVE_MRP, held by ck_ipm_not_above_mrp too). Its MRP:
+   *   SENT      the maxPrice the row sends (what it will store; 0 = none);
+   *   STORED    else the stored ipm_max_price of the row pricing the key at the branch (the line's
+   *             own, else the headline; an MRP item's headline: the MRP typed on the item card);
+   *   HEADLINE  else, for a "sold at" line whose own is 0, the unit's headline MRP at the branch.
+   * Each ACTIVE level whose price (with tax, as shown) is above it is refused — only a level
+   * the save CHANGES (review R6, owner: the line's own stored price differs; a new line: every
+   * level), so an old price above the MRP never blocks a cost or another level's edit. But when
+   * the row SENDS an MRP that differs (2 dp) from the line's EFFECTIVE stored one — what the
+   * screen showed: the row the resolver answers for the key at the branch (its own, else the
+   * chain's; company before shared; else the headline's), 0 only when nothing prices it (review
+   * D2, owner: "re-judge when MRP moves") — every active priced level of the line is judged
+   * against the new MRP, moved or not; the levels not sent too, at their stored price
+   * (`mrpMoved`). A branch copy of a chain line sending the chain's MRP is no move.
+   * The caller skips this under inventory.skip_mrp.
+   */
+  private aboveLineMrp(
+    rows: readonly SaveSellingPriceRowDto[],
+    candidates: readonly PriceCandidateWrite[],
+    costs: readonly RowCost[],
+    opts: { activeLevels: readonly number[]; levelNames: ReadonlyMap<number, string> },
+  ): StockErrorDetail[] {
+    const errors: StockErrorDetail[] = [];
+    candidates.forEach((candidate, index) => {
+      const cost = costs[index];
+      if (candidate.mrp !== null) {
+        return;
+      }
+      const sent = rows[index].maxPrice;
+      const own = cost.storedMaxPrice ?? null;
+      const from: 'SENT' | 'STORED' | 'HEADLINE' =
+        sent !== undefined && sent !== null
+          ? 'SENT'
+          : (own ?? 0) > 0 || candidate.salePrice === null
+            ? 'STORED'
+            : 'HEADLINE';
+      const raw = from === 'SENT' ? sent : from === 'STORED' ? own : (cost.headlineMaxPrice ?? null);
+      if (raw === null || raw === undefined) {
+        return;
+      }
+      const mrp = new Prisma.Decimal(raw);
+      if (!mrp.greaterThan(0)) {
+        return;
+      }
+      const unit = cost.unitName ?? candidate.unitName ?? '';
+      const at = `Line ${candidate.lineNo} · ${candidate.itemName}${unit ? ` · ${unit}` : ''}`;
+      const itemCard = cost.trackMrp && candidate.salePrice === null && from === 'STORED';
+      const ownPrices = cost.exactLine ? cost.prices : undefined;
+      // D2 — the row moves the line's MRP (vs the effective stored one, as R6 compares prices):
+      // every priced level is judged against the new one.
+      const shownMrp = new Prisma.Decimal(cost.storedMaxPrice ?? 0);
+      const mrpMoved = from === 'SENT' && !mrp.toDecimalPlaces(2).equals(shownMrp.toDecimalPlaces(2));
+      const sentLevels = new Set<number>(candidate.levels.map((level) => level.level));
+      const judged: Array<{ level: number; price: number }> = [
+        ...candidate.levels.map((level) => ({ level: level.level, price: level.price })),
+        // the levels the row does not send keep their stored price (the writer's COALESCE)
+        ...(mrpMoved && ownPrices
+          ? ownPrices
+              .map((price, at0) => ({ level: at0 + 1, price }))
+              .filter((level) => !sentLevels.has(level.level) && level.price > 0)
+          : []),
+      ];
+      for (const level of judged) {
+        if (!opts.activeLevels.includes(level.level)) {
+          continue;
+        }
+        const price = new Prisma.Decimal(level.price);
+        if (!price.greaterThan(mrp)) {
+          continue;
+        }
+        // R6 — the line's own stored price, unchanged (and its MRP not moved): not judged.
+        const stored = ownPrices?.[level.level - 1];
+        if (
+          !mrpMoved &&
+          stored !== undefined &&
+          price.toDecimalPlaces(2).equals(new Prisma.Decimal(stored).toDecimalPlaces(2))
+        ) {
+          continue;
+        }
+        const name = opts.levelNames.get(level.level) ?? `Level ${level.level}`;
+        const above = itemCard
+          ? `the item's MRP ${mrp.toFixed(2)} (typed on the item card)`
+          : `the MRP ${mrp.toFixed(2)}`;
+        errors.push({
+          field: `rows.${candidate.lineNo}.levels.${level.level}.price`,
+          code: StockErrorCode.PRICE_ABOVE_MRP,
+          rule: 'TYPED_MRP',
+          message: `${at}: ${name} ${price.toFixed(2)} is above ${above}. Lower the price, or correct the MRP.`,
+          lineNo: candidate.lineNo,
+          level: level.level,
+          itemId: candidate.itemId,
+          uomId: candidate.uomId,
+          price: level.price,
+          mrp: mrp.toNumber(),
+          mrpFrom: from,
+          mrpMoved,
+          params: {
+            n: candidate.lineNo,
+            item: candidate.itemName,
+            unit,
+            level: name,
+            price: price.toFixed(2),
+            mrp: mrp.toFixed(2),
+          },
+        } as StockErrorDetail);
+      }
+    });
+    return errors;
   }
 
   /** The caller's own branch: the token's (device) branch, else the user's. Lower-cased. */
@@ -1354,6 +1672,8 @@ export class SellingPriceBulkService {
       codePrefix: 'STOCK_PRICE',
       action: "remove a branch's own price (Back to all branches)",
     });
+    this.assertCompanyAllowed(dto.companyId);
+    await this.assertBranchOfCompany(dto.companyId, dto.branchId);
     await this.assertBranchAllowed(dto.branchId);
     const actor = resolveActor(undefined, this.requestContext.getUserId());
     return this.prisma.$transaction(async (tx) => {
@@ -1496,15 +1816,20 @@ export class SellingPriceBulkService {
     return name ? `via ${name} (menu ${menuId})` : `via menu ${menuId}`;
   }
 
-  /** §0.3 — through the resolver, never by querying app_setting_value. */
-  private async resolveBelowCostPolicy(dto: SaveSellingPriceBulkDto): Promise<BelowCostPolicy> {
+  /**
+   * §0.3 — through the resolver, never by querying app_setting_value: the below-cost policy and
+   * (CSP test fixes S2, 2026-12-03) inventory.skip_mrp, from one read.
+   */
+  private async resolveSavePolicy(
+    dto: SaveSellingPriceBulkDto,
+  ): Promise<{ policy: BelowCostPolicy; skipMrp: boolean }> {
     const effective = await this.appSettingValueService.resolveEffective({
       companyId: dto.companyId,
       branchId: dto.branchId,
       deviceId: this.requestContext.getDeviceId() ?? undefined,
       userId: dto.userId ?? this.requestContext.getUserId() ?? undefined,
     });
-    return resolveBelowCostPolicy(effective);
+    return { policy: resolveBelowCostPolicy(effective), skipMrp: resolveSkipMrp(effective) };
   }
 
   /**
@@ -1698,7 +2023,9 @@ export class SellingPriceBulkService {
         : {}),
       ...(row.maxPrice !== undefined && row.maxPrice !== null ? { maxPrice: row.maxPrice } : {}),
       levels: row.levels.map((level) => {
-        const value = recomputeLevel(level.level as PriceLevel, level.price, taxPerc, costRate);
+        // S1 (2026-12-03): POST /stock/price-bulk refused a missing / ≤ 0 price before this
+        // (assertLevelsPriced); menu 244 and the purchase post always send a number.
+        const value = recomputeLevel(level.level as PriceLevel, level.price ?? 0, taxPerc, costRate);
         const sent = level.markupPerc;
         const keep =
           sent !== undefined &&
@@ -1814,10 +2141,15 @@ export class SellingPriceBulkService {
     };
   }
 
-  private throwProblems(problems: SellingPriceProblem[], message: string): never {
+  private throwProblems(
+    problems: SellingPriceProblem[],
+    message: string,
+    /** CSP test fixes S2 — refusals already in their final shape (STOCK_PRICE_ABOVE_MRP rule TYPED_MRP). */
+    extra: readonly StockErrorDetail[] = [],
+  ): never {
     throwStockUnprocessable<StockErrorDetail>(
       message,
-      problems.map((problem) => ({
+      [...problems.map((problem) => ({
         field: `rows.${problem.lineNo}`,
         code: PRICE_VERDICT_CODES[problem.verdict],
         message: `Line ${problem.lineNo}: ${problem.message}`,
@@ -1826,7 +2158,7 @@ export class SellingPriceBulkService {
         ...(problem.params ? { params: problem.params } : {}),
         ...(problem.branchId ? { branchId: problem.branchId, branchName: problem.branchName } : {}),
         ...(problem.level !== null ? { level: problem.level } : {}),
-      })),
+      })), ...extra],
     );
   }
 

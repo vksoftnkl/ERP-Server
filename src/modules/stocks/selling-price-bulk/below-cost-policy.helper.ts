@@ -3,6 +3,7 @@ import {
   BELOW_COST_POLICIES,
   BELOW_COST_PRICE_SETTING_KEY,
   DEFAULT_BELOW_COST_POLICY,
+  SKIP_MRP_SETTING_KEY,
   type BelowCostAction,
   type BelowCostPolicy,
 } from './types/selling-price-bulk.types';
@@ -30,6 +31,17 @@ export function resolveBelowCostPolicy(
   return (BELOW_COST_POLICIES as readonly string[]).includes(value ?? '')
     ? (value as BelowCostPolicy)
     : DEFAULT_BELOW_COST_POLICY;
+}
+
+/**
+ * CSP test fixes S2 (owner 2026-12-03) — `inventory.skip_mrp` out of what resolveEffective
+ * answered: on = the company prints no MRP, so a price above a plain line's MRP is not refused.
+ * The purchase post's step reads the key with the same tokens (PurchasePriceStepGateway
+ * .stepSettings); absent or anything else = off (the seeded default).
+ */
+export function resolveSkipMrp(effective: readonly AppSettingEffectiveItem[]): boolean {
+  const item = effective.find((entry) => entry.asdKey === SKIP_MRP_SETTING_KEY);
+  return ['true', '1', 'yes', 'y', 'on'].includes(item?.value?.trim().toLowerCase() ?? '');
 }
 
 /**

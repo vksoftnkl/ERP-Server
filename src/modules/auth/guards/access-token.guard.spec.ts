@@ -51,6 +51,7 @@ describe('AccessTokenGuard', () => {
   let setCompanyId: jest.Mock;
   let setBranchId: jest.Mock;
   let setHeaderBranchId: jest.Mock;
+  let setHomeCompanyId: jest.Mock;
   let findUnique: jest.Mock;
   let companyFind: jest.Mock;
   let branchFind: jest.Mock;
@@ -63,6 +64,7 @@ describe('AccessTokenGuard', () => {
     setCompanyId = jest.fn();
     setBranchId = jest.fn();
     setHeaderBranchId = jest.fn();
+    setHomeCompanyId = jest.fn();
     findUnique = jest.fn().mockResolvedValue({ usrMustChangePassword: true });
     companyFind = jest.fn().mockResolvedValue(null);
     branchFind = jest.fn().mockResolvedValue(null);
@@ -76,6 +78,7 @@ describe('AccessTokenGuard', () => {
         setCompanyId,
         setBranchId,
         setHeaderBranchId,
+        setHomeCompanyId,
         setDeviceId: jest.fn(),
       } as unknown as RequestContextService,
       { assertTokenEpoch: jest.fn() } as unknown as AuthEpochService,
@@ -111,6 +114,7 @@ describe('AccessTokenGuard', () => {
     expect(assertActive).toHaveBeenCalled();
     expect(setUserId).toHaveBeenCalledWith(CLAIMS.sub);
     expect(setCompanyId).toHaveBeenCalledWith(CLAIMS.company_id);
+    expect(setHomeCompanyId).toHaveBeenCalledWith(CLAIMS.company_id);
   });
 
   it('@OptionalAuth still refuses a malformed or bad token', async () => {
@@ -202,6 +206,9 @@ describe('AccessTokenGuard', () => {
       branchFind.mockResolvedValue({ brId: ACME });
       await expect(guard.canActivate(contextFor({}, 'Bearer abc', PICKED))).resolves.toBe(true);
       expect(setCompanyId).toHaveBeenLastCalledWith(AMAZON);
+      // CSP review R1: the picked company is the request's, never the login's home company
+      expect(setHomeCompanyId).toHaveBeenCalledWith(null);
+      expect(setHomeCompanyId).toHaveBeenCalledTimes(1);
       expect(setHeaderBranchId).toHaveBeenCalledWith(ACME);
       // the counter branch (own-branch rights) stays the token's: none
       expect(setBranchId).toHaveBeenCalledWith(null);
