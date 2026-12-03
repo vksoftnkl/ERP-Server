@@ -67,7 +67,10 @@ export class ItemQtyRatesController {
       "the answering row's own cost (rowCost / rowCostWot) beside the stock average (stockAvg), " +
       'cardCost (what the Cost column shows and slabs are judged by), profitType, costEditable / ' +
       'mrpEditable (Plain-stock headline row with menu 30 EDIT) and scheduledFrom. slabs: every ' +
-      'live slab of the item, all scopes, as /item-qty-prices/get answers them. 403 ' +
+      'live slab of the item, all scopes and companies, as /item-qty-prices/get answers them, ' +
+      'plus iqp_other_company (true: the slab belongs to another company than companyId — its ' +
+      "company, else its branch's company; show it read-only; test fixes S3 / review R1). units[] " +
+      'carries unitDecimals (item_unit_master.unit_decimal_count, review R6). 403 ' +
       'ITEM_QTY_PRICE_RIGHT_VIEW without menu 244 VIEW; 404 LOOKUP_ITEM_NOT_FOUND for an item not ' +
       'there at this company and branch.',
   })
@@ -102,10 +105,21 @@ export class ItemQtyRatesController {
       'is unchanged (the stored cost and w/o tax are kept). Then, nothing written: ' +
       'costPrice / maxPrice on an item that is not Plain stock 422 _COST_NOT_PLAIN_STOCK / ' +
       "_MRP_NOT_PLAIN_STOCK; Change Selling Price's checks (422 STOCK_PRICE_*); a headline's prices " +
-      'above its MRP after the save 422 ITEM_QTY_PRICE_ABOVE_MRP; every live slab in force today or ' +
-      'later at this company / branch judged against the card after the save — zero or less, above ' +
-      'MRP, below Min refuse (422), below cost by inventory.below_cost_price (restrict 422, warning ' +
-      'asks, allow reports); a By User unit whose cost changed and prices did not asks. A refusal ' +
+      'above its MRP after the save 422 ITEM_QTY_PRICE_ABOVE_MRP; the live slabs in force today or ' +
+      'later at this company / branch judged against the card after the save — test fixes S1 ' +
+      '(2026-12-03): a slab this save adds or changes, and an untouched saved slab only when its ' +
+      "unit's card moves under it (the price it works on, the cost, the Min, the MRP) — zero or " +
+      'less, above MRP, below Min refuse (422), below cost by inventory.below_cost_price (restrict ' +
+      '422, warning asks, allow reports); a By User unit whose cost changed and prices did not ' +
+      'asks. A slab % off below 0, or 100 and above, is 422 ITEM_QTY_PRICE_PCT_RANGE, a ₹ off / fixed ' +
+      'price below 0 422 _VALUE_NEGATIVE (field slabs.<i>.<figure>), before anything is read. A ' +
+      'slab or delete of another company than companyId (stored, or after the save) is 403 ' +
+      'AUTH_COMPANY_NOT_ALLOWED (rule OTHER_COMPANY_SLAB, field slabs.<i>.iqp_company_id / ' +
+      "deleteSlabIds.<i>); a company-blank slab is its branch's company's, and only a company-blank, " +
+      'branch-blank slab is for every company. An item this company / branch cannot see is 404 ' +
+      'LOOKUP_ITEM_NOT_FOUND before any slab check. A slab added or changed ' +
+      "with a branch must name a branch of its company (company blank: of companyId), else 403 " +
+      'AUTH_BRANCH_NOT_ALLOWED (rule SLAB_BRANCH_OF_COMPANY, field slabs.<i>.iqp_branch_id). A refusal ' +
       'answers 422 with errors[] and problems[]; an ask answers 200 needsConfirm with problems[] ' +
       '(re-post with confirmed: true). Then deletes, the card (this branch, from today, logged ' +
       'CHANGE_SELLING_PRICE "via Qty-wise Prices (menu 244)"), the slabs; a slab overlap (409 ' +

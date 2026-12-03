@@ -344,8 +344,10 @@ describe('Item masters, notes 139 (e2e — one rolled-back transaction)', () => 
         slab({ ...base, iqp_from_qty: 50, iqp_price_mode: 'F', iqp_disc_pct: null }),
       ),
     ).toBe('400 ITEM_QTY_PRICE_VALUE_REQUIRED @iqp_price');
+    // Qty-wise Prices test fixes S2 (owner Q5, 2026-12-03): a coded 422, no longer the DTO's
+    // plain VALIDATION_MAX 400.
     expect(await refused(() => slab({ ...base, iqp_from_qty: 50, iqp_disc_pct: 150 }))).toBe(
-      '400 VALIDATION_MAX @iqp_disc_pct',
+      '422 ITEM_QTY_PRICE_PCT_RANGE @iqp_disc_pct',
     );
 
     // The upper bound is exclusive, so 10–20 only touches 1–10; a slab after

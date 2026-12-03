@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { SaveItemQtyPriceDto } from '../items-qty-price-master/dto/save-item-qty-price.dto';
-import type { QtySlab } from '../items-qty-price-master/qty-slab.rules';
+import { dayOfInput, type QtySlab, type SlabCard } from '../items-qty-price-master/qty-slab.rules';
 import {
   belowCostSeverity,
   cardProblems,
@@ -9,10 +9,13 @@ import {
   pricesAfter,
   sameCost,
   sameKey,
+  sameSlabFigures,
   scheduledFromOf,
   slabAfterSave,
+  slabBasisMoved,
   slabProblemField,
   slabProblems,
+  slabsJudgedNow,
   slabsToJudge,
   storedCardRowOf,
   unitCardAfter,
@@ -308,6 +311,24 @@ describe('item-qty-rates.rules', () => {
       });
       expect(after.slab.fromQty.toFixed()).toBe('0');
     });
+
+    it('review R5: a sent date is the day the writer stores (one parse), not its first ten characters', () => {
+      expect(dayOfInput('2026-12-03')).toBe('2026-12-03');
+      expect(dayOfInput('2026-12-03T23:00:00-10:00')).toBe('2026-12-04');
+      expect(dayOfInput('2026-12-03T00:30:00+05:30')).toBe('2026-12-02');
+      expect(dayOfInput('not a date')).toBe('not a date');
+      const after = slabAfterSave(
+        dto({ iqp_effective_from: '2026-12-03T23:00:00-10:00', iqp_effective_to: '2026-12-31T20:00:00-05:00' }),
+        null,
+      );
+      expect([after.slab.effectiveFrom, after.slab.effectiveTo]).toEqual(['2026-12-04', '2027-01-01']);
+      // so a slab sent with the stored day in another zone's clock is a change only when the day moves
+      const old: StoredSlab = { uomId: PC, slab: qtySlab({ iqpId: 'S1', effectiveFrom: '2026-12-04' }) };
+      const same = slabAfterSave(dto({ iqp_id: 'S1', iqp_effective_from: '2026-12-03T23:00:00-10:00' }), old);
+      expect(sameSlabFigures(same, old)).toBe(true);
+      const moved = slabAfterSave(dto({ iqp_id: 'S1', iqp_effective_from: '2026-12-04T23:00:00-10:00' }), old);
+      expect(sameSlabFigures(moved, old)).toBe(false);
+    });
   });
 
   describe('slabsToJudge (C7)', () => {
@@ -378,6 +399,103 @@ describe('item-qty-rates.rules', () => {
       // the edit keeps the stored scope (company / branch) and is judged here
       expect(judged[0].slab).toMatchObject({ companyId: COMPANY, branchId: BRANCH });
       expect(judged[0].slab.price?.toFixed()).toBe('3000');
+    });
+  });
+
+  // Test fixes S1 (owner Q8 "judge only changed", 2026-12-03).
+  describe('S1 — sameSlabFigures / slabBasisMoved / slabsJudgedNow', () => {
+    const card = (overrides: Partial<SlabCard> = {}): SlabCard => ({
+      prices: [d(3600), d(3760), d(0), d(0)],
+      hasPriceRow: true,
+      cost: d(3270),
+      mrp: d(4600),
+      min: d(0),
+      basis: { inclTax: true, taxPerc: d(18) },
+      ...overrides,
+    });
+    const at = (slab: Partial<QtySlab>, uomId = BOX): StoredSlab => ({ uomId, slab: qtySlab(slab) });
+
+    it('sameSlabFigures: ids and audit aside, any figure, scope, date or flag is a change', () => {
+      const a = at({ iqpId: 'A', modifiedOn: '2026-11-01T00:00:00Z' });
+      expect(sameSlabFigures(a, at({ iqpId: 'a', companyId: COMPANY.toUpperCase() }))).toBe(true);
+      expect(sameSlabFigures(a, at({ price: d('3400.00') }))).toBe(true);
+      expect(sameSlabFigures(a, at({ price: d('3400.01') }))).toBe(false);
+      expect(sameSlabFigures(a, at({ toQty: d(50) }))).toBe(false);
+      expect(sameSlabFigures(a, at({ effectiveTo: '2026-12-31' }))).toBe(false);
+      expect(sameSlabFigures(a, at({ isActive: false }))).toBe(false);
+      expect(sameSlabFigures(a, at({ branchId: null }))).toBe(false);
+      expect(sameSlabFigures(a, at({}, PC))).toBe(false);
+    });
+
+    it('slabBasisMoved: cost / MRP / Min / a new price row move every slab of the unit', () => {
+      const slab = qtySlab({ priceMode: 'P', discPct: d(10), price: null, priceLevel: 1 });
+      expect(slabBasisMoved(slab, card(), card(), [1, 2])).toBe(false);
+      expect(slabBasisMoved(slab, card(), card({ cost: d(3300) }), [1, 2])).toBe(true);
+      expect(slabBasisMoved(slab, card(), card({ mrp: d(4500) }), [1, 2])).toBe(true);
+      expect(slabBasisMoved(slab, card(), card({ min: d(125) }), [1, 2])).toBe(true);
+      expect(slabBasisMoved(slab, card({ hasPriceRow: false }), card(), [1, 2])).toBe(true);
+    });
+
+    it('slabBasisMoved: P / R move with the price of the levels they are judged at; F only when a level gains / loses its price', () => {
+      const moved = card({ prices: [d(3650), d(3760), d(0), d(0)] });
+      const pAtWs = qtySlab({ priceMode: 'P', discPct: d(10), price: null, priceLevel: 1 });
+      const rAtRetail = qtySlab({ priceMode: 'R', flatOff: d(50), price: null, priceLevel: 2 });
+      const rBlank = qtySlab({ priceMode: 'R', flatOff: d(50), price: null, priceLevel: null });
+      expect(slabBasisMoved(pAtWs, card(), moved, [1, 2])).toBe(true);
+      expect(slabBasisMoved(rAtRetail, card(), moved, [1, 2])).toBe(false);
+      expect(slabBasisMoved(rBlank, card(), moved, [1, 2])).toBe(true);
+      // an inactive level's price is no basis of a level-blank slab
+      expect(
+        slabBasisMoved(rBlank, card(), card({ prices: [d(3600), d(3760), d(99), d(0)] }), [1, 2]),
+      ).toBe(false);
+      const fixed = qtySlab({ priceLevel: null });
+      expect(slabBasisMoved(fixed, card(), moved, [1, 2])).toBe(false);
+      expect(
+        slabBasisMoved(fixed, card({ prices: [d(3600), d(0), d(0), d(0)] }), card(), [1, 2]),
+      ).toBe(true);
+    });
+
+    it('slabsJudgedNow keeps new and changed slabs, and an untouched one only when its card moves', () => {
+      const stored: StoredSlab[] = [
+        at({ iqpId: 'UNTOUCHED' }),
+        at({ iqpId: 'SENT-SAME' }),
+        at({ iqpId: 'SENT-CHANGED' }),
+        at({ iqpId: 'OTHER-UNIT' }, PC),
+      ];
+      const entries = slabsToJudge({
+        stored,
+        sent: [
+          { iqp_id: 'sent-same', iqp_item_id: 'I', iqp_item_unit_id: BOX, iqp_effective_from: '2026-11-01' },
+          {
+            iqp_id: 'SENT-CHANGED',
+            iqp_item_id: 'I',
+            iqp_item_unit_id: BOX,
+            iqp_effective_from: '2026-11-01',
+            iqp_price: 3300,
+          },
+          { iqp_item_id: 'I', iqp_item_unit_id: BOX, iqp_effective_from: '2026-11-06', iqp_price: 3500 },
+        ] as SaveItemQtyPriceDto[],
+        deleteIds: [],
+        companyId: COMPANY,
+        branchId: BRANCH,
+        today: TODAY,
+      });
+      const ids = (cards: Map<string, { card: SlabCard; before: SlabCard }>) =>
+        slabsJudgedNow(entries, { stored, cards, activeLevels: [1, 2] }).map(
+          (e) => e.iqpId ?? `new:${e.slabIndex}`,
+        );
+      // nothing on the card moves: the changed and the new slab only
+      expect(ids(new Map([[BOX, { card: card(), before: card() }]]))).toEqual([
+        'SENT-CHANGED',
+        'new:2',
+      ]);
+      // BOX's Min moves (QSP-E06): every BOX slab is judged again; PC's is not
+      expect(ids(new Map([[BOX, { card: card({ min: d(3450) }), before: card() }]]))).toEqual([
+        'UNTOUCHED',
+        'sent-same',
+        'SENT-CHANGED',
+        'new:2',
+      ]);
     });
   });
 

@@ -3,7 +3,7 @@ import { ItemQtyPrice, Prisma } from '@prisma/client';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { DEFAULT_ACTOR } from 'src/common/utils/module-service.utils';
 import { SaveItemQtyPriceDto } from './dto/save-item-qty-price.dto';
-import { ItemsQtyPriceMasterService } from './items-qty-price-master.service';
+import { ItemsQtyPriceMasterService, slabValueErrors } from './items-qty-price-master.service';
 import { ItemQtyPriceErrorCode } from './types/item-qty-price-error-codes';
 import { PriceMasterWriter } from '../item-price-log/price-master-writer.service';
 
@@ -1286,6 +1286,498 @@ describe('ItemsQtyPriceMasterService', () => {
       await service.softDelete([IQP_ID], prisma as never);
       expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.itemQtyPrice.updateMany).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ── Qty-wise Prices test fixes 2026-12-03 (owner Q5 / Q11) ─────────────────
+  describe('S2 — slab figures in range (ITEM_QTY_PRICE_PCT_RANGE / _VALUE_NEGATIVE)', () => {
+    it('slabValueErrors: % off 0 to below 100, ₹ off and fixed price from 0; only figures sent', () => {
+      expect(slabValueErrors({ iqp_disc_pct: 0 })).toEqual([]);
+      expect(slabValueErrors({ iqp_disc_pct: 99.999 })).toEqual([]);
+      // review R2: 100 % is refused here too (the judgement skipped other-branch / inactive slabs)
+      expect(slabValueErrors({ iqp_disc_pct: 100 })).toEqual([
+        expect.objectContaining({ field: 'iqp_disc_pct', code: 'ITEM_QTY_PRICE_PCT_RANGE' }),
+      ]);
+      expect(slabValueErrors({ iqp_disc_pct: null, iqp_flat_off: 0, iqp_price: 0 })).toEqual([]);
+      expect(slabValueErrors({})).toEqual([]);
+      expect(slabValueErrors({ iqp_disc_pct: 120 }, 'slabs.2.')).toEqual([
+        expect.objectContaining({ field: 'slabs.2.iqp_disc_pct', code: 'ITEM_QTY_PRICE_PCT_RANGE' }),
+      ]);
+      expect(slabValueErrors({ iqp_disc_pct: 100.01 })[0].code).toBe('ITEM_QTY_PRICE_PCT_RANGE');
+      expect(slabValueErrors({ iqp_disc_pct: -5, iqp_flat_off: -1, iqp_price: -0.01 })).toEqual([
+        expect.objectContaining({ field: 'iqp_disc_pct', code: 'ITEM_QTY_PRICE_PCT_RANGE' }),
+        expect.objectContaining({ field: 'iqp_flat_off', code: 'ITEM_QTY_PRICE_VALUE_NEGATIVE' }),
+        expect.objectContaining({ field: 'iqp_price', code: 'ITEM_QTY_PRICE_VALUE_NEGATIVE' }),
+      ]);
+    });
+
+    it('assertSlabValues answers 422 naming every bad row by <prefix><index>.<figure>', async () => {
+      expect(() => service.assertSlabValues([newSlab(), newSlab({ iqp_disc_pct: 50 })], 'slabs.')).not.toThrow();
+      const refusal = await refusalOf(
+        Promise.resolve().then(() =>
+          service.assertSlabValues(
+            [newSlab(), newSlab({ iqp_disc_pct: 150 }), newSlab({ iqp_flat_off: -3 })],
+            'slabs.',
+          ),
+        ),
+      );
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: {
+          errors: [
+            { field: 'slabs.1.iqp_disc_pct', code: 'ITEM_QTY_PRICE_PCT_RANGE' },
+            { field: 'slabs.2.iqp_flat_off', code: 'ITEM_QTY_PRICE_VALUE_NEGATIVE' },
+          ],
+        },
+      });
+    });
+
+    it('the writer refuses 120 % off with a 422, creating nothing (/create answers it too)', async () => {
+      const refusal = await refusalOf(service.save(newSlab({ iqp_disc_pct: 120 })));
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: { errors: [{ field: 'iqp_disc_pct', code: ItemQtyPriceErrorCode.PCT_RANGE }] },
+      });
+      expect(prisma.itemQtyPrice.create).not.toHaveBeenCalled();
+      // an update that sends a negative ₹ off is refused the same way
+      prisma.itemQtyPrice.findFirst.mockResolvedValue(slabRow());
+      await expect(
+        refusalOf(service.save(newSlab({ iqp_id: IQP_ID, iqp_price_mode: 'R', iqp_flat_off: -1 }))),
+      ).resolves.toMatchObject({ status: 422, body: { errors: [{ code: 'ITEM_QTY_PRICE_VALUE_NEGATIVE' }] } });
+      expect(prisma.itemQtyPrice.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("S3 — another company's slab is shown, never changed (owner Q11)", () => {
+    const OTHER_COMPANY = '019c6f6c-be87-7a11-8905-36092c46aa0c';
+    const storedOf = (companyId: string | null, iqpId = IQP_ID, compName: string | null = null) => ({
+      iqpId,
+      iqpItemId: ITEM_ID,
+      iqpCompanyId: companyId,
+      iqpBranchId: null,
+      iqpPriceLevel: null,
+      iqpIsDeleted: false,
+      company: compName ? { compName } : null,
+    });
+    beforeEach(() => {
+      (prisma as unknown as { company: { findMany: jest.Mock } }).company = {
+        findMany: jest.fn().mockResolvedValue([{ compId: OTHER_COMPANY, compName: 'bana' }]),
+      };
+    });
+
+    it("readStoredSlabs carries the slab's company and its name", async () => {
+      prisma.itemQtyPrice.findMany.mockResolvedValue([storedOf(OTHER_COMPANY, IQP_ID, 'bana')]);
+      const stored = await service.readStoredSlabs(prisma as never, [IQP_ID]);
+      expect(stored.get(IQP_ID)).toMatchObject({ companyId: OTHER_COMPANY, companyName: 'bana' });
+    });
+
+    it('a save may keep / make a slab this company\'s or every company\'s, never another\'s', async () => {
+      prisma.itemQtyPrice.findMany.mockResolvedValue([
+        storedOf(COMPANY_ID),
+        storedOf(null, OTHER_IQP_ID),
+      ]);
+      // mine (company left out), shared, a new one for me, a new shared one: allowed
+      await expect(
+        service.assertOwnCompanySlabs(
+          prisma as never,
+          [
+            { iqp_id: IQP_ID.toUpperCase() },
+            { iqp_id: OTHER_IQP_ID },
+            { iqp_company_id: COMPANY_ID.toUpperCase() },
+            { iqp_company_id: null },
+            {},
+          ],
+          COMPANY_ID,
+        ),
+      ).resolves.toBeUndefined();
+      // a new slab for another company, and mine moved to another company: refused, both named
+      const refusal = await refusalOf(
+        service.assertOwnCompanySlabs(
+          prisma as never,
+          [{ iqp_company_id: OTHER_COMPANY }, { iqp_id: IQP_ID, iqp_company_id: OTHER_COMPANY }],
+          COMPANY_ID,
+          'slabs.',
+        ),
+      );
+      expect(refusal).toMatchObject({
+        status: 403,
+        body: {
+          errors: [
+            {
+              field: 'slabs.0.iqp_company_id',
+              code: 'AUTH_COMPANY_NOT_ALLOWED',
+              rule: 'OTHER_COMPANY_SLAB',
+              iqpId: null,
+              companyId: OTHER_COMPANY,
+              params: { company: 'bana' },
+            },
+            { field: 'slabs.1.iqp_company_id', iqpId: IQP_ID, companyId: OTHER_COMPANY },
+          ],
+        },
+      });
+    });
+
+    it("another company's stored slab is refused even when the save moves it to mine", async () => {
+      prisma.itemQtyPrice.findMany.mockResolvedValue([storedOf(OTHER_COMPANY, IQP_ID, 'bana')]);
+      await expect(
+        refusalOf(
+          service.assertOwnCompanySlabs(
+            prisma as never,
+            [{ iqp_id: IQP_ID, iqp_company_id: COMPANY_ID }],
+            COMPANY_ID,
+          ),
+        ),
+      ).resolves.toMatchObject({
+        status: 403,
+        body: { errors: [{ field: '0.iqp_company_id', params: { company: 'bana' } }] },
+      });
+      // the stored name is used: no company read
+      expect(
+        (prisma as unknown as { company: { findMany: jest.Mock } }).company.findMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('delete / restore: a stored slab of another company is refused; shared, mine and unknown pass', async () => {
+      prisma.itemQtyPrice.findMany.mockResolvedValue([
+        storedOf(COMPANY_ID),
+        storedOf(OTHER_COMPANY, OTHER_IQP_ID, 'bana'),
+      ]);
+      await expect(
+        service.assertOwnCompanySlabIds(
+          prisma as never,
+          [IQP_ID, '019c6f6c-be87-7a11-8905-36092c46aaff'],
+          COMPANY_ID,
+          (index) => `deleteSlabIds.${index}`,
+        ),
+      ).resolves.toBeUndefined();
+      await expect(
+        refusalOf(
+          service.assertOwnCompanySlabIds(
+            prisma as never,
+            [IQP_ID, OTHER_IQP_ID.toUpperCase()],
+            COMPANY_ID,
+            (index) => `deleteSlabIds.${index}`,
+          ),
+        ),
+      ).resolves.toMatchObject({
+        status: 403,
+        body: { errors: [{ field: 'deleteSlabIds.1', code: 'AUTH_COMPANY_NOT_ALLOWED', iqpId: OTHER_IQP_ID }] },
+      });
+    });
+
+    it("/create, /delete, /restore judge by the login's company (none = owns no company's slab)", async () => {
+      const ctx = context as unknown as { getCompanyId: jest.Mock };
+      ctx.getCompanyId = jest.fn().mockReturnValue(COMPANY_ID);
+      prisma.itemQtyPrice.findMany.mockResolvedValue([storedOf(OTHER_COMPANY, OTHER_IQP_ID, 'bana')]);
+      await expect(service.assertOwnCompanySlabsOf([{ iqp_company_id: COMPANY_ID }])).resolves.toBeUndefined();
+      await expect(refusalOf(service.assertOwnCompanySlabIdsOf(OTHER_IQP_ID))).resolves.toMatchObject({
+        status: 403,
+        body: { errors: [{ field: 'iqp_id' }] },
+      });
+      await expect(refusalOf(service.assertOwnCompanySlabIdsOf([OTHER_IQP_ID]))).resolves.toMatchObject({
+        body: { errors: [{ field: '0.iqp_id' }] },
+      });
+      ctx.getCompanyId.mockReturnValue(null);
+      const refusal = await refusalOf(service.assertOwnCompanySlabsOf([{ iqp_company_id: COMPANY_ID }]));
+      expect((refusal.body as { errors: Array<{ message: string }> }).errors[0].message).toContain(
+        'works in no company',
+      );
+      await expect(service.assertOwnCompanySlabsOf([{ iqp_company_id: null }])).resolves.toBeUndefined();
+    });
+  });
+
+  describe("S3b — a slab added or changed names a branch of its company (coordinator 2026-12-03)", () => {
+    const OTHER_COMPANY = '019c6f6c-be87-7a11-8905-36092c46aa0c';
+    const OTHER_BRANCH = '019c6f6c-be87-7a11-8905-36092c46aa0d';
+    const UNKNOWN_BRANCH = '019c6f6c-be87-7a11-8905-36092c46aa0e';
+    let branches: jest.Mock;
+    let companies: jest.Mock;
+    beforeEach(() => {
+      branches = jest.fn(async ({ where }: { where: { brId: { in: string[] } } }) =>
+        [
+          { brId: BRANCH_ID, brCompId: COMPANY_ID, brName: 'Own Branch' },
+          { brId: OTHER_BRANCH, brCompId: OTHER_COMPANY, brName: 'hap chennai' },
+        ].filter((branch) => where.brId.in.includes(branch.brId)),
+      );
+      companies = jest.fn().mockResolvedValue([
+        { compId: COMPANY_ID, compName: 'Amazon' },
+        { compId: OTHER_COMPANY, compName: 'HAP' },
+      ]);
+      const client = prisma as unknown as Record<string, unknown>;
+      client.branchMaster = { findMany: branches };
+      client.company = { findMany: companies };
+    });
+
+    it('a new slab: its own company\'s branch, or blank, passes; another company\'s or no branch is refused', async () => {
+      await expect(
+        service.assertSlabBranchesOfCompany(
+          prisma as never,
+          [
+            newSlab({ iqp_company_id: COMPANY_ID, iqp_branch_id: BRANCH_ID.toUpperCase() }),
+            newSlab({ iqp_company_id: OTHER_COMPANY, iqp_branch_id: OTHER_BRANCH }),
+            newSlab({ iqp_branch_id: BRANCH_ID }), // company blank: the request's company
+            newSlab({ iqp_company_id: COMPANY_ID, iqp_branch_id: null }),
+          ],
+          COMPANY_ID,
+        ),
+      ).resolves.toBeUndefined();
+      const refusal = await refusalOf(
+        service.assertSlabBranchesOfCompany(
+          prisma as never,
+          [
+            newSlab({ iqp_company_id: COMPANY_ID, iqp_branch_id: BRANCH_ID }),
+            newSlab({ iqp_company_id: COMPANY_ID, iqp_branch_id: OTHER_BRANCH }),
+            newSlab({ iqp_branch_id: OTHER_BRANCH }),
+            newSlab({ iqp_company_id: COMPANY_ID, iqp_branch_id: UNKNOWN_BRANCH }),
+          ],
+          COMPANY_ID,
+          'slabs.',
+        ),
+      );
+      expect(refusal).toMatchObject({
+        status: 403,
+        body: {
+          errors: [
+            {
+              field: 'slabs.1.iqp_branch_id',
+              code: 'AUTH_BRANCH_NOT_ALLOWED',
+              rule: 'SLAB_BRANCH_OF_COMPANY',
+              iqpId: null,
+              branchId: OTHER_BRANCH,
+              branchCompanyId: OTHER_COMPANY,
+              companyId: COMPANY_ID,
+              params: { branch: 'hap chennai', company: 'Amazon' },
+            },
+            { field: 'slabs.2.iqp_branch_id', companyId: COMPANY_ID },
+            {
+              field: 'slabs.3.iqp_branch_id',
+              branchCompanyId: null,
+              params: { branch: UNKNOWN_BRANCH, company: 'Amazon' },
+            },
+          ],
+        },
+      });
+      expect((refusal.body as { errors: unknown[] }).errors).toHaveLength(3);
+    });
+
+    it('a stored slab on another company\'s branch: untouched passes, changed is refused', async () => {
+      const leftover = slabRow({ iqpCompanyId: COMPANY_ID, iqpBranchId: OTHER_BRANCH });
+      prisma.itemQtyPrice.findMany.mockResolvedValue([leftover]);
+      // sent as stored (the Q12 "hap chennai" leftover the screen re-sends): not judged
+      await expect(
+        service.assertSlabBranchesOfCompany(
+          prisma as never,
+          [{ ...newSlab(), iqp_id: IQP_ID, iqp_from_qty: 10, iqp_to_qty: 50, iqp_modified_by: 'VKPOS' }],
+          COMPANY_ID,
+        ),
+      ).resolves.toBeUndefined();
+      // a figure changed (branch left out = kept): judged and refused
+      await expect(
+        refusalOf(
+          service.assertSlabBranchesOfCompany(
+            prisma as never,
+            [{ ...newSlab({ iqp_disc_pct: 6 }), iqp_id: IQP_ID }],
+            COMPANY_ID,
+          ),
+        ),
+      ).resolves.toMatchObject({
+        status: 403,
+        body: { errors: [{ field: '0.iqp_branch_id', iqpId: IQP_ID, branchId: OTHER_BRANCH }] },
+      });
+      // moved to its company's branch: passes
+      await expect(
+        service.assertSlabBranchesOfCompany(
+          prisma as never,
+          [{ ...newSlab({ iqp_disc_pct: 6, iqp_branch_id: BRANCH_ID }), iqp_id: IQP_ID }],
+          COMPANY_ID,
+        ),
+      ).resolves.toBeUndefined();
+    });
+
+    it("judges by the slab's company, else the request's; an unknown id and a slab with no branch read nothing", async () => {
+      prisma.itemQtyPrice.findMany.mockResolvedValue([
+        slabRow({ iqpCompanyId: OTHER_COMPANY, iqpBranchId: OTHER_BRANCH }),
+      ]);
+      // another company's slab on its own branch is S3's (not this check's) to refuse
+      await expect(
+        service.assertSlabBranchesOfCompany(
+          prisma as never,
+          [{ ...newSlab({ iqp_disc_pct: 7 }), iqp_id: IQP_ID }],
+          COMPANY_ID,
+        ),
+      ).resolves.toBeUndefined();
+      branches.mockClear();
+      prisma.itemQtyPrice.findMany.mockResolvedValue([]);
+      await expect(
+        service.assertSlabBranchesOfCompany(
+          prisma as never,
+          [{ ...newSlab({ iqp_branch_id: OTHER_BRANCH }), iqp_id: OTHER_IQP_ID }, newSlab()],
+          COMPANY_ID,
+        ),
+      ).resolves.toBeUndefined();
+      expect(branches).not.toHaveBeenCalled();
+    });
+
+    it("/create judges by the login's company; a login in no company names no branch", async () => {
+      const ctx = context as unknown as { getCompanyId: jest.Mock };
+      ctx.getCompanyId = jest.fn().mockReturnValue(COMPANY_ID);
+      await expect(
+        service.assertSlabBranchesOfCompanyOf([newSlab({ iqp_branch_id: BRANCH_ID })]),
+      ).resolves.toBeUndefined();
+      await expect(
+        refusalOf(service.assertSlabBranchesOfCompanyOf([newSlab({ iqp_branch_id: OTHER_BRANCH })])),
+      ).resolves.toMatchObject({ status: 403, body: { errors: [{ field: '0.iqp_branch_id' }] } });
+      ctx.getCompanyId.mockReturnValue(null);
+      const refusal = await refusalOf(
+        service.assertSlabBranchesOfCompanyOf([newSlab({ iqp_branch_id: BRANCH_ID })]),
+      );
+      expect(refusal.body).toMatchObject({
+        errors: [{ companyId: null, params: { company: 'the company this login works in' } }],
+      });
+      expect((refusal.body as { errors: Array<{ message: string }> }).errors[0].message).toContain(
+        'works in no company',
+      );
+    });
+  });
+
+  describe('Review fixes R1 / R3 (2026-12-03)', () => {
+    const OTHER_COMPANY = '019c6f6c-be87-7a11-8905-36092c46aa0c';
+    const OTHER_BRANCH = '019c6f6c-be87-7a11-8905-36092c46aa0d';
+    const OTHER_ITEM = '019c6f6c-be87-7a11-8905-36092c46aa0f';
+    /** readStoredSlabs' select: a company-blank slab on a branch of `branchCompany`. */
+    const blankOn = (iqpId: string, branchId: string | null, branchCompany: string | null) => ({
+      iqpId,
+      iqpItemId: ITEM_ID,
+      iqpCompanyId: null,
+      iqpBranchId: branchId,
+      iqpPriceLevel: null,
+      iqpIsDeleted: false,
+      company: null,
+      branch: branchCompany ? { brCompId: branchCompany, company: { compName: 'HAP' } } : null,
+    });
+    beforeEach(() => {
+      (prisma as unknown as { company: { findMany: jest.Mock } }).company = {
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+    });
+
+    it("R1: a company-blank slab on another company's branch is that company's — no change, delete or restore", async () => {
+      prisma.itemQtyPrice.findMany.mockResolvedValue([
+        blankOn(IQP_ID, OTHER_BRANCH, OTHER_COMPANY),
+        blankOn(OTHER_IQP_ID, null, null),
+      ]);
+      const stored = await service.readStoredSlabs(prisma as never, [IQP_ID, OTHER_IQP_ID]);
+      expect(stored.get(IQP_ID)).toMatchObject({ companyId: null, branchCompanyId: OTHER_COMPANY, branchCompanyName: 'HAP' });
+
+      await expect(
+        refusalOf(service.assertOwnCompanySlabs(prisma as never, [{ iqp_id: IQP_ID }], COMPANY_ID, 'slabs.')),
+      ).resolves.toMatchObject({
+        status: 403,
+        body: {
+          errors: [
+            {
+              field: 'slabs.0.iqp_company_id',
+              code: 'AUTH_COMPANY_NOT_ALLOWED',
+              rule: 'OTHER_COMPANY_SLAB',
+              iqpId: IQP_ID,
+              companyId: OTHER_COMPANY,
+              params: { company: 'HAP' },
+            },
+          ],
+        },
+      });
+      await expect(
+        refusalOf(
+          service.assertOwnCompanySlabIds(prisma as never, [OTHER_IQP_ID, IQP_ID], COMPANY_ID, (i) => `deleteSlabIds.${i}`),
+        ),
+      ).resolves.toMatchObject({
+        status: 403,
+        body: { errors: [{ field: 'deleteSlabIds.1', iqpId: IQP_ID, companyId: OTHER_COMPANY }] },
+      });
+      // company AND branch blank: every company's, as today (owner question open)
+      await expect(
+        service.assertOwnCompanySlabIds(prisma as never, [OTHER_IQP_ID], COMPANY_ID, (i) => `${i}`),
+      ).resolves.toBeUndefined();
+      await expect(
+        service.assertOwnCompanySlabs(prisma as never, [{ iqp_id: OTHER_IQP_ID }], COMPANY_ID),
+      ).resolves.toBeUndefined();
+    });
+
+    it("R1: a company-blank slab on the login's own branch is the login's", async () => {
+      prisma.itemQtyPrice.findMany.mockResolvedValue([blankOn(IQP_ID, BRANCH_ID, COMPANY_ID)]);
+      await expect(
+        service.assertOwnCompanySlabIds(prisma as never, [IQP_ID], COMPANY_ID, (i) => `${i}`),
+      ).resolves.toBeUndefined();
+      await expect(
+        service.assertOwnCompanySlabs(prisma as never, [{ iqp_id: IQP_ID, iqp_company_id: COMPANY_ID }], COMPANY_ID),
+      ).resolves.toBeUndefined();
+    });
+
+    it('R3: assertItemsVisible answers 404 LOOKUP_ITEM_NOT_FOUND per hidden row, by company and branch', async () => {
+      prisma.$queryRaw.mockResolvedValue([{ itemId: ITEM_ID.toUpperCase() }]);
+      await expect(
+        service.assertItemsVisible(
+          prisma as never,
+          [{ itemId: ITEM_ID, field: '0.iqp_item_id' }],
+          COMPANY_ID,
+          BRANCH_ID,
+        ),
+      ).resolves.toBeUndefined();
+      const refusal = await refusalOf(
+        service.assertItemsVisible(
+          prisma as never,
+          [
+            { itemId: ITEM_ID, field: '0.iqp_item_id' },
+            { itemId: OTHER_ITEM, field: '1.iqp_item_id' },
+          ],
+          COMPANY_ID,
+          null,
+        ),
+      );
+      expect(refusal).toMatchObject({
+        status: 404,
+        body: {
+          message: 'Item not found',
+          errors: [{ field: '1.iqp_item_id', code: 'LOOKUP_ITEM_NOT_FOUND', itemId: OTHER_ITEM }],
+        },
+      });
+      expect((refusal.body as { errors: unknown[] }).errors).toHaveLength(1);
+      // the WHERE: live, company blank or ours, branch blank or ours (no branch: the company only)
+      const sql = (prisma.$queryRaw.mock.calls.at(-1)![0] as TemplateStringsArray).join('?');
+      expect(sql).toContain('i.item_is_deleted = false');
+      expect(sql).toContain('i.item_company_id IS NULL OR i.item_company_id = ?::uuid');
+      expect(sql).toContain('?::uuid IS NULL OR i.item_branch_id IS NULL');
+      // nothing named: no read
+      prisma.$queryRaw.mockClear();
+      await expect(service.assertItemsVisible(prisma as never, [], COMPANY_ID, null)).resolves.toBeUndefined();
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it("R3: /create judges each row's item and an update's stored item; /delete, /restore the slab's item", async () => {
+      const ctx = context as unknown as { getCompanyId: jest.Mock; getBranchId: jest.Mock };
+      ctx.getCompanyId = jest.fn().mockReturnValue(COMPANY_ID);
+      ctx.getBranchId = jest.fn().mockReturnValue(BRANCH_ID);
+      const spy = jest.spyOn(service, 'assertItemsVisible').mockResolvedValue(undefined);
+      prisma.itemQtyPrice.findMany.mockResolvedValue([
+        { ...blankOn(IQP_ID, null, null), iqpItemId: OTHER_ITEM },
+      ]);
+      await service.assertItemsVisibleOf([newSlab(), { ...newSlab(), iqp_id: IQP_ID }]);
+      expect(spy).toHaveBeenLastCalledWith(
+        prisma,
+        [
+          { itemId: ITEM_ID, field: '0.iqp_item_id' },
+          { itemId: ITEM_ID, field: '1.iqp_item_id' },
+          { itemId: OTHER_ITEM, field: '1.iqp_id' },
+        ],
+        COMPANY_ID,
+        BRANCH_ID.toLowerCase(),
+      );
+      await service.assertSlabItemsVisibleOf(IQP_ID);
+      expect(spy).toHaveBeenLastCalledWith(prisma, [{ itemId: OTHER_ITEM, field: 'iqp_id' }], COMPANY_ID, BRANCH_ID.toLowerCase());
+      prisma.itemQtyPrice.findMany.mockResolvedValue([]);
+      await service.assertSlabItemsVisibleOf([IQP_ID]);
+      expect(spy).toHaveBeenLastCalledWith(prisma, [], COMPANY_ID, BRANCH_ID.toLowerCase());
+      spy.mockRestore();
     });
   });
 });

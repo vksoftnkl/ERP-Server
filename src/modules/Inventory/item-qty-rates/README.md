@@ -95,6 +95,38 @@ Review fixes (2026-11-06, contract with the Qt screen):
 - **C-f** `item.groupName` / `item.brandName` (null when none).
 - Ids are matched lower-cased; bucket keys compared as exact Decimals.
 
+Test fixes (owner 2026-12-03, sheet qty-wise-prices-test-cases-2026-11-26; keys
+`Shared/Prathap/inventory/qsp-test-fixes-keys-2026-12-03.md`):
+- **S1 (Q8 "judge only changed")** step 3 judges only (a) a slab the save adds or sends CHANGED
+  (a slab sent exactly as stored is not a change), and (b) an untouched saved slab when its
+  unit's card moves under it in this request — `slabBasisMoved`: a price row appearing, the
+  cost, the Min, the MRP, or the price a P / R slab works on at its level(s) (an F slab only when
+  a level gains / loses its price). `slabsJudgedNow` over `slabsToJudge`; `unitCards` answers each
+  unit's card `before` and after. A save never refuses for a slab it neither touched nor moved;
+  raising the Min under a saved fixed slab (QSP-E06) still judges it.
+- **S2 (Q5)** a slab's `iqp_disc_pct` below 0, or 100 or more (review R2), → 422
+  `ITEM_QTY_PRICE_PCT_RANGE`, `iqp_flat_off` / `iqp_price` below 0 → 422 `_VALUE_NEGATIVE`
+  (field `slabs.<i>.<figure>`), in step 2 before anything is read (the DTO bound was a plain
+  `VALIDATION_MAX` 400). A % off takes 0 to below 100.
+- **S3 (Q11 "show all companies")** `slabs[]` keeps every company's slabs, each with
+  `iqp_other_company` (true = belongs to a company other than `companyId` — its company, else
+  its branch's company (review R1); both blank = every company → false: read-only). In the
+  transaction, before the level rules: a sent slab whose stored company or company after the
+  save, a new slab's company, or a deleted slab's company is another company → 403
+  `AUTH_COMPANY_NOT_ALLOWED` (rule `OTHER_COMPANY_SLAB`, field `slabs.<i>.iqp_company_id` /
+  `deleteSlabIds.<i>`, `iqpId`, `companyId`, `params.company`). Company-blank slabs keep today's
+  rules (branch-blank needs HQ; a non-HQ user its own branch).
+- **S3b** right after S3: a slab added or changed with a branch must name a branch of its company
+  (company blank: of `companyId`) → 403 `AUTH_BRANCH_NOT_ALLOWED` (rule `SLAB_BRANCH_OF_COMPANY`,
+  field `slabs.<i>.iqp_branch_id`, `iqpId`, `branchId`, `branchCompanyId`, `companyId`,
+  `params.branch` / `params.company`). A slab sent unchanged is not judged, so a stored slab on
+  another company's branch (Q12 leftovers) stays; deletes are not judged.
+- **Review fixes (2026-12-03)** R1: `iqp_other_company` and S3 read a company-blank slab as its
+  branch's company's (`branchesById`). R4: the item is read (`findItemOr404`, 404
+  `LOOKUP_ITEM_NOT_FOUND`) right after the item lock, before any slab check. R5: `slabAfterSave`
+  takes a sent date through `dayOfInput` (the day the writer stores). R6: `units[].unitDecimals`
+  (`item_unit_master.unit_decimal_count`) for the qty columns; no decimals refusal.
+
 `data = { needsConfirm, rates, slabs, deletedSlabIds, problems, belowCostPolicy }` in every 200
 (asking: `rates` null, the lists empty). `rates` is what `POST /stock/price-bulk` answers.
 Each problem: `{ source CARD|SLAB, code, severity REFUSE|ASK|INFO, lineNo, slabIndex, iqpId, uomId,

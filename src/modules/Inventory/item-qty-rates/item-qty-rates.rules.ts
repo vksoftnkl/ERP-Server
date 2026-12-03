@@ -10,7 +10,9 @@ import {
   type PriceRowScope,
 } from '../items-price-master/price-resolver';
 import {
+  SELLING_SLAB_LEVELS,
   dayOf,
+  dayOfInput,
   judgeSlab,
   qtySlabOf,
   slabInForceOnOrAfter,
@@ -370,8 +372,9 @@ export function slabAfterSave(dto: SaveItemQtyPriceDto, stored: StoredSlab | nul
     isActive: true,
     modifiedOn: null,
   };
+  // Review R5: the day the writer stores (one parse), not the text's first ten characters.
   const day = (value: string | null | undefined, keep: string | null) =>
-    value === undefined ? keep : value === null ? null : value.slice(0, 10);
+    value === undefined ? keep : value === null ? null : dayOfInput(value);
   return {
     uomId: dto.iqp_item_unit_id,
     slab: {
@@ -396,10 +399,12 @@ export function slabAfterSave(dto: SaveItemQtyPriceDto, stored: StoredSlab | nul
 }
 
 /**
- * C7 — the slabs the save judges: every live slab of the item (stored, with
+ * C7 — the slabs the save may judge: every live slab of the item (stored, with
  * the sent changes over it) plus the new ones, minus the deleted ones — those
  * that can apply at this company and branch (company / branch blank or ours),
- * active, and in force today or later.
+ * active, and in force today or later. Test fixes S1 (owner Q8, 2026-12-03):
+ * `slabsJudgedNow` then keeps only the new / changed ones and the untouched
+ * ones whose card basis moves.
  */
 export function slabsToJudge(args: {
   stored: readonly StoredSlab[];
@@ -434,6 +439,108 @@ export function slabsToJudge(args: {
       (slab.companyId === null || low(slab.companyId) === low(args.companyId)) &&
       (slab.branchId === null || low(slab.branchId) === low(args.branchId)),
   );
+}
+
+const sameDec = (a: Dec | null, b: Dec | null) => (a === null || b === null ? a === b : a.eq(b));
+const sameId = (a: string | null, b: string | null) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
+
+/**
+ * S1 — a slab sent exactly as it is stored: the same unit, scope, range, mode, figures, tax
+ * footing, dates and active flag (ids and audit columns aside). Such a slab is not "changed".
+ */
+export function sameSlabFigures(a: StoredSlab, b: StoredSlab): boolean {
+  const x = a.slab;
+  const y = b.slab;
+  return (
+    sameId(a.uomId, b.uomId) &&
+    sameId(x.companyId, y.companyId) &&
+    sameId(x.branchId, y.branchId) &&
+    sameId(x.partyId, y.partyId) &&
+    x.priceLevel === y.priceLevel &&
+    x.fromQty.eq(y.fromQty) &&
+    sameDec(x.toQty, y.toQty) &&
+    (x.priceMode || 'P').toUpperCase() === (y.priceMode || 'P').toUpperCase() &&
+    sameDec(x.discPct, y.discPct) &&
+    sameDec(x.flatOff, y.flatOff) &&
+    sameDec(x.price, y.price) &&
+    x.isTaxIncl === y.isTaxIncl &&
+    // Both sides are days already (a stored DATE through dayOf, a sent one through
+    // slabAfterSave's dayOfInput, review R5); the slice only guards a hand-made slab.
+    x.effectiveFrom.slice(0, 10) === y.effectiveFrom.slice(0, 10) &&
+    (x.effectiveTo ?? '').slice(0, 10) === (y.effectiveTo ?? '').slice(0, 10) &&
+    x.isActive === y.isActive
+  );
+}
+
+/**
+ * S1 — the card inputs `judgeSlab` reads for this slab moved between the card as it stands
+ * (`before`) and the card after the save (`after`): a price row appearing, the tax footing, the
+ * cost, the MRP, the Min, or — at the levels the slab is judged at (its own, else every active
+ * level 1–4) — the price a % / ₹ off works on (P / R), or whether the level is priced at all (F:
+ * a fixed price does not move with the card price, only its MRP / Min check does).
+ */
+export function slabBasisMoved(
+  slab: QtySlab,
+  before: SlabCard,
+  after: SlabCard,
+  activeLevels: readonly number[],
+): boolean {
+  if (
+    before.hasPriceRow !== after.hasPriceRow ||
+    before.basis.inclTax !== after.basis.inclTax ||
+    !before.basis.taxPerc.eq(after.basis.taxPerc) ||
+    !before.cost.eq(after.cost) ||
+    !before.mrp.eq(after.mrp) ||
+    !before.min.eq(after.min)
+  ) {
+    return true;
+  }
+  const levels =
+    slab.priceLevel !== null
+      ? [slab.priceLevel]
+      : SELLING_SLAB_LEVELS.filter((level) => activeLevels.includes(level));
+  const fixed = (slab.priceMode || 'P').toUpperCase() === 'F';
+  return levels.some((level) => {
+    if (level < 1 || level > 4) {
+      return false;
+    }
+    const was = before.prices[level - 1];
+    const now = after.prices[level - 1];
+    return fixed ? was.gt(0) !== now.gt(0) : !was.eq(now);
+  });
+}
+
+/**
+ * Qty-wise Prices test fixes S1 (owner Q8 "judge only changed", 2026-12-03; the same rule as
+ * menu 30's "only a price that moved is judged") — of the slabs `slabsToJudge` found, the ones
+ * this save judges:
+ *   (a) a slab the request adds, or sends CHANGED (a slab sent exactly as stored is not);
+ *   (b) a slab the request does not change ONLY when its unit's card moves under it in this
+ *       request (`slabBasisMoved`: the price it works on, the cost, the Min, the MRP).
+ * An old slab whose basis did not move is not judged: a save never refuses for a slab it did not
+ * touch and did not move. `cards` holds each unit's card before and after the save (no entry =
+ * an inactive unit: nothing on it moves).
+ */
+export function slabsJudgedNow(
+  entries: readonly SlabAfterSave[],
+  args: {
+    stored: readonly StoredSlab[];
+    cards: ReadonlyMap<string, { card: SlabCard; before: SlabCard }>;
+    activeLevels: readonly number[];
+  },
+): SlabAfterSave[] {
+  const byId = new Map(args.stored.map((s) => [s.slab.iqpId.toLowerCase(), s]));
+  return entries.filter((entry) => {
+    if (entry.iqpId === null) {
+      return true;
+    }
+    const stored = byId.get(entry.iqpId.toLowerCase());
+    if (entry.slabIndex !== null && (!stored || !sameSlabFigures(stored, entry))) {
+      return true;
+    }
+    const unit = args.cards.get(entry.uomId);
+    return unit ? slabBasisMoved(entry.slab, unit.before, unit.card, args.activeLevels) : false;
+  });
 }
 
 /** "100 and more", "10 up to 50". */

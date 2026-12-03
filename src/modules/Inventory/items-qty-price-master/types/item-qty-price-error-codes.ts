@@ -72,4 +72,13 @@ export enum ItemQtyPriceErrorCode {
    * has no logged-in branch at all.
    */
   OTHER_BRANCH = 'ITEM_QTY_PRICE_OTHER_BRANCH',
+
+  // ── Qty-wise Prices test fixes 2026-12-03 (owner Q5; wording rows catalogue 2026-12-03.5)
+  /**
+   * 422 — a slab's % off (iqp_disc_pct) sent below 0, or 100 or more: a slab takes 0 to below
+   * 100 % off (review R2: 100 included, on /create and save-with-rates alike).
+   */
+  PCT_RANGE = 'ITEM_QTY_PRICE_PCT_RANGE',
+  /** 422 — a slab's ₹ off (iqp_flat_off) or fixed price (iqp_price) sent below 0. */
+  VALUE_NEGATIVE = 'ITEM_QTY_PRICE_VALUE_NEGATIVE',
 }

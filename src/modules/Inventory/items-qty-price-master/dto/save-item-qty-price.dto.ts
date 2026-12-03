@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsDateString, Matches, Max } from 'class-validator';
+import { IsDateString, Matches } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   NullableDateString,
@@ -68,15 +68,39 @@ export class SaveItemQtyPriceDto {
   @OptionalUpperString(1)
   @Matches(/^[PRF]$/, { message: 'iqp_price_mode must be one of P, R, F' })
   iqp_price_mode?: string;
-  @ApiPropertyOptional({ example: 0, nullable: true, minimum: 0, maximum: 100 })
-  @NullableNumber(0)
-  @Max(100)
+  // Qty-wise Prices test fixes S2 (owner Q5, 2026-12-03): the range is the service's coded 422,
+  // not a DTO bound (that answered a plain VALIDATION_MAX / _MIN 400, "A value is too big").
+  @ApiPropertyOptional({
+    type: Number,
+    example: 0,
+    nullable: true,
+    minimum: 0,
+    maximum: 100,
+    // OpenAPI 3.0 (this @nestjs/swagger): a boolean beside `maximum` = below 100.
+    exclusiveMaximum: true,
+    description:
+      '% off, 0 to below 100. Below 0, or 100 or more, is 422 ITEM_QTY_PRICE_PCT_RANGE ' +
+      '(review R2: 100 included).',
+  })
+  @NullableNumber()
   iqp_disc_pct?: number | null;
-  @ApiPropertyOptional({ example: 0, nullable: true })
-  @NullableNumber(0)
+  @ApiPropertyOptional({
+    type: Number,
+    example: 0,
+    nullable: true,
+    minimum: 0,
+    description: '₹ off each. Below 0 is 422 ITEM_QTY_PRICE_VALUE_NEGATIVE.',
+  })
+  @NullableNumber()
   iqp_flat_off?: number | null;
-  @ApiPropertyOptional({ example: 0, nullable: true })
-  @NullableNumber(0)
+  @ApiPropertyOptional({
+    type: Number,
+    example: 0,
+    nullable: true,
+    minimum: 0,
+    description: 'Fixed price each. Below 0 is 422 ITEM_QTY_PRICE_VALUE_NEGATIVE.',
+  })
+  @NullableNumber()
   iqp_price?: number | null;
   @ApiPropertyOptional({ default: false })
   @OptionalQueryBoolean()

@@ -45,6 +45,7 @@ import {
   type PriceCallerScope,
 } from '../items-price-master/price-resolver';
 import type { SaveItemQtyPriceDto } from '../items-qty-price-master/dto/save-item-qty-price.dto';
+import type { ItemQtyPricePayload } from '../items-qty-price-master/types/item-qty-price-api.types';
 import {
   ItemsQtyPriceMasterService,
   type StoredSlabScope,
@@ -69,6 +70,7 @@ import {
   sameKey,
   scheduledFromOf,
   slabProblems,
+  slabsJudgedNow,
   slabsToJudge,
   storedCardRowOf,
   storedSlabOf,
@@ -79,6 +81,7 @@ import {
   QTY_RATES_MENU_ID,
   type QtyRatesProblem,
   type QtyRatesSaveResult,
+  type QtyRatesSlab,
   type QtyRatesUnit,
   type QtyRatesView,
 } from './types/item-qty-rates.types';
@@ -115,6 +118,30 @@ function dayDate(day: string): Date {
 const lower = (id: string | null | undefined) => (id ?? '').toLowerCase();
 
 /**
+ * Test fixes S3 (owner Q11, 2026-12-03) — every slab of the item is listed, each flagged
+ * `iqp_other_company` when it belongs to a company other than the request's: the screen shows it
+ * read-only (a save or delete of it is 403 AUTH_COMPANY_NOT_ALLOWED, rule OTHER_COMPANY_SLAB).
+ * Review R1: a company-blank slab belongs to its branch's company (`branches`: branch_master by
+ * lower-case id); company and branch blank is every company's (false).
+ */
+function withCompanyFlag(
+  slabs: readonly ItemQtyPricePayload[],
+  companyId: string,
+  branches: ReadonlyMap<string, { brCompId: string }>,
+): QtyRatesSlab[] {
+  return slabs.map((slab) => {
+    const owner =
+      slab.iqp_company_id ??
+      (slab.iqp_branch_id ? (branches.get(lower(slab.iqp_branch_id))?.brCompId ?? null) : null);
+    return { ...slab, iqp_other_company: !!owner && lower(owner) !== lower(companyId) };
+  });
+}
+
+/** The branches `withCompanyFlag` reads: those of company-blank slabs. */
+const flagBranchIds = (slabs: readonly ItemQtyPricePayload[]) =>
+  slabs.filter((slab) => !slab.iqp_company_id && slab.iqp_branch_id).map((slab) => slab.iqp_branch_id);
+
+/**
  * Qty-wise Prices + Cost + Card Rate — one form, one Save (menu 244, plan
  * 2026-11-05 §4.1–§4.3; addenda 1 and 2).
  *
@@ -124,7 +151,9 @@ const lower = (id: string | null | undefined) => (id ?? '').toLowerCase();
  * the slabs through ItemsQtyPriceMasterService (QTY_PRICE log, its audit) —
  * all in ONE transaction, all or nothing. What it adds are the checks neither
  * makes alone: Plain-stock cost / MRP, the headline's MRP, By User prices kept,
- * and every live slab judged against the card as it will stand (C7).
+ * and the slabs judged against the card as it will stand (C7) — since test fixes
+ * S1 (2026-12-03) only the new / changed slabs and the untouched ones whose card
+ * basis moves.
  */
 @Injectable()
 export class ItemQtyRatesService {
@@ -210,6 +239,7 @@ export class ItemQtyRatesService {
         uomId: row.uomId,
         unitName: row.unitName,
         unitSlno: unit.unitSlno,
+        unitDecimals: unit.unitDecimals,
         parentUomId: unit.parentUomId,
         parentUnitName: unit.parentUnitName,
         unitsPerParent: link.unitsPerParent ? link.unitsPerParent.toNumber() : null,
@@ -276,7 +306,11 @@ export class ItemQtyRatesService {
         .filter((level) => level.active)
         .map((level) => ({ level: level.level, name: level.name, short: level.short })),
       units: rows,
-      slabs: withScreenLevelNames(slabs, levels),
+      slabs: withCompanyFlag(
+        withScreenLevelNames(slabs, levels),
+        companyId,
+        await this.slabService.branchesById(this.prisma, flagBranchIds(slabs)),
+      ),
     };
   }
 
@@ -304,6 +338,11 @@ export class ItemQtyRatesService {
 
     // 2 — the shape that needs no read.
     this.assertShape(dto.itemId, cardRows, slabRows, deleteIds);
+    // Test fixes S2 (owner Q5, 2026-12-03): a slab's % off from 0 to below 100 (review R2: 100
+    // or more refused), ₹ off / fixed price from 0 — 422 ITEM_QTY_PRICE_PCT_RANGE /
+    // _VALUE_NEGATIVE, field slabs.<i>.<figure> (it was a plain VALIDATION_MAX 400, and 120 %
+    // was judged "price is zero" first).
+    this.slabService.assertSlabValues(slabRows, 'slabs.');
 
     // 2b — CSP review R4 (owner 2026-12-03): the company this login works in and one of its
     // branches only (Change Selling Price's S3 / S3b), before the item or a price is read.
@@ -328,12 +367,33 @@ export class ItemQtyRatesService {
     return this.prisma.$transaction(async (tx) => {
       await this.gateway.lockItem(tx, itemId);
 
+      // 3.1 — the item, and what may be typed on it. Review R4 (2026-12-03): first, so an item
+      // this company / branch cannot see answers 404 before any slab check names a company.
+      const found = await this.findItemOr404(tx, companyId, branchId, itemId);
+      const plainStock = !found.presetTracks && !found.isBatchBased;
+
       // 2 — the shape that needs the named slabs.
       const stored = await this.slabService.readStoredSlabs(tx, [
         ...slabRows.map((slab) => slab.iqp_id).filter((id): id is string => !!id),
         ...deleteIds,
       ]);
       this.assertNamedSlabs(itemId, slabRows, deleteIds, stored);
+      // Test fixes S3 (owner Q11, 2026-12-03): another company's slab is listed, never changed —
+      // a sent slab (stored owner company and company after the save) and a deleted one must be
+      // this request's company or blank. Review R1: a company-blank slab's owner is its branch's
+      // company. 403 AUTH_COMPANY_NOT_ALLOWED, rule OTHER_COMPANY_SLAB.
+      await this.slabService.assertOwnCompanySlabs(tx, slabRows, companyId, 'slabs.', stored);
+      await this.slabService.assertOwnCompanySlabIds(
+        tx,
+        deleteIds,
+        companyId,
+        (index) => `deleteSlabIds.${index}`,
+        stored,
+      );
+      // Test fixes S3b (2026-12-03): a slab added or changed with a branch names a branch of its
+      // company (company blank: of this request's company). An untouched one is not judged.
+      // 403 AUTH_BRANCH_NOT_ALLOWED, rule SLAB_BRANCH_OF_COMPANY, field slabs.<i>.iqp_branch_id.
+      await this.slabService.assertSlabBranchesOfCompany(tx, slabRows, companyId, 'slabs.', stored);
       await this.slabService.assertSellingLevels(tx, slabRows, 'slabs.', stored);
       await this.slabService.assertChainSlabsAllowed(tx, slabRows, 'slabs.', stored);
       // D16 (C-d): not head office → only the logged-in branch's slabs.
@@ -345,9 +405,7 @@ export class ItemQtyRatesService {
         stored,
       );
 
-      // 3.1 — the item, and what may be typed on it.
-      const found = await this.findItemOr404(tx, companyId, branchId, itemId);
-      const plainStock = !found.presetTracks && !found.isBatchBased;
+      // 3.1 (cont.) — what may be typed on the item (the item was read first, R4).
       this.assertPlainStockFields(cardRows, plainStock, trackedAsOf(found.presetName));
 
       // The card as it stands (read before the card is prepared: C-c needs it).
@@ -394,7 +452,8 @@ export class ItemQtyRatesService {
       }
       // 3.3 / 3.4.
       problems.push(...cardProblems(sent, ctx));
-      // 3.5 — every live slab against the card after the save (C7).
+      // 3.5 — the slabs against the card after the save (C7), test fixes S1 (owner Q8,
+      // 2026-12-03): the new and changed ones, and an untouched one only when its card moves.
       const cards = await this.unitCards(tx, {
         itemId,
         companyId,
@@ -408,14 +467,18 @@ export class ItemQtyRatesService {
         plainStock,
         basis,
       });
-      const entries = slabsToJudge({
-        stored: liveSlabs.map(storedSlabOf),
-        sent: slabRows,
-        deleteIds,
-        companyId,
-        branchId,
-        today,
-      });
+      const storedSlabs = liveSlabs.map(storedSlabOf);
+      const entries = slabsJudgedNow(
+        slabsToJudge({
+          stored: storedSlabs,
+          sent: slabRows,
+          deleteIds,
+          companyId,
+          branchId,
+          today,
+        }),
+        { stored: storedSlabs, cards, activeLevels: ctx.activeLevels },
+      );
       problems.push(
         ...slabProblems(judgeSlabs(entries, cards, ctx.activeLevels, basis), { ...ctx, policy }),
       );
@@ -461,7 +524,11 @@ export class ItemQtyRatesService {
       return {
         needsConfirm: false,
         rates,
-        slabs: withScreenLevelNames(saved, levels),
+        slabs: withCompanyFlag(
+          withScreenLevelNames(saved, levels),
+          companyId,
+          await this.slabService.branchesById(tx, flagBranchIds(saved)),
+        ),
         deletedSlabIds: deleted.map((entry) => entry.iqp_id),
         problems,
         belowCostPolicy: policy,
@@ -711,7 +778,7 @@ export class ItemQtyRatesService {
   }
 
   /**
-   * §4.2 step 3.5 — each active unit's card after the save: the row it stands
+   * §4.2 step 3.5 — each active unit's card after the save (and, S1, before it): the row it stands
    * on (headline, else the dearest bucket), the sent row for it, and the cost
    * basis — the prepared row's own, else /stock/price-bulk's (one read for all).
    */
@@ -730,7 +797,7 @@ export class ItemQtyRatesService {
       plainStock: boolean;
       basis: SlabCard['basis'];
     },
-  ): Promise<Map<string, { card: SlabCard; unitName: string | null }>> {
+  ): Promise<Map<string, { card: SlabCard; before: SlabCard; unitName: string | null }>> {
     const plans = args.units.map((unit) => {
       const unitRows = args.priceRows.filter((row) => row.ipmUcUnitId === unit.uomId);
       const standing = cardRowOf(unitRows, args.today, args.caller);
@@ -756,22 +823,25 @@ export class ItemQtyRatesService {
           new Map([[args.itemId, { taxPerc: args.basis.taxPerc.toNumber() }]]),
         )
       : [];
-    const cards = new Map<string, { card: SlabCard; unitName: string | null }>();
+    const cards = new Map<string, { card: SlabCard; before: SlabCard; unitName: string | null }>();
     plans.forEach((plan) => {
       const costBasisRate = plan.sentRow
         ? (args.prepared?.costs[plan.sentRow.index]?.costRate ?? 0)
         : (costs[needCost.indexOf(plan)]?.costRate ?? 0);
+      const input = {
+        stored: plan.standing ? storedCardRowOf(plan.standing.row) : null,
+        key: plan.key,
+        plainStock: args.plainStock,
+        costBasisRate: dec(costBasisRate),
+        inclTax: args.basis.inclTax,
+        taxPerc: args.basis.taxPerc,
+      };
       cards.set(plan.unit.uomId, {
         unitName: plan.unit.unitName,
-        card: unitCardAfter({
-          stored: plan.standing ? storedCardRowOf(plan.standing.row) : null,
-          key: plan.key,
-          sent: plan.sentRow,
-          plainStock: args.plainStock,
-          costBasisRate: dec(costBasisRate),
-          inclTax: args.basis.inclTax,
-          taxPerc: args.basis.taxPerc,
-        }),
+        card: unitCardAfter({ ...input, sent: plan.sentRow }),
+        // S1 — the card as it stands (the same cost basis, nothing sent): what moved is what
+        // the sent row changes.
+        before: unitCardAfter({ ...input, sent: null }),
       });
     });
     return cards;

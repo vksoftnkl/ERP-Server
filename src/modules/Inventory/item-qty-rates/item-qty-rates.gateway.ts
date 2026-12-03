@@ -11,6 +11,8 @@ export interface QtyRatesUnitRecord {
   uomId: string;
   unitName: string | null;
   unitSlno: number;
+  /** item_unit_master.unit_decimal_count (0 with no unit row). */
+  unitDecimals: number;
   toBase: Prisma.Decimal;
   unitFactor: Prisma.Decimal;
   parentUomId: string | null;
@@ -80,6 +82,7 @@ export class ItemQtyRatesGateway {
         uom_id: string;
         unit_name: string | null;
         unit_slno: number | null;
+        unit_decimals: number | null;
         to_base: Prisma.Decimal | null;
         unit_factor: Prisma.Decimal | null;
         parent_uom_id: string | null;
@@ -88,6 +91,7 @@ export class ItemQtyRatesGateway {
       }>
     >`
       SELECT iuc.iuc_id AS uom_id, u.unit_name, iuc.iuc_unit_slno AS unit_slno,
+             u.unit_decimal_count AS unit_decimals,
              iuc.iuc_to_base_factor AS to_base, iuc.iuc_unit_factor AS unit_factor,
              LAG(iuc.iuc_id)             OVER w AS parent_uom_id,
              LAG(u.unit_name)            OVER w AS parent_unit_name,
@@ -104,6 +108,7 @@ export class ItemQtyRatesGateway {
       uomId: row.uom_id,
       unitName: row.unit_name,
       unitSlno: row.unit_slno ?? 0,
+      unitDecimals: row.unit_decimals ?? 0,
       toBase: row.to_base ?? one,
       unitFactor: row.unit_factor ?? one,
       parentUomId: row.parent_uom_id,

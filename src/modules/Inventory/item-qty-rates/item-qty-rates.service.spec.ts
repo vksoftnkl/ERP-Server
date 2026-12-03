@@ -1,4 +1,4 @@
-import { ForbiddenException, HttpException } from '@nestjs/common';
+import { ForbiddenException, HttpException, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { PreparedBulkSave } from '../../stocks/selling-price-bulk/selling-price-bulk.service';
 import type { SaveItemQtyPriceDto } from '../items-qty-price-master/dto/save-item-qty-price.dto';
@@ -61,6 +61,7 @@ const units = [
     uomId: BOX,
     unitName: 'BOX',
     unitSlno: 1,
+    unitDecimals: 0,
     toBase: d(4),
     unitFactor: d(1),
     parentUomId: null,
@@ -71,6 +72,7 @@ const units = [
     uomId: PC,
     unitName: 'PC',
     unitSlno: 2,
+    unitDecimals: 3,
     toBase: d(1),
     unitFactor: d(4),
     parentUomId: BOX,
@@ -245,6 +247,15 @@ describe('ItemQtyRatesService', () => {
         return { view: true, create: true, edit: true, delete: true };
       }),
       readStoredSlabs: jest.fn().mockResolvedValue(new Map()),
+      // Test fixes S2 / S3 (2026-12-03).
+      assertSlabValues: jest.fn(() => {
+        calls.push('values');
+      }),
+      assertOwnCompanySlabs: step('company:slabs'),
+      assertOwnCompanySlabIds: step('company:deletes'),
+      assertSlabBranchesOfCompany: step('company:branches'),
+      // Review R1 — branch_master by id, for iqp_other_company on a company-blank slab.
+      branchesById: jest.fn().mockResolvedValue(new Map()),
       assertSellingLevels: step('levels'),
       assertChainSlabsAllowed: step('hq'),
       assertOwnBranchSlabs: step('branch'),
@@ -278,12 +289,14 @@ describe('ItemQtyRatesService', () => {
           }),
         )
         .catch(() => undefined);
-      expect(calls.slice(0, 10)).toEqual([
+      expect(calls.slice(0, 11)).toEqual([
         'right:244:view',
         'right:244:create',
         'right:244:edit',
         'right:244:delete',
         'right:30',
+        // S2 — the slab figures in range, a shape check that needs no read.
+        'values',
         'company',
         'branch-of-company',
         'branch:30',
@@ -779,6 +792,320 @@ describe('ItemQtyRatesService', () => {
     });
   });
 
+  // Qty-wise Prices test fixes 2026-12-03 (owner Q8 / Q5 / Q11).
+  describe('test fixes S1 — judge only what the save changes (owner Q8)', () => {
+    /** A saved BOX slab of this company / branch, in force since 2026-11-01. */
+    const storedSlab = (overrides: Record<string, unknown> = {}) => ({
+      iqpId: SLAB_ID,
+      iqpItemUnitId: BOX,
+      iqpCompanyId: COMPANY,
+      iqpBranchId: BRANCH,
+      iqpPartyId: null,
+      iqpPriceLevel: null,
+      iqpFromQty: d(500),
+      iqpToQty: null,
+      iqpPriceMode: 'P',
+      iqpDiscPct: d(100),
+      iqpFlatOff: null,
+      iqpPrice: null,
+      iqpIsTaxIncl: false,
+      iqpEffectiveFrom: new Date('2026-11-01T00:00:00Z'),
+      iqpEffectiveTo: null,
+      iqpIsActive: true,
+      iqpModifiedOn: new Date('2026-11-02T00:00:00Z'),
+      ...overrides,
+    });
+    const cardRow = (levels: Array<{ level: number; price: number }>, raw: Record<string, unknown> = {}) => {
+      bulk.prepareBulk.mockResolvedValue(prepared(levels, {}, raw));
+      return { rows: [{ uomId: BOX, levels, ...raw }] } as never;
+    };
+
+    it('an old slab that breaks a rule (100 % off) does not refuse a save that neither touches it nor moves its card', async () => {
+      gateway.liveSlabs.mockResolvedValue([storedSlab()]);
+      // a new slab only …
+      let saved = await service.saveWithRates(body({ slabs: [slabDto()] }));
+      expect(saved).toMatchObject({ needsConfirm: false, problems: [] });
+      expect(calls).toContain('write:slabs');
+      // … or a card change the slab does not stand on: a level-2 slab, only Whole Sale moved
+      gateway.liveSlabs.mockResolvedValue([storedSlab({ iqpPriceLevel: 2 })]);
+      saved = await service.saveWithRates(body({ rates: cardRow([{ level: 1, price: 3650 }]) }));
+      expect(saved).toMatchObject({ needsConfirm: false, problems: [] });
+    });
+
+    it('the same slab is judged when the price it works on moves (P: the level price)', async () => {
+      gateway.liveSlabs.mockResolvedValue([storedSlab()]);
+      const refusal = await refusalOf(
+        service.saveWithRates(body({ rates: cardRow([{ level: 1, price: 3650 }]) })),
+      );
+      // a level-blank slab, judged at both priced active levels (Whole Sale, Retail)
+      expect(refusal).toMatchObject({
+        status: 422,
+        codes: ['ITEM_QTY_PRICE_ZERO_OR_LESS', 'ITEM_QTY_PRICE_ZERO_OR_LESS'],
+      });
+      expect(refusal.body.errors[0].field).toBe('iqp_id');
+      // the same price sent back (3600 = stored) moves nothing: not judged
+      await expect(
+        service.saveWithRates(body({ rates: cardRow([{ level: 1, price: 3600 }]) })),
+      ).resolves.toMatchObject({ needsConfirm: false });
+    });
+
+    it('a fixed slab does not move with the level price, but does with the Min (QSP-E06)', async () => {
+      gateway.liveSlabs.mockResolvedValue([
+        storedSlab({ iqpPriceMode: 'F', iqpDiscPct: null, iqpPrice: d(3350), iqpIsTaxIncl: true }),
+      ]);
+      // Whole Sale 3600 → 3650: the fixed 3350 each is the same; not judged
+      await expect(
+        service.saveWithRates(body({ rates: cardRow([{ level: 1, price: 3650 }]) })),
+      ).resolves.toMatchObject({ needsConfirm: false, problems: [] });
+      // Min 0 → 3400 (E06): it stands on the Min, so it is judged — below the Min refuses
+      const refusal = await refusalOf(
+        service.saveWithRates(
+          body({ rates: cardRow([{ level: 1, price: 3600 }], { minPrice: 3400 }) }),
+        ),
+      );
+      expect(refusal).toMatchObject({
+        status: 422,
+        codes: ['ITEM_QTY_PRICE_BELOW_MIN', 'ITEM_QTY_PRICE_BELOW_MIN'],
+      });
+    });
+
+    it('a slab sent exactly as stored is not a change; sent changed it is judged under slabs.<i>.', async () => {
+      gateway.liveSlabs.mockResolvedValue([storedSlab()]);
+      slabs.readStoredSlabs.mockResolvedValue(
+        new Map([
+          [
+            SLAB_ID,
+            {
+              iqpId: SLAB_ID,
+              itemId: ITEM,
+              companyId: COMPANY,
+              companyName: 'ZT CO',
+              branchId: BRANCH,
+              priceLevel: null,
+              isDeleted: false,
+            },
+          ],
+        ]),
+      );
+      const asStored = {
+        iqp_id: SLAB_ID.toUpperCase(),
+        iqp_item_id: ITEM,
+        iqp_item_unit_id: BOX,
+        iqp_effective_from: '2026-11-01',
+      } as SaveItemQtyPriceDto;
+      await expect(service.saveWithRates(body({ slabs: [asStored] }))).resolves.toMatchObject({
+        needsConfirm: false,
+        problems: [],
+      });
+      // the same figures typed in full count as unchanged too
+      await expect(
+        service.saveWithRates(
+          body({
+            slabs: [
+              {
+                ...asStored,
+                iqp_company_id: COMPANY,
+                iqp_branch_id: BRANCH,
+                iqp_party_id: null,
+                iqp_price_level: null,
+                iqp_from_qty: 500,
+                iqp_to_qty: null,
+                iqp_price_mode: 'P',
+                iqp_disc_pct: 100,
+                iqp_is_tax_incl: false,
+                iqp_effective_to: null,
+                iqp_is_active: true,
+              } as SaveItemQtyPriceDto,
+            ],
+          }),
+        ),
+      ).resolves.toMatchObject({ needsConfirm: false });
+      // a changed range is a change: judged, filed under the sent row's figure
+      const refusal = await refusalOf(
+        service.saveWithRates(body({ slabs: [{ ...asStored, iqp_from_qty: 600 }] })),
+      );
+      expect(refusal.status).toBe(422);
+      expect(new Set(refusal.codes)).toEqual(new Set(['ITEM_QTY_PRICE_ZERO_OR_LESS']));
+      expect(refusal.body.errors[0].field).toBe('slabs.0.iqp_disc_pct');
+    });
+  });
+
+  describe('test fixes S2 / S3 — slab figures in range, another company\'s slab never changed', () => {
+    const OTHER_COMPANY = '01000000-0000-7000-8000-0000000000c9';
+
+    it('S2: the figures are checked before the transaction (slabs. prefix); a 422 writes nothing', async () => {
+      await service.saveWithRates(body({ slabs: [slabDto()] }));
+      expect(slabs.assertSlabValues).toHaveBeenCalledWith([expect.any(Object)], 'slabs.');
+      expect(calls.indexOf('values')).toBeLessThan(calls.indexOf('tx'));
+
+      calls.length = 0;
+      (prisma.$transaction as jest.Mock).mockClear();
+      slabs.assertSlabValues.mockImplementationOnce(() => {
+        throw new UnprocessableEntityException({
+          success: false,
+          message: 'no',
+          errors: [{ field: 'slabs.0.iqp_disc_pct', code: 'ITEM_QTY_PRICE_PCT_RANGE', message: 'no' }],
+        });
+      });
+      expect(
+        await refusalOf(service.saveWithRates(body({ slabs: [slabDto({ iqp_disc_pct: 120 })] }))),
+      ).toMatchObject({ status: 422, codes: ['ITEM_QTY_PRICE_PCT_RANGE'] });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('S3: the slabs and the deletes are held to the request company, before the level rules', async () => {
+      slabs.readStoredSlabs.mockResolvedValue(
+        new Map([
+          [
+            SLAB_ID,
+            {
+              iqpId: SLAB_ID,
+              itemId: ITEM,
+              companyId: COMPANY,
+              companyName: 'ZT CO',
+              branchId: BRANCH,
+              priceLevel: 1,
+              isDeleted: false,
+            },
+          ],
+        ]),
+      );
+      await service.saveWithRates(body({ slabs: [slabDto()], deleteSlabIds: [SLAB_ID] }));
+      expect(slabs.assertOwnCompanySlabs).toHaveBeenCalledWith(
+        tx,
+        [expect.any(Object)],
+        COMPANY,
+        'slabs.',
+        expect.any(Map),
+      );
+      const [, ids, company, fieldOf] = slabs.assertOwnCompanySlabIds.mock.calls[0] as [
+        unknown,
+        string[],
+        string,
+        (index: number) => string,
+      ];
+      expect([ids, company, fieldOf(0)]).toEqual([[SLAB_ID], COMPANY, 'deleteSlabIds.0']);
+      expect(calls.indexOf('company:slabs')).toBeLessThan(calls.indexOf('levels'));
+      expect(calls.indexOf('company:deletes')).toBeLessThan(calls.indexOf('write:delete'));
+      // S3b: the slab's branch is its company's — after the company, before the level rules.
+      expect(slabs.assertSlabBranchesOfCompany).toHaveBeenCalledWith(
+        tx,
+        [expect.any(Object)],
+        COMPANY,
+        'slabs.',
+        expect.any(Map),
+      );
+      expect(calls.indexOf('company:deletes')).toBeLessThan(calls.indexOf('company:branches'));
+      expect(calls.indexOf('company:branches')).toBeLessThan(calls.indexOf('levels'));
+
+      calls.length = 0;
+      slabs.assertOwnCompanySlabIds.mockRejectedValueOnce(
+        new ForbiddenException({
+          success: false,
+          message: 'no',
+          errors: [
+            {
+              field: 'deleteSlabIds.0',
+              code: 'AUTH_COMPANY_NOT_ALLOWED',
+              rule: 'OTHER_COMPANY_SLAB',
+              message: 'no',
+            },
+          ],
+        }),
+      );
+      expect(
+        await refusalOf(service.saveWithRates(body({ deleteSlabIds: [SLAB_ID] }))),
+      ).toMatchObject({ status: 403, codes: ['AUTH_COMPANY_NOT_ALLOWED'] });
+      expect(calls.filter((c) => c.startsWith('write:'))).toEqual([]);
+    });
+
+    it("S3b: a slab on another company's branch is refused before anything else is read or written", async () => {
+      slabs.assertSlabBranchesOfCompany.mockRejectedValueOnce(
+        new ForbiddenException({
+          success: false,
+          message: 'no',
+          errors: [
+            {
+              field: 'slabs.0.iqp_branch_id',
+              code: 'AUTH_BRANCH_NOT_ALLOWED',
+              rule: 'SLAB_BRANCH_OF_COMPANY',
+              message: 'no',
+            },
+          ],
+        }),
+      );
+      expect(await refusalOf(service.saveWithRates(body({ slabs: [slabDto()] })))).toMatchObject({
+        status: 403,
+        codes: ['AUTH_BRANCH_NOT_ALLOWED'],
+      });
+      expect(calls).not.toContain('levels');
+      expect(calls.filter((c) => c.startsWith('write:'))).toEqual([]);
+    });
+
+    it('S3: get-with-rates lists every company\'s slabs, flagging another company\'s iqp_other_company', async () => {
+      bulk.listPrices.mockResolvedValue({ items: [], meta: {} });
+      slabs.listForItem.mockResolvedValue([
+        { iqp_id: 'MINE', iqp_company_id: COMPANY.toUpperCase(), iqp_price_level: null },
+        { iqp_id: 'THEIRS', iqp_company_id: OTHER_COMPANY, iqp_price_level: null },
+        { iqp_id: 'SHARED', iqp_company_id: null, iqp_price_level: null },
+      ]);
+      const view = await service.getWithRates({ itemId: ITEM, companyId: COMPANY, branchId: BRANCH });
+      expect(view.slabs.map((slab) => [slab.iqp_id, slab.iqp_other_company])).toEqual([
+        ['MINE', false],
+        ['THEIRS', true],
+        ['SHARED', false],
+      ]);
+    });
+
+    it("R1: a company-blank slab is its branch's company's (other branch's company → flagged); branch blank stays shared", async () => {
+      const MY_BRANCH = '01000000-0000-7000-8000-0000000000b1';
+      const THEIR_BRANCH = '01000000-0000-7000-8000-0000000000b2';
+      bulk.listPrices.mockResolvedValue({ items: [], meta: {} });
+      slabs.listForItem.mockResolvedValue([
+        { iqp_id: 'BLANK-MINE', iqp_company_id: null, iqp_branch_id: MY_BRANCH, iqp_price_level: null },
+        { iqp_id: 'BLANK-THEIRS', iqp_company_id: null, iqp_branch_id: THEIR_BRANCH.toUpperCase(), iqp_price_level: null },
+        { iqp_id: 'BLANK-BLANK', iqp_company_id: null, iqp_branch_id: null, iqp_price_level: null },
+        { iqp_id: 'MINE-ON-THEIRS', iqp_company_id: COMPANY, iqp_branch_id: THEIR_BRANCH, iqp_price_level: null },
+      ]);
+      slabs.branchesById.mockResolvedValue(
+        new Map([
+          [MY_BRANCH, { brId: MY_BRANCH, brCompId: COMPANY, brName: 'Mine' }],
+          [THEIR_BRANCH, { brId: THEIR_BRANCH, brCompId: OTHER_COMPANY, brName: 'Theirs' }],
+        ]),
+      );
+      const view = await service.getWithRates({ itemId: ITEM, companyId: COMPANY, branchId: BRANCH });
+      expect(view.slabs.map((slab) => [slab.iqp_id, slab.iqp_other_company])).toEqual([
+        ['BLANK-MINE', false],
+        ['BLANK-THEIRS', true],
+        ['BLANK-BLANK', false],
+        // the slab's own company wins over its branch's (S3b keeps new ones consistent)
+        ['MINE-ON-THEIRS', false],
+      ]);
+      // only the company-blank slabs' branches are read
+      expect(slabs.branchesById).toHaveBeenCalledWith(prisma, [MY_BRANCH, THEIR_BRANCH.toUpperCase()]);
+    });
+
+    it('R4: save-with-rates reads the item right after the item lock — a hidden item is 404 before any slab check', async () => {
+      const order: string[] = [];
+      gateway.lockItem.mockImplementation(async () => void order.push('lock'));
+      costGateway.findItem.mockImplementation(async () => {
+        order.push('item');
+        return null;
+      });
+      slabs.readStoredSlabs.mockImplementation(async () => {
+        order.push('stored');
+        return new Map();
+      });
+      expect(
+        await refusalOf(service.saveWithRates(body({ slabs: [slabDto()], deleteSlabIds: [SLAB_ID] }))),
+      ).toMatchObject({ status: 404, codes: ['LOOKUP_ITEM_NOT_FOUND'] });
+      expect(order).toEqual(['lock', 'item']);
+      expect(slabs.assertOwnCompanySlabs).not.toHaveBeenCalled();
+      expect(slabs.assertSlabBranchesOfCompany).not.toHaveBeenCalled();
+      expect(calls.filter((c) => c.startsWith('write:'))).toEqual([]);
+    });
+  });
+
   describe('getWithRates', () => {
     beforeEach(() => {
       bulk.listPrices.mockResolvedValue({
@@ -854,6 +1181,8 @@ describe('ItemQtyRatesService', () => {
       expect(view.units).toHaveLength(1);
       expect(view.units[0]).toMatchObject({
         uomId: BOX,
+        // Review R6 — the unit's decimals, for the qty columns.
+        unitDecimals: 0,
         stockAvg: 3100,
         rowCost: 3270,
         cardCost: 3270,

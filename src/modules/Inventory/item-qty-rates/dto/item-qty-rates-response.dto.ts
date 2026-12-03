@@ -52,6 +52,12 @@ export class QtyRatesUnitDto {
   @ApiProperty({ format: 'uuid', description: 'iuc_id' }) uomId!: string;
   @ApiProperty({ nullable: true, type: String }) unitName!: string | null;
   @ApiProperty() unitSlno!: number;
+  @ApiProperty({
+    description:
+      'Decimals a quantity in this unit takes (item_unit_master.unit_decimal_count; 0 = whole ' +
+      'units). For the qty columns only: the server does not refuse more decimals (review R6).',
+  })
+  unitDecimals!: number;
   @ApiProperty({ nullable: true, type: String }) parentUomId!: string | null;
   @ApiProperty({ nullable: true, type: String }) parentUnitName!: string | null;
   @ApiProperty({ nullable: true, type: Number }) unitsPerParent!: number | null;
@@ -79,6 +85,18 @@ export class QtyRatesUnitDto {
   @ApiProperty({ nullable: true, type: String, format: 'date' }) scheduledFrom!: string | null;
 }
 
+/** One slab of menu 244: the /item-qty-prices/get payload + the S3 flag (2026-12-03). */
+export class QtyRatesSlabDto extends ItemQtyPricePayloadDto {
+  @ApiProperty({
+    description:
+      'True when the slab belongs to a company other than the request companyId — its ' +
+      "iqp_company_id, else (company blank) its branch's company (review R1): shown read-only; a " +
+      'save or delete of it is 403 AUTH_COMPANY_NOT_ALLOWED (rule OTHER_COMPANY_SLAB). False for ' +
+      'this company and for company-blank, branch-blank (every company) slabs.',
+  })
+  iqp_other_company!: boolean;
+}
+
 export class QtyRatesViewDto {
   @ApiProperty({ type: QtyRatesItemDto }) item!: QtyRatesItemDto;
   @ApiProperty({ type: QtyRatesRightsDto }) rights!: QtyRatesRightsDto;
@@ -86,7 +104,7 @@ export class QtyRatesViewDto {
   @ApiProperty({ format: 'date' }) today!: string;
   @ApiProperty({ type: QtyRatesLevelDto, isArray: true }) levels!: QtyRatesLevelDto[];
   @ApiProperty({ type: QtyRatesUnitDto, isArray: true }) units!: QtyRatesUnitDto[];
-  @ApiProperty({ type: ItemQtyPricePayloadDto, isArray: true }) slabs!: ItemQtyPricePayloadDto[];
+  @ApiProperty({ type: QtyRatesSlabDto, isArray: true }) slabs!: QtyRatesSlabDto[];
 }
 
 export class QtyRatesProblemDto {
@@ -113,7 +131,7 @@ export class QtyRatesSaveResultDto {
     description: 'What POST /stock/price-bulk answers for the card rows; null with none.',
   })
   rates!: Record<string, unknown> | null;
-  @ApiProperty({ type: ItemQtyPricePayloadDto, isArray: true }) slabs!: ItemQtyPricePayloadDto[];
+  @ApiProperty({ type: QtyRatesSlabDto, isArray: true }) slabs!: QtyRatesSlabDto[];
   @ApiProperty({ type: String, isArray: true }) deletedSlabIds!: string[];
   @ApiProperty({ type: QtyRatesProblemDto, isArray: true }) problems!: QtyRatesProblemDto[];
   @ApiProperty({ enum: ['restrict', 'warning', 'allow'] }) belowCostPolicy!: string;

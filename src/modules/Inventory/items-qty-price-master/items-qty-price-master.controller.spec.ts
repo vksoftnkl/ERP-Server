@@ -1,4 +1,4 @@
-import { ForbiddenException, HttpException } from '@nestjs/common';
+import { ForbiddenException, HttpException, NotFoundException } from '@nestjs/common';
 import { SaveItemQtyPriceDto } from './dto/save-item-qty-price.dto';
 import { ItemsQtyPriceMasterController } from './items-qty-price-master.controller';
 import { ItemsQtyPriceMasterService } from './items-qty-price-master.service';
@@ -41,6 +41,14 @@ describe('ItemsQtyPriceMasterController', () => {
     assertSaveRightsOfBody: jest.Mock;
     assertOwnBranchSlabsOf: jest.Mock;
     assertOwnBranchSlabIdsOf: jest.Mock;
+    // Qty-wise Prices test fixes S3 (2026-12-03) — another company's slab.
+    assertOwnCompanySlabsOf: jest.Mock;
+    assertOwnCompanySlabIdsOf: jest.Mock;
+    // S3b (2026-12-03) — a slab's branch is a branch of its company.
+    assertSlabBranchesOfCompanyOf: jest.Mock;
+    // Review R3 (2026-12-03) — the slab's item is one the login sees.
+    assertItemsVisibleOf: jest.Mock;
+    assertSlabItemsVisibleOf: jest.Mock;
   };
   let controller: ItemsQtyPriceMasterController;
 
@@ -69,6 +77,11 @@ describe('ItemsQtyPriceMasterController', () => {
       assertSaveRightsOfBody: jest.fn().mockResolvedValue(undefined),
       assertOwnBranchSlabsOf: jest.fn().mockResolvedValue(undefined),
       assertOwnBranchSlabIdsOf: jest.fn().mockResolvedValue(undefined),
+      assertOwnCompanySlabsOf: jest.fn().mockResolvedValue(undefined),
+      assertOwnCompanySlabIdsOf: jest.fn().mockResolvedValue(undefined),
+      assertSlabBranchesOfCompanyOf: jest.fn().mockResolvedValue(undefined),
+      assertItemsVisibleOf: jest.fn().mockResolvedValue(undefined),
+      assertSlabItemsVisibleOf: jest.fn().mockResolvedValue(undefined),
     };
     controller = new ItemsQtyPriceMasterController(
       service as unknown as ItemsQtyPriceMasterService,
@@ -252,10 +265,15 @@ describe('ItemsQtyPriceMasterController', () => {
         errors: [{ field: 'userId', code: 'ITEM_QTY_PRICE_RIGHT_CREATE', message: 'no' }],
       });
 
-    it('checks CREATE / EDIT, the level rule, the HQ rule and the own branch before the save, in that order', async () => {
+    it('checks CREATE / EDIT, the company, the level rule, the HQ rule and the own branch before the save, in that order', async () => {
       const order: string[] = [];
       service.assertSaveRightsOfBody.mockImplementation(async () => void order.push('rights:raw'));
       service.assertSaveRights.mockImplementation(async () => void order.push('rights'));
+      service.assertItemsVisibleOf.mockImplementation(async () => void order.push('item'));
+      service.assertOwnCompanySlabsOf.mockImplementation(async () => void order.push('company'));
+      service.assertSlabBranchesOfCompanyOf.mockImplementation(
+        async () => void order.push('branch-of-company'),
+      );
       service.assertSellingLevelsOf.mockImplementation(async () => void order.push('levels'));
       service.assertChainSlabsAllowedOf.mockImplementation(async () => void order.push('hq'));
       service.assertOwnBranchSlabsOf.mockImplementation(async () => void order.push('branch'));
@@ -266,7 +284,17 @@ describe('ItemsQtyPriceMasterController', () => {
 
       await controller.save([SLAB]);
 
-      expect(order).toEqual(['rights:raw', 'rights', 'levels', 'hq', 'branch', 'save']);
+      expect(order).toEqual([
+        'rights:raw',
+        'rights',
+        'item',
+        'company',
+        'branch-of-company',
+        'levels',
+        'hq',
+        'branch',
+        'save',
+      ]);
       const [rows] = service.assertSaveRights.mock.calls[0] as [SaveItemQtyPriceDto[]];
       expect(rows[0]).toBeInstanceOf(SaveItemQtyPriceDto);
     });
@@ -298,6 +326,81 @@ describe('ItemsQtyPriceMasterController', () => {
       expect(service.assertOwnBranchSlabIdsOf.mock.calls).toEqual([[IQP_ID], [[IQP_ID]]]);
       expect(service.softDelete).not.toHaveBeenCalled();
       expect(service.restore).not.toHaveBeenCalled();
+    });
+
+    it("S3: another company's slab is refused before the save; deletes and restores too, before the branch rule", async () => {
+      const other = new ForbiddenException({
+        success: false,
+        message: 'no',
+        errors: [
+          {
+            field: '0.iqp_company_id',
+            code: 'AUTH_COMPANY_NOT_ALLOWED',
+            rule: 'OTHER_COMPANY_SLAB',
+            message: 'no',
+          },
+        ],
+      });
+      service.assertOwnCompanySlabsOf.mockRejectedValue(other);
+      expect((await refusalOf(controller.save([SLAB]))).status).toBe(403);
+      expect(service.assertSellingLevelsOf).not.toHaveBeenCalled();
+      expect(service.save).not.toHaveBeenCalled();
+
+      service.assertOwnCompanySlabIdsOf.mockRejectedValue(other);
+      expect((await refusalOf(controller.remove(undefined, IQP_ID))).status).toBe(403);
+      expect((await refusalOf(controller.restore([{ iqp_id: IQP_ID }]))).status).toBe(403);
+      expect(service.assertOwnCompanySlabIdsOf.mock.calls).toEqual([[IQP_ID], [[IQP_ID]]]);
+      expect(service.assertOwnBranchSlabIdsOf).not.toHaveBeenCalled();
+      expect(service.softDelete).not.toHaveBeenCalled();
+      expect(service.restore).not.toHaveBeenCalled();
+    });
+
+    it("S3b: a slab on another company's branch is refused after the company check, before the save", async () => {
+      service.assertSlabBranchesOfCompanyOf.mockRejectedValue(
+        new ForbiddenException({
+          success: false,
+          message: 'no',
+          errors: [
+            {
+              field: '0.iqp_branch_id',
+              code: 'AUTH_BRANCH_NOT_ALLOWED',
+              rule: 'SLAB_BRANCH_OF_COMPANY',
+              message: 'no',
+            },
+          ],
+        }),
+      );
+      expect((await refusalOf(controller.save([SLAB]))).status).toBe(403);
+      expect(service.assertOwnCompanySlabsOf).toHaveBeenCalled();
+      expect(service.assertSellingLevelsOf).not.toHaveBeenCalled();
+      expect(service.save).not.toHaveBeenCalled();
+      // deletes and restores are not judged by it
+      await controller.remove(undefined, IQP_ID);
+      expect(service.assertSlabBranchesOfCompanyOf).toHaveBeenCalledTimes(1);
+    });
+
+    it("R3: a slab whose item the login cannot see is 404 before the company check; deletes and restores too", async () => {
+      const hidden = new NotFoundException({
+        success: false,
+        message: 'Item not found',
+        errors: [{ field: '0.iqp_item_id', code: 'LOOKUP_ITEM_NOT_FOUND', message: 'no' }],
+      });
+      service.assertItemsVisibleOf.mockRejectedValue(hidden);
+      expect((await refusalOf(controller.save([SLAB]))).status).toBe(404);
+      expect(service.assertOwnCompanySlabsOf).not.toHaveBeenCalled();
+      expect(service.save).not.toHaveBeenCalled();
+
+      const order: string[] = [];
+      service.assertSlabItemsVisibleOf.mockImplementation(async () => void order.push('item'));
+      service.assertOwnCompanySlabIdsOf.mockImplementation(async () => void order.push('company'));
+      await controller.remove(undefined, IQP_ID);
+      await controller.restore([{ iqp_id: IQP_ID }]);
+      expect(order).toEqual(['item', 'company', 'item', 'company']);
+      expect(service.assertSlabItemsVisibleOf.mock.calls).toEqual([[IQP_ID], [[IQP_ID]]]);
+
+      service.assertSlabItemsVisibleOf.mockRejectedValue(hidden);
+      expect((await refusalOf(controller.remove(undefined, IQP_ID))).status).toBe(404);
+      expect(service.softDelete).toHaveBeenCalledTimes(1);
     });
 
     it('writes nothing when a right is refused', async () => {

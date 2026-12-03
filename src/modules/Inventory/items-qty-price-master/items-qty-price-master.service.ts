@@ -1,5 +1,5 @@
 import { assertDeleteState } from '../utils/master-tree.helper';
-import { HttpException, Injectable } from '@nestjs/common';
+import { HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { ItemQtyPrice, Prisma } from '@prisma/client';
 import {
   ConfiguredGridListResult,
@@ -38,8 +38,12 @@ import {
   type MenuRight,
   type MenuRights,
 } from '../../../common/posting/rights';
+import { AuthErrorCode } from '../../auth/types/auth-error-codes';
 import { isHqUserType } from '../../stocks/selling-price-bulk/types/selling-price-bulk.types';
 import { isSellingSlabLevel } from './qty-slab.rules';
+import { buildErrorResponse } from 'src/common/utils/module-shared.utils';
+import { COST_BULK_ITEM_NOT_FOUND } from '../../stocks/cost-price-bulk/types/cost-price-bulk.types';
+import { sameSlabFigures, slabAfterSave, storedSlabOf } from '../item-qty-rates/item-qty-rates.rules';
 import {
   resolvePagination,
   runConfiguredGridQuery,
@@ -60,13 +64,108 @@ export interface SlabSaveOptions {
   fieldPrefix?: string;
 }
 
-/** A slab named by id, as the rights / level / HQ checks read it. */
+/** A slab named by id, as the rights / level / HQ / company checks read it. */
 export interface StoredSlabScope {
   iqpId: string;
   itemId: string;
+  /** iqp_company_id — null = a slab for every company (test fixes S3). */
+  companyId: string | null;
+  /** The company's name (companys.comp_name), null with none. */
+  companyName: string | null;
   branchId: string | null;
+  /** Review R1 — the stored branch's own company (branch_master.br_comp_id), null with no branch. */
+  branchCompanyId: string | null;
+  /** That company's name, null with none. */
+  branchCompanyName: string | null;
   priceLevel: number | null;
   isDeleted: boolean;
+}
+
+/** S3 — the wording variant (fixed.error_message) of AUTH_COMPANY_NOT_ALLOWED on a slab. */
+export const OTHER_COMPANY_SLAB_RULE = 'OTHER_COMPANY_SLAB';
+
+/**
+ * Review R1 (2026-12-03) — the company a stored slab belongs to: its own `iqp_company_id`, else
+ * (company blank) its branch's company. Null only for a company-blank, branch-blank slab — the
+ * one slab that is every company's (owner question open; unchanged).
+ */
+export function slabOwnerCompany(
+  scope: Pick<StoredSlabScope, 'companyId' | 'companyName' | 'branchCompanyId' | 'branchCompanyName'>,
+): { id: string; name: string | null } | null {
+  if (scope.companyId) return { id: scope.companyId, name: scope.companyName };
+  if (scope.branchCompanyId) return { id: scope.branchCompanyId, name: scope.branchCompanyName };
+  return null;
+}
+
+/** S3 — a refusal of another company's slab: the house detail plus what the screen names. */
+export interface OtherCompanySlabErrorDetail extends ItemQtyPriceErrorDetail {
+  rule: typeof OTHER_COMPANY_SLAB_RULE;
+  /** The slab's id; null for a new slab. */
+  iqpId: string | null;
+  /** The other company (the stored one, else the one sent). */
+  companyId: string;
+  params: { company: string };
+}
+
+/** S3b — the wording variant (fixed.error_message) of AUTH_BRANCH_NOT_ALLOWED on a slab. */
+export const SLAB_BRANCH_OF_COMPANY_RULE = 'SLAB_BRANCH_OF_COMPANY';
+
+/** S3b — a slab saved on a branch that is not its company's: the house detail plus what the screen names. */
+export interface SlabBranchErrorDetail extends ItemQtyPriceErrorDetail {
+  rule: typeof SLAB_BRANCH_OF_COMPANY_RULE;
+  /** The slab's id; null for a new slab. */
+  iqpId: string | null;
+  /** The branch the slab names after the save. */
+  branchId: string;
+  /** That branch's own company (branch_master.br_comp_id); null when the id names no branch. */
+  branchCompanyId: string | null;
+  /** The company the branch must belong to: the slab's, else the request's; null with neither. */
+  companyId: string | null;
+  params: { branch: string; company: string };
+}
+
+/** Review R3 — a slab's item the login's company cannot see (404 LOOKUP_ITEM_NOT_FOUND). */
+export interface ItemNotVisibleErrorDetail extends ItemQtyPriceErrorDetail {
+  itemId: string;
+}
+
+/**
+ * Qty-wise Prices test fixes S2 (owner Q5, 2026-12-03) — the figures a slab SENDS, in range: a %
+ * off from 0 to below 100 (422 ITEM_QTY_PRICE_PCT_RANGE; review R2: 100 too — the save-with-rates
+ * judgement's ZERO_OR_LESS skipped other-branch / inactive / not-in-force slabs and /create never
+ * ran it), a ₹ off and a fixed price from 0 (422 ITEM_QTY_PRICE_VALUE_NEGATIVE). A figure
+ * not sent is not read: a stored one passed when it was saved. `at` goes in front of each field:
+ * '' on /create, `slabs.<i>.` on save-with-rates. The DTO no longer bounds them (that was a plain
+ * VALIDATION_MAX / _MIN 400).
+ */
+export function slabValueErrors(
+  row: Pick<SaveItemQtyPriceDto, 'iqp_disc_pct' | 'iqp_flat_off' | 'iqp_price'>,
+  at = '',
+): ItemQtyPriceErrorDetail[] {
+  const out: ItemQtyPriceErrorDetail[] = [];
+  const pct = row.iqp_disc_pct;
+  if (pct !== undefined && pct !== null && (pct < 0 || pct >= 100)) {
+    out.push({
+      field: `${at}iqp_disc_pct`,
+      code: ItemQtyPriceErrorCode.PCT_RANGE,
+      message: `${pct} % off is not allowed: a slab takes from 0 to below 100 % off.`,
+    });
+  }
+  const amounts = [
+    ['iqp_flat_off', '₹ off'],
+    ['iqp_price', 'The fixed price'],
+  ] as const;
+  for (const [field, label] of amounts) {
+    const value = row[field];
+    if (value !== undefined && value !== null && value < 0) {
+      out.push({
+        field: `${at}${field}`,
+        code: ItemQtyPriceErrorCode.VALUE_NEGATIVE,
+        message: `${label} ${value} is below 0: type 0 or more.`,
+      });
+    }
+  }
+  return out;
 }
 
 const ITEM_QTY_PRICE_TABLE_NAME = 'item qty price';
@@ -516,9 +615,12 @@ export class ItemsQtyPriceMasterService {
       select: {
         iqpId: true,
         iqpItemId: true,
+        iqpCompanyId: true,
         iqpBranchId: true,
         iqpPriceLevel: true,
         iqpIsDeleted: true,
+        company: { select: { compName: true } },
+        branch: { select: { brCompId: true, company: { select: { compName: true } } } },
       },
     });
     // Keyed by the lower-case id: a uuid the client sent in capitals is the same row.
@@ -528,11 +630,408 @@ export class ItemsQtyPriceMasterService {
         {
           iqpId: row.iqpId,
           itemId: row.iqpItemId,
+          companyId: row.iqpCompanyId ?? null,
+          companyName: row.company?.compName ?? null,
           branchId: row.iqpBranchId,
+          branchCompanyId: row.branch?.brCompId ?? null,
+          branchCompanyName: row.branch?.company?.compName ?? null,
           priceLevel: row.iqpPriceLevel,
           isDeleted: row.iqpIsDeleted,
         },
       ]),
+    );
+  }
+
+  // ── S3 (owner Q11, 2026-12-03): another company's slab is shown, never changed ──────────────
+
+  /**
+   * Qty-wise Prices test fixes S3 (owner Q11 "show all companies", 2026-12-03) — the slab list
+   * keeps every company's slabs (read-only on the screen), but a save changes only slabs of the
+   * company the request works in (`companyId`), or slabs for EVERY company (company blank: their
+   * rules are today's — CHAIN_HQ_ONLY / OTHER_BRANCH by the branch, nothing by the company). A
+   * changed slab's STORED company and its company after the save (sent, else stored), and a new
+   * slab's, must be `companyId` or blank. `companyId` null (a login that works in no company)
+   * owns no company's slab. 403 AUTH_COMPANY_NOT_ALLOWED (wording variant
+   * rule=OTHER_COMPANY_SLAB), field `<prefix><index>.iqp_company_id`, with iqpId, companyId and
+   * params.company. An id that names no slab is left to the writer's 404.
+   *
+   * Review R1 (2026-12-03): the STORED slab is judged by its owner company (`slabOwnerCompany`:
+   * its company, else its branch's company), so a company-blank slab on company A's branch is A's
+   * — listed as another company's and never changed by B. The company after the save is judged
+   * as sent (a company-blank slab's NEW branch is S3b's, which words it as a branch problem).
+   */
+  async assertOwnCompanySlabs(
+    client: Pick<Prisma.TransactionClient, 'itemQtyPrice' | 'company'>,
+    rows: readonly Pick<SaveItemQtyPriceDto, 'iqp_id' | 'iqp_company_id'>[],
+    companyId: string | null,
+    fieldPrefix = '',
+    stored?: ReadonlyMap<string, StoredSlabScope>,
+  ): Promise<void> {
+    if (!rows.length) {
+      return;
+    }
+    const known =
+      stored ??
+      (await this.readStoredSlabs(
+        client,
+        rows.filter((row) => row.iqp_id).map((row) => row.iqp_id!),
+      ));
+    const foreign = (id: string | null | undefined): id is string =>
+      !!id && (companyId === null || id.toLowerCase() !== companyId.toLowerCase());
+    const wrong = rows.flatMap((row, index) => {
+      const before = row.iqp_id ? known.get(row.iqp_id.toLowerCase()) : undefined;
+      const owner = before ? slabOwnerCompany(before) : null;
+      const after = row.iqp_company_id !== undefined ? row.iqp_company_id : (before?.companyId ?? null);
+      const other = foreign(owner?.id)
+        ? { id: owner!.id, name: owner!.name }
+        : foreign(after)
+          ? { id: after, name: null }
+          : null;
+      return other
+        ? [{ field: `${fieldPrefix}${index}.iqp_company_id`, iqpId: before?.iqpId ?? null, other }]
+        : [];
+    });
+    if (!wrong.length) {
+      return;
+    }
+    const names = await this.companyNames(
+      client,
+      wrong.filter((w) => !w.other.name).map((w) => w.other.id),
+    );
+    this.throwOtherCompany(
+      wrong.map((w) => ({
+        field: w.field,
+        iqpId: w.iqpId,
+        companyId: w.other.id,
+        companyName: w.other.name ?? names.get(w.other.id.toLowerCase()) ?? null,
+      })),
+      companyId,
+    );
+  }
+
+  /**
+   * S3 on a delete / restore: each named slab's owner company (review R1: its company, else its
+   * branch's) must be `companyId`, or none (company and branch blank). An id that names no slab is
+   * skipped (the writer's 404). `fieldOf(index)` names the request path. 403
+   * AUTH_COMPANY_NOT_ALLOWED, rule OTHER_COMPANY_SLAB.
+   */
+  async assertOwnCompanySlabIds(
+    client: Pick<Prisma.TransactionClient, 'itemQtyPrice'>,
+    ids: readonly string[],
+    companyId: string | null,
+    fieldOf: (index: number) => string,
+    stored?: ReadonlyMap<string, StoredSlabScope>,
+  ): Promise<void> {
+    if (!ids.length) {
+      return;
+    }
+    const known = stored ?? (await this.readStoredSlabs(client, ids));
+    const wrong = ids.flatMap((id, index) => {
+      const slab = known.get(id.toLowerCase());
+      const owner = slab ? slabOwnerCompany(slab) : null;
+      return slab && owner &&
+        (companyId === null || owner.id.toLowerCase() !== companyId.toLowerCase())
+        ? [
+            {
+              field: fieldOf(index),
+              iqpId: slab.iqpId,
+              companyId: owner.id,
+              companyName: owner.name,
+            },
+          ]
+        : [];
+    });
+    if (wrong.length) {
+      this.throwOtherCompany(wrong, companyId);
+    }
+  }
+
+  /** POST /create's S3 check: the login's company, rows indexed as the batch (`<index>.iqp_company_id`). */
+  async assertOwnCompanySlabsOf(
+    rows: readonly Pick<SaveItemQtyPriceDto, 'iqp_id' | 'iqp_company_id'>[],
+  ): Promise<void> {
+    return this.assertOwnCompanySlabs(this.prisma, rows, this.requestContextService.getCompanyId());
+  }
+
+  /** DELETE /delete and POST /restore's S3 check: `iqp_id`, or `<index>.iqp_id` for a batch. */
+  async assertOwnCompanySlabIdsOf(ids: string | readonly string[]): Promise<void> {
+    const list = typeof ids === 'string' ? [ids] : ids;
+    return this.assertOwnCompanySlabIds(
+      this.prisma,
+      list,
+      this.requestContextService.getCompanyId(),
+      (index) => (typeof ids === 'string' ? 'iqp_id' : `${index}.iqp_id`),
+    );
+  }
+
+  /** companys.comp_name of the ids given, keyed lower-case (only to word a refusal). */
+  private async companyNames(
+    client: Pick<Prisma.TransactionClient, 'company'>,
+    ids: readonly string[],
+  ): Promise<Map<string, string>> {
+    const unique = [...new Set(ids.map((id) => id.toLowerCase()))];
+    if (!unique.length) {
+      return new Map();
+    }
+    const rows = await client.company.findMany({
+      where: { compId: { in: unique } },
+      select: { compId: true, compName: true },
+    });
+    return new Map(rows.map((row) => [row.compId.toLowerCase(), row.compName]));
+  }
+
+  private throwOtherCompany(
+    wrong: ReadonlyArray<{
+      field: string;
+      iqpId: string | null;
+      companyId: string;
+      companyName: string | null;
+    }>,
+    companyId: string | null,
+  ): never {
+    throwInventoryForbidden<OtherCompanySlabErrorDetail>("Another company's slab", [
+      ...wrong.map((w): OtherCompanySlabErrorDetail => {
+        const company = w.companyName ?? w.companyId;
+        return {
+          field: w.field,
+          code: AuthErrorCode.COMPANY_NOT_ALLOWED,
+          message: companyId
+            ? `This slab is for company ${company}, not the company this login works in: it is ` +
+              'shown here but can be changed only from that company.'
+            : `This login works in no company, so the slab for company ${company} cannot be changed.`,
+          rule: OTHER_COMPANY_SLAB_RULE,
+          iqpId: w.iqpId,
+          companyId: w.companyId,
+          params: { company },
+        };
+      }),
+    ]);
+  }
+
+  // ── S3b (coordinator, 2026-12-03): a slab's branch is a branch of the slab's company ─────────
+
+  /**
+   * Qty-wise Prices test fixes S3b — a slab ADDED or CHANGED with a branch must name a branch of
+   * the slab's company (its company after the save: sent, else stored), or, for a slab for every
+   * company (company blank), a branch of the request's company (`companyId`). A blank branch is
+   * not judged here (CHAIN_HQ_ONLY's). A sent slab that changes nothing (`sameSlabFigures` of it
+   * after the save and as stored) is untouched and not judged, so a stored slab already on another
+   * company's branch (the Q12 "hap chennai" leftovers) stays listed and deletable; changing it
+   * means picking its company's branch. An id that names no slab is the writer's 404. Run after
+   * S3 (the company), before the level / HQ / own-branch rules. 403 AUTH_BRANCH_NOT_ALLOWED
+   * (wording variant rule=SLAB_BRANCH_OF_COMPANY), field `<prefix><index>.iqp_branch_id`, with
+   * iqpId, branchId, branchCompanyId, companyId and params branch / company.
+   */
+  async assertSlabBranchesOfCompany(
+    client: Pick<Prisma.TransactionClient, 'itemQtyPrice' | 'company' | 'branchMaster'>,
+    rows: readonly SaveItemQtyPriceDto[],
+    companyId: string | null,
+    fieldPrefix = '',
+    stored?: ReadonlyMap<string, StoredSlabScope>,
+  ): Promise<void> {
+    const named = rows.filter(
+      (row) => row.iqp_branch_id || (row.iqp_id && row.iqp_branch_id === undefined),
+    );
+    if (!named.length) {
+      return;
+    }
+    const known =
+      stored ??
+      (await this.readStoredSlabs(
+        client,
+        rows.filter((row) => row.iqp_id).map((row) => row.iqp_id!),
+      ));
+    const lower = (id: string | null | undefined) => id?.toLowerCase() ?? null;
+    const candidates = rows.flatMap((row, index) => {
+      const before = row.iqp_id ? known.get(row.iqp_id.toLowerCase()) : undefined;
+      if (row.iqp_id && !before) {
+        return []; // names no slab: the writer's 404
+      }
+      const branchId =
+        row.iqp_branch_id !== undefined ? row.iqp_branch_id : (before?.branchId ?? null);
+      if (!branchId) {
+        return [];
+      }
+      const slabCompany =
+        row.iqp_company_id !== undefined ? row.iqp_company_id : (before?.companyId ?? null);
+      return [{ row, index, iqpId: before?.iqpId ?? null, branchId, owner: slabCompany || companyId }];
+    });
+    if (!candidates.length) {
+      return;
+    }
+    const branchOf = await this.branchesById(
+      client,
+      candidates.map((c) => c.branchId),
+    );
+    const misplaced = candidates.filter(
+      (c) => !c.owner || lower(branchOf.get(lower(c.branchId)!)?.brCompId) !== lower(c.owner),
+    );
+    if (!misplaced.length) {
+      return;
+    }
+    // Untouched (sent, nothing changed) is not judged: read the full stored rows of the
+    // misplaced updates only, and compare as save-with-rates' S1 does.
+    const updates = misplaced.filter((c) => c.iqpId).map((c) => c.iqpId!);
+    const full = updates.length
+      ? await client.itemQtyPrice.findMany({ where: { iqpId: { in: updates } } })
+      : [];
+    const storedOf = new Map(full.map((record) => [record.iqpId.toLowerCase(), storedSlabOf(record)]));
+    const wrong = misplaced.filter((c) => {
+      const was = c.iqpId ? storedOf.get(c.iqpId.toLowerCase()) : undefined;
+      return !was || !sameSlabFigures(slabAfterSave(c.row, was), was);
+    });
+    if (!wrong.length) {
+      return;
+    }
+    const names = await this.companyNames(
+      client,
+      wrong.filter((w) => w.owner).map((w) => w.owner!),
+    );
+    throwInventoryForbidden<SlabBranchErrorDetail>("Another company's branch", [
+      ...wrong.map((w): SlabBranchErrorDetail => {
+        const branch = branchOf.get(lower(w.branchId)!);
+        const branchName = branch?.brName ?? w.branchId;
+        const company = w.owner
+          ? (names.get(w.owner.toLowerCase()) ?? w.owner)
+          : 'the company this login works in';
+        return {
+          field: `${fieldPrefix}${w.index}.iqp_branch_id`,
+          code: AuthErrorCode.BRANCH_NOT_ALLOWED,
+          message: w.owner
+            ? `Branch ${branchName} is not a branch of company ${company}: a slab of ${company} ` +
+              'can name only one of its own branches.'
+            : `This login works in no company, so a slab for every company cannot name branch ${branchName}.`,
+          rule: SLAB_BRANCH_OF_COMPANY_RULE,
+          iqpId: w.iqpId,
+          branchId: w.branchId,
+          branchCompanyId: branch?.brCompId ?? null,
+          companyId: w.owner,
+          params: { branch: branchName, company },
+        };
+      }),
+    ]);
+  }
+
+  /** POST /create's S3b check: the login's company, rows indexed as the batch (`<index>.iqp_branch_id`). */
+  async assertSlabBranchesOfCompanyOf(rows: readonly SaveItemQtyPriceDto[]): Promise<void> {
+    return this.assertSlabBranchesOfCompany(
+      this.prisma,
+      rows,
+      this.requestContextService.getCompanyId(),
+    );
+  }
+
+  /**
+   * branch_master rows by id, keyed lower-case: the branch's own company (br_comp_id) and name.
+   * S3b's read, and Qty-wise Prices' `iqp_other_company` for a company-blank slab (review R1).
+   */
+  async branchesById(
+    client: Pick<Prisma.TransactionClient, 'branchMaster'>,
+    ids: ReadonlyArray<string | null | undefined>,
+  ): Promise<Map<string, { brId: string; brCompId: string; brName: string }>> {
+    const unique = [...new Set(ids.filter((id): id is string => !!id).map((id) => id.toLowerCase()))];
+    if (!unique.length) {
+      return new Map();
+    }
+    const rows = await client.branchMaster.findMany({
+      where: { brId: { in: unique } },
+      select: { brId: true, brCompId: true, brName: true },
+    });
+    return new Map(rows.map((row) => [row.brId.toLowerCase(), row]));
+  }
+
+  // ── Review R3 (2026-12-03): the slab's item is one the login's company can see ───────────────
+
+  /**
+   * Review R3 — /create, /delete and /restore never checked the item: an Amazon login could add
+   * a slab on another company's item. Each item named must be live and visible — the WHERE of
+   * Change Selling Price / save-with-rates' item read (CostPriceBulkGateway.findItem): not
+   * deleted, company blank or `companyId`, branch blank or `branchId`. `branchId` null (a login
+   * with no branch: no registered counter, no branch on the user) judges the company only.
+   * `companyId` null sees only company-blank items. 404 LOOKUP_ITEM_NOT_FOUND, one entry per bad
+   * row (`field`, `itemId`), before the company / branch checks, so a hidden item's slab answers
+   * 404 and no 403 names its company.
+   */
+  async assertItemsVisible(
+    client: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    entries: ReadonlyArray<{ itemId: string; field: string }>,
+    companyId: string | null,
+    branchId: string | null,
+  ): Promise<void> {
+    const ids = [...new Set(entries.map((entry) => entry.itemId.toLowerCase()))];
+    if (!ids.length) {
+      return;
+    }
+    const seen = await client.$queryRaw<Array<{ itemId: string }>>`
+      SELECT i.item_id::text AS "itemId"
+        FROM inventory.item_master i
+       WHERE i.item_id = ANY(${ids}::uuid[])
+         AND i.item_is_deleted = false
+         AND (i.item_company_id IS NULL OR i.item_company_id = ${companyId}::uuid)
+         AND (${branchId}::uuid IS NULL OR i.item_branch_id IS NULL
+              OR i.item_branch_id = ${branchId}::uuid)`;
+    const visible = new Set(seen.map((row) => row.itemId.toLowerCase()));
+    const hidden = entries.filter((entry) => !visible.has(entry.itemId.toLowerCase()));
+    if (!hidden.length) {
+      return;
+    }
+    throw new NotFoundException(
+      buildErrorResponse<ItemNotVisibleErrorDetail>('Item not found', [
+        ...hidden.map(
+          (entry): ItemNotVisibleErrorDetail => ({
+            field: entry.field,
+            code: COST_BULK_ITEM_NOT_FOUND,
+            message: `No live item ${entry.itemId} at this company${branchId ? ' and branch' : ''}.`,
+            itemId: entry.itemId,
+          }),
+        ),
+      ]),
+    );
+  }
+
+  /**
+   * POST /create's R3 check, by the login's company and branch: each row's item
+   * (`<index>.iqp_item_id`), and an updated slab's stored item too (`<index>.iqp_id`).
+   */
+  async assertItemsVisibleOf(
+    rows: readonly Pick<SaveItemQtyPriceDto, 'iqp_id' | 'iqp_item_id'>[],
+  ): Promise<void> {
+    const known = await this.readStoredSlabs(
+      this.prisma,
+      rows.filter((row) => row.iqp_id).map((row) => row.iqp_id!),
+    );
+    const entries = rows.flatMap((row, index) => {
+      const stored = row.iqp_id ? known.get(row.iqp_id.toLowerCase()) : undefined;
+      return [
+        ...(row.iqp_item_id ? [{ itemId: row.iqp_item_id, field: `${index}.iqp_item_id` }] : []),
+        ...(stored && stored.itemId.toLowerCase() !== row.iqp_item_id?.toLowerCase()
+          ? [{ itemId: stored.itemId, field: `${index}.iqp_id` }]
+          : []),
+      ];
+    });
+    return this.assertItemsVisible(
+      this.prisma,
+      entries,
+      this.requestContextService.getCompanyId(),
+      await this.ownBranchId(),
+    );
+  }
+
+  /** DELETE /delete and POST /restore's R3 check: each named slab's item (`iqp_id` / `<index>.iqp_id`). */
+  async assertSlabItemsVisibleOf(ids: string | readonly string[]): Promise<void> {
+    const list = typeof ids === 'string' ? [ids] : ids;
+    const known = await this.readStoredSlabs(this.prisma, list);
+    const entries = list.flatMap((id, index) => {
+      const slab = known.get(id.toLowerCase());
+      return slab
+        ? [{ itemId: slab.itemId, field: typeof ids === 'string' ? 'iqp_id' : `${index}.iqp_id` }]
+        : [];
+    });
+    return this.assertItemsVisible(
+      this.prisma,
+      entries,
+      this.requestContextService.getCompanyId(),
+      await this.ownBranchId(),
     );
   }
 
@@ -630,6 +1129,21 @@ export class ItemsQtyPriceMasterService {
           'A slab for all branches can only be saved by head office. Pick this branch for the slab.',
       })),
     ]);
+  }
+
+  /**
+   * S2 (owner Q5, 2026-12-03) on a batch, before anything is read: every row's sent figures in
+   * range (slabValueErrors), all rows at once. 422 ITEM_QTY_PRICE_PCT_RANGE / _VALUE_NEGATIVE,
+   * field `<prefix><index>.<figure>` (save-with-rates: `slabs.<i>.iqp_disc_pct`).
+   */
+  assertSlabValues(
+    rows: readonly Pick<SaveItemQtyPriceDto, 'iqp_disc_pct' | 'iqp_flat_off' | 'iqp_price'>[],
+    fieldPrefix = '',
+  ): void {
+    const errors = rows.flatMap((row, index) => slabValueErrors(row, `${fieldPrefix}${index}.`));
+    if (errors.length) {
+      throwUnprocessable<ItemQtyPriceErrorDetail>('A slab value is out of range', errors);
+    }
   }
 
   /** POST /create's C6 check: rows indexed as the batch (`<index>.iqp_price_level`). */
@@ -764,6 +1278,7 @@ export class ItemsQtyPriceMasterService {
       saveItemQtyPriceDto.iqp_from_qty ?? 0,
       saveItemQtyPriceDto.iqp_to_qty ?? null,
     );
+    this.validateValueRanges(saveItemQtyPriceDto);
     this.validatePriceValue(saveItemQtyPriceDto, null);
     await this.assertUnitOfItem(
       tx,
@@ -841,6 +1356,7 @@ export class ItemsQtyPriceMasterService {
         ? saveItemQtyPriceDto.iqp_to_qty
         : toNullableNumber(existing.iqpToQty);
     this.validateQtyRange(nextFromQty, nextToQty);
+    this.validateValueRanges(saveItemQtyPriceDto);
     this.validatePriceValue(saveItemQtyPriceDto, existing);
     await this.assertUnitOfItem(
       tx,
@@ -918,6 +1434,13 @@ export class ItemsQtyPriceMasterService {
       data.iqpIsActive = saveItemQtyPriceDto.iqp_is_active;
     if (hasOwnProperty(saveItemQtyPriceDto, 'iqp_sync_date'))
       data.iqpSyncDate = this.parseOptionalDate(saveItemQtyPriceDto.iqp_sync_date, 'iqp_sync_date');
+  }
+  /** S2 (owner Q5) — the figures this row sends in range (slabValueErrors): 422, bare fields. */
+  private validateValueRanges(saveItemQtyPriceDto: SaveItemQtyPriceDto): void {
+    const errors = slabValueErrors(saveItemQtyPriceDto);
+    if (errors.length) {
+      throwUnprocessable<ItemQtyPriceErrorDetail>('A slab value is out of range', errors);
+    }
   }
   /**
    * Notes 139 A4 — a slab must state the figure its mode prices by: a fixed

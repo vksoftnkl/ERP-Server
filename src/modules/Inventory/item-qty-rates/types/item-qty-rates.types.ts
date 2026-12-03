@@ -84,6 +84,8 @@ export interface QtyRatesUnit {
   uomId: string;
   unitName: string | null;
   unitSlno: number;
+  /** Review R6 — item_unit_master.unit_decimal_count: the decimals a qty in this unit takes. */
+  unitDecimals: number;
   /** The unit above (previous active iuc_unit_slno), null on the top unit. */
   parentUomId: string | null;
   parentUnitName: string | null;
@@ -129,6 +131,20 @@ export interface QtyRatesUnit {
   scheduledFrom: string | null;
 }
 
+/**
+ * One slab as menu 244 answers it: the /item-qty-prices/get payload plus, test fixes S3 (owner
+ * Q11, 2026-12-03), whether it is another company's — shown read-only; a save or delete of it
+ * is 403 AUTH_COMPANY_NOT_ALLOWED (rule OTHER_COMPANY_SLAB).
+ */
+export type QtyRatesSlab = ItemQtyPricePayload & {
+  /**
+   * The slab belongs to a company other than the request's companyId: its iqp_company_id, else
+   * (company blank) its branch's company (review R1); company and branch both blank = every
+   * company → false. False for this company's slabs.
+   */
+  iqp_other_company: boolean;
+};
+
 /** §4.1 — GET /item-qty-prices/get-with-rates. */
 export interface QtyRatesView {
   item: QtyRatesItem;
@@ -139,8 +155,8 @@ export interface QtyRatesView {
   today: string;
   levels: QtyRatesLevel[];
   units: QtyRatesUnit[];
-  /** The item's live slabs, every scope, as /item-qty-prices/get returns them. */
-  slabs: ItemQtyPricePayload[];
+  /** The item's live slabs, every scope and company, as /item-qty-prices/get returns them (+ S3 flag). */
+  slabs: QtyRatesSlab[];
 }
 
 export type QtyRatesProblemSource = 'CARD' | 'SLAB';
@@ -181,7 +197,7 @@ export interface QtyRatesSaveResult {
   /** What /stock/price-bulk answers for the card rows; null when none were sent (or asking). */
   rates: SellingPriceSaveResult | null;
   /** The slab rows written (empty when asking). */
-  slabs: ItemQtyPricePayload[];
+  slabs: QtyRatesSlab[];
   deletedSlabIds: string[];
   problems: QtyRatesProblem[];
   belowCostPolicy: BelowCostPolicy;

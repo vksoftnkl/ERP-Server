@@ -85,6 +85,18 @@ export function dayOf(value: Date): string {
   return value.toISOString().slice(0, 10);
 }
 
+/**
+ * Review R5 (2026-12-03) — a sent slab date (`iqp_effective_from` / `_to`) as the day the slab
+ * writer STORES: it parses the text with `new Date(value)` and the DATE column keeps that
+ * instant's UTC day, so "2026-12-03T23:00:00-10:00" is 2026-12-04, not the text's first ten
+ * characters. A plain `YYYY-MM-DD` is itself. Text that is no date (the writer's 400) is left
+ * as its first ten characters.
+ */
+export function dayOfInput(value: string): string {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value.slice(0, 10) : dayOf(parsed);
+}
+
 /** A stored slab as the rule reads it. */
 export function qtySlabOf(record: QtySlabRecord): QtySlab {
   return {

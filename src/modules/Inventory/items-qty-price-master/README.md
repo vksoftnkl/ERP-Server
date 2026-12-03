@@ -63,6 +63,26 @@ Review fixes (2026-11-06):
 - `save(rows, tx, { fieldPrefix })` files every row refusal under `<prefix><index>.<field>`
   (save-with-rates passes `slabs.`); without it `/create` answers exactly as before.
 - `judgeSlab` skips a slab whose own level is not an active selling level (no bill applies it).
+- Test fixes 2026-12-03: `slabValueErrors` / `assertSlabValues` — a sent `iqp_disc_pct` below 0,
+  or 100 or more (review R2), is 422 `ITEM_QTY_PRICE_PCT_RANGE` (a % off takes 0 to below 100),
+  a sent `iqp_flat_off` / `iqp_price` below 0 is
+  422 `_VALUE_NEGATIVE` (the writer checks each row too; the DTO no longer bounds them).
+  `assertOwnCompanySlabs` / `assertOwnCompanySlabIds` (`…Of` on `/create`, `/delete`,
+  `/restore`, by the login's company): a slab of another company — stored, or after the save — is
+  403 `AUTH_COMPANY_NOT_ALLOWED` (rule `OTHER_COMPANY_SLAB`); company-blank slabs are every
+  company's. `readStoredSlabs` carries `companyId` / `companyName`.
+  S3b `assertSlabBranchesOfCompany` (`…Of` on `/create`, by the login's company): a slab added or
+  changed with a branch names a branch of its company (company blank: the request's) — 403
+  `AUTH_BRANCH_NOT_ALLOWED` (rule `SLAB_BRANCH_OF_COMPANY`, field `<i>.iqp_branch_id`); a slab
+  sent unchanged (`sameSlabFigures`) is not judged; deletes / restores never are.
+  Review fixes 2026-12-03: R1 `slabOwnerCompany` — a company-blank slab on a branch is that
+  branch's company's (`readStoredSlabs` carries `branchCompanyId` / `branchCompanyName`); S3
+  judges the stored slab by it (company and branch blank stays every company's). R2 a % off of
+  100 is `ITEM_QTY_PRICE_PCT_RANGE` too. R3 `assertItemsVisible` (`assertItemsVisibleOf` on
+  `/create`, `assertSlabItemsVisibleOf` on `/delete` / `/restore`): the item must be live and
+  the login's company's (or shared), and its branch's when the login has one — 404
+  `LOOKUP_ITEM_NOT_FOUND` with `itemId`, before S3. `branchesById` reads branch_master by id.
+  R5 `dayOfInput` (`qty-slab.rules.ts`): a sent date as the day the writer stores.
 
 `save(rows, tx)`, `softDelete(ids, tx)` and `restore(ids, tx)` run in a caller's transaction —
 Qty-wise Prices' `save-with-rates` (`Inventory/item-qty-rates/`). `qty-slab.rules.ts` is the pure
