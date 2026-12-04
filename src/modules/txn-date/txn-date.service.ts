@@ -11,6 +11,7 @@ import {
   businessDateNowFromCutoff,
   ddmmyyyy,
   istClockSlash,
+  istCalendarToday,
   istIso,
   loadFiscalYear,
   readDayCutoff,
@@ -232,7 +233,28 @@ export class TxnDateService {
     return all.filter((r) => r.warning);
   }
 
-  /** B: a party's date (challan, supplier invoice) — never after the document; `mayFollowDoc`: never after today. */
+  /**
+   * The two "todays" a party date is judged against (`checkPartyDate`'s `today` / `calendarToday`): the business day and
+   * the IST calendar day now. They differ only between midnight and the cut-off.
+   */
+  async partyDateDays(
+    client: SqlClient,
+    s: { companyId: string; branchId?: string | null },
+  ): Promise<{ today: string; calendarToday: string }> {
+    const today = await this.businessToday(client, s);
+    const calendarToday = await istCalendarToday(client);
+    return { today, calendarToday };
+  }
+
+  /**
+   * B: a party's date (challan, supplier invoice, e-way bill, LR, mfg) — never after the document; `mayFollowDoc`: never
+   * after today.
+   *
+   * Owner decision 04-12 (b): between midnight and the cut-off the party's paper already carries the IST CALENDAR date.
+   * When `today` (the business day) and `calendarToday` are given and the document is dated the business day, the
+   * party date may be up to max(docDate, calendarToday); a back-dated document keeps the strict rule (≤ docDate).
+   * `mayFollowDoc`'s "today" is likewise max(today, calendarToday). Without `calendarToday` nothing changes.
+   */
   checkPartyDate(p: {
     docDate: string;
     partyDate?: string | null;
@@ -240,33 +262,41 @@ export class TxnDateService {
     label: string;
     mayFollowDoc?: boolean;
     today?: string;
+    calendarToday?: string;
   }): TxnDateRefusal[] {
     if (!p.partyDate) {
       return [];
     }
+    const later = (a: string, b?: string) => (b && b > a ? b : a);
     if (p.mayFollowDoc) {
-      if (p.today && p.partyDate > p.today) {
+      const today = p.today ? later(p.today, p.calendarToday) : null;
+      if (today && p.partyDate > today) {
         return [
           {
             code: TXN_DATE_ERR.PARTY_DATE_FUTURE,
             field: p.field,
-            message: `The ${p.label} ${p.partyDate} is after today (${p.today})`,
-            params: { label: p.label, partyDate: ddmmyyyy(p.partyDate), today: ddmmyyyy(p.today) },
+            message: `The ${p.label} ${p.partyDate} is after today (${today})`,
+            params: { label: p.label, partyDate: ddmmyyyy(p.partyDate), today: ddmmyyyy(today) },
           },
         ];
       }
       return [];
     }
-    if (p.partyDate > p.docDate) {
+    const max = p.today && p.docDate === p.today ? later(p.docDate, p.calendarToday) : p.docDate;
+    if (p.partyDate > max) {
       return [
         {
           code: TXN_DATE_ERR.PARTY_DATE_AFTER_DOC,
           field: p.field,
-          message: `The ${p.label} ${p.partyDate} is after the document date ${p.docDate}`,
+          message:
+            max === p.docDate
+              ? `The ${p.label} ${p.partyDate} is after the document date ${p.docDate}`
+              : `The ${p.label} ${p.partyDate} is after the document date ${p.docDate} and today's date ${max}`,
           params: {
             label: p.label,
             partyDate: ddmmyyyy(p.partyDate),
             docDate: ddmmyyyy(p.docDate),
+            ...(max === p.docDate ? {} : { maxDate: ddmmyyyy(max) }),
           },
         },
       ];

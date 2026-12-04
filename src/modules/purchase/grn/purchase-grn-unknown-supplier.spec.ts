@@ -104,7 +104,7 @@ describe('PurchaseGrnService — the placeholder in save / validate / post', () 
   }
   function svc(queryRaw: jest.Mock, tx: Record<string, unknown>) {
     const prisma = { $queryRaw: queryRaw, $transaction: jest.fn((fn: (t: unknown) => unknown) => fn({ $queryRaw: queryRaw, ...tx })) };
-    return new PurchaseGrnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, { read: jest.fn() } as never);
+    return new PurchaseGrnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, { read: jest.fn() } as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-04', calendarToday: '2026-12-04' }) } as never);
   }
   const dto = (h: Partial<SaveGrnDto['header']> = {}, poItemId?: string): SaveGrnDto => ({
     header: { companyId: CO, branchId: BR, accYear: '2026-2027', deviceId: 'd', godownId: 'g', docDate: '2026-12-02', supplierId: PH, challanNo: 'ZT-CH-1', ...h },

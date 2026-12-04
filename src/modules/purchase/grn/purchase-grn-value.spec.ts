@@ -67,7 +67,7 @@ describe('PurchaseGrnService — the rules on validate / save / post', () => {
   });
   function svc(tx: Record<string, unknown> = {}) {
     const prisma = { $queryRaw: q, $transaction: jest.fn((fn: (t: unknown) => unknown) => fn({ $queryRaw: q, $executeRaw: jest.fn().mockResolvedValue(1), ...tx })) };
-    return new PurchaseGrnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, { read: jest.fn() } as never);
+    return new PurchaseGrnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, { read: jest.fn() } as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-04', calendarToday: '2026-12-04' }) } as never);
   }
   const dto = (h: Partial<SaveGrnDto['header']> = {}, rate = 0): SaveGrnDto => ({
     header: { companyId: 'c', branchId: 'b', accYear: '2026-2027', deviceId: 'd', godownId: 'g', docDate: '2026-12-02', supplierId: 's1', ...h },
@@ -115,7 +115,7 @@ describe('PurchaseGrnService — the rules on validate / save / post', () => {
                                                                        griReceivedQty: D(1), griDamagedQty: D(0), griFreeQty: D(0), griProvisionalRate: D(0) }]) },
                  purItemAlloc: { findMany: jest.fn().mockResolvedValue([]) } };
     const prisma = { $queryRaw: dupQ, $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)) };
-    const s = new PurchaseGrnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, { read: jest.fn() } as never);
+    const s = new PurchaseGrnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, { read: jest.fn() } as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-04', calendarToday: '2026-12-04' }) } as never);
     const e = await s.post('g1', '2026-2027').catch((x: unknown) => x) as HttpException;
     expect(e.getStatus()).toBe(422);
     expect((e.getResponse() as { errors: { code: string }[] }).errors[0].code).toBe('PUR_GRN_RATE_REQUIRED');

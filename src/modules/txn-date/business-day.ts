@@ -68,6 +68,16 @@ export async function businessTodayFor(
   return businessDateNow(client, await readDayCutoff(client, scope));
 }
 
+/**
+ * The IST CALENDAR day now ('YYYY-MM-DD'): between midnight and the cut-off it is one day after the business day. A party's
+ * paper (challan, e-way bill, LR, mfg) carries it then (txn date rule, owner decision 04-12 b — `checkPartyDate`).
+ */
+export async function istCalendarToday(client: SqlClient): Promise<string> {
+  const [row] = await client.$queryRaw<{ d: string }[]>`
+    SELECT to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS d`;
+  return row.d;
+}
+
 /** The business day a moment belongs to (a phone document's own time), on the shop's clock. */
 export async function businessDayAtFor(
   client: SqlClient,

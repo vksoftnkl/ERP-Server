@@ -19,7 +19,7 @@ function setup(header: Record<string, unknown> | null) {
   };
   const prisma = { $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)) };
   const band = { remove: jest.fn().mockResolvedValue(undefined) };
-  const service = new PurchaseGrnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, band as never);
+  const service = new PurchaseGrnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, band as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-04', calendarToday: '2026-12-04' }) } as never);
   return { tx, band, service };
 }
 
@@ -66,7 +66,7 @@ describe('GRN draft delete (D8)', () => {
 
   it('no signed-in user: 401 before any read', async () => {
     const { tx } = setup(grn());
-    const service = new PurchaseGrnService({ $transaction: jest.fn() } as never, { getUserId: () => null } as never, {} as never, {} as never, {} as never, {} as never);
+    const service = new PurchaseGrnService({ $transaction: jest.fn() } as never, { getUserId: () => null } as never, {} as never, {} as never, {} as never, {} as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-04', calendarToday: '2026-12-04' }) } as never);
     await expect(service.deleteDraft({ grnId: 'g1', accYear: '2026-2027' })).rejects.toBeInstanceOf(HttpException);
     expect(tx.purGrn.findFirst).not.toHaveBeenCalled();
   });

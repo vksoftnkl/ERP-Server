@@ -22,6 +22,8 @@ interface World {
   today: string;
   /** businessDateAt(docTime) answers this. */
   atDay: string;
+  /** The IST calendar day now (istCalendarToday); the business day when null. */
+  calendar: string | null;
   year: { status: string; begin: string; end: string; books: string | null } | null;
   lock: string | null;
   aato: string | null;
@@ -38,6 +40,7 @@ function harness(
     cutoff: '04:00',
     today: '2026-12-04',
     atDay: '2026-12-04',
+    calendar: null,
     year: { status: 'OPEN', begin: '2026-04-01', end: '2027-03-31', books: null },
     lock: null,
     aato: 'GT_10CR',
@@ -56,6 +59,7 @@ function harness(
       return w.mobileMax === null ? [] : [{ v: w.mobileMax }];
     }
     if (text.includes('::timestamptz AT TIME ZONE')) return [{ d: w.atDay }];
+    if (text.includes("to_char(now() AT TIME ZONE 'Asia/Kolkata'")) return [{ d: w.calendar ?? w.today }];
     if (text.includes("AT TIME ZONE 'Asia/Kolkata'")) return [{ d: w.today }];
     if (text.includes('FROM public.fiscal_years')) {
       return w.year
@@ -667,6 +671,45 @@ describe('TxnDateService helpers', () => {
     expect(
       s.checkPartyDate({ docDate: '2026-12-04', partyDate: null, field: 'x', label: 'x' }),
     ).toEqual([]);
+  });
+
+  it('decision 04-12 (b): on a document dated the business day a party date may be the IST calendar day', () => {
+    // 05/12 02:00 IST, cut-off 04:00: business day 04/12, calendar 05/12
+    const at0200 = { today: '2026-12-04', calendarToday: '2026-12-05' };
+    const party = (docDate: string, partyDate: string, more: Record<string, unknown> = at0200) =>
+      s.checkPartyDate({ docDate, partyDate, field: 'challanDate', label: 'challan date', ...more });
+    expect(party('2026-12-04', '2026-12-05')).toEqual([]);
+    expect(party('2026-12-04', '2026-12-06')).toEqual([
+      {
+        code: 'TXN_PARTY_DATE_AFTER_DOC',
+        field: 'challanDate',
+        message: "The challan date 2026-12-06 is after the document date 2026-12-04 and today's date 2026-12-05",
+        params: { label: 'challan date', partyDate: '06/12/2026', docDate: '04/12/2026', maxDate: '05/12/2026' },
+      },
+    ]);
+    // a back-dated document keeps the strict rule
+    expect(codes(party('2026-12-03', '2026-12-04'))).toEqual(['TXN_PARTY_DATE_AFTER_DOC']);
+    expect(party('2026-12-03', '2026-12-04')[0].params).toEqual({
+      label: 'challan date',
+      partyDate: '04/12/2026',
+      docDate: '03/12/2026',
+    });
+    // after the cut-off the two days agree: nothing relaxed; without calendarToday nothing changes
+    expect(codes(party('2026-12-04', '2026-12-05', { today: '2026-12-04', calendarToday: '2026-12-04' }))).toEqual(['TXN_PARTY_DATE_AFTER_DOC']);
+    expect(codes(party('2026-12-04', '2026-12-05', { today: '2026-12-04' }))).toEqual(['TXN_PARTY_DATE_AFTER_DOC']);
+    // mayFollowDoc: "today" is the later of the two
+    expect(party('2026-12-01', '2026-12-05', { ...at0200, mayFollowDoc: true })).toEqual([]);
+    expect(codes(party('2026-12-01', '2026-12-06', { ...at0200, mayFollowDoc: true }))).toEqual(['TXN_PARTY_DATE_FUTURE']);
+  });
+
+  it('partyDateDays: the business day (cut-off) and the IST calendar day, both from the DB clock', async () => {
+    const h = harness({ today: '2026-12-04', calendar: '2026-12-05' });
+    await expect(h.service.partyDateDays(h.client, { companyId: COMPANY, branchId: BRANCH })).resolves.toEqual({
+      today: '2026-12-04',
+      calendarToday: '2026-12-05',
+    });
+    const cal = h.sql.filter((q) => q.includes("to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD')"));
+    expect(cal).toHaveLength(1);
   });
 
   it('plan date: never before the document', () => {

@@ -29,6 +29,10 @@ import { blankSupplierIssue, blankSupplierOutcome, grnSupplierRules, realSupplie
 import { sameId, unknownSupplierId } from '../common/purchase-unknown-supplier';
 import { freeVoucherParty, withUniqueFallback } from '../common/purchase-savepoint';
 import { grnSentValueIssues, grnValueIssues } from './purchase-grn-value';
+import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
+import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
+import type { TxnDateRefusal } from 'src/modules/txn-date/txn-date.types';
+import { grnDateRefusals, mfgDatesOf, receivedAtClock, receivedAtOnDocDate, storedGrnDates, storedGrnLrDate, storedGrnPartyDates, type StoredGrnDates } from './purchase-grn-dates';
 
 /**
  * GRN — goods received before the bill (plan §3.2, D5). Menu 196 ("Purchase Note"
@@ -46,6 +50,10 @@ import { grnSentValueIssues, grnValueIssues } from './purchase-grn-value';
  *    Refused (409) while a purchase bill line names it (drafts too, PUR_GRN_AMEND_BILLED), its goods have gone out
  *    (PUR_GRN_AMEND_STOCK_MOVED), or a cancel would be refused (return, paid coolie, touched shortage:
  *    PUR_EDIT_LOCKED_PAID). GET header.amendBlock says the same before the screen opens the edit.
+ *
+ * Txn date rule P2-1 (2026-12-04, plan §5.8 row 1): save / validate / post / cancel judge their dates with TxnDateService
+ * (kind OTHER; NEW, AMEND on a POSTED GRN, CANCEL on the stored date) plus challan / e-way bill / LR / mfg ≤ the doc
+ * date — purchase-grn-dates.ts. Draft delete takes no date.
  */
 export const GRN_MENU_ID = 196;
 const DOC = 'GRN';
@@ -165,7 +173,29 @@ export class GrnCancelDto extends GrnRefDto {
 export class PurchaseGrnService {
   constructor(private readonly prisma: PrismaService, private readonly ctx: RequestContextService,
               private readonly vouchers: VoucherPostingService, private readonly stockPosting: StockPostingService,
-              private readonly prices: SellingPriceBulkService, private readonly transportBand: TransportBandService) {}
+              private readonly prices: SellingPriceBulkService, private readonly transportBand: TransportBandService,
+              private readonly txnDate: TxnDateService) {}
+
+  /**
+   * Txn date rule P2-1 (purchase-grn-dates.ts): every date refusal of a GRN being saved or checked — the doc date (NEW;
+   * AMEND on a POSTED GRN, judged against its stored date and year), challan / e-way bill / LR date and the batch rows'
+   * mfg dates ≤ the doc date. `stored` = the row saved again (null = a new GRN); header.transport omitted keeps the saved
+   * band, so its stored LR date is judged then. A stored row is judged under its own company / branch / year (NIT 8),
+   * never the request's. Never throws.
+   */
+  private async saveDateRefusals(db: Prisma.TransactionClient | PrismaService, dto: SaveGrnDto,
+                                 stored: Pick<StoredGrnDates, 'status' | 'accYear' | 'companyId' | 'branchId'> & { docDate: string | null } | null,
+                                 userId: string): Promise<TxnDateRefusal[]> {
+    const h = dto.header;
+    const q = db as Prisma.TransactionClient;
+    const amend = stored?.status === 'POSTED';
+    const lrDate = h.transport !== undefined ? (h.transport?.lrDate ?? null) : stored && h.grnId ? await storedGrnLrDate(q, h.grnId, stored.accYear) : null;
+    return grnDateRefusals(this.txnDate, q, {
+      companyId: stored?.companyId ?? h.companyId, branchId: stored?.branchId ?? h.branchId, accYear: stored?.accYear ?? h.accYear, userId,
+      docDate: h.docDate.slice(0, 10), mode: amend ? 'AMEND' : 'NEW', storedDate: amend ? stored.docDate : null,
+      challanDate: h.challanDate ?? null, ewbDate: h.ewbDate ?? null, lrDate, mfg: mfgDatesOf(dto.lines),
+    });
+  }
 
   private actor() {
     const u = this.ctx.getUserId();
@@ -305,8 +335,13 @@ export class PurchaseGrnService {
 
   /** POST /grns/validate — the server's figures for a GRN being keyed, the strip and the Check column. Writes nothing. */
   async validate(dto: SaveGrnDto) {
+    // txn date rule P2-1: the date refusals are collected (checkDocDate), never thrown; an edit of a POSTED GRN is judged as its amend
+    const stored = dto.header.grnId ? await storedGrnDates(this.prisma as unknown as Prisma.TransactionClient, dto.header.grnId, dto.header.accYear) : null;
+    const dates = await this.saveDateRefusals(this.prisma, dto, stored, this.ctx.getUserId() ?? '');
     const p = await this.prepare(this.prisma, dto);
     const issues: PurIssue[] = [
+      ...dates.map((x) => ({ code: x.code, level: 'REFUSE' as const, lineNo: lineNoOf(dto, x.field), field: x.field, message: x.message, needsRight: null,
+                             params: x.params, ...(x.rule ? { rule: x.rule } : {}) })),
       ...p.problems.map((x) => ({ ...x, level: 'REFUSE' as const, lineNo: lineNoOf(dto, x.field), needsRight: null })),
       ...p.warnings.map((x) => ({ ...x, level: 'WARN' as const, lineNo: lineNoOf(dto, x.field), needsRight: null })),
       ...p.issues,
@@ -389,6 +424,9 @@ export class PurchaseGrnService {
       // review N6: a value refusal (no rate / nothing to post) comes before the question, never after a Yes
       const pre = grnSentValueIssues(dto);
       if (pre.length) purRefuseMany(pre[0].message, pre.map((x) => ({ field: x.field, code: x.code, message: x.message, ...(x.params ? { params: x.params } : {}) })));
+      // txn date rule P2-1: a date refusal comes before the question too (N6) — judged again under the row lock below
+      const before = await this.saveDateRefusals(this.prisma, dto, h.grnId ? await storedGrnDates(this.prisma as unknown as Prisma.TransactionClient, h.grnId, h.accYear) : null, actor);
+      if (before.length) throwTxnDate(before);
       h.supplierId = await resolveBlankSupplier(this.prisma as unknown as Prisma.TransactionClient,
                                                 { companyId: h.companyId, branchId: h.branchId, confirmed: h.unknownSupplierConfirmed === true });
     }
@@ -408,6 +446,12 @@ export class PurchaseGrnService {
         purConflict(cur.grnStatus === 'POSTED' ? `${cur.grnRefno} is POSTED — a posted GRN is amended with Post (post = true).` : `${cur.grnRefno} is ${cur.grnStatus} — only a draft can be edited.`,
                     PUR.NOT_DRAFT, 'grnId');
       }
+      // txn date rule P2-1 (plan §5.8 row 1): the doc date — NEW (a draft is re-judged at every save), AMEND on a POSTED GRN
+      // (B1: not out of / into locked books, a changed date needs the Change date tick, never another year) — and challan /
+      // e-way bill / LR / mfg ≤ the doc date; every date refusal in one 422 before any write
+      const dateRefusals = await this.saveDateRefusals(tx, dto, cur ? { status: cur.grnStatus, accYear: cur.grnAccYear.trim(), companyId: cur.grnCompanyId, branchId: cur.grnBranchId,
+                                                                        docDate: amending ? isoDate(cur.grnDocDate) : null } : null, actor);
+      if (dateRefusals.length) throwTxnDate(dateRefusals);
       if (amending) {
         const block = await this.amendBlockOf(tx, cur!);
         if (block) purConflict(block.message, block.code, 'header.grnId');
@@ -443,6 +487,10 @@ export class PurchaseGrnService {
         ({ slno, refno } = await allocateDocNumber(tx, 'GRN', h.companyId, h.branchId, h.accYear, h.deviceId));
         isNew = true;
       }
+      // txn date rule P2-1: the received date-time is the doc date's (one widget on the screen) — the moment whose BUSINESS day
+      // (IST − till.day_cutoff) is docDate at the sent time of day (before the cut-off = docDate + 1), never after now
+      const rc = await receivedAtClock(tx, { companyId: cur?.grnCompanyId ?? h.companyId, branchId: cur?.grnBranchId ?? h.branchId });
+      receivedAt = receivedAtOnDocDate(h.docDate, receivedAt, rc.cutoff, rc.now);
       const provisional = calc.lines.reduce((s, l) => s.plus(l.netGross), ZERO);
       const data = {
         // the device stays the one that numbered it (its code is in the refno; ux_grn_device_slno is per device)
@@ -695,9 +743,27 @@ export class PurchaseGrnService {
   async post(grnId: string, accYear: string, ov: { override: boolean; reason: string | null } = { override: false, reason: null }, challanDupConfirmed = false,
              unknownSupplierConfirmed = false) {
     const actor = this.actor();
-    const warnings = await this.prisma.$transaction((tx) => this.postInTx(tx, grnId, accYear, actor, ov, null, { confirmed: challanDupConfirmed }, { unknownSupplierConfirmed }),
-                                                    { timeout: 60000, maxWait: 10000 });
+    const warnings = await this.prisma.$transaction(async (tx) => {
+      await this.assertStoredDraftDates(tx, grnId, accYear, actor);
+      return this.postInTx(tx, grnId, accYear, actor, ov, null, { confirmed: challanDupConfirmed }, { unknownSupplierConfirmed });
+    }, { timeout: 60000, maxWait: 10000 });
     return { ...(await this.get(grnId, accYear)), warnings };
+  }
+
+  /**
+   * Txn date rule P2-1 — /grns/post of a saved draft: its STORED date judged as a new document (NEW: the draft was saved
+   * on another day, or before the rule), its stored challan / e-way bill / LR / mfg dates ≤ it; one 422 before any question
+   * or write. A row that is not a live DRAFT is left to postInTx (404 / 409 as before).
+   */
+  private async assertStoredDraftDates(tx: Prisma.TransactionClient, grnId: string, accYear: string, actor: string) {
+    // NIT 13: the read takes the row lock, held to the end of the transaction postInTx shares — a save of the same draft
+    // (which locks it too) queues behind the post, never changes its dates between the guard and the post
+    const s = await storedGrnDates(tx, grnId, accYear, true);
+    if (!s || s.status !== 'DRAFT') return;
+    const more = await storedGrnPartyDates(tx, grnId, accYear);
+    const refusals = await grnDateRefusals(this.txnDate, tx, { companyId: s.companyId, branchId: s.branchId, accYear: s.accYear, userId: actor, docDate: s.docDate,
+                                                                mode: 'NEW', challanDate: s.challanDate, ewbDate: s.ewbDate, lrDate: more.lrDate, mfg: more.mfg });
+    if (refusals.length) throwTxnDate(refusals);
   }
 
   /**
@@ -933,6 +999,12 @@ export class PurchaseGrnService {
       const g = await tx.purGrn.findFirst({ where: { grnId: dto.grnId, grnAccYear: dto.accYear, grnIsDeleted: false } });
       if (!g) purNotFound(`GRN ${dto.grnId} not found`);
       if (g.grnStatus !== 'POSTED') purConflict(`${g.grnRefno} is ${g.grnStatus} — only a posted GRN is cancelled.`, PUR.NOT_POSTED, 'grnId');
+      // txn date rule P2-1: a cancel reverses on the original date — refused when that day is in locked books (rule=CHANGE)
+      // or its year is not OPEN; before the billed / paid / return checks (cancelling the bill would not help)
+      const stored = isoDate(g.grnDocDate);
+      const dateRefusals = await grnDateRefusals(this.txnDate, tx, { companyId: g.grnCompanyId, branchId: g.grnBranchId, accYear: g.grnAccYear.trim(), userId: actor,
+                                                                     docDate: stored, mode: 'CANCEL', storedDate: stored });
+      if (dateRefusals.length) throwTxnDate(dateRefusals);
       const [billed] = await tx.$queryRaw<{ n: bigint }[]>`
         SELECT count(*) AS n FROM purchase.pur_invoice_item pii JOIN purchase.pur_invoice p ON p.pi_id = pii.pii_pi_id AND p.pi_acc_year = pii.pii_acc_year
          WHERE pii.pii_src_doc_type = 'GRN' AND pii.pii_src_doc_id = ${dto.grnId}::uuid AND NOT pii.pii_is_deleted AND p.pi_status <> 'CANCELLED' AND NOT p.pi_is_deleted`;
@@ -1008,6 +1080,7 @@ export class PurchaseGrnController {
   }
   @Post('save') @Version(API_VERSION) @ApiOperation({ summary: 'Save a GRN draft (supplier optional on a draft); header.post = true saves and posts (stock in, Dr Stock / Cr GRNI, coolie per loadman, challan short; PUR_SUPPLIER_REQUIRED without a supplier). header.grnId of a POSTED GRN + post = true AMENDS it: unwind + re-post in one transaction, same number, revision + 1, trail AMENDED (header.amendReason); 409 PUR_GRN_AMEND_BILLED / PUR_GRN_AMEND_STOCK_MOVED / PUR_EDIT_LOCKED_PAID while blocked (GET header.amendBlock).',
     description: 'purchase.grn_supplier_required (company switch, default ON): ON — SUPPLIER NOT KNOWN as the supplier → 422 PUR_GRN_REAL_SUPPLIER_REQUIRED (draft and post); a post with no supplier → 422 PUR_SUPPLIER_REQUIRED. OFF — a post with no supplier → 409 PUR_GRN_UNKNOWN_SUPPLIER_ASK (confirmable, params.name) until header.unknownSupplierConfirmed: true, then saved and posted under SUPPLIER NOT KNOWN; no placeholder set → 422 PUR_UNKNOWN_SUPPLIER_NOT_SET. '
+      + 'Txn date rule (P2-1): 422 with every date refusal in errors[] { field, code, message, params, rule? } — field docDate: TXN_YEAR_NOT_SET_UP, VCH_YEAR_CLOSED, TXN_DATE_OUTSIDE_YEAR (rule BOOKS_BEGIN), TXN_DATE_FUTURE, TXN_DATE_BOOKS_LOCKED, TXN_DATE_NO_RIGHT, TXN_DATE_BEYOND_USER_DAYS, TXN_CLOCK_BEHIND_LAST_ENTRY; an amend (POSTED + post) is judged against the stored date: TXN_DATE_BOOKS_LOCKED rule CHANGE (out of / into locked books), TXN_DATE_NO_RIGHT rule CHANGE (a changed date without the Change date right), the new date in the stored year. TXN_PARTY_DATE_AFTER_DOC on challanDate / ewbDate / transport.lrDate / lines.{i}.allocs.{k}.mfgDate (after docDate). header.receivedAt is composed by BUSINESS day: the moment whose business day (IST − till.day_cutoff) is docDate, at the sent IST time of day (a time before the cut-off lands on docDate + 1), never after now. On a GRN dated the business day, a party date (challan / e-way bill / LR / mfg) may be the IST calendar day now (between midnight and the cut-off); a back-dated GRN keeps ≤ docDate. '
       + 'PO / GRN batch 2026-12-02: 422 PUR_SUPPLIER_OTHER_COMPANY (header.supplierId: another company\'s supplier; a draft too). 409 PUR_GRN_CHALLAN_DUPLICATE, confirmable: true, holders[] { grnId, accYear, refno, docDate, status, number } — the challan / supplier invoice no is on another live GRN of the supplier (asked on a new GRN, on a post of a draft, and when the number or supplier changes); re-send with header.challanDupConfirmed: true. warnings[] PUR_RATE_ABOVE_MRP (lines.{i}.rate above the line\'s MRP; never a refusal).' })
   async save(@Body() dto: SaveGrnDto) {
     await this.right(dto.header.grnId ? 'edit' : 'create', 'save a GRN');
@@ -1020,7 +1093,8 @@ export class PurchaseGrnController {
     return { success: true, message: `GRN ${data.header.grnRefno} ${cur?.s === 'POSTED' ? 'amended' : dto.header.post ? 'posted' : 'saved as draft'}`, data };
   }
   @Post('validate') @Version(API_VERSION)
-  @ApiOperation({ summary: 'The server\'s figures for a GRN being keyed — line value / off-bill share / excess, the charges, the six totals, the WARN / REFUSE strip (warnings[] / refusals[]: code, level, lineNo, field, message, needsRight) and lines[].check (chips, shelf life %, serials). Writes nothing.' })
+  @ApiOperation({ summary: 'The server\'s figures for a GRN being keyed — line value / off-bill share / excess, the charges, the six totals, the WARN / REFUSE strip (warnings[] / refusals[]: code, level, lineNo, field, message, needsRight) and lines[].check (chips, shelf life %, serials). Writes nothing.',
+    description: 'Txn date rule (P2-1): the date refusals of a save (docDate; an edit of a POSTED GRN as its amend; challanDate / ewbDate / transport.lrDate / lines.{i}.allocs.{k}.mfgDate ≤ docDate) are listed in refusals[] (level REFUSE, params, rule), never thrown.' })
   async validate(@Body() dto: SaveGrnDto) {
     await this.right('view', 'check a GRN');
     return { success: true, message: 'GRN checked', data: await this.service.validate(dto) };
@@ -1028,7 +1102,8 @@ export class PurchaseGrnController {
   @Post('post') @Version(API_VERSION) @ApiOperation({ summary: 'Post a saved GRN draft (PUR_SUPPLIER_REQUIRED while it has no supplier). overrideWarnings (Override right on menu 196) posts past PUR_SHELF_LIFE in REFUSE mode; logged (WARN_OVERRIDE).',
     description: '422 PUR_SUPPLIER_OTHER_COMPANY; 409 PUR_GRN_CHALLAN_DUPLICATE (confirmable, holders[]) until challanDupConfirmed: true; warnings[] carries PUR_SHELF_LIFE (WARN) and PUR_RATE_ABOVE_MRP. '
       + 'A draft with no supplier, by purchase.grn_supplier_required: ON (default) 422 PUR_SUPPLIER_REQUIRED; OFF + a placeholder 409 PUR_GRN_UNKNOWN_SUPPLIER_ASK (confirmable, params.name) until unknownSupplierConfirmed: true, then it posts under SUPPLIER NOT KNOWN; OFF + none set 422 PUR_UNKNOWN_SUPPLIER_NOT_SET. '
-      + 'ON: a draft under SUPPLIER NOT KNOWN → 422 PUR_GRN_REAL_SUPPLIER_REQUIRED.' })
+      + 'ON: a draft under SUPPLIER NOT KNOWN → 422 PUR_GRN_REAL_SUPPLIER_REQUIRED. '
+      + 'Txn date rule (P2-1): the STORED draft date is judged as a new document (422 field docDate: the TXN_DATE_* / VCH_YEAR_CLOSED codes of /save), its stored challan / e-way bill / LR / mfg dates ≤ it (TXN_PARTY_DATE_AFTER_DOC; a draft dated the business day: ≤ the IST calendar day now) — before any question. The draft row is locked (FOR UPDATE) for the guard and the post.' })
   async post(@Body() dto: GrnPostDto) {
     await this.right('post', 'post a GRN');
     if (dto.overrideWarnings) await this.right('override', 'post a GRN past its warnings');
@@ -1041,7 +1116,8 @@ export class PurchaseGrnController {
     await this.right('view', 'open a GRN');
     return { success: true, message: 'GRN fetched', data: await this.service.get(q.grnId, q.accYear) };
   }
-  @Post('cancel') @Version(API_VERSION) @ApiOperation({ summary: 'Cancel a posted, un-billed GRN: stock out, voucher reversed, coolie rows withdrawn.' })
+  @Post('cancel') @Version(API_VERSION) @ApiOperation({ summary: 'Cancel a posted, un-billed GRN: stock out, voucher reversed, coolie rows withdrawn.',
+    description: 'Txn date rule (P2-1): reversed on its own date — 422 field docDate TXN_DATE_BOOKS_LOCKED rule CHANGE when that day is in locked books, VCH_YEAR_CLOSED when its year is not OPEN.' })
   async cancel(@Body() dto: GrnCancelDto) {
     await this.right('cancel', 'cancel a GRN');
     const data = await this.service.cancel(dto);

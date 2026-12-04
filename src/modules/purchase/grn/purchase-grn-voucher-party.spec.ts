@@ -75,7 +75,7 @@ describe('PurchaseGrnService post / amend — the voucher party (D1, S3)', () =>
       purShortage: { create: jest.fn() },
     };
     const svc = new PurchaseGrnService({ $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)) } as never, { getUserId: () => 'u1' } as never,
-                                       { postLegs } as never, {} as never, {} as never, {} as never);
+                                       { postLegs } as never, {} as never, {} as never, {} as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-04', calendarToday: '2026-12-04' }) } as never);
     const run = (amend = false) => (svc as unknown as { postInTx: (...a: unknown[]) => Promise<unknown> }).postInTx(tx, 'g1', '2026-2027', 'u1', { override: false, reason: null },
       amend ? { restateVoucherId: 'v-own', keepBatches: new Set(), prevPrices: new Map(), reason: null } : null, null, {});
     return { run, postLegs, q, tx };

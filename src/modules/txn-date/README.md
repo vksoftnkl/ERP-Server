@@ -33,6 +33,11 @@ print-log, sticker jobs, Company master (`currentYear`), `GET /master-lookups/fi
 
 ## The guard (P0: wired into NO form; P2 wires it form by form)
 
+Wired so far: **P2-1 Purchase Note / GRN** (menu 196) — `purchase/grn/purchase-grn-dates.ts` (save NEW / AMEND,
+validate collects, post of a stored draft NEW, cancel CANCEL; challan / e-way bill / LR / mfg ≤ doc date via
+`checkPartyDate`; receivedAt is composed by business day — the moment whose business day, IST minus till.day_cutoff, is docDate at the sent time of day, never after now; owner decision 04-12 b in `checkPartyDate`: on a document dated the business day a party date may be the IST calendar day now, read with `partyDateDays`). Route inventory:
+`Shared/Prathap/admin/txn-date-rule/p2-1-grn-route-inventory.md`.
+
 `assertDocDate(client, { companyId, branchId, accYear, docDate, field, userId, kind?, mode?,
 storedDate?, docTime?, einv? })` throws 422 with every refusal and returns the warnings.
 

@@ -15,7 +15,7 @@ function service(areaRows: unknown[], extra: Record<string, unknown> = {}) {
   });
   const prisma = { $queryRaw: queryRaw, ...extra };
   const band = { read: jest.fn().mockResolvedValue(null) };
-  return { queryRaw, svc: new PurchaseGrnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, band as never) };
+  return { queryRaw, svc: new PurchaseGrnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, band as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-04', calendarToday: '2026-12-04' }) } as never) };
 }
 const dto = (areaId?: string): SaveGrnDto => ({
   header: { companyId: 'c', branchId: 'b', accYear: '2026-2027', deviceId: 'd', godownId: 'g', docDate: '2026-12-02', ...(areaId ? { areaId } : {}) },
