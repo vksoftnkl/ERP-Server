@@ -5,7 +5,8 @@
 -- ═══════════════════════════════════════════════════════════════════════════
 
 INSERT INTO fixed.menu_master (menu_id, menu_parent, menu_name, menu_visiblity, menu_position, menu_is_active, menu_separator, menu_verbs)
-VALUES (296, 2, 'Reorder → PO', true, 2.50, true, false, '{VIEW,CREATE,EXPORT}')
+SELECT 296, 2, 'Reorder → PO', true, 2.50, true, false, '{VIEW,CREATE,EXPORT}'
+ WHERE EXISTS (SELECT 1 FROM fixed.menu_master WHERE menu_id = 2)
 ON CONFLICT (menu_id) DO NOTHING;
 
 -- keep the serial ahead of the hand-picked id

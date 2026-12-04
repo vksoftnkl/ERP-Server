@@ -508,6 +508,7 @@ SELECT v.id, 'inventory', v.tbl, 910, v.name, 'MASTER', 'INVENTORY', v.prefix, v
      'An item''s own bulk godown per branch (item card Made from tab, Q8 / Q15); no row = the branch setting inventory.bulk_godown. Deterministic id (item + branch).')
        ) v(id, tbl, name, prefix, sync_col, descr)
  WHERE to_regclass('public.db_table_master') IS NOT NULL
+   AND EXISTS (SELECT 1 FROM public.db_table_master WHERE dtm_id = 910)
 ON CONFLICT (dtm_id) DO NOTHING;
 
 SELECT setval(pg_get_serial_sequence('public.db_table_master', 'dtm_id'),

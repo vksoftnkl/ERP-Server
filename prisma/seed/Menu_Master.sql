@@ -1,4 +1,4 @@
--- Seed: fixed.menu_master -- the full application menu tree (131 rows).
+-- Seed: fixed.menu_master -- the full application menu tree (147 rows).
 --
 -- Exported from the reference database, so a fresh environment comes up with the
 -- same menu ids every other table points at.
@@ -26,8 +26,9 @@
 --     desktop client on most rows; only the newer entries carry real paths.
 --   * names, parents, positions (steps of 10), separators and visibility of the
 --     menus 20261027100000_menu_restructure touches are written here as that
---     migration leaves them; 249/250/266/269/270 are not in this file and come
---     only from the migrations that create them.
+--     migration leaves them; 249/250/266/269/270 (and 295/296) are here too since
+--     2026-12-03: the migrations that create them skip on a new database, where
+--     this file runs after every migration.
 --   * the 137 menus 20261030200000_menu_master_remove_unbuilt deletes (no screen in either
 --     client; the whole Transport 8 and Attendance 9 modules among them) are NOT in this file,
 --     except 149 Transporters, which came back visible with its master screen
@@ -261,6 +262,18 @@ VALUES
     -- 307 WhatsApp (20261119100000_whatsapp, plan §3.4): connection, settings and the on-post
     -- ticks, between 248 Print Assignments and 266 App Themes; seeded HIDDEN (decision 19).
     ,( 307,   60, 'WhatsApp'                             , NULL                  , false,  85.00, NULL, NULL, NULL, true , false)
+    -- 249 / 250 / 266 / 269 / 270 and 295 / 296 were made only by migrations (20260922170000-era
+    -- screens, 20260930190000_app_theme_tokens, 20261028130000_purchase_masters_menus,
+    -- 20261028170100_purchase_reorder_menu), whose inserts skip on a new database: their parent
+    -- menu is not there until this file runs. Written as 20261027100000_menu_restructure and those
+    -- migrations leave them (added 2026-12-03, a new Windows install had none of them).
+    ,( 249,   34, 'Tracking Presets'                     , NULL                  , true , 100.00, NULL, NULL, NULL, true , false)
+    ,( 250,   60, 'Ledger Mapping'                       , NULL                  , true ,  40.00, NULL, NULL, NULL, true , true )
+    ,( 266,   60, 'App Themes'                           , NULL                  , true ,  90.00, NULL, NULL, NULL, true , false)
+    ,( 269,   60, 'GST Providers'                        , NULL                  , true ,  50.00, NULL, NULL, NULL, true , false)
+    ,( 270,   60, 'GST Credentials'                      , NULL                  , true ,  60.00, NULL, NULL, NULL, true , true )
+    ,( 295,   26, 'Supplier–Item Map'                    , NULL                  , true ,   5.00, NULL, NULL, NULL, true , false)
+    ,( 296,    2, 'Reorder → PO'                         , NULL                  , true ,   2.50, NULL, NULL, NULL, true , false)
 ON CONFLICT (menu_id) DO NOTHING;
 
 -- ── menu_verbs for the rows this file adds after 20260922170000 ─────────────
@@ -291,6 +304,34 @@ UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,CANCEL,OVERRIDE}'
  WHERE menu_id IN (101, 102, 103, 104, 163, 259, 260, 261, 262)
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- The posting documents of 20260922170000_menu_verbs_capabilities: Sales Order 11, Sales Bill 12,
+-- Quotation 14, Purchase Order / Entry / Return 23-25, Godown Transfer 41, Opening / Physical
+-- Stock 44 / 45, Received / Issued Cheques 51 / 52, Opening Balances 55, Receipt 99, Payment 100
+-- add POST, CANCEL, AMEND and OVERRIDE; Sales Bill alone adds RETENDER. That migration runs
+-- before any menu exists on a new database, so without this block nobody there could be granted
+-- Post on a bill (found 2026-12-03). Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,CANCEL,AMEND,OVERRIDE}'
+ WHERE menu_id IN (11, 14, 23, 24, 25, 41, 44, 45, 51, 52, 55, 99, 100)
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,CANCEL,AMEND,OVERRIDE,RETENDER}'
+ WHERE menu_id = 12
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- The menus added on 2026-12-03 above, as their migrations set them: 249 Tracking Presets
+-- {VIEW,CREATE,EDIT,PRINT}, 250 Ledger Mapping {VIEW,PRINT}, 266 App Themes and 269 GST
+-- Providers {VIEW,CREATE,EDIT,DELETE,EXPORT}, 270 GST Credentials the same plus POST,
+-- 296 Reorder -> PO {VIEW,CREATE,EXPORT}. 295 keeps the default. Same guard as above.
+UPDATE fixed.menu_master m
+   SET menu_verbs = v.verbs::text[]
+  FROM (VALUES (249, '{VIEW,CREATE,EDIT,PRINT}'), (250, '{VIEW,PRINT}'),
+               (266, '{VIEW,CREATE,EDIT,DELETE,EXPORT}'), (269, '{VIEW,CREATE,EDIT,DELETE,EXPORT}'),
+               (270, '{VIEW,CREATE,EDIT,DELETE,EXPORT,POST}'), (296, '{VIEW,CREATE,EXPORT}')
+       ) AS v(id, verbs)
+ WHERE m.menu_id = v.id
+   AND m.menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Stock Adjustment (264, notes 60 / 20260928210000_stock_bucket_move): a posting
 -- document -- POST and CANCEL -- but no AMEND (a posted adjustment is corrected by

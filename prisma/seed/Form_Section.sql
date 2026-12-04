@@ -1,9 +1,12 @@
--- Seed: fixed.form_section -- the widget-master tabs of each entry form (46 rows).
+-- Seed: fixed.form_section -- the widget-master tabs of each entry form (79 rows).
 --
 -- One row per group of fields on a screen ("Primary details", "Credit details", ...).
 -- Together with fixed.form_field (Form_Field.sql) this is what the widget master edits
 -- when a user re-labels, re-orders or hides part of a form, so a form with no rows here
 -- cannot be customised at all.
+--
+-- 2026-12-03: menu 11's sections are carried now, and 10, 29, 57 are written as the reference
+-- database holds them.
 --
 -- Runs after Menu_Master.sql -- section_menu_id is a foreign key into fixed.menu_master
 -- (ON DELETE CASCADE) -- and before Item_Master_Widget_Config_Menu29.sql, whose menu-29
@@ -28,8 +31,25 @@ INSERT INTO fixed.form_section
 SELECT v.* FROM (VALUES
     -- ============ Customers (id 10) ============
      (66::integer, 10::integer, 'Customer-identify'::text, 'Identify'::text, 1::integer, true::boolean, 'Web'::varchar, 'system'::text)
-    ,(67, 10 , 'customer-notes'             , 'Notes'            , 2, true, 'Web'    , 'system')
-    ,(68, 10 , 'Customers-Region details'   , 'Region Details'   , 3, true, 'Web'    , 'system')
+    ,(85 , 10 , 'identity'                   , 'Identity', 1 , true , 'Desktop', 'system')
+    ,(67 , 10 , 'customer-notes'             , 'Notes', 2 , true , 'Web'    , 'system')
+    ,(86 , 10 , 'address'                    , 'Address', 2 , true , 'Desktop', 'system')
+    ,(68 , 10 , 'Customers-Region details'   , 'Region Details', 3 , true , 'Web'    , 'system')
+    ,(87 , 10 , 'contact'                    , 'Contact', 3 , true , 'Desktop', 'system')
+    ,(88 , 10 , 'terms'                      , 'Credit & Terms', 4 , true , 'Desktop', 'system')
+    ,(89 , 10 , 'attributes'                 , 'Attributes', 5 , true , 'Desktop', 'system')
+    ,(90 , 10 , 'notes'                      , 'Notes', 6 , true , 'Desktop', 'system')
+    ,(91 , 10 , 'delivery'                   , 'Delivery', 7 , true , 'Desktop', 'system')
+    ,(92 , 10 , 'dates'                      , 'Dates', 8 , true , 'Desktop', 'system')
+    ,(93 , 10 , 'collDaysSection'            , 'Collection Days', 9 , true , 'Desktop', 'system')
+    ,(94 , 10 , 'regional'                   , 'Regional Details', 10, true , 'Desktop', 'system')
+    -- ============ Sales Order (id 11) ============
+    ,(137, 11 , 'customer'                   , 'Customer', 1 , true , 'Desktop', 'system')
+    ,(138, 11 , 'order_info'                 , 'Order', 2 , true , 'Desktop', 'system')
+    ,(139, 11 , 'delivery'                   , 'Delivery & options', 3 , true , 'Desktop', 'system')
+    ,(140, 11 , 'credit'                     , 'Credit standing', 4 , true , 'Desktop', 'system')
+    ,(141, 11 , 'pending_orders'             , 'Pending orders', 5 , true , 'Desktop', 'system')
+    ,(142, 11 , 'margin'                     , 'Margin line', 6 , false, 'Desktop', 'system')
     -- ============ Sales Entry (id 12) ============
     ,(78, 12 , 'Sale Bill -Header'          , 'Sale Bill'        , 1, true, 'Web'    , 'system')
     ,(79, 12 , 'Sale Bill Terms'            , 'Sale Bill'        , 2, true, 'Web'    , 'system')
@@ -50,12 +70,18 @@ SELECT v.* FROM (VALUES
     ,(64, 22 , 'suppliers-regionaldetails'  , 'Regional Details' , 3, true, 'Web'    , 'system')
     -- ============ Supplier Groups (id 27) ============
     ,(12, 27 , 'supplier group list'        , 'basic'            , 1, true, 'Web'    , 'system')
-    -- ============ Item Master (id 29) ============
-    ,(69, 29 , 'Item Master-Core'           , 'Core Details'     , 1, true, 'Web'    , 'system')
-    ,(70, 29 , 'Item Master-Ean Table'      , 'Ean Table'        , 2, true, 'Web'    , 'system')
-    ,(71, 29 , 'Item Master-Inventory&Notes', 'Inventory&Notes'  , 3, true, 'Web'    , 'system')
-    ,(72, 29 , 'Ean table'                  , 'EAN Table'        , 3, true, 'Web'    , 'system')
-    ,(73, 29 , 'Inventory& notes'           , 'Inventory & Notes', 4, true, 'Web'    , 'system')
+    -- ============ Items (id 29) ============
+    ,(69 , 29 , 'Item Master-Core'           , 'Core Details', 1 , true , 'Web'    , 'system')
+    ,(80 , 29 , 'primary_info'               , 'Primary Information', 1 , true , 'Desktop', 'system')
+    ,(70 , 29 , 'Item Master-Ean Table'      , 'Ean Table', 2 , true , 'Web'    , 'system')
+    ,(81 , 29 , 'basic_info'                 , 'Basic Information', 2 , true , 'Desktop', 'system')
+    ,(71 , 29 , 'Item Master-Inventory&Notes', 'Inventory&Notes', 3 , true , 'Web'    , 'system')
+    ,(72 , 29 , 'Ean table'                  , 'EAN Table', 3 , true , 'Web'    , 'system')
+    ,(176, 29 , 'sticker_expiry_scrap'       , 'Sticker, expiry and scrap', 3 , true , 'Desktop', 'system')
+    ,(73 , 29 , 'Inventory& notes'           , 'Inventory & Notes', 4 , true , 'Web'    , 'system')
+    ,(82 , 29 , 'unit_conversion'            , 'Unit Conversion', 4 , true , 'Desktop', 'system')
+    ,(83 , 29 , 'tabs'                       , 'Pricing / Barcodes / Reorder / Notes', 5 , true , 'Desktop', 'system')
+    ,(84 , 29 , 'attributes'                 , 'Attributes', 6 , true , 'Desktop', 'system')
     -- ============ Item Group Master (id 35) ============
     ,(1 , 35 , 'Item Group master'          , 'group master'     , 1, true, 'Web'    , 'system')
     -- ============ Item Brand Master (id 36) ============
@@ -70,14 +96,25 @@ SELECT v.* FROM (VALUES
     ,(17, 39 , 'Godown master'              , 'basic'            , 1, true, 'Web'    , 'system')
     -- ============ Ledger Groups (id 54) ============
     ,(19, 54 , 'ledger group master'        , 'group master'     , 1, true, 'Web'    , 'system')
-    -- ============ Employee Master (id 57) ============
-    ,(48, 57 , 'Primary Details'            , 'Employee master'  , 1, true, 'Web'    , 'system')
-    ,(49, 57 , 'Contact & Address'          , 'Employee master'  , 2, true, 'Web'    , 'system')
-    ,(50, 57 , 'Employment Details'         , 'Employee master'  , 3, true, 'Web'    , 'system')
-    ,(51, 57 , 'Attendance setup'           , 'Employee master'  , 4, true, 'Web'    , 'system')
-    ,(52, 57 , 'Commission & Payroll'       , 'Employee Master'  , 5, true, 'Web'    , 'system')
-    ,(53, 57 , 'Statutory & Accounting'     , 'Employee master'  , 6, true, 'Web'    , 'system')
-    ,(54, 57 , 'Photo & Notes'              , 'Employee master'  , 7, true, 'Web'    , 'system')
+    -- ============ Employees (id 57) ============
+    ,(48 , 57 , 'Primary Details'            , 'Employee master', 1 , true , 'Web'    , 'system')
+    ,(165, 57 , 'identity'                   , 'Identity', 1 , true , 'Desktop', 'system')
+    ,(49 , 57 , 'Contact & Address'          , 'Employee master', 2 , true , 'Web'    , 'system')
+    ,(166, 57 , 'employment'                 , 'Employment', 2 , true , 'Desktop', 'system')
+    ,(50 , 57 , 'Employment Details'         , 'Employee master', 3 , true , 'Web'    , 'system')
+    ,(167, 57 , 'salary'                     , 'Salary & Allowances', 3 , true , 'Desktop', 'system')
+    ,(51 , 57 , 'Attendance setup'           , 'Employee master', 4 , true , 'Web'    , 'system')
+    ,(168, 57 , 'commission'                 , 'Commission', 4 , true , 'Desktop', 'system')
+    ,(52 , 57 , 'Commission & Payroll'       , 'Employee Master', 5 , true , 'Web'    , 'system')
+    ,(169, 57 , 'personal'                   , 'Personal', 5 , true , 'Desktop', 'system')
+    ,(53 , 57 , 'Statutory & Accounting'     , 'Employee master', 6 , true , 'Web'    , 'system')
+    ,(170, 57 , 'address'                    , 'Address', 6 , true , 'Desktop', 'system')
+    ,(54 , 57 , 'Photo & Notes'              , 'Employee master', 7 , true , 'Web'    , 'system')
+    ,(171, 57 , 'statutory'                  , 'Statutory', 7 , true , 'Desktop', 'system')
+    ,(172, 57 , 'bank'                       , 'Bank Details', 8 , true , 'Desktop', 'system')
+    ,(173, 57 , 'emergency'                  , 'Emergency Contact', 9 , true , 'Desktop', 'system')
+    ,(174, 57 , 'photo'                      , 'Photo', 10, true , 'Desktop', 'system')
+    ,(175, 57 , 'other'                      , 'Other', 11, true , 'Desktop', 'system')
     -- ============ Department Master (id 70) ============
     ,(21, 70 , 'Department master'          , 'basic'            , 1, true, 'Web'    , 'system')
     -- ============ Designation Master (id 71) ============

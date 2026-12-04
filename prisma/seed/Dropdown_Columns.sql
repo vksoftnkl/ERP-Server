@@ -1,4 +1,4 @@
--- Seed: fixed.dropdown_columns -- the column layout of every configured lookup popup (238 rows).
+-- Seed: fixed.dropdown_columns -- the column layout of every configured lookup popup (298 rows).
 --
 -- 72 EMPLOYEES BY DESIGNATION: its four columns (the live uuids 01a1789c-...) copied from the live
 -- rows (review step 5, decision 5, 2026-11-20); the dropdown was registered from the share file
@@ -29,6 +29,9 @@
 -- 20261202120000_dropdown56_vehicle_search sets it on the live row.
 -- 48 PRINT PURPOSES - DESKTOP: column 2 Company (ppo_company_id, hidden; pinned uuid ...0482) as
 -- migration 20261116130000_print_purpose_dropdown_company inserts it.
+--
+-- 2026-12-03: the columns of 64-71 and 74 are carried now, and 59-63 are written as the
+-- reference database holds them.
 --
 -- Runs after Dropdown_Details.sql -- dropdown_columns_dropdown_id is a foreign key
 -- into it, ON DELETE CASCADE.
@@ -274,27 +277,65 @@ SELECT v.* FROM (VALUES
     ,('01a0d1cf-7628-7ac4-8d73-40532e11ee10', 58, 0, '#'                   , 'cus_id'            , NULL                  , 'Text'   , 10.00 , NULL    , false, false, 'system')
     ,('01a0d1cf-7629-78ae-a18c-a187876df1d6', 58, 1, 'Customer'            , 'cus_name'          , NULL                  , 'Text'   , 100.00, NULL    , true , true , 'system')
     -- ============ VOUCHER PARTIES (id 59) ============
-    ,('01a0dcb9-0e88-7ced-a060-9528ca44128d', 59, 0, '#'                   , 'led_id'            , NULL                  , 'Text'   , 10.00 , NULL    , false, false, 'system')
-    ,('01a0dcb9-0e8c-7dc9-9b13-c2af6e60c887', 59, 1, 'Party'               , 'led_name'          , NULL                  , 'Text'   , 65.00 , NULL    , true , true , 'system')
-    ,('01a0dcb9-0e8d-7703-97b7-db3ac20eda02', 59, 2, 'Group'               , 'group_name'        , NULL                  , 'Text'   , 35.00 , NULL    , true , false, 'system')
+    ,('01a0dcb9-0e88-7ced-a060-9528ca44128d', 59, 0, '#'                   , 'led_id'               , NULL                  , 'Text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a0dcb9-0e8c-7dc9-9b13-c2af6e60c887', 59, 1, 'Party'               , 'led_name'             , NULL                  , 'Text'   , 65.00 , NULL    , true , true , 'system')
+    ,('01a0dcb9-0e8d-7703-97b7-db3ac20eda02', 59, 2, 'Group'               , 'group_name'           , NULL                  , 'Text'   , 35.00 , NULL    , true , false, 'system')
     -- ============ PAYMENT PAYEES (id 60) ============
-    ,('01a0eba0-1c57-7bfc-8f6e-834402910cff', 60, 0, '#'                   , 'led_id'            , NULL                  , 'text'   , 10.00 , NULL    , false, false, 'system')
-    ,('01a0eba0-1c5d-7627-98ae-a1ecec3314ee', 60, 1, 'Payee'               , 'led_name'          , NULL                  , 'text'   , 65.00 , NULL    , true , true , 'system')
-    ,('01a0eba0-1c5e-717b-84b6-e47919e34e94', 60, 2, 'Group'               , 'group_name'        , NULL                  , 'text'   , 25.00 , NULL    , true , true , 'system')
-    ,('01a0eba0-1c5e-7ed2-a6f2-4a58fef8952d', 60, 3, 'Short'               , 'led_short'         , NULL                  , 'text'   , 10.00 , NULL    , false, true , 'system')
+    ,('01a0eba0-1c57-7bfc-8f6e-834402910cff', 60, 0, '#'                   , 'led_id'               , NULL                  , 'text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a0eba0-1c5d-7627-98ae-a1ecec3314ee', 60, 1, 'Payee'               , 'led_name'             , NULL                  , 'text'   , 70.00 , NULL    , true , true , 'system')
+    ,('01a0eba0-1c5e-717b-84b6-e47919e34e94', 60, 2, 'Group'               , 'group_name'           , NULL                  , 'text'   , 30.00 , NULL    , true , true , 'system')
+    ,('01a0eba0-1c5e-7ed2-a6f2-4a58fef8952d', 60, 3, 'Short'               , 'led_short'            , NULL                  , 'text'   , 0.00  , NULL    , false, true , 'system')
     -- ============ BRANCHES BY COMPANY (id 61) ============
-    ,('01a0fc6c-7c39-7482-ad17-8508e1ba9542', 61, 0, '#'                   , 'br_id'             , NULL                  , 'Text'   , 10.00 , NULL    , false, false, 'system')
-    ,('01a0fc6c-7c3d-7c17-b436-c0792c817708', 61, 1, 'Branch'              , 'br_name'           , NULL                  , 'Text'   , 70.00 , NULL    , true , true , 'system')
-    ,('01a0fc6c-7c3e-74e5-9c8f-352972db6b5c', 61, 2, 'GSTIN'               , 'br_gstin_no'       , NULL                  , 'Text'   , 30.00 , NULL    , true , true , 'system')
+    ,('01a0fc6c-7c39-7482-ad17-8508e1ba9542', 61, 0, '#'                   , 'br_id'                , NULL                  , 'Text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a0fc6c-7c3d-7c17-b436-c0792c817708', 61, 1, 'Branch'              , 'br_name'              , NULL                  , 'Text'   , 70.00 , NULL    , true , true , 'system')
+    ,('01a0fc6c-7c3e-74e5-9c8f-352972db6b5c', 61, 2, 'GSTIN'               , 'br_gstin_no'          , NULL                  , 'Text'   , 30.00 , NULL    , true , true , 'system')
     -- ============ GST PROVIDERS (id 62) ============
-    ,('01a0fc6c-80da-7382-ab1a-a2fbc56bc872', 62, 0, '#'                   , 'gpv_id'            , NULL                  , 'Text'   , 10.00 , NULL    , false, false, 'system')
-    ,('01a0fc6c-80da-7d5c-9c0e-804aa40f1740', 62, 1, 'Code'                , 'gpv_code'          , NULL                  , 'Text'   , 25.00 , NULL    , true , true , 'system')
-    ,('01a0fc6c-80db-7533-ae22-bb778c8bdc13', 62, 2, 'Provider'            , 'gpv_name'          , NULL                  , 'Text'   , 75.00 , NULL    , true , true , 'system')
+    ,('01a0fc6c-80da-7382-ab1a-a2fbc56bc872', 62, 0, '#'                   , 'gpv_id'               , NULL                  , 'Text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a0fc6c-80da-7d5c-9c0e-804aa40f1740', 62, 1, 'Code'                , 'gpv_code'             , NULL                  , 'Text'   , 25.00 , NULL    , true , true , 'system')
+    ,('01a0fc6c-80db-7533-ae22-bb778c8bdc13', 62, 2, 'Provider'            , 'gpv_name'             , NULL                  , 'Text'   , 75.00 , NULL    , true , true , 'system')
     -- ============ STAFF ADVANCE LEDGERS (id 63) ============
-    ,('01a1167a-d774-7402-be5f-b22da5352e2e', 63, 0, '#'                   , 'led_id'            , NULL                  , 'text'   , 10.00 , NULL    , false, false, 'system')
-    ,('01a1167a-d774-7411-909e-885e1ab3e261', 63, 1, 'Ledger'              , 'led_name'          , NULL                  , 'text'   , 65.00 , NULL    , true , true , 'system')
-    ,('01a1167a-d774-7416-a5ad-7c583d156436', 63, 2, 'Group'               , 'group_name'        , NULL                  , 'text'   , 25.00 , NULL    , true , true , 'system')
-    ,('01a1167a-d774-741a-8aa0-9bb0827f8dde', 63, 3, 'Short'               , 'led_short'         , NULL                  , 'text'   , 10.00 , NULL    , false, true , 'system')
+    ,('01a1167a-d774-7402-be5f-b22da5352e2e', 63, 0, '#'                   , 'led_id'               , NULL                  , 'text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a1167a-d774-7411-909e-885e1ab3e261', 63, 1, 'Ledger'              , 'led_name'             , NULL                  , 'text'   , 65.00 , NULL    , true , true , 'system')
+    ,('01a1167a-d774-7416-a5ad-7c583d156436', 63, 2, 'Group'               , 'group_name'           , NULL                  , 'text'   , 35.00 , NULL    , true , true , 'system')
+    ,('01a1167a-d774-741a-8aa0-9bb0827f8dde', 63, 3, 'Short'               , 'led_short'            , NULL                  , 'text'   , 0.00  , NULL    , false, true , 'system')
+    -- ============ TILL DEVICES (id 64) ============
+    ,('01a11a4d-5a06-7b33-820e-1242e468e4dd', 64, 0, '#'                   , 'dev_id'               , NULL                  , 'text'   , 10.00 , NULL    , false, false, 'system')
+    ,('01a11a4d-5a0a-7f6a-a5d8-9fade299c5db', 64, 1, 'Device'              , 'dev_device_name'      , NULL                  , 'text'   , 40.00 , NULL    , true , false, 'system')
+    ,('01a11a4d-5a0b-77dd-a35e-bf017de338ae', 64, 2, 'Type'                , 'dev_device_type'      , NULL                  , 'text'   , 20.00 , NULL    , true , false, 'system')
+    ,('01a11a4d-5a0c-7042-b676-7d9e1a348193', 64, 3, 'Platform'            , 'dev_platform'         , NULL                  , 'text'   , 15.00 , NULL    , true , false, 'system')
+    ,('01a11a4d-5a0c-785a-9828-7191322bdf9b', 64, 4, 'Last IP'             , 'dev_last_ip'          , NULL                  , 'text'   , 15.00 , NULL    , true , false, 'system')
+    -- ============ CASH LEDGERS (id 65) ============
+    ,('01a11a4d-5a2a-740e-9361-d83b2ebc714a', 65, 0, '#'                   , 'led_id'               , NULL                  , 'text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a11a4d-5a2b-705e-808c-f11a1c2b3625', 65, 1, 'Ledger'              , 'led_name'             , NULL                  , 'text'   , 65.00 , NULL    , true , true , 'system')
+    ,('01a11a4d-5a2b-7865-b836-029511639639', 65, 2, 'Group'               , 'group_name'           , NULL                  , 'text'   , 35.00 , NULL    , true , false, 'system')
+    -- ============ TILL REASON LEDGERS (id 66) ============
+    ,('01a11a4d-5a3d-7031-870d-3ca6e684019e', 66, 0, '#'                   , 'led_id'               , NULL                  , 'text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a11a4d-5a3d-7a19-a0c2-d5c5d8b51174', 66, 1, 'Ledger'              , 'led_name'             , NULL                  , 'text'   , 50.00 , NULL    , true , true , 'system')
+    ,('01a11a4d-5a3e-71bf-90ed-8372fa7dc35a', 66, 2, 'Group'               , 'group_name'           , NULL                  , 'text'   , 30.00 , NULL    , true , true , 'system')
+    ,('01a11a4d-5a3e-7962-89d0-cbc703e269f2', 66, 3, 'Type'                , 'led_ledger_type'      , NULL                  , 'text'   , 20.00 , NULL    , true , false, 'system')
+    -- ============ TILL SAFES (id 67) ============
+    ,('01a11a4d-8ec7-7a59-8e3a-dc40df546c51', 67, 0, '#'                   , 'tsf_id'               , NULL                  , 'text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a11a4d-8ec8-72e0-9ad2-ff5c5dce84a3', 67, 1, 'Safe'                , 'safe_name'            , NULL                  , 'text'   , 70.00 , NULL    , true , true , 'system')
+    ,('01a11a4d-8ec8-7a07-9c61-fe75e8fc207a', 67, 2, 'Default'             , 'safe_default'         , NULL                  , 'text'   , 30.00 , NULL    , true , false, 'system')
+    -- ============ TILL APPROVER USERS (id 68) ============
+    ,('01a11f95-61e2-774f-a6a4-5954007ce85f', 68, 0, '#'                   , 'usr_id'               , NULL                  , 'text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a11f95-61e6-75f8-b1da-934bd69322cd', 68, 1, 'User'                , 'usr_name'             , NULL                  , 'text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a11f95-61e6-7e50-8074-48ea844a32a2', 68, 2, 'Login'               , 'usr_login_name'       , NULL                  , 'text'   , 70.00 , NULL    , true , true , 'system')
+    ,('01a11f95-61e7-758a-928f-0adf11be483d', 68, 3, 'Role'                , 'usr_type'             , NULL                  , 'text'   , 30.00 , NULL    , true , false, 'system')
+    -- ============ INCOME LEDGERS (id 69) ============
+    ,('01a1207b-fe69-79a4-b8b7-fc3e5906083b', 69, 0, '#'                   , 'led_id'               , '#'                   , 'text'   , 10.00 , 'Left'  , false, false, 'system')
+    ,('01a1207b-fe69-79fa-9107-e8c859e37a94', 69, 1, 'Ledger'              , 'led_name'             , 'Ledger'              , 'text'   , 50.00 , 'Left'  , true , true , 'system')
+    ,('01a1207b-fe69-7a13-9e14-8f16ac9cbaee', 69, 2, 'Group'               , 'group_name'           , 'Group'               , 'text'   , 30.00 , 'Left'  , true , true , 'system')
+    ,('01a1207b-fe69-7a25-b442-ce21994385f4', 69, 3, 'Short'               , 'led_short'            , 'Short'               , 'text'   , 10.00 , 'Left'  , true , true , 'system')
+    -- ============ ITEM SIZES (id 70) ============
+    ,('01a168ee-05c2-73e2-a428-d9f27b3bb922', 70, 0, '#'                   , 'isz_id'               , '#'                   , 'text'   , 10.00 , 'Left'  , false, false, 'system')
+    ,('01a168ee-05c2-7479-9da8-b8a74dca3a5f', 70, 1, 'Size'                , 'isz_name'             , 'Size'                , 'text'   , 45.00 , 'Left'  , true , true , 'system')
+    ,('01a168ee-05c2-7496-8588-71d77bd28af1', 70, 2, 'Code'                , 'isz_code'             , 'Code'                , 'text'   , 20.00 , 'Left'  , true , true , 'system')
+    ,('01a168ee-05c2-74b2-abd0-896b101dcc40', 70, 3, 'Set'                 , 'isz_size_set'         , 'Set'                 , 'text'   , 25.00 , 'Left'  , true , true , 'system')
+    -- ============ ITEM COLOURS (id 71) ============
+    ,('01a168ee-05c2-74c8-9245-e6c085ef2b75', 71, 0, '#'                   , 'icl_id'               , '#'                   , 'text'   , 10.00 , 'Left'  , false, false, 'system')
+    ,('01a168ee-05c2-74db-86d6-87f573302047', 71, 1, 'Colour'              , 'icl_name'             , 'Colour'              , 'text'   , 65.00 , 'Left'  , true , true , 'system')
+    ,('01a168ee-05c2-74ee-be06-39c25ff966d5', 71, 2, 'Code'                , 'icl_code'             , 'Code'                , 'text'   , 25.00 , 'Left'  , true , true , 'system')
     ,('01a1b2c0-7300-7000-8000-000000000730', 73, 0, '#'                   , 'pte_id'            , '#'                   , 'text'   , 10.00 , 'Left'  , false, false, 'system')
     ,('01a1b2c0-7300-7000-8000-000000000731', 73, 1, 'Terms'               , 'pte_name'          , 'Terms'               , 'text'   , 65.00 , 'Left'  , true , true , 'system')
     ,('01a1b2c0-7300-7000-8000-000000000732', 73, 2, 'Code'                , 'pte_code'          , 'Code'                , 'text'   , 25.00 , 'Left'  , true , true , 'system')
@@ -304,6 +345,10 @@ SELECT v.* FROM (VALUES
     ,('01a1789c-9a81-71eb-b742-9461aa034fe3', 72, 1, 'Code'                , 'emp_code'          , NULL                  , 'Text'   , 20.00 , NULL    , true , true , 'system')
     ,('01a1789c-9a81-7a1f-85aa-0046a819097f', 72, 2, 'Employee'            , 'emp_name'          , NULL                  , 'Text'   , 50.00 , NULL    , true , true , 'system')
     ,('01a1789c-9a82-718e-87e9-39f73a60c35a', 72, 3, 'Designation'         , 'emp_designation'   , NULL                  , 'Text'   , 30.00 , NULL    , true , false, 'system')
+    -- ============ PURCHASE AGENTS (id 74) ============
+    ,('01a18cb1-13d1-7100-b798-7c0c262a9c1e', 74, 0, '#'                   , 'pag_id'               , '#'                   , 'text'   , 10.00 , 'Left'  , false, false, 'system')
+    ,('01a18cb1-13d1-7c1f-bc88-365b11917e33', 74, 1, 'Code'                , 'pag_code'             , 'Code'                , 'text'   , 20.00 , 'Left'  , true , true , 'system')
+    ,('01a18cb1-13d1-7c52-b840-5a35ed36493c', 74, 2, 'Agent'               , 'pag_name'             , 'Agent'               , 'text'   , 80.00 , 'Left'  , true , true , 'system')
     -- ============ QTY PRICE - SELLING LEVELS (id 75) ============
     ,('01a1b2c0-7500-7000-8000-000000000750', 75, 0, '#'                   , 'ipl_id'            , NULL                  , 'Text'   , 10.00 , 'Left'  , false, false, 'system')
     ,('01a1b2c0-7500-7000-8000-000000000751', 75, 1, 'Level Name'          , 'ipl_name'          , NULL                  , 'Text'   , 100.00, 'Left'  , true , true , 'system')

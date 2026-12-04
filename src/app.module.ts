@@ -167,6 +167,10 @@ const parseBoolean = (value: string | undefined, fallback = false): boolean => {
   return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
 };
 const isThrottlerEnabled = parseBoolean(process.env.THROTTLE_ENABLED, true);
+// The BullMQ queues need a Redis server. Without one (REDIS_ENABLED=false, as on a
+// single-PC install) their workers retry the connection forever and flood the console
+// with ECONNREFUSED 6379, so the module is left out. Nothing enqueues a job today.
+const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.env.REDIS_URL?.trim()));
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -179,7 +183,7 @@ const isThrottlerEnabled = parseBoolean(process.env.THROTTLE_ENABLED, true);
     RequestContextModule,
     RedisModule,
     DataChangesModule,
-    QueueModule,
+    ...(isRedisEnabled ? [QueueModule] : []),
     ConfiguredGridSqlModule,
     SequenceModule,
     ThrottlerModule.forRoot([

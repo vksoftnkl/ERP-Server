@@ -1,4 +1,4 @@
--- Seed: fixed.ui_tables -- the registry of entry-screen item grids (83 rows).
+-- Seed: fixed.ui_tables -- the registry of entry-screen item grids (100 rows).
 --
 -- 56-59 / 62 / 65 / 66: the purchase screens and Supplier Dues (migration 20261029140000).
 -- 67: Cost Price – Bulk Change, menu 298 (migration 20261105120000_cost_price_bulk_change).
@@ -22,7 +22,8 @@
 -- 94-98: Stock Conversion (menu 43) Items made / What goes in / Scrap / Break items / What comes
 --        back grids (migration 20261130100000_kit_p1_b1_stock_conversion).
 -- 99-100: Pending GRNs (menu 310) Lines / Item-wise grids (migration 20261202130000_grn_pending).
--- 51-55, 60, 61, 63, 64 were registered through the API and are not carried here yet.
+-- 2026-12-03: 51-55, 60, 61, 63, 64 (registered through the API) are carried now, so a new
+-- database gets every item grid the client asks for.
 --
 -- Every "Quotation-item"/"Sale bill item" style grid the entry screens render is a
 -- row here, and fixed.ui_table_columns hangs off it (fk_ui_tables). The client asks
@@ -91,11 +92,20 @@ VALUES
     ,(48, 'LOYALTY STATUS - EXPIRING'    , false, NULL     , true , false, 'system')
     ,(49, 'LOYALTY STATUS - SCHEMES'     , false, NULL     , true , false, 'system')
     ,(50, 'LOYALTY STATUS - GIFTS'       , false, NULL     , true , false, 'system')
+    ,(51 , 'EXPENSE VOUCHER - LINES', true , 'Desktop', true , false, 'system')
+    ,(52 , 'EXPENSE VOUCHER - TENDERS', true , 'Desktop', true , false, 'system')
+    ,(53 , 'TEXTILE TAGS - NEW TAG LINES', true , 'Desktop', true , false, 'system')
+    ,(54 , 'GODOWN TRANSFER - LINES', true , 'Desktop', true , false, 'system')
+    ,(55 , 'BRANCH INWARD - LINES', true , 'Desktop', true , false, 'system')
     ,(56, 'PURCHASE INVOICE - LINES'    , true , 'Desktop', true , false, 'system')
     ,(57, 'PURCHASE ORDER - LINES'      , true , 'Desktop', true , false, 'system')
     ,(58, 'GRN - LINES'                 , true , 'Desktop', true , false, 'system')
     ,(59, 'PURCHASE RETURN - LINES'     , true , 'Desktop', true , false, 'system')
+    ,(60 , 'PURCHASE CLAIMS - OPEN', true , 'Desktop', true , false, 'system')
+    ,(61 , 'SHORTAGE RECEIPT - LINES', true , 'Desktop', true , false, 'system')
     ,(62, 'PURCHASE INVOICE - CHARGES'  , true , 'Desktop', true , false, 'system')
+    ,(63 , 'PURCHASE - ALLOCATION ROWS', true , 'Desktop', true , false, 'system')
+    ,(64 , 'PURCHASE REORDER - LINES', true , 'Desktop', true , false, 'system')
     ,(65, 'SUPPLIER DUES - CLAIMS'      , false, 'Desktop', true , false, 'system')
     ,(66, 'SUPPLIER DUES - SHORTAGES'   , false, 'Desktop', true , false, 'system')
     ,(67, 'COST PRICE BULK CHANGE - ROWS', true , 'Desktop', true , false, 'system')

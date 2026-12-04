@@ -25,6 +25,9 @@ BEGIN
          WHERE ui_tbl_clm_table_id = 17 AND ui_tbl_clm_no = lvl.profit_no AND NOT ui_tbl_clm_is_deleted
          ORDER BY ui_tbl_clm_id
          LIMIT 1;
+        IF ppos IS NULL AND NOT EXISTS (SELECT 1 FROM fixed.ui_table_columns WHERE ui_tbl_clm_table_id = 17) THEN
+            CONTINUE;
+        END IF;
         IF ppos IS NULL THEN
             RAISE EXCEPTION 'ui_table 17 has no live column % (the level''s Profit)', lvl.profit_no;
         END IF;

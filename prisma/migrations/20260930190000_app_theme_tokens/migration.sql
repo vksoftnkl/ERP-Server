@@ -182,7 +182,8 @@ INSERT INTO fixed.menu_master
        (menu_parent, menu_name, menu_visiblity, menu_position, menu_is_active, menu_separator, menu_verbs)
 SELECT 60, 'App Themes', false, 8.20, true, false,
        '{VIEW,CREATE,EDIT,DELETE,EXPORT}'::text[]
- WHERE NOT EXISTS (SELECT 1 FROM fixed.menu_master WHERE menu_parent = 60 AND menu_name = 'App Themes');
+ WHERE EXISTS (SELECT 1 FROM fixed.menu_master WHERE menu_id = 60)  -- a fresh database seeds menus after the migrations
+   AND NOT EXISTS (SELECT 1 FROM fixed.menu_master WHERE menu_parent = 60 AND menu_name = 'App Themes');
 
 -- ── 6. Grid: MAIN LIST - APP THEMES (Desktop) ────────────────────────────────
 -- No grid params: the list is small and shared. Deleted rows are listed too

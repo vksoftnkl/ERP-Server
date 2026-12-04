@@ -36,7 +36,8 @@ DO $$
 DECLARE
     v_clash text;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM accounts.acc_group_master
+    IF EXISTS (SELECT 1 FROM accounts.acc_group_master)
+       AND NOT EXISTS (SELECT 1 FROM accounts.acc_group_master
                     WHERE acc_group_id = '019eee86-f34b-7d73-8a79-f5c6f036439a'
                       AND acc_group_is_deleted = false) THEN
         RAISE EXCEPTION 'Vehicle / Transporters: account group Sundry Creditors (019eee86-f34b-7d73-8a79-f5c6f036439a) is missing.';
@@ -175,11 +176,12 @@ INSERT INTO accounts.acc_group_master
         acc_ledger_profile, acc_group_is_default, acc_group_is_reserved, acc_group_behave_as_subledger,
         acc_group_net_debit_credit, acc_group_used_for_calculation, acc_group_affects_gross_profit,
         acc_group_is_active, acc_group_is_deleted, acc_group_created_by, acc_group_modified_by)
-VALUES ('01a1ca91-1010-73d8-a329-f97aa1de5c9c', 'Transporters', NULL, NULL, NULL,
+SELECT '01a1ca91-1010-73d8-a329-f97aa1de5c9c', 'Transporters', NULL, NULL, NULL,
         NULL, 'Liabilities', '019eee86-f34b-7d73-8a79-f5c6f036439a', 0, 'BALANCESHEET',
         'Party', false, true, false,
         false, false, false,
-        true, false, 'system', 'system')
+        true, false, 'system', 'system'
+ WHERE EXISTS (SELECT 1 FROM accounts.acc_group_master WHERE acc_group_id = '019eee86-f34b-7d73-8a79-f5c6f036439a')
 ON CONFLICT (acc_group_id) DO NOTHING;
 
 

@@ -1,4 +1,4 @@
--- Seed: fixed.dropdown_details -- the configured lookup popups and their SQL (66 rows).
+-- Seed: fixed.dropdown_details -- the configured lookup popups and their SQL (86 rows).
 --
 -- 75 QTY PRICE - SELLING LEVELS (menu 244's Price level picker) as migration
 -- 20261106160000_qty_price_layout_fixes inserts it.
@@ -33,6 +33,9 @@
 -- 20261120100000_hr_masters_codes_status_fields sets them. 72 (registered from the share file
 -- grids/dropdown_72_employees_by_designation.json, never seeded before) is copied from the live row
 -- after that migration (review step 5, decision 5, 2026-11-20).
+--
+-- 2026-12-03: 64-71 and 74 are carried now, and 37, 60, 63, 73 are written as the reference
+-- database holds them.
 --
 -- dropdown_sql is user-configurable SQL run through the read-only pool, same contract
 -- as grid_sql; dollar-quoted below so quotes and newlines survive verbatim.
@@ -274,17 +277,7 @@ ORDER BY sup_name;$seed$, NULL)
 FROM inventory.tax_rate_master
 WHERE tax_is_active = true AND tax_is_deleted = false
 ORDER BY tax_name;$seed$, NULL)
-    ,(37, 'HSN/SAC CODES'            , NULL, 'hsn_code'            , 'asc'      , 10, true , 45  , 'Desktop', 'hsn_code'          , 'system', $seed$SELECT
-	h.hsn_id,
-	h.hsn_code,
-	h.hsn_name,
-	hd.hsn_name AS hsn_heading
-FROM fixed.hsn_master h
-LEFT JOIN LATERAL (SELECT p.hsn_name FROM fixed.hsn_master p
-                    WHERE length(h.hsn_code) > 4 AND p.hsn_code = left(h.hsn_code, 4) AND p.hsn_is_active = true
-                    ORDER BY p.hsn_uqc IS NULL DESC, p.hsn_id LIMIT 1) hd ON true
-WHERE h.hsn_is_active = true
-ORDER BY h.hsn_code, h.hsn_id;$seed$, NULL)
+    ,(37, 'HSN/SAC CODES'             , NULL, 'hsn_code'            , 'asc'      , 10, true , 45  , 'Desktop', 'hsn_code'          , 'system', $seed$SELECT h.hsn_id, h.hsn_code, h.hsn_name, hd.hsn_name AS hsn_heading FROM fixed.hsn_master h LEFT JOIN LATERAL (SELECT p.hsn_name FROM fixed.hsn_master p WHERE length(h.hsn_code) > 4 AND p.hsn_code = left(h.hsn_code, 4) AND p.hsn_is_active = true ORDER BY p.hsn_uqc IS NULL DESC, p.hsn_id LIMIT 1) hd ON true WHERE h.hsn_is_active = true ORDER BY h.hsn_code, h.hsn_id$seed$, NULL)
     ,(38, 'EMPLOYEES'                , 'Staff picker: active, not deleted, not Resigned employees of the branch iemp_branch_id plus the branch-less ones, by name. Param iemp_branch_id, cast to uuid, so always sent.', 'emp_name'            , 'asc'      , 10, false, 0   , 'Desktop', 'emp_name'          , 'system', $seed$SELECT
     emp_id,
     emp_code,
@@ -474,7 +467,7 @@ ORDER BY cus_name$seed$, NULL)
                      WHERE up.d < 24)
                 SELECT 1 FROM up WHERE up.n IN ('sundry debtors', 'sundry creditors'))
  ORDER BY l.led_name$seed$, NULL)
-    ,(60, 'PAYMENT PAYEES'           , 'Party ledgers only (group profile Party, or led_ledger_type PARTY) for the Payment payee, menu 100. Shared (NULL company) plus this company. Param icompany_id, always sent.', 'led_name'            , 'Ascending', 12, true , 0   , 'Desktop', 'led_name'          , 'system', $seed$SELECT l.led_id,
+    ,(60, 'PAYMENT PAYEES'            , 'Party ledgers only (group profile Party, or led_ledger_type PARTY) for the Payment payee, menu 100. Shared (NULL company) plus this company. Param icompany_id, always sent.', 'led_name'            , 'desc'     , 12, true , 0   , 'Desktop', 'led_name'          , 'system', $seed$SELECT l.led_id,
        l.led_name,
        g.acc_group_name AS group_name,
        l.led_short
@@ -500,7 +493,7 @@ ORDER BY br_name$seed$, NULL)
 FROM public.gst_provider
 WHERE gpv_is_deleted = false
 ORDER BY gpv_is_active DESC, gpv_code$seed$, NULL)
-    ,(63, 'STAFF ADVANCE LEDGERS'    , 'Staff advance ledgers for the Employee master (notes 95): live ledgers in Loans & Advances (Asset) or any sub-group of it - the rule /employee-masters/create applies to empLoanLedgerId. Shared (NULL company) plus this company. Param icompany_id, always sent.', 'led_name'            , 'Ascending', 12, true , 0   , 'Desktop', 'led_name'          , 'system', $seed$SELECT l.led_id,
+    ,(63, 'STAFF ADVANCE LEDGERS'     , 'Staff advance ledgers for the Employee master (notes 95): live ledgers in Loans & Advances (Asset) or any sub-group of it - the rule /employee-masters/create applies to empLoanLedgerId. Shared (NULL company) plus this company. Param icompany_id, always sent.', 'led_name'            , 'desc'     , 12, true , 0   , 'Desktop', 'led_name'          , 'system', $seed$SELECT l.led_id,
        l.led_name,
        g.acc_group_name AS group_name,
        l.led_short
@@ -521,6 +514,77 @@ ORDER BY gpv_is_active DESC, gpv_code$seed$, NULL)
                  WHERE r.acc_group_name = 'Loans & Advances (Asset)'
                    AND r.acc_group_company_id IS NULL)
  ORDER BY l.led_name$seed$, NULL)
+    ,(64, 'TILL DEVICES'              , 'Desktop / Mobile devices a till counter may be linked to (never Web, plan-till-counter-claim 7.1): active, not blocked, last seen in this branch (or never), and not linked to ANOTHER counter (ux_tcn_device). Params ibranch_id, icounter_id ('''' for a new counter).', 'dev_device_name'     , 'Ascending', 10, true , 0   , 'Desktop', 'dev_device_name'   , 'system', $seed$SELECT d.dev_id, d.dev_device_name, d.dev_device_type, COALESCE(d.dev_platform, '') AS dev_platform,
+       COALESCE(d.dev_last_ip, '') AS dev_last_ip
+  FROM fixed.device_master d
+ WHERE d.dev_is_deleted = false AND d.dev_is_active = true AND d.dev_is_blocked = false
+   AND lower(d.dev_device_type) <> 'web'
+   AND (d.dev_branch_id IS NULL OR d.dev_branch_id::text = 'ibranch_id')
+   AND NOT EXISTS (SELECT 1 FROM accounts.till_counter c
+                    WHERE c.tcn_device_id = d.dev_id AND c.tcn_is_deleted = false
+                      AND c.tcn_id::text <> 'icounter_id')
+ ORDER BY d.dev_device_name$seed$, NULL)
+    ,(65, 'CASH LEDGERS'              , 'CASH-type ledgers (led_ledger_type = CASH) of the company plus shared ones — a till safe''s ledger. Param icompany_id.', 'led_name'            , 'desc'     , 10, true , 0   , 'Desktop', 'led_name'          , 'system', $seed$SELECT l.led_id, l.led_name, g.acc_group_name AS group_name, COALESCE(l.led_short, '') AS led_short
+  FROM accounts.acc_ledger_master l
+  JOIN accounts.acc_group_master g ON g.acc_group_id = l.led_group_id
+ WHERE l.led_is_deleted = false AND l.led_is_active = true AND l.led_ledger_type = 'CASH'
+   AND (l.led_company_id IS NULL OR l.led_company_id::text = 'icompany_id')
+ ORDER BY l.led_name$seed$, NULL)
+    ,(66, 'TILL REASON LEDGERS'       , 'EXPENSE and INCOME ledgers of the company plus shared ones — a till reason''s default ledger (EXPENSE / PAID_IN reasons). Param icompany_id.', 'led_name'            , 'desc'     , 10, true , 0   , 'Desktop', 'led_name'          , 'system', $seed$SELECT l.led_id, l.led_name, g.acc_group_name AS group_name, l.led_ledger_type
+  FROM accounts.acc_ledger_master l
+  JOIN accounts.acc_group_master g ON g.acc_group_id = l.led_group_id
+ WHERE l.led_is_deleted = false AND l.led_is_active = true AND l.led_ledger_type IN ('EXPENSE', 'INCOME')
+   AND (l.led_company_id IS NULL OR l.led_company_id::text = 'icompany_id')
+ ORDER BY l.led_name$seed$, NULL)
+    ,(67, 'TILL SAFES'                , 'Active safes of one branch, for a counter''s ''Drops go to''. Params icompany_id, ibranch_id.', 'safe_name'           , 'desc'     , 10, true , 0   , 'Desktop', 'safe_name'         , 'system', $seed$SELECT s.tsf_id, s.tsf_code || ' · ' || s.tsf_name AS safe_name,
+       CASE WHEN s.tsf_is_default THEN 'default' ELSE '' END AS safe_default
+  FROM accounts.till_safe s
+ WHERE s.tsf_is_deleted = false AND s.tsf_is_active = true
+   AND s.tsf_company_id::text = 'icompany_id' AND s.tsf_branch_id::text = 'ibranch_id'
+ ORDER BY s.tsf_code$seed$, NULL)
+    ,(68, 'TILL APPROVER USERS'       , 'Active users of a company (and users with no company) — Add approver in Till Approval Setup (menu 276). Param icompany_id.', 'usr_name'            , 'desc'     , 10, true , 0   , 'Desktop', 'usr_name'          , 'system', $seed$SELECT u.usr_id, COALESCE(NULLIF(u.usr_full_name, ''), NULLIF(u.usr_display_name, ''), u.usr_login_name) AS usr_name,
+       u.usr_login_name, COALESCE(u.usr_type, '') AS usr_type
+  FROM public.user_master u
+ WHERE u.usr_is_active = true AND COALESCE(u.usr_is_deleted, false) = false
+   AND (u.usr_company_id IS NULL OR u.usr_company_id::text = 'icompany_id')
+ ORDER BY 2$seed$, NULL)
+    ,(69, 'INCOME LEDGERS'            , 'Income ledgers (notes 99 §5): live ledgers under an Income group at any level - the rule /tender-settlement/resolve INCOME applies to incomeLedgerId. Shared (NULL company) plus this company. Param icompany_id, always sent.', 'led_name'            , 'Ascending', 12, true , 0   , 'Desktop', 'led_name'          , 'system', $seed$SELECT l.led_id,
+       l.led_name,
+       g.acc_group_name AS group_name,
+       l.led_short
+  FROM accounts.acc_ledger_master l
+  JOIN accounts.acc_group_master g ON g.acc_group_id = l.led_group_id
+ WHERE (l.led_company_id IS NULL OR l.led_company_id::text = 'icompany_id')
+   AND l.led_is_deleted = false
+   AND l.led_is_active = true
+   AND EXISTS (WITH RECURSIVE up(id, parent_id, d) AS (
+                    SELECT x.acc_group_id, x.acc_group_parent_id, 0
+                      FROM accounts.acc_group_master x WHERE x.acc_group_id = l.led_group_id
+                    UNION ALL
+                    SELECT p.acc_group_id, p.acc_group_parent_id, up.d + 1
+                      FROM up JOIN accounts.acc_group_master p ON p.acc_group_id = up.parent_id
+                     WHERE up.d < 24)
+                SELECT 1
+                  FROM up JOIN accounts.acc_group_master r ON r.acc_group_id = up.id
+                 WHERE r.acc_group_nature = 'Income')
+ ORDER BY l.led_name$seed$, NULL)
+    ,(70, 'ITEM SIZES'                , 'Textile sizes for an inward line (notes 147): live and active, this company''s and the shared ones, by sort then name. Param icompany_id, always sent.', NULL                  , 'Ascending', 12, true , 0   , 'Desktop', 'isz_name'          , 'system', $seed$SELECT isz_id,
+       isz_name,
+       COALESCE(isz_code, '') AS isz_code,
+       COALESCE(isz_size_set, '') AS isz_size_set
+  FROM inventory.item_size_master
+ WHERE isz_is_deleted = false
+   AND isz_is_active = true
+   AND (isz_company_id IS NULL OR isz_company_id::text = 'icompany_id')
+ ORDER BY isz_sort, isz_name$seed$, NULL)
+    ,(71, 'ITEM COLOURS'              , 'Textile colours for an inward line (notes 147): live and active, this company''s and the shared ones, by sort then name. Param icompany_id, always sent.', NULL                  , 'Ascending', 12, true , 0   , 'Desktop', 'icl_name'          , 'system', $seed$SELECT icl_id,
+       icl_name,
+       COALESCE(icl_code, '') AS icl_code
+  FROM inventory.item_colour_master
+ WHERE icl_is_deleted = false
+   AND icl_is_active = true
+   AND (icl_company_id IS NULL OR icl_company_id::text = 'icompany_id')
+ ORDER BY icl_sort, icl_name$seed$, NULL)
     ,(72, 'EMPLOYEES BY DESIGNATION', 'Crew pickers (GRN Supervisor / Loadmen, transfer Loading / Unloading, shortage receipt, payees). Params iemp_branch_id and iemp_role - ALWAYS sent, compared as text. iemp_role matches the designation code or name (LOADMAN / DRIVER / SUPERVISOR); '''' = everyone. Lists the branch''s employees and the branch-less employees of the branch''s company; Resigned employees are left out. While no one (not Resigned) holds that designation the list falls back to every such employee (a new company is never stuck with an empty picker) - unless iemp_strict = ''Y'' (GRN Supervisor): then only the designation.', 'emp_name'            , 'asc'      , 10, false, 0   , 'Desktop', 'emp_name'          , 'system', $seed$SELECT
 	e.emp_id,
 	e.emp_code,
@@ -547,7 +611,7 @@ WHERE e.emp_is_active = true AND e.emp_is_deleted = false
                        AND e2.emp_company_id = (SELECT b2.br_comp_id FROM public.branch_master b2 WHERE b2.br_id::text = 'iemp_branch_id')))
               AND (upper(d2.ed_code) = upper('iemp_role') OR upper(d2.ed_name) = upper('iemp_role')))))
 ORDER BY e.emp_name$seed$, NULL)
-    ,(73, 'PO TERMS'                 , 'Purchase order terms (purchase.pur_terms): live and active, this company''s and the shared ones, by sort then name. pte_terms_text (hidden) fills the PO terms box. Param icompany_id, always sent. Migration 20261029130000 inserts the same row.', NULL                  , 'Ascending', 12, true , 0   , 'Desktop', 'pte_name'          , 'system', $seed$SELECT pte_id,
+    ,(73, 'PO TERMS'                  , 'Purchase order terms (purchase.pur_terms): live and active, this company''s and the shared ones, by sort then name. pte_terms_text (hidden) fills the PO terms box. Param icompany_id, always sent.', NULL                  , 'Ascending', 12, true , 0   , 'Desktop', 'pte_name'          , 'system', $seed$SELECT pte_id,
        pte_name,
        pte_code,
        pte_terms_text
@@ -556,6 +620,14 @@ ORDER BY e.emp_name$seed$, NULL)
    AND pte_is_active = true
    AND (pte_company_id IS NULL OR pte_company_id::text = 'icompany_id')
  ORDER BY pte_sort, pte_name$seed$, NULL)
+    ,(74, 'PURCHASE AGENTS'           , 'Purchase agents / brokers (purchase.pur_agent): live and active, this company''s and the shared ones, by name. Param icompany_id, always sent.', 'pag_name'            , 'asc'      , 10, false, 0   , 'Desktop', 'pag_name'          , 'system', $seed$SELECT pag_id,
+       pag_code,
+       pag_name
+  FROM purchase.pur_agent
+ WHERE pag_is_deleted = false
+   AND pag_is_active = true
+   AND (pag_company_id IS NULL OR pag_company_id::text = 'icompany_id')
+ ORDER BY pag_name$seed$, NULL)
     ,(75, 'QTY PRICE - SELLING LEVELS', 'Qty-wise Prices (menu 244) Price level picker: the active selling levels 1-4 of fixed.price_levels (plan C6 / D19). Same keys as 34 PRICE LEVELS (ipl_id, ipl_name); 34 stays the list every other screen reads.', 'ipl_id'              , 'asc'      , 10, false, 0   , 'Desktop', 'ipl_name'          , 'system', $seed$SELECT price_lvl_id AS ipl_id,
        price_lvl_name AS ipl_name
   FROM fixed.price_levels

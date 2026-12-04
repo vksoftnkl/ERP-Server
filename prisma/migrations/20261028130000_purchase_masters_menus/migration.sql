@@ -16,7 +16,8 @@ UPDATE fixed.menu_master
    AND NOT ('POST' = ANY (menu_verbs));
 
 INSERT INTO fixed.menu_master (menu_id, menu_parent, menu_name, menu_visiblity, menu_position, menu_is_active, menu_separator, menu_verbs)
-VALUES (295, 26, 'Supplier–Item Map', true, 5.00, true, false, '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}')
+SELECT 295, 26, 'Supplier–Item Map', true, 5.00, true, false, '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}'
+ WHERE EXISTS (SELECT 1 FROM fixed.menu_master WHERE menu_id = 26)
 ON CONFLICT (menu_id) DO NOTHING;
 
 -- keep the serial ahead of the hand-picked id

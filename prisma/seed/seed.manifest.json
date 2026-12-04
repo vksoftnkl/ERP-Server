@@ -49,6 +49,10 @@
       "description": "fixed.form_field — widget-master fields; after Form_Section.sql (FK)"
     },
     {
+      "file": "Audit_Screen.sql",
+      "description": "audit.audit_screen — the screens audited saves file under; callers that pass a pinned screen id (Sale Order 87 …) fail SCREEN_NOT_FOUND without them"
+    },
+    {
       "file": "Form_Field_Stock_Track_Preset.sql",
       "description": "fixed.form_field \u2014 the Stock Tracking preset combo on Item Master (section 71) and Item Group Master (section 1); targeted because Form_Field.sql is guarded per section and skips one that already has fields"
     },
