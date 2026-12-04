@@ -28,6 +28,8 @@ import {
   StickerScope,
 } from './sticker-lines.service';
 import { StickerDocSourceService } from './sticker-doc-source.service';
+import { businessTodayFor, yearHoldingDate } from '../../txn-date/business-day';
+import { accYearOf } from '../../till/till-dates';
 import { LabelRowDoc, LabelShop, labelRow } from './sticker-label-row';
 import { refuseSticker, throwRefusal } from './sticker.errors';
 import {
@@ -495,7 +497,7 @@ export class StickerJobsService {
       companyId: body.companyId,
       branchId: body.branchId,
       deviceId,
-      accYear: await this.currentAccYear(body.companyId),
+      accYear: await this.currentAccYear(body.companyId, body.branchId),
       purposeId: purpose.ppoId,
       templateId: design.ptl_id,
       versionId: design.ptv_id as string,
@@ -713,7 +715,7 @@ export class StickerJobsService {
       companyId: body.companyId,
       branchId: body.branchId,
       deviceId,
-      accYear: await this.currentAccYear(body.companyId),
+      accYear: await this.currentAccYear(body.companyId, body.branchId),
       purposeId: original.lbj_purpose_id,
       templateId: original.lbj_template_id,
       versionId: original.lbj_version_id,
@@ -775,7 +777,7 @@ export class StickerJobsService {
       companyId: body.companyId,
       branchId: body.branchId,
       deviceId,
-      accYear: await this.currentAccYear(body.companyId),
+      accYear: await this.currentAccYear(body.companyId, body.branchId),
       purposeId: failed.lbj_purpose_id,
       templateId: failed.lbj_template_id,
       versionId: failed.lbj_version_id,
@@ -1377,20 +1379,18 @@ export class StickerJobsService {
     };
   }
 
-  /** The company's current financial year (fy_is_current), else April–March. */
-  private async currentAccYear(companyId: string): Promise<string> {
-    const [row] = await this.prisma.$queryRaw<{ name: string }[]>`
-      SELECT btrim(fy_year_name) AS name FROM public.fiscal_years
-       WHERE comp_id = ${companyId}::uuid AND fy_is_current = true AND is_deleted = false
-       ORDER BY fy_begin_date DESC LIMIT 1`;
-    if (row?.name && /^\d{4}-\d{4}$/.test(row.name)) {
-      return row.name;
+  /**
+   * The year the job is written in: the company's year holding today (the business day at this
+   * branch), `fy_is_current` only when none holds it (txn date rule decision 63: Start New Year
+   * never moves the flag), else the April–March year of today.
+   */
+  private async currentAccYear(companyId: string, branchId: string | null): Promise<string> {
+    const today = await businessTodayFor(this.prisma, { companyId, branchId });
+    const year = await yearHoldingDate(this.prisma, companyId, today);
+    if (year && /^\d{4}-\d{4}$/.test(year.fyYearName)) {
+      return year.fyYearName;
     }
-    const [today] = await this.prisma.$queryRaw<{ y: number; m: number }[]>`
-      SELECT extract(year FROM (now() AT TIME ZONE 'Asia/Kolkata'))::int AS y,
-             extract(month FROM (now() AT TIME ZONE 'Asia/Kolkata'))::int AS m`;
-    const start = today.m >= 4 ? today.y : today.y - 1;
-    return `${start}-${start + 1}`;
+    return accYearOf(today);
   }
 
   private async findJob(

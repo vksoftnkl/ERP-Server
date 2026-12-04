@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { Prisma } from '@prisma/client';
 import { VoucherPostingService } from 'src/common/posting/voucher-posting.service';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
@@ -438,7 +439,14 @@ export class StockConversionService {
     }
 
     // 4 · Q4: a typed MRP / RET becomes the price (Make only); a line lost to another writer is a note
-    const q4 = make ? await this.prices.apply(tx, work, { refno: h.refno, actor, today: todayIst() }) : { oldPrices: new Map(), notes: [] };
+    // Txn date rule P0 §4.4 (D): a Q4 price starts on the shop's business day.
+    const q4 = make
+      ? await this.prices.apply(tx, work, {
+          refno: h.refno,
+          actor,
+          today: await businessTodayFor(tx, { companyId: h.companyId, branchId: h.branchId }),
+        })
+      : { oldPrices: new Map(), notes: [] };
     const oldPrices = q4.oldPrices;
 
     // 5 · accounts: one SCV voucher, PERPETUAL only (N1 / N2)
@@ -891,10 +899,6 @@ function notDraft(h: ScvHeaderRow): ScvProblem {
   };
 }
 
-/** Today on the shop's clock (the post day of a Q4 price). */
-function todayIst(): string {
-  return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
-}
 
 /**
  * Throws the problems that refuse: a 404 first, then a 409 that is not a confirm, 400, 422, and

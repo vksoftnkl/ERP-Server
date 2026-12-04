@@ -258,6 +258,21 @@ export class SaveUserAdministrationDto {
   @IsOptional()
   usrMaxDiscPerc?: string | number | null;
 
+  // Txn date rule P0 (TD-04): judged by the service (USER_BACK_DATE_DAYS_INVALID), not here, so a
+  // number, a string, null or "" all reach it.
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    example: 3,
+    description:
+      '"Back date days", read only with usrEditDate ("Change date"): at most this many days before ' +
+      'today. A whole number 0 to 999 (a number or a digit string); null or "" = no day limit. Omit ' +
+      'the key to keep the stored value. Saved as null whenever the tick is off. ' +
+      '400 USER_BACK_DATE_DAYS_INVALID otherwise.',
+  })
+  @IsOptional()
+  usrBackDateDays?: string | number | null;
+
   @ApiPropertyOptional()
   @OptionalBoolean()
   usrDesktopLogin?: boolean;

@@ -52,6 +52,10 @@ import { TransactionModule } from './modules/accountsModule/transaction/transact
 import { ReceiptModule } from './modules/accountsModule/receipt/receipt.module';
 import { PaymentModule } from './modules/accountsModule/payment/payment.module';
 import { TillModule } from './modules/till/till.module';
+import { ClockModule } from './modules/clock/clock.module';
+import { ClockSkewInterceptor } from './modules/clock/clock-skew.interceptor';
+import { TxnDateModule } from './modules/txn-date/txn-date.module';
+import { FiscalYearsModule } from './modules/settings/fiscal-years/fiscal-years.module';
 import { ErrorMessagesModule } from './modules/error-messages/error-messages.module';
 import { ExpenseModule } from './modules/accountsModule/expense/expense.module';
 import { TenderSettlementModule } from './modules/accountsModule/tenderSettlement/tender-settlement.module';
@@ -247,6 +251,10 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     // The Payment (menu 100): the receipt mirrored, money going OUT.
     PaymentModule,
     TillModule,
+    // Txn date rule P0: the clocks, the date guard + /txn/date-window, Start New Year.
+    ClockModule,
+    TxnDateModule,
+    FiscalYearsModule,
     ErrorMessagesModule,
     ExpenseModule,
     TenderSettlementModule,
@@ -378,6 +386,12 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     {
       provide: APP_INTERCEPTOR,
       useClass: TimeoutInterceptor,
+    },
+    // Txn date rule P0 (§4.2): every write is judged on the PC's X-Client-Time, and the server
+    // clock mark is raised after the request ends (guards ran first: the user is known).
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: ClockSkewInterceptor,
     },
   ],
 })

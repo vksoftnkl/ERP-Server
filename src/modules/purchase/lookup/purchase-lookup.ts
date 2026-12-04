@@ -1,4 +1,5 @@
 import { Controller, Get, Injectable, Query, Version } from '@nestjs/common';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { IsDateString, IsOptional, IsUUID } from 'class-validator';
 import { Prisma } from '@prisma/client';
@@ -44,7 +45,6 @@ const MSME_MAX_DAYS = 45;
 
 const day = (v: unknown) => (v instanceof Date ? v.toISOString().slice(0, 10) : v ? String(v).slice(0, 10) : null);
 const addDays = (iso: string, n: number) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-const today = () => new Date().toISOString().slice(0, 10);
 
 /** The MSME pay-within days for a supplier, or null when the rule does not apply (medium, traders, not MSME). */
 export function msmeDueDays(category: string | null, activity: string | null, agreement: boolean | null, agreedDays: number | null): number | null {
@@ -59,7 +59,8 @@ export class PurchaseLookupService {
   constructor(private readonly prisma: PrismaService, private readonly orders: PurchaseOrderService) {}
 
   async supplierContext(q: SupplierContextQueryDto) {
-    const onDate = q.onDate?.slice(0, 10) ?? today();
+    // Txn date rule P0 §4.4 (D): no date sent = the shop's business day.
+    const onDate = q.onDate?.slice(0, 10) ?? (await businessTodayFor(this.prisma, { companyId: q.companyId, branchId: q.branchId }));
     const [s] = await this.prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT s.sup_id, s.sup_name, s.sup_gst_no, s.sup_gst_type, s.sup_state_code, s.sup_state_name, s.sup_credit_days, s.sup_cash_disc_perc,
              s.sup_notes, COALESCE(s.sup_show_notes_on_entry, false) AS show_notes, COALESCE(s.sup_is_import, false) AS is_import,
@@ -131,7 +132,8 @@ export class PurchaseLookupService {
   }
 
   async itemContext(q: ItemContextQueryDto) {
-    const onDate = q.onDate?.slice(0, 10) ?? today();
+    // Txn date rule P0 §4.4 (D): no date sent = the shop's business day.
+    const onDate = q.onDate?.slice(0, 10) ?? (await businessTodayFor(this.prisma, { companyId: q.companyId, branchId: q.branchId }));
     const [item] = await this.prisma.$queryRaw<{ item_name: string; base_iuc: string | null; base_unit: string | null }[]>`
       SELECT im.item_name_en AS item_name, b.iuc_id AS base_iuc, bu.unit_name AS base_unit
         FROM inventory.item_master im

@@ -18,20 +18,23 @@ type SqlClient = Pick<Prisma.TransactionClient, '$queryRaw'>;
  * The business date NOW, as 'YYYY-MM-DD' (§5.3): the calendar date less the
  * cut-off, so a sale at 00:40 with a 04:00 cut-off belongs to yesterday.
  *
- * Worked out in the DATABASE, in its session time zone (Asia/Kolkata on every
- * box — memory db-session-timezone-ist), and returned as text: a DATE pushed
- * through a JS Date and bound back as timestamptz lands 5h30 early.
+ * Worked out in the DATABASE and returned as text: a DATE pushed through a JS
+ * Date and bound back as timestamptz lands 5h30 early. The shop's clock is
+ * named outright (`AT TIME ZONE 'Asia/Kolkata'`, txn date rule plan rev 2.1
+ * decision 42) rather than taken from the session zone: this box's sessions run
+ * in Asia/Kolkata, but an RDS session runs in UTC, where `now() - cutoff` was the
+ * UTC day. The same expression is `TxnDateService.businessToday` (txn-date).
  */
 export async function businessDateNow(client: SqlClient, cutoff: string): Promise<string> {
   const [row] = await client.$queryRaw<{ d: string }[]>`
-    SELECT to_char(now() - ${`${cutoff}:00`}::interval, 'YYYY-MM-DD') AS d`;
+    SELECT to_char((now() AT TIME ZONE 'Asia/Kolkata') - ${`${cutoff}:00`}::interval, 'YYYY-MM-DD') AS d`;
   return row.d;
 }
 
-/** The business date a given moment belongs to (an offline bill's own time). */
+/** The business date a given moment belongs to (an offline bill's own time), on the shop's clock. */
 export async function businessDateAt(client: SqlClient, at: Date, cutoff: string): Promise<string> {
   const [row] = await client.$queryRaw<{ d: string }[]>`
-    SELECT to_char(${at}::timestamptz - ${`${cutoff}:00`}::interval, 'YYYY-MM-DD') AS d`;
+    SELECT to_char((${at}::timestamptz AT TIME ZONE 'Asia/Kolkata') - ${`${cutoff}:00`}::interval, 'YYYY-MM-DD') AS d`;
   return row.d;
 }
 

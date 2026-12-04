@@ -7375,6 +7375,51 @@ model ClientInstallation {
   @@schema("public")
 }
 
+// ----- prisma/public/clockEvent.prisma -----
+// Txn date rule P0 — migration 20261204100000_txn_date_rule_p0
+// (Shared/Prathap/admin/txn-date-rule/plan-txn-date-rule-2026-12-03.md rev 2.1 §3.1, §4.2, decisions 18, 19).
+// The clock log: PC / internet / server clock checks that refused or warned (WARN mode: PC_SAVE at most
+// once per user per hour), and SUPER ADMIN clock resets. Written on SITE servers only: on LIVE the
+// one-way vknex-dbsync would delete it, so the app log keeps those.
+//
+// No UNIQUE, no CHECK on the code lists (a newer site syncing into an older live DB must never fail one):
+//   ckeKind    PC_LOGIN | PC_SAVE | INTERNET | SERVER_BEHIND | MARK_RESET
+//   ckeAction  REFUSED | WARNED | ALLOWED | DONE
+//   ckeMode    OFF | WARN | BLOCK (system.clock_check at the time)
+// No foreign keys: a log row outlives the user / device / company it names.
+//
+// DB-only, invisible to Prisma (hand-authored in the migration):
+//   ix_sync_pending_clock_event  (cke_id) WHERE cke_sync_date IS NULL   (partial)
+//   zz_sync_mark_dirty / zz_sync_log_delete triggers (the existing sync functions; skipped where absent)
+
+/// public.clock_event — one row per clock check that refused or warned, and per clock reset.
+model ClockEvent {
+  ckeId           String    @id(map: "pk_clock_event") @default(dbgenerated("uuidv7()")) @db.Uuid @map("cke_id")
+  ckeKind         String    @db.VarChar(20)                       @map("cke_kind")
+  ckeAction       String    @db.VarChar(10)                       @map("cke_action")
+  ckeMode         String?   @db.VarChar(5)                        @map("cke_mode")
+  ckeUserId       String?   @db.Uuid                              @map("cke_user_id")
+  ckeLoginName    String?   @db.VarChar(100)                      @map("cke_login_name")
+  /// The resolved dev_id, taken after the device lookup at login.
+  ckeDeviceId     String?   @db.Uuid                              @map("cke_device_id")
+  ckeCompanyId    String?   @db.Uuid                              @map("cke_company_id")
+  ckeBranchId     String?   @db.Uuid                              @map("cke_branch_id")
+  ckeServerTime   DateTime  @default(now()) @db.Timestamptz(6)    @map("cke_server_time")
+  /// The PC time (X-Client-Time), the internet time, or the mark, by ckeKind.
+  ckeOtherTime    DateTime? @db.Timestamptz(6)                    @map("cke_other_time")
+  ckeSkewSeconds  Int?                                            @map("cke_skew_seconds")
+  ckeRoute        String?   @db.VarChar(200)                      @map("cke_route")
+  /// MARK_RESET: the SUPER ADMIN's reason (at least 10 letters).
+  ckeReason       String?                                         @map("cke_reason")
+  ckeSyncDate     DateTime? @db.Timestamptz(6)                    @map("cke_sync_date")
+  ckeCreatedOn    DateTime  @default(now()) @db.Timestamptz(6)    @map("cke_created_on")
+  ckeCreatedBy    String?                                         @map("cke_created_by")
+
+  @@index([ckeServerTime(sort: Desc)], map: "ix_clock_event_time")
+  @@map("clock_event")
+  @@schema("public")
+}
+
 // ----- prisma/public/company.prisma -----
 model Company {
   compId               String    @id @default(dbgenerated("uuidv7()")) @db.Uuid  @map("comp_id")
@@ -9615,6 +9660,40 @@ model SeedHistory {
   @@schema("public")
 }
 
+// ----- prisma/public/serverClockMark.prisma -----
+// Txn date rule P0 — migration 20261204100000_txn_date_rule_p0
+// (Shared/Prathap/admin/txn-date-rule/plan-txn-date-rule-2026-12-03.md rev 2.1 §3.1, §4.2, decision 18).
+// The server clock high-water mark. Raised after each login / write (never lowered, at most once a
+// minute per process), read inside the document transaction: a server clock behind it by more than
+// system.clock_limit_minutes = TXN_CLOCK_BEHIND_LAST_ENTRY. A SUPER ADMIN clears a stop with
+// POST /clock/reset (scmResetOn / scmResetBy). Never read or raised on a LIVE-role server.
+//
+// Site-local: no sync column and no sync triggers; every site's vknex-dbsync has
+// public.server_clock_mark appended to its SYNC_EXCLUDE (rollout, decision 67).
+//
+// DB-only, invisible to Prisma: none. scm_last_source MIGRATION | LOGIN | SAVE | RESET is checked in
+// code (no CHECK). The migration inserts the one row (source MIGRATION).
+
+/// public.server_clock_mark — one row (scmKey = 'SITE').
+model ServerClockMark {
+  scmId          String    @id(map: "pk_server_clock_mark") @default(dbgenerated("uuidv7()")) @db.Uuid @map("scm_id")
+  /// 'SITE', the only row (uq_server_clock_mark_key).
+  scmKey         String    @default("SITE") @db.VarChar(20)        @map("scm_key")
+  /// The latest server time seen at login / save.
+  scmLastSeenAt  DateTime  @default(now()) @db.Timestamptz(6)      @map("scm_last_seen_at")
+  /// MIGRATION | LOGIN | SAVE | RESET (checked in code).
+  scmLastSource  String?   @db.VarChar(10)                         @map("scm_last_source")
+  /// The last SUPER ADMIN clock reset.
+  scmResetOn     DateTime? @db.Timestamptz(6)                      @map("scm_reset_on")
+  scmResetBy     String?   @db.Uuid                                @map("scm_reset_by")
+  scmCreatedOn   DateTime  @default(now()) @db.Timestamptz(6)      @map("scm_created_on")
+  scmModifiedOn  DateTime? @db.Timestamptz(6)                      @map("scm_modified_on")
+
+  @@unique([scmKey], map: "uq_server_clock_mark_key")
+  @@map("server_clock_mark")
+  @@schema("public")
+}
+
 // ----- prisma/public/statutoryLimits.prisma -----
 /// Every rupee figure, percentage, day count and hour count that comes from an
 /// Act — per company, with an effective window.
@@ -10450,6 +10529,13 @@ model UserMaster {
   // Highest typed discount % (line and bill) this user may give; NULL = no limit, 0 … 100
   // (ck_usr_max_disc_perc, DB-only). usrEditRate above = "Allow rate / discount change".
   usrMaxDiscPerc         Decimal?  @db.Decimal(5, 2) @map("usr_max_disc_perc")
+
+  // ── Txn date rule P0 (migration 20261204100000; physically after usr_max_disc_perc) ──────
+  // "Back date days": with usrEditDate ("Change date") at most this many days before today;
+  // NULL = no day limit (down to the books lock / books-begin date). Read only with usrEditDate;
+  // saved as NULL when the tick is off. 0 … 999 (ck_usr_back_date_days, DB-only; the server
+  // answers 400 USER_BACK_DATE_DAYS_INVALID first).
+  usrBackDateDays        Int?      @db.SmallInt @map("usr_back_date_days")
 
   // ── Relations ──────────────────────────────────────────────────────────────
   userMenus              UserMenus[]

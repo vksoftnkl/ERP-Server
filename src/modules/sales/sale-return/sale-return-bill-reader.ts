@@ -944,8 +944,9 @@ export class SaleReturnBillReader {
 
   /**
    * Review 11-14 N9 — of `years`, the ones the company may not write to: a
-   * `fiscal_years` row that is not OPEN, or whose lock date has come (the
-   * rule assertAccYearWritable applies). A year with no row is writable.
+   * `fiscal_years` row that is not OPEN (the rule assertAccYearWritable
+   * applies; txn date rule P0: the year's `fy_lock_date` is no longer read).
+   * A year with no row is writable.
    * Adjust at Post writes its set-off rows in the BILL's year, so a bill of
    * such a year is left out of the proposal and refused in a split.
    */
@@ -958,7 +959,7 @@ export class SaleReturnBillReader {
       SELECT fy_year_name AS y FROM public.fiscal_years
        WHERE comp_id = ${companyId}::uuid AND is_deleted = false
          AND fy_year_name = ANY(${want}::text[])
-         AND (fy_status <> 'OPEN' OR (fy_lock_date IS NOT NULL AND fy_lock_date <= CURRENT_DATE))`;
+         AND fy_status <> 'OPEN'`;
     return new Set(rows.map((r) => String(r.y).trim()));
   }
 

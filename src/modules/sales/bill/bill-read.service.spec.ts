@@ -42,6 +42,8 @@ async function refusalOf(promise: Promise<unknown>): Promise<{ status: number; b
 const routedRaw = (routes: [string, unknown][]) =>
   jest.fn((strings: TemplateStringsArray) => {
     const sql = strings.join('?');
+    // Txn date rule P0: the business day (till.day_cutoff, then the shop clock).
+    if (sql.includes("AT TIME ZONE 'Asia/Kolkata'")) return Promise.resolve([{ d: '2026-11-10' }]);
     const hit = routes.find(([needle]) => sql.includes(needle));
     return Promise.resolve(hit ? hit[1] : []);
   });

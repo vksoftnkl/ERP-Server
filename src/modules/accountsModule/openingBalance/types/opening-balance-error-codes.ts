@@ -10,7 +10,10 @@ export const OpeningBalanceErrorCode = {
   ACC_YEAR_INVALID: 'OPENING_ACC_YEAR_INVALID',
   /** The fiscal year's fy_status is not OPEN (closed / locked by the accountant). */
   YEAR_NOT_OPEN: 'OPENING_YEAR_NOT_OPEN',
-  /** The fiscal year's fy_lock_date has passed. */
+  /**
+   * The fiscal year's fy_lock_date had passed. Txn date rule P0: no longer raised (fy_lock_date
+   * is not read; the company's books lock date is the one lock). Kept so the code is never reused.
+   */
   YEAR_LOCKED: 'OPENING_YEAR_LOCKED',
 
   // ─── The opening set (/opening-balance) ────────────────────────────────────

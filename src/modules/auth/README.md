@@ -111,6 +111,16 @@ public: the user is the access token's.
 Steps 3, 6, and 7 are wrapped in try/catch and only logged as warnings, so a device/timestamp/
 audit failure never blocks a successful login.
 
+**The clocks (txn date rule P0, `src/modules/clock`).** After step 3 and before step 4:
+(a) this server against internet time (SITE, `CLOCK_INTERNET_URL` set, `system.clock_internet_check`
+on); (b) the server clock mark — in BLOCK a SUPER ADMIN gets in with `clockStop`, anyone else
+403 `TXN_CLOCK_BEHIND_LAST_ENTRY`; (c) the PC's time from the `X-Client-Time` header (UTC `Z`;
+never a body key; absent = not judged) — BLOCK 403 `AUTH_CLOCK_SKEW` source=pc. Clock refusals are
+403, never 401. After the answer is built the mark is raised (throttled, own statement). The
+answer adds `usrEditDate`, `usrBackDateDays` (null without the tick), `serverTime` (ISO +05:30)
+and `clockStop` (null, or `{ code, markAt, serverTime }`). A refresh adds the same keys with
+`clockStop` null.
+
 ## Refresh flow
 
 [`refresh`](auth.service.ts) verifies the refresh token, then

@@ -365,7 +365,7 @@ export class SaleOrderLifecycleService {
       throwSalesRight('This user may not post on this menu', SALES_ERROR_CODES.RIGHT_POST);
     }
     await assertAccYearWritable(tx, order.soCompanyId, order.soAccYear, 'soAccYear');
-    const docDate = isoDate(order.soOrderDate) ?? isoToday();
+    const docDate = isoDate(order.soOrderDate) ?? ctx.businessToday;
     if (await loadDayClosed(tx, order.soCompanyId, order.soBranchId, docDate)) {
       throwSalesLocked(
         `The books for ${docDate} are closed at this branch`,

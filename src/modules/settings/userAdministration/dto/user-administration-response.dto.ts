@@ -184,6 +184,16 @@ export class UserAdminPayloadDto {
   })
   usrMaxDiscPerc!: string | null;
 
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    example: 3,
+    description:
+      'Txn date rule P0: "Back date days" — with usrEditDate, at most this many days before today; ' +
+      'null = no day limit (always null without the tick). A new server always sends this key.',
+  })
+  usrBackDateDays!: number | null;
+
   @ApiProperty()
   usrDesktopLogin!: boolean;
 

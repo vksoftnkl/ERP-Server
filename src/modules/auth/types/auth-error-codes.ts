@@ -96,6 +96,12 @@ export enum AuthErrorCode {
    * request's company.
    */
   BRANCH_NOT_ALLOWED = 'AUTH_BRANCH_NOT_ALLOWED',
+  /**
+   * Txn date rule P0 (§4.2): a clock is wrong. 403 at login (never 401), 422 on a write
+   * (ClockSkewInterceptor). The detail carries `source` (pc | internet, the wording variant) and
+   * `params` (pcTime / internetTime, serverTime, minutes). Raised by src/modules/clock.
+   */
+  CLOCK_SKEW = 'AUTH_CLOCK_SKEW',
 }
 
 export interface AuthErrorDetail extends ModuleErrorDetail {

@@ -239,7 +239,22 @@ function setup(
         return Promise.resolve([{ comp_name: 'Acme', br_name: 'CBE' }]);
       }
       if (sql.includes('FROM fixed.price_levels')) return Promise.resolve([{ short: 'RET' }]);
-      if (sql.includes('FROM public.fiscal_years')) return Promise.resolve([{ name: YEAR }]);
+      if (sql.includes('FROM public.fiscal_years')) {
+        return Promise.resolve([
+          {
+            fy_id: 'fy-1',
+            fy_year_name: YEAR,
+            fy_begin_date: '2026-04-01',
+            fy_end_date: '2027-03-31',
+            fy_books_begin_date: null,
+            fy_status: 'OPEN',
+            fy_is_current: true,
+          },
+        ]);
+      }
+      // Txn date rule P0: the business day (till.day_cutoff, then today on the shop's clock).
+      if (sql.includes('fn_app_settings_effective')) return Promise.resolve([{ v: '04:00' }]);
+      if (sql.includes("AT TIME ZONE 'Asia/Kolkata'")) return Promise.resolve([{ d: '2026-11-26' }]);
       throw new Error(`prisma: unexpected ${sql.slice(0, 80)}`);
     }),
   } as unknown as PrismaService;

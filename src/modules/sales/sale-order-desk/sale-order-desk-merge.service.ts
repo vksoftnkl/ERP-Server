@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { Injectable } from '@nestjs/common';
 import { Prisma, SaleOrder, SaleOrderItem } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
@@ -294,7 +295,7 @@ export class SaleOrderDeskMergeService {
     }
     const seesMoney = (await this.salesContext.rights(SALE_ORDER_DESK_RECEIPT_MENU_ID)).view;
     return this.prisma.$transaction(async (tx) => {
-      const today = await dbToday(tx);
+      const today = await dbToday(tx, { companyId: dto.soCompanyId, branchId: dto.soBranchId });
       const refusals: MergeRefusal[] = rightsRefusals(rights);
       const evaluation = await this.evaluate(tx, dto, today, false);
       refusals.push(...evaluation.refusals);
@@ -361,7 +362,7 @@ export class SaleOrderDeskMergeService {
           throwMergeRefusal(missing[0]);
         }
         // 2-3 · the sources under a row lock (by so_id), then the checks.
-        const today = await dbToday(tx);
+        const today = await dbToday(tx, { companyId: dto.soCompanyId, branchId: dto.soBranchId });
         const { refusals, sources } = await this.evaluate(tx, dto, today, true);
         if (refusals.length > 0) {
           throwMergeRefusal(refusals[0]);
@@ -739,12 +740,15 @@ function throwMergeRefusal(r: MergeRefusal): never {
   }
 }
 
-/** Today in the database's time zone (Asia/Kolkata), as 'YYYY-MM-DD'. */
-async function dbToday(tx: Prisma.TransactionClient): Promise<string> {
-  const [row] = await tx.$queryRaw<
-    { d: string }[]
-  >`SELECT to_char(CURRENT_DATE, 'YYYY-MM-DD') AS d`;
-  return row.d;
+/**
+ * Today as 'YYYY-MM-DD': the shop's business day ((now in Asia/Kolkata) − till.day_cutoff, txn
+ * date rule P0 §4.4), no longer the session's CURRENT_DATE.
+ */
+async function dbToday(
+  tx: Prisma.TransactionClient,
+  scope: { companyId: string | null; branchId?: string | null },
+): Promise<string> {
+  return businessTodayFor(tx, scope);
 }
 
 function oldestOf(sources: readonly MergeSource[]): MergeSource | null {

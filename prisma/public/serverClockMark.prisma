@@ -1,0 +1,32 @@
+// Txn date rule P0 — migration 20261204100000_txn_date_rule_p0
+// (Shared/Prathap/admin/txn-date-rule/plan-txn-date-rule-2026-12-03.md rev 2.1 §3.1, §4.2, decision 18).
+// The server clock high-water mark. Raised after each login / write (never lowered, at most once a
+// minute per process), read inside the document transaction: a server clock behind it by more than
+// system.clock_limit_minutes = TXN_CLOCK_BEHIND_LAST_ENTRY. A SUPER ADMIN clears a stop with
+// POST /clock/reset (scmResetOn / scmResetBy). Never read or raised on a LIVE-role server.
+//
+// Site-local: no sync column and no sync triggers; every site's vknex-dbsync has
+// public.server_clock_mark appended to its SYNC_EXCLUDE (rollout, decision 67).
+//
+// DB-only, invisible to Prisma: none. scm_last_source MIGRATION | LOGIN | SAVE | RESET is checked in
+// code (no CHECK). The migration inserts the one row (source MIGRATION).
+
+/// public.server_clock_mark — one row (scmKey = 'SITE').
+model ServerClockMark {
+  scmId          String    @id(map: "pk_server_clock_mark") @default(dbgenerated("uuidv7()")) @db.Uuid @map("scm_id")
+  /// 'SITE', the only row (uq_server_clock_mark_key).
+  scmKey         String    @default("SITE") @db.VarChar(20)        @map("scm_key")
+  /// The latest server time seen at login / save.
+  scmLastSeenAt  DateTime  @default(now()) @db.Timestamptz(6)      @map("scm_last_seen_at")
+  /// MIGRATION | LOGIN | SAVE | RESET (checked in code).
+  scmLastSource  String?   @db.VarChar(10)                         @map("scm_last_source")
+  /// The last SUPER ADMIN clock reset.
+  scmResetOn     DateTime? @db.Timestamptz(6)                      @map("scm_reset_on")
+  scmResetBy     String?   @db.Uuid                                @map("scm_reset_by")
+  scmCreatedOn   DateTime  @default(now()) @db.Timestamptz(6)      @map("scm_created_on")
+  scmModifiedOn  DateTime? @db.Timestamptz(6)                      @map("scm_modified_on")
+
+  @@unique([scmKey], map: "uq_server_clock_mark_key")
+  @@map("server_clock_mark")
+  @@schema("public")
+}

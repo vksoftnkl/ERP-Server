@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { SaleBill } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
@@ -162,7 +163,9 @@ export class BillBandService {
     tx: Parameters<typeof loadDayClosed>[0],
     bill: SaleBill,
   ): Promise<void> {
-    const d = isoDate(bill.sbBillDate) ?? isoToday();
+    const d =
+      isoDate(bill.sbBillDate) ??
+      (await businessTodayFor(tx, { companyId: bill.sbCompanyId, branchId: bill.sbBranchId }));
     if (await loadDayClosed(tx, bill.sbCompanyId, bill.sbBranchId, d)) {
       throwSalesLocked(
         `The books for ${d} are closed at this branch`,

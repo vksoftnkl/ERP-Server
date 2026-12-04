@@ -6,6 +6,7 @@ import { PgService } from '../../database/pg/pg.service';
 import { PrismaService } from '../../database/prisma/prisma.service';
 import { AppSettingValueService } from '../settings/appSettings/app-setting-value.service';
 import { RequestContextService } from '../../common/request-context/request-context.service';
+import { businessTodayFor } from '../txn-date/business-day';
 import { CustomerDetailQueryDto } from './dto/customer-detail-query.dto';
 import { ItemPriceLookupQueryDto } from './dto/item-price-lookup-query.dto';
 import { ItemPriceRefreshQueryDto } from './dto/item-price-refresh-query.dto';
@@ -120,6 +121,12 @@ export class MasterLookupService {
     });
     return rows.map((row) => toOption(row.brId, row.brName));
   }
+  /**
+   * The company's years, newest first, with the CURRENT one first and flagged `isCurrent`: the
+   * year holding today (the business day at the working branch), `fy_is_current` only when no
+   * year holds it (txn date rule decision 63 — Start New Year never moves the flag, so from 01/04
+   * the screens default to the new year by date).
+   */
   async getFiscalYearsByCompany(companyId: string): Promise<FiscalYearOption[]> {
     const rows = await this.prisma.fiscalYear.findMany({
       where: {
@@ -134,15 +141,29 @@ export class MasterLookupService {
         fyStatus: true,
         fyIsCurrent: true,
       },
-      orderBy: [{ fyIsCurrent: 'desc' }, { fyBeginDate: 'desc' }, { fyId: 'desc' }],
+      orderBy: [{ fyBeginDate: 'desc' }, { fyId: 'desc' }],
     });
-    return rows.map((row) => ({
+    if (rows.length === 0) {
+      return [];
+    }
+    const today = await businessTodayFor(this.prisma, {
+      companyId,
+      branchId: this.requestContext?.getWorkBranchId() ?? null,
+    });
+    const holds = (row: (typeof rows)[number]) => {
+      const begin = toDateOnly(row.fyBeginDate);
+      const end = toDateOnly(row.fyEndDate);
+      return begin !== null && end !== null && begin <= today && today <= end;
+    };
+    const current = rows.find(holds) ?? rows.find((row) => row.fyIsCurrent) ?? null;
+    const ordered = current ? [current, ...rows.filter((row) => row !== current)] : rows;
+    return ordered.map((row) => ({
       id: row.fyId,
       name: row.fyYearName.trim(),
       beginDate: toDateOnly(row.fyBeginDate),
       endDate: toDateOnly(row.fyEndDate),
       status: row.fyStatus,
-      isCurrent: row.fyIsCurrent,
+      isCurrent: row === current,
     }));
   }
   /**

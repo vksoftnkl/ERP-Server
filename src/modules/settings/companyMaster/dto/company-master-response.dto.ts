@@ -154,7 +154,8 @@ export class CompanyMasterPayloadDto {
 
   @ApiPropertyOptional({
     nullable: true,
-    description: 'The company’s own Books Lock Date (comp_books_lock_date), as saved; not enforced yet.',
+    description:
+      'The company’s Books Lock Date (comp_books_lock_date): nothing is dated on or before it (txn date rule).',
   })
   compBooksLockDate!: string | null;
 

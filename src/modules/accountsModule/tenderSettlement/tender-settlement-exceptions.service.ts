@@ -9,7 +9,7 @@ import { TillEventCode } from '../../till/types/till-enum';
 import { assertAccYearWritable, assertVoucherPartitionExists } from '../receipt/receipt.guards';
 import { accYearOfDate } from '../vouchers/voucher-derive';
 import type { ResolveSettlementLineDto, WriteOffTenderDto } from './dto/tender-settlement.dto';
-import { istDate } from './settlement-format';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { throwSettlement } from './tender-settlement-errors';
 import {
   TenderSettlementService,
@@ -96,7 +96,8 @@ export class TenderSettlementExceptionService {
       await this.requireReason(tx, head.asiCompanyId, dto.reasonId);
       const gross = new Prisma.Decimal(line.aslGrossAmount);
       const suspense = await this.settlement.roleLedger(tx, SettlementRole.TENDER_SUSPENSE, head);
-      const today = istDate(new Date());
+      // Txn date rule P0 §4.4 (D): the shop's business day at the import's branch.
+      const today = await businessTodayFor(tx, { companyId: head.asiCompanyId, branchId: head.asiBranchId });
 
       let row: SettlementRow | null = null;
       let creditLedger: string | null = null;
@@ -291,7 +292,8 @@ export class TenderSettlementExceptionService {
             ? await this.settlement.roleLedger(tx, SettlementRole.WRITE_OFF, scope)
             : await this.recoveryLedger(tx, dto.companyId, dto.recoveryLedgerId ?? null);
 
-      const today = istDate(new Date());
+      // Txn date rule P0 §4.4 (D): the shop's business day at this branch.
+      const today = await businessTodayFor(tx, { companyId: dto.companyId, branchId: dto.branchId });
       const accYear = accYearOfDate(today);
       let voucher: { voucherId: string; voucherRefno: string | null } | null = null;
       if (debitLedger !== creditLedger) {

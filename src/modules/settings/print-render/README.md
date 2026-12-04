@@ -174,8 +174,9 @@ single row saying "3 copies" cannot answer which copy went where. `plg_version_i
 foreign key to the exact bytes rendered, which is the whole point of the body living on the
 version.
 
-- `plg_acc_year` is the **render's** year (from `fiscal_years.fy_is_current`, falling back to
-  the request and then to the April–March calendar); `plg_src_acc_year` is the **document's**.
+- `plg_acc_year` is the **render's** year (the company's year holding the business day —
+  txn date rule decision 63 — with `fiscal_years.fy_is_current` only when none holds it, then
+  the request, then the April–March year of today); `plg_src_acc_year` is the **document's**.
   A reprint of last year's bill is logged this year.
 - A missing partition is repaired and retried — `fn_create_printing_partitions` — rather than
   reported. A new accounting year would otherwise fail its first print.

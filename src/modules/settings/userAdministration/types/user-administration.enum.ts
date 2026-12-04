@@ -72,6 +72,11 @@ export enum UserAdminErrorCode {
   /** Review step 6 (400, field usrMaxDiscPerc): not a number from 0 to 100 (null / "" = no limit). */
   MAX_DISC_INVALID = 'USER_MAX_DISC_INVALID',
   /**
+   * Txn date rule P0 (400, field usrBackDateDays): not a whole number from 0 to 999
+   * (null / "" = no day limit).
+   */
+  BACK_DATE_DAYS_INVALID = 'USER_BACK_DATE_DAYS_INVALID',
+  /**
    * Review step 6 (U8, 400 on newPassword): POST /reset-password sent a password AND
    * generate: true. Type one, or ask for one; not both.
    */

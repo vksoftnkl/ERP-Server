@@ -1054,7 +1054,9 @@ export const AUDIT_SCREEN_SQL_BY_NAME = new Map<string, string>([
       ['u.usr_desktop_login', 'Desktop Login'],
       ['u.usr_web_login', 'Web Login'],
       ['u.usr_mobile_login', 'Mobile Login'],
-      ['u.usr_edit_date', 'Allow Edit Date'],
+      // Txn date rule P0: the screen's own words for the tick and its day limit.
+      ['u.usr_edit_date', 'Change date'],
+      ['u.usr_back_date_days', 'Back date days'],
       ['u.usr_edit_entry', 'Allow Edit Entry'],
       ['u.usr_edit_rate', 'Allow Rate / Discount Change'],
       ['u.usr_max_disc_perc', 'Max Discount %'],

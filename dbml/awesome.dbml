@@ -4567,6 +4567,28 @@ One row per (company, user, device, platform), upserted at login (Step 2)
 on ux_cin_device.'
 }
 
+Table clock_event {
+  ckeId String [pk]
+  ckeKind String [not null]
+  ckeAction String [not null]
+  ckeMode String
+  ckeUserId String
+  ckeLoginName String
+  ckeDeviceId String [note: 'The resolved dev_id, taken after the device lookup at login.']
+  ckeCompanyId String
+  ckeBranchId String
+  ckeServerTime DateTime [default: `now()`, not null]
+  ckeOtherTime DateTime [note: 'The PC time (X-Client-Time), the internet time, or the mark, by ckeKind.']
+  ckeSkewSeconds Int
+  ckeRoute String
+  ckeReason String [note: 'MARK_RESET: the SUPER ADMIN\'s reason (at least 10 letters).']
+  ckeSyncDate DateTime
+  ckeCreatedOn DateTime [default: `now()`, not null]
+  ckeCreatedBy String
+
+  Note: 'public.clock_event — one row per clock check that refused or warned, and per clock reset.'
+}
+
 Table companys {
   compId String [pk]
   compCode String [unique]
@@ -6106,6 +6128,19 @@ It holds no business data — one row per seed file, recording what ran, the
 checksum it ran with, how long it took and how it ended.'
 }
 
+Table server_clock_mark {
+  scmId String [pk]
+  scmKey String [unique, not null, default: 'SITE', note: '\'SITE\', the only row (uq_server_clock_mark_key).']
+  scmLastSeenAt DateTime [default: `now()`, not null, note: 'The latest server time seen at login / save.']
+  scmLastSource String [note: 'MIGRATION | LOGIN | SAVE | RESET (checked in code).']
+  scmResetOn DateTime [note: 'The last SUPER ADMIN clock reset.']
+  scmResetBy String
+  scmCreatedOn DateTime [default: `now()`, not null]
+  scmModifiedOn DateTime
+
+  Note: 'public.server_clock_mark — one row (scmKey = \'SITE\').'
+}
+
 Table statutory_limits {
   stlId String [pk]
   stlCompanyId String [note: 'NULL = the shipped pack, applying to every company. A company that
@@ -6549,6 +6584,7 @@ Table user_master {
   usrModifiedOn DateTime
   usrModifiedBy String
   usrMaxDiscPerc Decimal
+  usrBackDateDays Int
   userMenus user_menus [not null]
   deviceMasters device_master [not null]
   voucherHeaders acc_voucher_header [not null]

@@ -95,6 +95,12 @@ describe('SalesContextService', () => {
   });
 
   describe('resolve', () => {
+    /** The raw reads other than the business day (txn date rule P0): the rights read. */
+    const rightsReads = () =>
+      prisma.$queryRaw.mock.calls
+        .map(([q]) => (q as readonly string[]).join('?'))
+        .filter((q) => !q.includes("AT TIME ZONE 'Asia/Kolkata'"));
+
     it('resolves settings once through the resolver, with the scope and the caller', async () => {
       appSettings.resolveEffective.mockResolvedValue([
         { asdKey: SALES_SETTING_KEYS.BACKDATE_MODE, value: 'REFUSE' },
@@ -120,6 +126,23 @@ describe('SalesContextService', () => {
         settings: { ...SALES_SETTING_DEFAULTS, backdateMode: 'REFUSE' },
         rights: { ...NO_RIGHTS, view: true },
       });
+    });
+
+    it('reads the business day once, on the shop clock less till.day_cutoff (txn date rule P0)', async () => {
+      appSettings.resolveEffective.mockResolvedValue([{ asdKey: 'till.day_cutoff', value: '5:30' }]);
+      prisma.$queryRaw.mockImplementation(async (q: readonly string[]) =>
+        q.join('?').includes("AT TIME ZONE 'Asia/Kolkata'") ? [{ d: '2026-12-03' }] : [rightsRow({ um_can_view: true })],
+      );
+
+      const ctx = await service.resolve({ companyId: COMPANY_ID, branchId: BRANCH_ID }, MENU_ID);
+
+      expect(ctx.businessToday).toBe('2026-12-03');
+      const dayRead = prisma.$queryRaw.mock.calls.filter(([q]) =>
+        (q as readonly string[]).join('?').includes("AT TIME ZONE 'Asia/Kolkata'"),
+      );
+      expect(dayRead).toHaveLength(1);
+      // '5:30' is normalized to 05:30 and bound as the interval.
+      expect(dayRead[0].slice(1)).toEqual(['05:30:00']);
     });
 
     it('drops a device id that is not a uuid instead of sending it to a uuid cast', async () => {
@@ -181,7 +204,7 @@ describe('SalesContextService', () => {
       expect(appSettings.resolveEffective).toHaveBeenCalledWith(
         expect.objectContaining({ userId: null }),
       );
-      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect(rightsReads()).toEqual([]);
     });
 
     it('treats a non-uuid caller as holding nothing, while still naming it', async () => {
@@ -190,7 +213,7 @@ describe('SalesContextService', () => {
       const ctx = await service.resolve({ companyId: COMPANY_ID, branchId: BRANCH_ID }, MENU_ID);
 
       expect(ctx).toMatchObject({ userId: 'SYSTEM', actor: 'SYSTEM', rights: { ...NO_RIGHTS } });
-      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect(rightsReads()).toEqual([]);
     });
   });
 

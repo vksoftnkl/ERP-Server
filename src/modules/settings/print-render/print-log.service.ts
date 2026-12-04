@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { ACC_YEAR_PATTERN, PlgOutputMode, PlgStatus } from './print-render.constants';
+import { businessTodayFor, yearHoldingDate } from '../../txn-date/business-day';
+import { accYearOf } from '../../till/till-dates';
 
 /**
  * §7 — every render, one row per COPY, immutable.
@@ -119,22 +121,22 @@ export class PrintLogService {
   /**
    * The accounting year the RENDER happened in.
    *
-   * `fiscal_years.fy_is_current` is the company's own answer and outranks the
-   * calendar: a chain that has not yet rolled over is still working in the old
-   * year, and its prints belong in that partition with its documents.
+   * The company's year holding today (the business day, company cut-off), with
+   * `fiscal_years.fy_is_current` only when no year holds it (txn date rule
+   * decision 63: Start New Year never moves the flag, so from 01/04 the new
+   * year holds today while the flag still names the old one).
    *
-   * The April–March fallback is for the render that happens before anyone has
-   * marked a current year — a fresh install's first print — and is the Indian
-   * financial year, which is what every other date rule in this system assumes.
+   * The April–March fallback is for the render that happens before any year
+   * exists — a fresh install's first print — and is the Indian financial year
+   * of today on the shop's clock.
    */
   async currentAccYear(companyId: string, fallback: string | null): Promise<string> {
+    let today: string | null = null;
     try {
-      const current = await this.prisma.fiscalYear.findFirst({
-        where: { compId: companyId, fyIsCurrent: true, isDeleted: false },
-        select: { fyYearName: true },
-      });
-      if (current?.fyYearName && ACC_YEAR_PATTERN.test(current.fyYearName.trim())) {
-        return current.fyYearName.trim();
+      today = await businessTodayFor(this.prisma, { companyId });
+      const current = await yearHoldingDate(this.prisma, companyId, today);
+      if (current && ACC_YEAR_PATTERN.test(current.fyYearName)) {
+        return current.fyYearName;
       }
     } catch (error) {
       this.logger.warn(
@@ -145,11 +147,8 @@ export class PrintLogService {
 
     if (fallback && ACC_YEAR_PATTERN.test(fallback)) return fallback;
 
-    const now = new Date();
-    // April starts the year: before April the year began in the PREVIOUS
-    // calendar year.
-    const startYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
-    return `${startYear}-${startYear + 1}`;
+    // The shop's calendar day (Asia/Kolkata is UTC+05:30) when the database could not say.
+    return accYearOf(today ?? new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10));
   }
 
   /** One row per copy, written together. Returns the ids, or [] if it could not. */

@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Injectable, Post, Query, Version } from '@nestjs/common';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { ArrayMinSize, IsArray, IsBoolean, IsDateString, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, ValidateNested } from 'class-validator';
@@ -170,7 +171,9 @@ export class PurchaseReorderService {
       }
       const save: SavePurchaseOrderDto = {
         header: { companyId: dto.companyId, branchId: dto.branchId, accYear: dto.accYear, deviceId: dto.deviceId, supplierId,
-                  docDate: dto.docDate ?? new Date().toISOString().slice(0, 10), godownId: dto.godownId, remarks: 'From Reorder' },
+                  // Txn date rule P0 §4.4 (D): the shop's business day, not the UTC day.
+                  docDate: dto.docDate ?? (await businessTodayFor(this.prisma, { companyId: dto.companyId, branchId: dto.branchId })),
+                  godownId: dto.godownId, remarks: 'From Reorder' },
         lines: [...lines.values()].map((l, i) => ({ lineNo: i + 1, itemId: l.itemId, uomId: l.uomId, qty: l.qty, rate: l.rate })),
       };
       const po = await this.orders.save(save) as unknown as { header: Record<string, unknown>; lines: unknown[] };

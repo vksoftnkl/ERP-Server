@@ -863,6 +863,10 @@ function round2(v: number): number {
   return Math.round((v + Number.EPSILON * Math.sign(v || 1)) * 100) / 100;
 }
 
+/**
+ * @deprecated Txn date rule P0 §4.4: the UTC day — only the default of assertBackdate /
+ * assertCreditLimit, whose callers pass `ctx.businessToday`. Do not add callers.
+ */
 function isoToday(): string {
   return new Date().toISOString().slice(0, 10);
 }

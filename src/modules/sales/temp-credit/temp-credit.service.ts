@@ -8,7 +8,8 @@ import { TempCreditErrorCode } from './types/temp-credit-error-codes';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { appendTempCreditStatus } from '../../../common/txn-status-log/temp-credit-status';
 import { TxnStatusEvent } from '../../../common/txn-status-log/txn-status-log.helper';
-import { daysBetween, isoDate, isoToday } from '../posting/sales-doc.utils';
+import { daysBetween, isoDate } from '../posting/sales-doc.utils';
+import { businessTodayFor } from '../../txn-date/business-day';
 import type {
   DeleteTempCreditDto,
   OpenTempCreditsQueryDto,
@@ -37,7 +38,13 @@ export class TempCreditService {
       .split(',')
       .map((s) => s.trim().toUpperCase())
       .filter(Boolean);
-    const today = isoToday();
+    // The shop's business day (Asia/Kolkata less till.day_cutoff), not the UTC calendar day: it
+    // judges overdueOnly and the overdue days (txn date rule P0, a judging site). No branch = the
+    // company's cut-off.
+    const today = await businessTodayFor(this.prisma, {
+      companyId: q.companyId,
+      branchId: q.branchId ?? null,
+    });
     const rows = await this.prisma.$queryRaw<
       {
         atc_id: string;

@@ -43,6 +43,11 @@ const LEGACY_LOGIN_RESPONSE = {
   // Review step 6: the user's own rate / discount lock, off the user row (additive).
   usrEditRate: false,
   usrMaxDiscPerc: null,
+  // Txn date rule P0: the Change date tick + its days, the server's time, no clock stop.
+  usrEditDate: false,
+  usrBackDateDays: null,
+  serverTime: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+05:30$/),
+  clockStop: null,
 };
 const UPDATE_NOTICE = {
   platform: 'desktop',
@@ -149,6 +154,7 @@ const makeUser = (overrides: Partial<UserMaster> = {}): UserMaster => ({
   usrEditEntry: false,
   usrEditRate: false,
   usrMaxDiscPerc: null,
+  usrBackDateDays: null,
   usrDesktopLogin: true,
   usrWebLogin: true,
   usrMobileLogin: false,
@@ -345,6 +351,10 @@ describe('AuthService', () => {
       mustChangePassword: false,
       usrEditRate: false,
       usrMaxDiscPerc: null,
+      usrEditDate: false,
+      usrBackDateDays: null,
+      serverTime: expect.any(String),
+      clockStop: null,
     });
     // Review step 6 (U9): the user is found by name whatever its state (live first); the
     // state is judged only after the password.
@@ -443,6 +453,10 @@ describe('AuthService', () => {
       mustChangePassword: false,
       usrEditRate: false,
       usrMaxDiscPerc: null,
+      usrEditDate: false,
+      usrBackDateDays: null,
+      serverTime: expect.any(String),
+      clockStop: null,
     });
     expect(authSessionService.storeTokenSession).toHaveBeenCalled();
     expect(prismaService.userLoginSession.create).toHaveBeenCalled();
@@ -592,6 +606,107 @@ describe('AuthService', () => {
           }),
         );
       });
+    });
+  });
+  describe('txn date rule P0: the clocks at login', () => {
+    type ClockMock = {
+      checkInternetTime: jest.Mock;
+      judgeServerClockAtLogin: jest.Mock;
+      judgePcTime: jest.Mock;
+      raiseMark: jest.Mock;
+    };
+    let clock: ClockMock;
+    let calls: string[];
+    let withClock: AuthService;
+    beforeEach(async () => {
+      calls = [];
+      clock = {
+        checkInternetTime: jest.fn(async () => void calls.push('internet')),
+        judgeServerClockAtLogin: jest.fn(async () => {
+          calls.push('mark');
+          return null;
+        }),
+        judgePcTime: jest.fn(async () => void calls.push('pc')),
+        raiseMark: jest.fn(async () => void calls.push('raise')),
+      };
+      const signAccess = tokenService.signAccessToken.getMockImplementation();
+      tokenService.signAccessToken.mockImplementation((...args) => {
+        calls.push('token');
+        return signAccess!(...args);
+      });
+      withClock = new AuthService(
+        tokenService as unknown as TokenService,
+        authSessionService as unknown as AuthSessionService,
+        prismaService as unknown as PrismaService,
+        requestContextService as unknown as RequestContextService,
+        new ClientTrackingService(
+          installations as unknown as ClientInstallationService,
+          updates as unknown as AppUpdateService,
+          legacyUsage as unknown as LegacyUsageService,
+        ),
+        buildPolicy,
+        authEpoch,
+        { logEntityChange: jest.fn() } as unknown as AuditLogService,
+        clock as never,
+      );
+      prismaService.userMaster.findFirst.mockResolvedValue(
+        makeUser({
+          usrLoginName: 'john.doe',
+          usrPasswordHash: await hashPasswordForTest('StrongPassword123!'),
+          usrEditDate: true,
+          usrBackDateDays: 3,
+        }),
+      );
+    });
+    const login = () =>
+      withClock.login(
+        { usrLoginName: 'john.doe', usrPassword: 'StrongPassword123!' },
+        { userAgent: null, appVersion: null, clientTime: '2026-12-04T05:12:05.123Z' },
+      );
+
+    it('judges internet time, then the mark, then the PC, before any token; raises the mark after', async () => {
+      const response = await login();
+
+      expect(calls).toEqual(['internet', 'mark', 'pc', 'token', 'raise']);
+      expect(clock.judgePcTime).toHaveBeenCalledWith(
+        expect.objectContaining({ pcTime: '2026-12-04T05:12:05.123Z', at: 'LOGIN', userId: TEST_USER_ID }),
+      );
+      expect(clock.checkInternetTime).toHaveBeenCalledWith(
+        expect.objectContaining({ isSuperAdmin: false, loginName: 'john.doe' }),
+      );
+      expect(response).toMatchObject({ usrEditDate: true, usrBackDateDays: 3, clockStop: null });
+    });
+
+    it('lets a SUPER ADMIN in with clockStop when the server clock is behind', async () => {
+      prismaService.userMaster.findFirst.mockResolvedValue(
+        makeUser({
+          usrLoginName: 'john.doe',
+          usrPasswordHash: await hashPasswordForTest('StrongPassword123!'),
+          usrType: 'SUPER ADMIN',
+        }),
+      );
+      const stop = {
+        code: 'TXN_CLOCK_BEHIND_LAST_ENTRY',
+        markAt: '2026-12-04T18:02:00.000+05:30',
+        serverTime: '2026-12-04T15:30:00.000+05:30',
+      };
+      clock.judgeServerClockAtLogin.mockResolvedValue(stop);
+
+      const response = await login();
+
+      expect(clock.judgeServerClockAtLogin).toHaveBeenCalledWith(expect.objectContaining({ isSuperAdmin: true }));
+      expect(response.clockStop).toEqual(stop);
+      // No tick: the days are not sent.
+      expect(response.usrBackDateDays).toBeNull();
+    });
+
+    it('a clock refusal (403) stops the login before any token or mark raise', async () => {
+      const { ForbiddenException } = await import('@nestjs/common');
+      clock.judgePcTime.mockRejectedValue(new ForbiddenException({ errors: [{ code: 'AUTH_CLOCK_SKEW' }] }));
+
+      await expect(login()).rejects.toBeInstanceOf(ForbiddenException);
+      expect(calls).toEqual(['internet', 'mark']);
+      expect(clock.raiseMark).not.toHaveBeenCalled();
     });
   });
   describe('Part B Step 2 Rev 2: build match + token epoch', () => {

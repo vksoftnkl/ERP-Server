@@ -50,6 +50,12 @@ export function isoDateTime(d: Date | null | undefined): string | null {
   return d ? d.toISOString() : null;
 }
 
+/**
+ * @deprecated Txn date rule P0 §4.4: the UTC calendar day, wrong between 00:00 and 05:30 IST
+ * and blind to till.day_cutoff. Use `ctx.businessToday` (SalesCallContext) or
+ * `businessTodayFor(client, { companyId, branchId })` (txn-date/business-day). Left only for the
+ * label / display sites listed in the P0 report.
+ */
 export function isoToday(): string {
   return new Date().toISOString().slice(0, 10);
 }

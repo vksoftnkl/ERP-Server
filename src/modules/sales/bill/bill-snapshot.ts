@@ -373,8 +373,10 @@ export function snapshotFromDto(
   dto: SaveBillDto,
   tenderMasters: Map<string, TenderMasterRow>,
   chargeTypes: ChargeTypeMap = new Map(),
+  /** Txn date rule P0 §4.4: the business day (ctx.businessToday) a bill with no date takes. */
+  today: string = isoToday(),
 ): BillSnapshot {
-  const billDate = dto.sbBillDate ?? isoToday();
+  const billDate = dto.sbBillDate ?? today;
   return withChallanSourceRule({
     transport: transportFromDto(dto),
     sbId: dto.sbId ?? null,

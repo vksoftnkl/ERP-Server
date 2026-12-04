@@ -36,8 +36,9 @@ export interface VisibleLedger {
 // ─── §7.4 — a closed or locked year is not writable ──────────────────────────
 
 /**
- * `fy_status` and `fy_lock_date` are both on fiscal_years and, before this
- * module, nothing consulted either. A write into a year the accountant has
+ * `fy_status` is on fiscal_years and, before this module, nothing consulted
+ * it. (Txn date rule P0: the year's `fy_lock_date` is no longer read — the one
+ * lock is the company's books lock date, judged on a document's DATE.) A write into a year the accountant has
  * closed is exactly the kind of thing an opening-balance screen does by
  * accident, because the screen's whole job is to edit the past.
  *
@@ -63,7 +64,7 @@ export async function assertAccYearWritable(
 
   const year = await client.fiscalYear.findFirst({
     where: { compId: companyId, fyYearName: accYear, isDeleted: false },
-    select: { fyStatus: true, fyLockDate: true, fyYearName: true },
+    select: { fyStatus: true, fyYearName: true },
   });
 
   if (!year) {
@@ -76,18 +77,6 @@ export async function assertAccYearWritable(
         field,
         message: `Accounting year ${year.fyYearName} is ${year.fyStatus} and cannot be written to`,
         code: OpeningBalanceErrorCode.YEAR_NOT_OPEN,
-      },
-    ]);
-  }
-
-  if (year.fyLockDate && year.fyLockDate.getTime() <= Date.now()) {
-    throwAccountsBadRequest<OpeningBalanceErrorDetail>('Validation failed', [
-      {
-        field,
-        message: `Accounting year ${year.fyYearName} was locked on ${year.fyLockDate
-          .toISOString()
-          .slice(0, 10)} and cannot be written to`,
-        code: OpeningBalanceErrorCode.YEAR_LOCKED,
       },
     ]);
   }

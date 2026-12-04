@@ -538,6 +538,7 @@ export class UserAdministrationService {
     }
     assertPasswordLength(dto.usrPassword, 'usrPassword');
     const maxDiscPerc = parseMaxDiscPerc(dto.usrMaxDiscPerc);
+    const backDateDays = parseBackDateDays(dto.usrBackDateDays);
 
     try {
       return this.prisma.$transaction(async (tx) => {
@@ -561,6 +562,8 @@ export class UserAdministrationService {
         };
 
         this.applyOptionalUserFields(data, dto, maxDiscPerc);
+        // Txn date rule P0: the days count only with the tick; a new user's tick defaults off.
+        data.usrBackDateDays = dto.usrEditDate === true ? (backDateDays ?? null) : null;
         await this.applyPin(data, dto);
 
         const created = await tx.userMaster.create({ data });
@@ -605,6 +608,7 @@ export class UserAdministrationService {
       assertPasswordLength(dto.usrPassword, 'usrPassword');
     }
     const maxDiscPerc = parseMaxDiscPerc(dto.usrMaxDiscPerc);
+    const backDateDays = parseBackDateDays(dto.usrBackDateDays);
 
     try {
       return this.prisma.$transaction(async (tx) => {
@@ -648,6 +652,13 @@ export class UserAdministrationService {
         }
 
         this.applyOptionalUserFields(data, dto, maxDiscPerc);
+        // Txn date rule P0: tick off (sent or stored) → NULL; an omitted key keeps the stored days.
+        const tickAfter = dto.usrEditDate !== undefined ? dto.usrEditDate : existing.usrEditDate;
+        if (!tickAfter) {
+          data.usrBackDateDays = null;
+        } else if (backDateDays !== undefined) {
+          data.usrBackDateDays = backDateDays;
+        }
         await this.applyPin(data, dto);
 
         // Review list 11-19 step 3: the rights BEFORE the save, so the audit diffs them menu
@@ -1121,6 +1132,10 @@ export class UserAdministrationService {
         record.usrMaxDiscPerc === null || record.usrMaxDiscPerc === undefined
           ? null
           : new Prisma.Decimal(record.usrMaxDiscPerc).toFixed(2),
+      usrBackDateDays:
+        record.usrEditDate && record.usrBackDateDays !== null && record.usrBackDateDays !== undefined
+          ? Number(record.usrBackDateDays)
+          : null,
       usrDesktopLogin: record.usrDesktopLogin,
       usrWebLogin: record.usrWebLogin,
       usrMobileLogin: record.usrMobileLogin,
@@ -1309,6 +1324,37 @@ export function parseMaxDiscPerc(value: unknown): Prisma.Decimal | null | undefi
   const rounded = parsed.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   // 99.999 rounds to 100.00 (allowed); -0.001 was refused above.
   return rounded;
+}
+
+/**
+ * Txn date rule P0 (TD-04): usrBackDateDays as the column will hold it. undefined = the key was
+ * omitted (keep the stored value); null or "" = no day limit; else a whole number 0 to 999
+ * (smallint, ck_usr_back_date_days), as a number or a digit string. Anything else: 400
+ * USER_BACK_DATE_DAYS_INVALID.
+ */
+export function parseBackDateDays(value: unknown): number | null | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null || (typeof value === 'string' && value.trim() === '')) {
+    return null;
+  }
+  let parsed: number | null = null;
+  if (typeof value === 'number' && Number.isInteger(value)) {
+    parsed = value;
+  } else if (typeof value === 'string' && /^\s*\d{1,3}\s*$/.test(value)) {
+    parsed = Number.parseInt(value.trim(), 10);
+  }
+  if (parsed === null || parsed < 0 || parsed > 999) {
+    throwSettingsBadRequest<UserAdminErrorDetail>('Wrong day limit', [
+      {
+        field: 'usrBackDateDays',
+        message: 'Back date days must be a whole number from 0 to 999, or empty for no limit',
+        code: UserAdminErrorCode.BACK_DATE_DAYS_INVALID,
+      },
+    ]);
+  }
+  return parsed;
 }
 
 /** A unique clash on the login name, from Prisma (P2002) or a raw query (P2010 / 23505). */

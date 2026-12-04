@@ -1,4 +1,5 @@
 import { HttpException, Injectable } from '@nestjs/common';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { withBatchDetails } from '../../stocks/batch-detail/batch-detail.helper';
@@ -879,8 +880,8 @@ export class DeliveryChallanService {
         }
         // The guards judge the date the body sends; /amend also unwinds on the
         // stored one.
-        const storedDate = isoDate(stored.sdcDcDate as Date) ?? isoToday();
-        const sentDate = isoDate(row.sdcDcDate as Date | string | null) ?? isoToday();
+        const storedDate = isoDate(stored.sdcDcDate as Date) ?? ctx.businessToday;
+        const sentDate = isoDate(row.sdcDcDate as Date | string | null) ?? ctx.businessToday;
         if (
           storedDate !== sentDate &&
           (await loadDayClosed(tx, keys.companyId, keys.branchId, storedDate))
@@ -1004,7 +1005,7 @@ export class DeliveryChallanService {
           tenantId: (row.sdcTenantId as string | null) ?? null,
           deviceId: (row.sdcDeviceId as string | null) ?? null,
           sessionId: (row.sdcSessionId as string | null) ?? null,
-          docDate: isoDate(row.sdcDcDate as Date | string | null) ?? isoToday(),
+          docDate: isoDate(row.sdcDcDate as Date | string | null) ?? ctx.businessToday,
           docDatetime: new Date(),
           refno: `VALIDATE-${docId.slice(0, 8)}`,
           revision: 1,
@@ -1159,8 +1160,8 @@ export class DeliveryChallanService {
   ): Promise<{ eway: DcEwayFacts }> {
     const companyId = row.sdcCompanyId as string;
     const accYear = row.sdcAccYear as string;
-    const docDate = isoDate(row.sdcDcDate as Date | string | null) ?? isoToday();
-    const today = isoToday();
+    const docDate = isoDate(row.sdcDcDate as Date | string | null) ?? ctx.businessToday;
+    const today = ctx.businessToday; // txn date rule P0 §4.4 (J)
     await assertAccYearWritable(tx, companyId, accYear, 'sdcAccYear');
     await assertVoucherPartitionExists(tx, accYear, 'sdcAccYear');
     if (docDate > today) {
@@ -1396,7 +1397,7 @@ export class DeliveryChallanService {
     const actor = ctx.actor;
     const keys = this.store.keysOf(row);
     const refno = (row.sdcDcRefno as string) ?? keys.id;
-    const docDate = isoDate(row.sdcDcDate as Date) ?? isoToday();
+    const docDate = isoDate(row.sdcDcDate as Date) ?? ctx.businessToday;
     const moving = items.filter(
       (i) =>
         !(i.sdiIsService as boolean) &&
@@ -1891,7 +1892,9 @@ export class DeliveryChallanService {
     reason: string,
   ): Promise<void> {
     const keys = this.store.keysOf(row);
-    const docDate = isoDate(row.sdcDcDate as Date) ?? isoToday();
+    const docDate =
+      isoDate(row.sdcDcDate as Date) ??
+      (await businessTodayFor(tx, { companyId: keys.companyId, branchId: keys.branchId }));
     await assertAccYearWritable(tx, keys.companyId, keys.accYear, 'sdcAccYear');
     if (await loadDayClosed(tx, keys.companyId, keys.branchId, docDate)) {
       throwSalesLocked(

@@ -1,4 +1,10 @@
-import { BadRequestException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { DeviceMaster, Prisma, UserMaster } from '@prisma/client';
 import { createHash, scrypt as nodeScrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -10,6 +16,9 @@ import { AuthEpochService } from '../app-version/services/auth-epoch.service';
 import { BuildPolicyService } from '../app-version/services/build-policy.service';
 import { ClientTrackingService } from '../app-version/services/client-tracking.service';
 import { AuditLogService } from '../audit-log/audit-log.service';
+import { ClockService, type ClockStop } from '../clock/clock.service';
+import { UserType } from '../settings/userAdministration/types/user-administration.enum';
+import { istIso } from '../txn-date/business-day';
 import {
   DEVICE_AUDIT_SCREEN_NAME,
   DEVICE_AUDIT_TABLE_NAME,
@@ -33,6 +42,11 @@ type LoginRequestMetadata = {
    * the response is exactly what it always was.
    */
   client?: ClientInfo | null;
+  /**
+   * Txn date rule P0 (decision 40): the PC's clock, from the `X-Client-Time` header (UTC `Z`),
+   * never a body key. Absent (an old build) = not judged.
+   */
+  clientTime?: string | null;
 };
 /** Part B Step 2: the login body's `app_version`, superseded by the X-App-Version header. */
 export const LEGACY_LOGIN_APP_VERSION_FIELD = 'auth.login.app_version';
@@ -53,6 +67,9 @@ export class AuthService {
     private readonly buildPolicy: BuildPolicyService,
     private readonly authEpoch: AuthEpochService,
     private readonly auditLogService: AuditLogService,
+    // Txn date rule P0 (§4.3 login order). Optional so the unit specs that build this service
+    // by hand keep working: without it no clock is judged and `clockStop` is null.
+    @Optional() private readonly clock?: ClockService,
   ) {}
   async login(
     loginAuthDto: LoginAuthDto,
@@ -132,6 +149,35 @@ export class AuthService {
           `Login for '${user.usrLoginName}' (${user.usrId}) continues without a device: ${this.describeError(error)}`,
         );
       }
+    }
+    /*
+     * Txn date rule plan rev 2.1 §4.3 — the clocks, after the password and the device lookup
+     * (the resolved dev_id goes into the clock log, decision 53) and before any token exists:
+     *  1. this server against internet time (one-PC shop; a SUPER ADMIN is never locked out);
+     *  2. the server clock mark (BLOCK: others 403 TXN_CLOCK_BEHIND_LAST_ENTRY, a SUPER ADMIN
+     *     gets in with `clockStop`);
+     *  3. the PC's X-Client-Time (BLOCK: 403 AUTH_CLOCK_SKEW source=pc).
+     * Every clock refusal is a 403, never a 401, so the client does not refresh and retry.
+     * 4. The mark is raised after the answer is built (below).
+     */
+    let clockStop: ClockStop | null = null;
+    if (this.clock) {
+      const isSuperAdmin = user.usrType === UserType.SUPER_ADMIN;
+      const clockScope = {
+        userId: user.usrId,
+        loginName: user.usrLoginName,
+        deviceId: device?.devId ?? null,
+        companyId: user.usrCompanyId ?? device?.devCompanyId ?? null,
+        branchId: device?.devBranchId ?? user.usrBranchId ?? null,
+      };
+      await this.clock.checkInternetTime({ ...clockScope, isSuperAdmin });
+      clockStop = await this.clock.judgeServerClockAtLogin({ ...clockScope, isSuperAdmin });
+      await this.clock.judgePcTime({
+        ...clockScope,
+        pcTime: requestMetadata.clientTime ?? null,
+        at: 'LOGIN',
+        route: 'POST /auth/login',
+      });
     }
     /*
      * The counter and its branch go INTO the token.
@@ -214,6 +260,9 @@ export class AuthService {
       device_type: device?.devDeviceType ?? null,
       mustChangePassword: user.usrMustChangePassword === true,
       ...rateLockOf(user),
+      ...dateRightOf(user),
+      serverTime: istIso(Date.now()),
+      clockStop,
     };
     // Part B Step 2: record the build and attach the update notice, but only
     // for a client that sent X-App-Platform + X-App-Build. onLogin never
@@ -230,6 +279,11 @@ export class AuthService {
       branchId: device?.devBranchId ?? user.usrBranchId ?? null,
       ip: this.requestContextService.getIpAddress(),
     });
+    // Txn date rule login step 4: the mark goes up once the answer is built (throttled, own
+    // statement, never throws).
+    if (this.clock) {
+      void this.clock.raiseMark('LOGIN');
+    }
     return appUpdate ? { ...response, appUpdate } : response;
   }
   async refresh(refreshToken: string, client: ClientInfo | null = null): Promise<LoginResponseDto> {
@@ -258,6 +312,8 @@ export class AuthService {
         usrMustChangePassword: true,
         usrEditRate: true,
         usrMaxDiscPerc: true,
+        usrEditDate: true,
+        usrBackDateDays: true,
       },
     });
     if (!user) {
@@ -315,6 +371,10 @@ export class AuthService {
       device_type: null,
       mustChangePassword,
       ...rateLockOf(user),
+      ...dateRightOf(user),
+      serverTime: istIso(Date.now()),
+      // The clocks are judged at login only; a refresh never carries a stop.
+      clockStop: null,
     };
   }
   /**
@@ -883,5 +943,22 @@ function rateLockOf(
       user.usrMaxDiscPerc === null || user.usrMaxDiscPerc === undefined
         ? null
         : new Prisma.Decimal(user.usrMaxDiscPerc).toFixed(2),
+  };
+}
+
+/**
+ * Txn date rule P0 (TD-05): the "Change date" tick and its "Back date days" at login / refresh.
+ * No tick = today only, and the days are not sent (null); with the tick, null = no day limit.
+ */
+function dateRightOf(
+  user: Pick<UserMaster, 'usrEditDate' | 'usrBackDateDays'>,
+): Pick<LoginResponseDto, 'usrEditDate' | 'usrBackDateDays'> {
+  const tick = user.usrEditDate === true;
+  return {
+    usrEditDate: tick,
+    usrBackDateDays:
+      tick && user.usrBackDateDays !== null && user.usrBackDateDays !== undefined
+        ? Number(user.usrBackDateDays)
+        : null,
   };
 }

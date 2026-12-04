@@ -1220,14 +1220,14 @@ export class DcReturnService {
     const companyId = row.sdrCompanyId as string;
     const branchId = row.sdrBranchId as string;
     const accYear = row.sdrAccYear as string;
-    const docDate = isoDate(row.sdrReturnDate as Date | string | null) ?? isoToday();
+    const docDate = isoDate(row.sdrReturnDate as Date | string | null) ?? ctx.businessToday;
     await assertAccYearWritable(tx, companyId, accYear, 'sdrAccYear');
     await assertVoucherPartitionExists(tx, accYear, 'sdrAccYear');
-    if (docDate > isoToday()) {
+    if (docDate > ctx.businessToday) {
       refuse(g, SALES_ERROR_CODES.BACKDATE, `A return cannot be dated ${docDate}, in the future`, {
         field: 'sdrReturnDate',
       });
-    } else if (docDate !== isoToday() && ctx.settings.backdateMode !== 'ALLOW') {
+    } else if (docDate !== ctx.businessToday && ctx.settings.backdateMode !== 'ALLOW') {
       // P6 N5 (user 11-17): WARN warns, as the challan's (it posted silently).
       (ctx.settings.backdateMode === 'REFUSE' ? refuse : warn)(
         g,
@@ -1406,7 +1406,7 @@ export class DcReturnService {
     const keys = this.store.keysOf(row);
     const actor = ctx.actor;
     const refno = (row.sdrReturnRefno as string) ?? keys.id;
-    const docDate = isoDate(row.sdrReturnDate as Date) ?? isoToday();
+    const docDate = isoDate(row.sdrReturnDate as Date) ?? ctx.businessToday;
     const moving = items.filter(
       (i) =>
         !(i.sdriIsService as boolean) &&
@@ -1678,7 +1678,7 @@ export class DcReturnService {
         throwSalesRight('This user may not cancel on this menu', SALES_ERROR_CODES.RIGHT_CANCEL);
       }
       const keys = this.store.keysOf(row);
-      const docDate = isoDate(row.sdrReturnDate as Date) ?? isoToday();
+      const docDate = isoDate(row.sdrReturnDate as Date) ?? ctx.businessToday;
       await assertAccYearWritable(tx, keys.companyId, keys.accYear, 'sdrAccYear');
       if (await loadDayClosed(tx, keys.companyId, keys.branchId, docDate)) {
         throwSalesLocked(

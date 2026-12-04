@@ -28,9 +28,11 @@ export type ReceiptWriteClient = AccountsWriteClient;
 // ─── §5.1 rule 2 / §5.2 step 2 — a writable year ─────────────────────────────
 
 /**
- * `fy_status` and `fy_lock_date` both live on `public.fiscal_years`, and a
- * receipt is exactly the document that gets keyed into a year somebody closed
- * last week.
+ * `fy_status` lives on `public.fiscal_years`, and a receipt is exactly the
+ * document that gets keyed into a year somebody closed last week. (Txn date
+ * rule P0: the year's `fy_lock_date` is no longer read — the one lock is the
+ * company's books lock date, judged on the document's DATE by the date guard,
+ * not on the wall clock here.)
  *
  * A year with no `fiscal_years` row is ALLOWED. Plenty of companies are opened
  * before their years are set up, and refusing here would make the receipt
@@ -59,7 +61,7 @@ export async function assertAccYearWritable(
 
   const year = await client.fiscalYear.findFirst({
     where: { compId: companyId, fyYearName: accYear, isDeleted: false },
-    select: { fyStatus: true, fyLockDate: true, fyYearName: true },
+    select: { fyStatus: true, fyYearName: true },
   });
 
   if (!year) {
@@ -71,17 +73,6 @@ export async function assertAccYearWritable(
         field,
         code: VCH.YEAR_CLOSED,
         message: `Accounting year ${year.fyYearName} is ${year.fyStatus} and cannot be written to`,
-      },
-    ]);
-  }
-  if (year.fyLockDate && year.fyLockDate.getTime() <= Date.now()) {
-    throwAccountsBadRequest<ReceiptErrorDetail>('Validation failed', [
-      {
-        field,
-        code: VCH.PERIOD_LOCKED,
-        message: `Accounting year ${year.fyYearName} was locked on ${year.fyLockDate
-          .toISOString()
-          .slice(0, 10)} and cannot be written to`,
       },
     ]);
   }

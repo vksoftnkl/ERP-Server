@@ -1,5 +1,14 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { AppUpdateInfoDto } from '../../app-version/dto/check-update.dto';
+/** `clockStop` in the login answer (txn date rule P0, TD-09). */
+export class LoginClockStopDto {
+  @ApiProperty({ example: 'TXN_CLOCK_BEHIND_LAST_ENTRY' })
+  code!: 'TXN_CLOCK_BEHIND_LAST_ENTRY';
+  @ApiProperty({ example: '2026-12-04T18:02:00.000+05:30', description: 'The last saved work (the mark), +05:30.' })
+  markAt!: string;
+  @ApiProperty({ example: '2026-12-04T15:30:12.345+05:30', description: "The server's time now, +05:30." })
+  serverTime!: string;
+}
 export class LoginResponseDto {
   @ApiProperty()
   access_token!: string;
@@ -56,6 +65,37 @@ export class LoginResponseDto {
       'SALES_LINE_DISC_OVER_USER_MAX / SALES_BILL_DISC_OVER_USER_MAX.',
   })
   usrMaxDiscPerc!: string | null;
+  @ApiProperty({
+    example: true,
+    description:
+      'Txn date rule P0: the user\'s "Change date" tick (user_master.usr_edit_date) at login / ' +
+      'refresh. false = documents are dated today only (the server refuses anything else: ' +
+      'TXN_DATE_NO_RIGHT).',
+  })
+  usrEditDate!: boolean;
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    example: 3,
+    description:
+      'Txn date rule P0: "Back date days" (user_master.usr_back_date_days) with the tick: at most ' +
+      'this many days before today; null = no day limit. Always null without the tick.',
+  })
+  usrBackDateDays!: number | null;
+  @ApiProperty({
+    example: '2026-12-04T15:30:12.345+05:30',
+    description: "Txn date rule P0: the server's time at login / refresh, ISO on the shop's clock (+05:30).",
+  })
+  serverTime!: string;
+  @ApiProperty({
+    type: LoginClockStopDto,
+    nullable: true,
+    description:
+      'Txn date rule P0: null, except for a SUPER ADMIN let in while the server clock is behind ' +
+      'the last saved work (system.clock_check BLOCK): open the main window, then the clock-stop ' +
+      'popup with the reason box (POST /clock/reset). Always null on a refresh and in WARN / OFF.',
+  })
+  clockStop!: LoginClockStopDto | null;
   @ApiPropertyOptional({
     type: AppUpdateInfoDto,
     description:

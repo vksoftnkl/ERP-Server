@@ -18,6 +18,7 @@ import {
   throwSettingsBadRequest,
   throwSettingsConflict,
   throwSettingsNotFound,
+  throwUnprocessable,
   toNullableNumber,
   toNumber,
   violatedConstraintOf,
@@ -39,6 +40,7 @@ import {
 } from '../shared/registered-address';
 import { CompanyMasterErrorCode } from './types/company-master-error-codes';
 import { BranchMasterService } from '../branchMaster/branch-master.service';
+import { addDaysIso, businessTodayFor, ddmmyyyy, yearHoldingDate } from '../../txn-date/business-day';
 
 const COMPANY_MASTER_TABLE_NAME = 'companys';
 const COMPANY_MASTER_AUDIT_SCREEN_NAME = 'Company Master';
@@ -78,9 +80,9 @@ const COMPANY_MASTER_OPTIONAL_FIELDS = [
   // compFinYearFrom / compFinYearTo / compBooksBeginFrom seed the first fiscal
   // year on create and are ignored on update — the year owns its dates (notes
   // 72 A1 / C2).
-  // Plan 18/11 Q1: the Books Lock Date is the company's own column again,
-  // saved and returned as sent; nothing enforces it yet (the next job). The
-  // year's fy_lock_date (a whole-year lock) is not touched here.
+  // Plan 18/11 Q1 + txn date rule P0: the Books Lock Date is the company's own
+  // column and THE lock (nothing dated on or before it); it must be before
+  // today (assertBooksLockInPast). The year's fy_lock_date is not touched here.
   'compBooksLockDate',
   'compGstApplicable',
   'compTcsApplicable',
@@ -437,6 +439,10 @@ export class CompanyMasterService {
           'compStateCode',
         );
         const year = this.resolveFirstYear(saveCompanyMasterDto);
+        if (saveCompanyMasterDto.compBooksLockDate) {
+          // A new company has no cut-off of its own: the global one.
+          await this.assertBooksLockInPast(tx, saveCompanyMasterDto.compBooksLockDate, null);
+        }
         const panFromGstin = this.assertGstin(
           saveCompanyMasterDto.compGstinNo ?? null,
           compStateCode,
@@ -557,6 +563,12 @@ export class CompanyMasterService {
         }
         const compName = this.normalizeRequiredName(saveCompanyMasterDto.compName, 'compName');
         this.assertRegistrationRules(saveCompanyMasterDto, existing);
+        // Txn date rule P0: only a CHANGED lock date is judged, so a stored one never blocks an
+        // unrelated edit. Moving it back (or clearing it) is allowed; the audit row keeps the move.
+        const lockSent = saveCompanyMasterDto.compBooksLockDate;
+        if (lockSent && isoDay(lockSent) !== (existing.compBooksLockDate ? isoDay(existing.compBooksLockDate) : null)) {
+          await this.assertBooksLockInPast(tx, lockSent, compId);
+        }
         const compStateCode = this.normalizeLengthCode(
           saveCompanyMasterDto.compStateCode,
           2,
@@ -906,11 +918,45 @@ export class CompanyMasterService {
       uniqueRaceDetail(violatedConstraintOf(error)),
     ]);
   }
-  /** The company's current fiscal year, if it has one. */
-  private currentYear(client: CompanyWriteClient, compId: string): Promise<FiscalYear | null> {
-    return client.fiscalYear.findFirst({
-      where: { compId, fyIsCurrent: true, isDeleted: false },
+  /**
+   * The company's current fiscal year: the one holding today (the business day), else the
+   * `fy_is_current` row (txn date rule decision 63: Start New Year never moves the flag).
+   */
+  private async currentYear(client: CompanyWriteClient, compId: string): Promise<FiscalYear | null> {
+    const today = await businessTodayFor(client, {
+      companyId: compId,
+      branchId: this.requestContextService.getWorkBranchId(),
     });
+    const holding = await yearHoldingDate(client, compId, today);
+    return holding ? client.fiscalYear.findUnique({ where: { fyId: holding.fyId } }) : null;
+  }
+  /**
+   * Txn date rule P0 (§4.3): a books lock date must be before today — the business day of this
+   * company and the working branch (a new company: the global cut-off). 422
+   * COMPANY_BOOKS_LOCK_NOT_PAST with params today / lastDate.
+   */
+  private async assertBooksLockInPast(
+    client: CompanyWriteClient,
+    lockDate: Date,
+    compId: string | null,
+  ): Promise<void> {
+    const today = await businessTodayFor(client, {
+      companyId: compId,
+      branchId: compId ? this.requestContextService.getWorkBranchId() : null,
+    });
+    const lock = isoDay(lockDate);
+    if (lock < today) {
+      return;
+    }
+    const lastDate = addDaysIso(today, -1);
+    throwUnprocessable<CompanyMasterErrorDetail & { params: Record<string, string> }>('Lock date too late', [
+      {
+        field: 'compBooksLockDate',
+        code: CompanyMasterErrorCode.BOOKS_LOCK_NOT_PAST,
+        message: `The books lock date must be before today (${today}); ${lock} is not. Pick ${lastDate} or earlier`,
+        params: { today: ddmmyyyy(today), lastDate: ddmmyyyy(lastDate) },
+      },
+    ]);
   }
   /**
    * Notes 72 B2 — the default company is not deleted (the delete would leave

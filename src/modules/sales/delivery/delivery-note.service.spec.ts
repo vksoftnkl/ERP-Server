@@ -30,6 +30,8 @@ function harness(opts: { status?: string; seen?: number; rights?: Partial<typeof
   const tx = {
     $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
       const sql = strings.join('?');
+      // Txn date rule P0: the business day (till.day_cutoff, then the shop clock).
+      if (sql.includes("AT TIME ZONE 'Asia/Kolkata'")) return [{ d: istToday() }];
       if (sql.includes('FOR UPDATE')) return [{ sdn_id: NOTE.sdnId, sdn_acc_year: NOTE.sdnAccYear }];
       if (sql.includes('WHERE sde_id = ANY')) return [{ n: opts.seen ?? 0 }];
       return [];
@@ -177,6 +179,8 @@ function rig(opts: RigOpts = {}) {
   const tx = {
     $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const sql = strings.join('?');
+      // Txn date rule P0: the business day (till.day_cutoff, then the shop clock).
+      if (sql.includes("AT TIME ZONE 'Asia/Kolkata'")) return [{ d: istToday() }];
       if (sql.includes('FROM sales.sale_delivery_note') && sql.includes('FOR UPDATE')) {
         const branch = values[2] as string | null;
         return branch && branch !== note.sdnBranchId ? [] : [{ sdn_id: note.sdnId, sdn_acc_year: note.sdnAccYear }];

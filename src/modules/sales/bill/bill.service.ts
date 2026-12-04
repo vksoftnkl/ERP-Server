@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { assertPosDeliveryMode, resolveBillDeliveryMode } from './bill-delivery.helper';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, SaleBill, SaleBillItem } from '@prisma/client';
@@ -1257,7 +1258,11 @@ export class BillService {
       sbDeviceId: dto.sbDeviceId ?? existing?.sbDeviceId ?? null,
       sbPriceLevel: headerLevel,
       sbCustId: dto.sbCustId !== undefined ? dto.sbCustId : (existing?.sbCustId ?? null),
-      sbBillDate: dto.sbBillDate ?? existing?.sbBillDate ?? null,
+      // Txn date rule P0 §4.4 (D): a bill with no date yet is judged on the business day.
+      sbBillDate:
+        dto.sbBillDate ??
+        existing?.sbBillDate ??
+        (await businessTodayFor(tx, { companyId: dto.sbCompanyId, branchId: dto.sbBranchId })),
       sbDiscAlterBase:
         dto.sbDiscAlterBase !== undefined
           ? dto.sbDiscAlterBase

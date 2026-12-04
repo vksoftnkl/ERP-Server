@@ -64,4 +64,9 @@ export enum CompanyMasterErrorCode {
   LOGO_TOO_LARGE = 'COMPANY_LOGO_TOO_LARGE',
   /** compLogo is not a PNG, JPEG, GIF or WebP image. */
   LOGO_NOT_IMAGE = 'COMPANY_LOGO_NOT_IMAGE',
+  /**
+   * Txn date rule P0 (422, field compBooksLockDate): a books lock date on or after today (the
+   * business day). params today / lastDate (dd/MM/yyyy).
+   */
+  BOOKS_LOCK_NOT_PAST = 'COMPANY_BOOKS_LOCK_NOT_PAST',
 }

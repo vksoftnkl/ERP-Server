@@ -226,7 +226,7 @@ export class BillLifecycleService {
       BILL_SOURCE_KEYS,
       ['SALES_ORDER', 'DELIVERY_CHALLAN'],
     );
-    const snap = snapshotFromDto(dto, masters, chargeTypes);
+    const snap = snapshotFromDto(dto, masters, chargeTypes, ctx.businessToday);
     const guard = createGuardContext({
       overrides: dto.overrides ?? [],
       canOverride: ctx.rights.override,
@@ -905,7 +905,7 @@ export class BillLifecycleService {
     },
   ): Promise<void> {
     const s = ctx.settings;
-    const today = isoToday();
+    const today = ctx.businessToday; // txn date rule P0 §4.4 (J)
 
     // 2 · the year and its partitions (400 either way — a request problem).
     await assertAccYearWritable(tx, snap.companyId, snap.accYear, 'sbAccYear');
@@ -2268,7 +2268,7 @@ export class BillLifecycleService {
     verb: 'cancel' | 'amend',
     amend?: Pick<AmendBillDto, 'sbDeliveryMode' | 'items'>,
   ): Promise<void> {
-    const docDate = isoDate(bill.sbBillDate) ?? isoToday();
+    const docDate = isoDate(bill.sbBillDate) ?? ctx.businessToday;
     await assertAccYearWritable(tx, bill.sbCompanyId, bill.sbAccYear, 'sbAccYear');
     if (await loadDayClosed(tx, bill.sbCompanyId, bill.sbBranchId, docDate)) {
       throwSalesLocked(

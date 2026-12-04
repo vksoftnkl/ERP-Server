@@ -1,3 +1,4 @@
+import { resolveServerRole } from '../modules/clock/server-role';
 const parseBoolean = (value: string | undefined, defaultValue = false): boolean => {
   if (value === undefined) {
     return defaultValue;
@@ -102,6 +103,17 @@ export default () => ({
       connectTimeoutMs: parseNumber(process.env.REDIS_CONNECT_TIMEOUT_MS, 5000),
     };
   })(),
+  // Txn date rule plan rev 2.1 §4.0 (decision 58): SITE = a shop's own server, LIVE = the
+  // online copy. Missing or unknown = SITE plus ONE warning in the boot log; boot never
+  // refuses in P0 (the env values and any "mandatory" switch come with P3).
+  server: {
+    role: resolveServerRole(process.env.SERVER_ROLE),
+  },
+  // The internet time the shop server checks its own clock against at login (one-PC shop,
+  // decision 13), e.g. https://<live>/api/v1/clock/time. Empty = no internet check.
+  clock: {
+    internetUrl: process.env.CLOCK_INTERNET_URL?.trim() ?? '',
+  },
   // Offline -> cloud push (src/modules/cloud-sync). Off unless this install is
   // an offline site AND a cloud database is named; the cloud server itself
   // leaves both unset.

@@ -203,6 +203,7 @@ describe('DeliveryChallanService', () => {
     settings: SalesSettings;
     cogsMode: 'PERPETUAL' | 'PERIODIC';
     rights: RightsBlock;
+    businessToday: string;
   };
   let salesContext: {
     actor: jest.Mock;
@@ -242,6 +243,8 @@ describe('DeliveryChallanService', () => {
     };
     tx = {
       $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
+        // Txn date rule P0: the business day (till.day_cutoff, then the shop clock).
+        if (strings.join('?').includes("AT TIME ZONE 'Asia/Kolkata'")) return [{ d: TODAY }];
         const sql = strings.join('?');
         if (sql.includes('FROM public.companys')) return db.company ? [db.company] : [];
         // The source orders, read under their row lock (lockSourceOrders).
@@ -295,6 +298,7 @@ describe('DeliveryChallanService', () => {
       settings: { ...SALES_SETTING_DEFAULTS, backdateMode: 'ALLOW' },
       cogsMode: 'PERPETUAL',
       rights: { ...ALL_RIGHTS },
+      businessToday: TODAY,
     };
     salesContext = {
       actor: jest.fn().mockReturnValue(USER_ID),

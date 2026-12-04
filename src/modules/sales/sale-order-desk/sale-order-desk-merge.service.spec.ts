@@ -397,7 +397,8 @@ describe('SaleOrderDeskMergeService', () => {
     tx = {
       $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
         const sql = strings.join('?');
-        if (sql.includes('CURRENT_DATE')) return [{ d: '2026-11-10' }];
+        // Txn date rule P0: today is the business day (shop clock − till.day_cutoff).
+        if (sql.includes("AT TIME ZONE 'Asia/Kolkata'")) return [{ d: '2026-11-10' }];
         return [];
       }),
       saleOrder: {

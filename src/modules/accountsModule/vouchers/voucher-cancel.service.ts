@@ -13,6 +13,7 @@ import {
 } from '../../../common/txn-status-log/txn-status-log.helper';
 import { DEFAULT_ACTOR } from 'src/common/utils/module-service.utils';
 import { assertVoucherPartitionExists } from '../receipt/receipt.guards';
+import { businessTodayFor, readBooksLockDate } from '../../txn-date/business-day';
 import { receiptChequeFilter, receiptPdcVoucherWhere } from '../receipt/receipt-cheque-links';
 import { BillBalanceRecomputeService } from '../billBalance/bill-balance-recompute.service';
 import type { BillKey } from '../billBalance/bill-balance-recompute.service';
@@ -129,11 +130,16 @@ export class VoucherCancelService {
         })),
       ];
 
-      // the calendar, as of the cancel date (today) and each voucher's own year
-      const today = new Date().toISOString().slice(0, 10);
+      // the calendar, as of the cancel date (today, the shop's business day) and each voucher's
+      // own year; the lock is the company's books lock date (txn date rule P0)
+      const today = await businessTodayFor(tx, {
+        companyId: stored.avh_company_id,
+        branchId: stored.avh_branch_id,
+      });
+      const lock = await readBooksLockDate(tx, stored.avh_company_id);
       for (const v of vouchers) {
-        const [fy] = await tx.$queryRaw<{ fy_status: string; fy_lock_date: Date | null }[]>`
-          SELECT fy_status, fy_lock_date FROM public.fiscal_years
+        const [fy] = await tx.$queryRaw<{ fy_status: string }[]>`
+          SELECT fy_status FROM public.fiscal_years
            WHERE comp_id = ${stored.avh_company_id}::uuid AND fy_year_name = ${v.accYear}::char(9)
              AND is_deleted = false LIMIT 1`;
         if (fy && fy.fy_status.trim().toUpperCase() !== 'OPEN') {
@@ -143,10 +149,9 @@ export class VoucherCancelService {
             'accYear',
           );
         }
-        const lock = fy?.fy_lock_date ? fy.fy_lock_date.toISOString().slice(0, 10) : null;
         const voucherDate = v.date.toISOString().slice(0, 10);
         if (lock && (today <= lock || voucherDate <= lock)) {
-          throwRefused(`${v.accYear} is locked up to ${lock}`, VCH.PERIOD_LOCKED, 'voucherId');
+          throwRefused(`The books are locked up to ${lock}`, VCH.PERIOD_LOCKED, 'voucherId');
         }
         await assertVoucherPartitionExists(tx, v.accYear, 'accYear');
       }

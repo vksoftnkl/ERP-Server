@@ -254,6 +254,7 @@ describe('SaleReturnService', () => {
     settings: SalesSettings;
     cogsMode: 'PERPETUAL' | 'PERIODIC';
     rights: RightsBlock;
+    businessToday: string;
   };
   let salesContext: {
     actor: jest.Mock;
@@ -378,6 +379,8 @@ describe('SaleReturnService', () => {
     tx = {
       $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
         const sql = strings.join('?');
+        // Txn date rule P0: the business day (till.day_cutoff, then the shop clock).
+        if (sql.includes("AT TIME ZONE 'Asia/Kolkata'")) return [{ d: TODAY }];
         if (sql.includes('sr_cust_id AS cust')) return db.saved ? [db.saved] : [];
         if (sql.includes('FROM sales.customers c')) return db.customer ? [db.customer] : [];
         // adjustedAtPost (OWN_ADJUST_AT_POST): the bills the note set off at its post.
@@ -456,6 +459,7 @@ describe('SaleReturnService', () => {
       settings: { ...SALES_SETTING_DEFAULTS, backdateMode: 'ALLOW' },
       cogsMode: 'PERPETUAL',
       rights: { ...ALL_RIGHTS },
+      businessToday: TODAY,
     };
     salesContext = {
       actor: jest.fn().mockReturnValue(USER_ID),

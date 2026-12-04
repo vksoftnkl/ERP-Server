@@ -107,7 +107,7 @@ export class BillRetenderService {
           SALES_ERROR_CODES.RIGHT_RETENDER,
         );
       }
-      const docDate = isoDate(bill.sbBillDate) ?? isoToday();
+      const docDate = isoDate(bill.sbBillDate) ?? ctx.businessToday;
       if (await loadDayClosed(tx, bill.sbCompanyId, bill.sbBranchId, docDate)) {
         // The drawer has been counted with the wrong figure: a day-book
         // correction, not this.
@@ -391,7 +391,7 @@ export class BillRetenderService {
             tenantId: bill.sbTenantId,
             accYear: bill.sbAccYear,
             voucherTypeId: SALES_VOUCHER_TYPE.TENDER_CHANGE,
-            voucherDate: isoToday(),
+            voucherDate: ctx.businessToday, // txn date rule P0 §4.4 (D)
             srcModule: 'SALES',
             srcDocType: 'SALE_BILL_RETENDER',
             srcDocId: replaces,

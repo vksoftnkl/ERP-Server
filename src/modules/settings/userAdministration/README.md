@@ -46,6 +46,12 @@ assignments (view / create / edit / delete / print / export).
   value collapses to `''`.
 - Update requires the target to be an **active** user (`usrIsDeleted = false`); otherwise a
   not-found error is raised.
+- **Back date days (txn date rule P0)** — `usrBackDateDays` goes with `usrEditDate` ("Change
+  date"): with the tick, documents may be dated at most this many days before today; null or
+  `""` = no day limit; a whole number 0–999 as a number or digits, else 400
+  `USER_BACK_DATE_DAYS_INVALID`. An omitted key keeps the stored value; the tick off (sent, or
+  stored when not sent) saves NULL. The answer always carries the key (null without the tick).
+  Audit labels: "Change date", "Back date days".
 
 ### Password handling
 

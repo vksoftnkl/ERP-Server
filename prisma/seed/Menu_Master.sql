@@ -1,4 +1,4 @@
--- Seed: fixed.menu_master -- the full application menu tree (147 rows).
+-- Seed: fixed.menu_master -- the full application menu tree (148 rows).
 --
 -- Exported from the reference database, so a fresh environment comes up with the
 -- same menu ids every other table points at.
@@ -262,6 +262,9 @@ VALUES
     -- 307 WhatsApp (20261119100000_whatsapp, plan §3.4): connection, settings and the on-post
     -- ticks, between 248 Print Assignments and 266 App Themes; seeded HIDDEN (decision 19).
     ,( 307,   60, 'WhatsApp'                             , NULL                  , false,  85.00, NULL, NULL, NULL, true , false)
+    -- 312 Start New Year (20261204100000_txn_date_rule_p0, plan-txn-date-rule-2026-12-03 rev 2.1
+    -- decision 30): its own right, between 56 Company and 191 Branches. Verbs below.
+    ,( 312,    7, 'Start New Year'                       , NULL                  , true ,  15.00, NULL, NULL, NULL, true , false)
     -- 249 / 250 / 266 / 269 / 270 and 295 / 296 were made only by migrations (20260922170000-era
     -- screens, 20260930190000_app_theme_tokens, 20261028130000_purchase_masters_menus,
     -- 20261028170100_purchase_reorder_menu), whose inserts skip on a new database: their parent
@@ -551,6 +554,15 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,PRINT,EXPORT}'
  WHERE menu_id = 310
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Start New Year (312, 20261204100000_txn_date_rule_p0, plan-txn-date-rule-2026-12-03 rev 2.1 decision 30): its
+-- own right, ticked per user (Company edit does not imply it). VIEW shows the menu, CREATE starts the next year
+-- (POST /fiscal-years/start-next). No user_menus rows: the admin ticks it (rule 11-20). The migration sets the same
+-- list; this catches a fresh database. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE}'
+ WHERE menu_id = 312
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

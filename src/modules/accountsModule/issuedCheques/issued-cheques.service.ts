@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
@@ -214,7 +215,10 @@ export class IssuedChequesService {
   }
 
   async void(dto: VoidChequeDto): Promise<IssuedChequePayload> {
-    return this.unwindRoute(dto, 'VOIDED', dto.date ?? todayIso(), dto.reason, 0);
+    // Txn date rule P0 §4.4 (D): no date sent = the shop's business day, not the UTC day.
+    const date =
+      dto.date ?? (await businessTodayFor(this.prisma, { companyId: dto.companyId, branchId: dto.branchId }));
+    return this.unwindRoute(dto, 'VOIDED', date, dto.reason, 0);
   }
 
   private async unwindRoute(
@@ -965,6 +969,7 @@ function isoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** @deprecated The UTC day: only the "post-dated" label of the list (L). Use businessTodayFor. */
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }

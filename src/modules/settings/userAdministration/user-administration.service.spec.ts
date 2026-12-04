@@ -4,7 +4,11 @@ import { PrismaService } from '../../../database/prisma/prisma.service';
 import { DEFAULT_ACTOR } from '../../../common/utils/module-shared.utils';
 import { SaveUserAdministrationDto } from './dto/save-user-administration.dto';
 import { UserAdminErrorCode, UserType } from './types/user-administration.enum';
-import { UserAdministrationService, describeMenuRightsChange } from './user-administration.service';
+import {
+  UserAdministrationService,
+  describeMenuRightsChange,
+  parseBackDateDays,
+} from './user-administration.service';
 
 // The real scrypt is slow and salted; a readable stand-in shows exactly what was hashed.
 jest.mock('../../../common/utils/secret-hash.utils', () => ({
@@ -46,6 +50,7 @@ const userRow = (overrides: Partial<UserMaster> = {}): UserMaster => ({
   usrEditEntry: false,
   usrEditRate: false,
   usrMaxDiscPerc: null,
+  usrBackDateDays: null,
   usrDesktopLogin: true,
   usrWebLogin: true,
   usrMobileLogin: false,
@@ -722,6 +727,72 @@ describe('UserAdministrationService', () => {
       expect(entry.originalRecord.menuRights).toEqual({ 'Menu 5': 'View' });
       expect(entry.modifiedRecord.menuRights).toEqual(entry.originalRecord.menuRights);
       expect(entry.notes).toBe('User updated');
+    });
+  });
+
+  describe('Back date days (txn date rule P0)', () => {
+    it('parses a whole number 0–999 (number or digits); null / "" = no limit; omitted = keep', () => {
+      expect(parseBackDateDays(undefined)).toBeUndefined();
+      expect(parseBackDateDays(null)).toBeNull();
+      expect(parseBackDateDays('  ')).toBeNull();
+      expect(parseBackDateDays(0)).toBe(0);
+      expect(parseBackDateDays(' 30 ')).toBe(30);
+      expect(parseBackDateDays(999)).toBe(999);
+      for (const bad of [-1, 1000, 2.5, '1e2', 'abc', '1000', true]) {
+        expect(() => parseBackDateDays(bad)).toThrow(HttpException);
+      }
+    });
+
+    it('refuses a bad value with 400 USER_BACK_DATE_DAYS_INVALID before any write', async () => {
+      const refusal = await refusalOf(create({ usrEditDate: true, usrBackDateDays: '-3' }));
+      expect(refusal).toMatchObject({
+        status: 400,
+        body: { errors: [{ field: 'usrBackDateDays', code: UserAdminErrorCode.BACK_DATE_DAYS_INVALID }] },
+      });
+      expect(prisma.userMaster.create).not.toHaveBeenCalled();
+    });
+
+    it('create: saved with the tick, NULL without it; answered back', async () => {
+      lookups({});
+      const payload = await create({ usrEditDate: true, usrBackDateDays: 7 });
+      expect(createdData().usrBackDateDays).toBe(7);
+      expect(payload.usrBackDateDays).toBe(7);
+
+      prisma.userMaster.create.mockClear();
+      await create({ usrEditDate: false, usrBackDateDays: 7 });
+      expect(createdData().usrBackDateDays).toBeNull();
+    });
+
+    it('update: tick off (sent or stored) → NULL; an omitted key keeps the stored days', async () => {
+      lookups({ target: userRow({ usrEditDate: true, usrBackDateDays: 5 }) });
+      await update({ usrEditDate: false });
+      expect(updatedData().usrBackDateDays).toBeNull();
+
+      prisma.userMaster.update.mockClear();
+      await update({ usrDisplayName: 'Cashier One' });
+      expect(updatedData()).not.toHaveProperty('usrBackDateDays');
+
+      prisma.userMaster.update.mockClear();
+      await update({ usrBackDateDays: '' });
+      expect(updatedData().usrBackDateDays).toBeNull();
+
+      prisma.userMaster.update.mockClear();
+      lookups({ target: userRow({ usrEditDate: false, usrBackDateDays: null }) });
+      await update({ usrBackDateDays: 3 });
+      expect(updatedData().usrBackDateDays).toBeNull();
+    });
+
+    it('get answers usrBackDateDays, never days without the tick', async () => {
+      prisma.userMaster.findFirst.mockResolvedValue({
+        ...userRow({ usrEditDate: false, usrBackDateDays: 4 }),
+        userMenus: [],
+      });
+      expect((await service.getById(USER_ID)).usrBackDateDays).toBeNull();
+      prisma.userMaster.findFirst.mockResolvedValue({
+        ...userRow({ usrEditDate: true, usrBackDateDays: 4 }),
+        userMenus: [],
+      });
+      expect((await service.getById(USER_ID)).usrBackDateDays).toBe(4);
     });
   });
 

@@ -301,7 +301,9 @@ Grounded in [types/master-lookup-api.types.ts](types/master-lookup-api.types.ts)
   items: NameIdOption[] }`; `scope` is derived from whether the key is in
   `ACCOUNT_LOOKUP_MODULE_KEYS`.
 - **`FiscalYearOption`** (`/fiscal-years/...`) — `{ id, name, beginDate, endDate, status,
-  isCurrent }`; dates are emitted as `YYYY-MM-DD` (or `null`).
+  isCurrent }`; dates are emitted as `YYYY-MM-DD` (or `null`). `isCurrent` (txn date rule
+  decision 63) = the year holding the business day at the working branch, `fy_is_current` only
+  when none holds it; that year comes first, the rest newest first.
 - **Branches / dropdown** — `NameIdOption[]`.
 
 ## Supported lookup keys

@@ -1212,7 +1212,8 @@ Received Cheques (menu 51: deposit / clear / bounce / replace), `ON_CLEARING`
 posting, Bill-wise Payment (menu 100, notes 59 — the same module with `td_dr_cr = 'CR'`,
 `apd_tra_type = 'P'` and PURCHASE bills), Collection Entry / Approval
 (187 / 188), bank reconciliation (`av_recon_date` is the hook) and a day-close
-lock (`fy_lock_date` is the only lock).
+lock (txn date rule P0: the one lock is `companys.comp_books_lock_date`; `fy_lock_date` is
+no longer read, and `assertAccYearWritable` checks the year's status only).
 
 The `acc_pdc_register` rows this module writes, and the `HELD` status they carry,
 are exactly what menu 51 is built on.

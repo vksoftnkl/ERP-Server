@@ -18,7 +18,10 @@ describe('msmeDueDays', () => {
 describe('PurchaseLookupService.itemContext — lastPurchases baseCostWot', () => {
   it('reads pii_landed_cost_wot as it is stored, per base unit', async () => {
     const queryRaw = jest.fn().mockImplementation((strings: TemplateStringsArray) =>
-      Promise.resolve(strings.join('?').includes('FROM inventory.item_master im') ? [{ item_name: 'ZT-PO-BOX', base_iuc: 'u', base_unit: 'PCS' }] : []));
+      Promise.resolve(
+        // Txn date rule P0: no onDate = the business day (shop clock − till.day_cutoff).
+        strings.join('?').includes("AT TIME ZONE 'Asia/Kolkata'") ? [{ d: '2026-12-04' }]
+        : strings.join('?').includes('FROM inventory.item_master im') ? [{ item_name: 'ZT-PO-BOX', base_iuc: 'u', base_unit: 'PCS' }] : []));
     const service = new PurchaseLookupService({ $queryRaw: queryRaw } as never, { pendingLines: jest.fn().mockResolvedValue([]) } as never);
     await service.itemContext({ companyId: 'c', branchId: 'b', itemId: 'i' });
     const last = queryRaw.mock.calls.map((c) => (c[0] as TemplateStringsArray).join('?').replace(/\s+/g, ' ')).find((t) => t.includes('"baseCostWot"'))!;

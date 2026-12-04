@@ -1,0 +1,43 @@
+// Txn date rule P0 — migration 20261204100000_txn_date_rule_p0
+// (Shared/Prathap/admin/txn-date-rule/plan-txn-date-rule-2026-12-03.md rev 2.1 §3.1, §4.2, decisions 18, 19).
+// The clock log: PC / internet / server clock checks that refused or warned (WARN mode: PC_SAVE at most
+// once per user per hour), and SUPER ADMIN clock resets. Written on SITE servers only: on LIVE the
+// one-way vknex-dbsync would delete it, so the app log keeps those.
+//
+// No UNIQUE, no CHECK on the code lists (a newer site syncing into an older live DB must never fail one):
+//   ckeKind    PC_LOGIN | PC_SAVE | INTERNET | SERVER_BEHIND | MARK_RESET
+//   ckeAction  REFUSED | WARNED | ALLOWED | DONE
+//   ckeMode    OFF | WARN | BLOCK (system.clock_check at the time)
+// No foreign keys: a log row outlives the user / device / company it names.
+//
+// DB-only, invisible to Prisma (hand-authored in the migration):
+//   ix_sync_pending_clock_event  (cke_id) WHERE cke_sync_date IS NULL   (partial)
+//   zz_sync_mark_dirty / zz_sync_log_delete triggers (the existing sync functions; skipped where absent)
+
+/// public.clock_event — one row per clock check that refused or warned, and per clock reset.
+model ClockEvent {
+  ckeId           String    @id(map: "pk_clock_event") @default(dbgenerated("uuidv7()")) @db.Uuid @map("cke_id")
+  ckeKind         String    @db.VarChar(20)                       @map("cke_kind")
+  ckeAction       String    @db.VarChar(10)                       @map("cke_action")
+  ckeMode         String?   @db.VarChar(5)                        @map("cke_mode")
+  ckeUserId       String?   @db.Uuid                              @map("cke_user_id")
+  ckeLoginName    String?   @db.VarChar(100)                      @map("cke_login_name")
+  /// The resolved dev_id, taken after the device lookup at login.
+  ckeDeviceId     String?   @db.Uuid                              @map("cke_device_id")
+  ckeCompanyId    String?   @db.Uuid                              @map("cke_company_id")
+  ckeBranchId     String?   @db.Uuid                              @map("cke_branch_id")
+  ckeServerTime   DateTime  @default(now()) @db.Timestamptz(6)    @map("cke_server_time")
+  /// The PC time (X-Client-Time), the internet time, or the mark, by ckeKind.
+  ckeOtherTime    DateTime? @db.Timestamptz(6)                    @map("cke_other_time")
+  ckeSkewSeconds  Int?                                            @map("cke_skew_seconds")
+  ckeRoute        String?   @db.VarChar(200)                      @map("cke_route")
+  /// MARK_RESET: the SUPER ADMIN's reason (at least 10 letters).
+  ckeReason       String?                                         @map("cke_reason")
+  ckeSyncDate     DateTime? @db.Timestamptz(6)                    @map("cke_sync_date")
+  ckeCreatedOn    DateTime  @default(now()) @db.Timestamptz(6)    @map("cke_created_on")
+  ckeCreatedBy    String?                                         @map("cke_created_by")
+
+  @@index([ckeServerTime(sort: Desc)], map: "ix_clock_event_time")
+  @@map("clock_event")
+  @@schema("public")
+}

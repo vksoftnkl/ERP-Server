@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { Prisma, type SaleDeliveryNote } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
@@ -160,7 +161,7 @@ export class DeliveryNoteService {
       // the keeper hears it now, not at post. An existing draft from an older
       // year may still be re-saved or deleted (cleaned up); its post is refused.
       if (!existing) {
-        const yearOff = yearChangedNote(dto.accYear, accYearOf(istToday()), null, false);
+        const yearOff = yearChangedNote(dto.accYear, accYearOf(await this.today(tx, dto)), null, false);
         if (yearOff) {
           raiseNote(yearOff);
         }
@@ -218,7 +219,7 @@ export class DeliveryNoteService {
           ? null
           : yearChangedNote(
               existing?.sdnAccYear ?? dto.accYear,
-              accYearOf(istToday()),
+              accYearOf(await this.today(tx, dto)),
               existing?.sdnRefno ?? null,
               !!existing,
             ),
@@ -266,7 +267,8 @@ export class DeliveryNoteService {
       }
       // N3 — the note is filed in the year it is posted in (today, IST): a
       // draft from another year is refused, never moved across partitions.
-      const yearNow = accYearOf(istToday());
+      const today = await this.today(tx, dto);
+      const yearNow = accYearOf(today);
       const yearOff = yearChangedNote(
         existing?.sdnAccYear ?? dto.accYear,
         yearNow,
@@ -323,7 +325,7 @@ export class DeliveryNoteService {
         where: { sdnId_sdnAccYear: { sdnId: draft.sdnId, sdnAccYear: draft.sdnAccYear } },
         data: {
           sdnStatus: DN_STATUS.POSTED,
-          sdnDate: new Date(`${istToday()}T00:00:00Z`),
+          sdnDate: new Date(`${today}T00:00:00Z`),
           sdnDatetime: now,
           sdnPostedOn: now,
           sdnPostedBy: actor,
@@ -376,7 +378,7 @@ export class DeliveryNoteService {
       // 5 · the books follow the goods: lot swaps and godown moves.
       const corrections = await this.corrections.post(
         tx,
-        this.correctionDoc(posted, posted.sdnAccYear, now),
+        this.correctionDoc(posted, posted.sdnAccYear, now, today),
         items.map((i) => this.correctionLineOf(i, dec(i.sdniQty))),
         actor,
         { undo: false },
@@ -603,7 +605,8 @@ export class DeliveryNoteService {
       // 1 · the Post right; 2 · today's year writable (decision 71).
       const rights = await this.rights(tx);
       this.assertRight(rights, 'post');
-      const todayYear = accYearOf(istToday());
+      const today = await this.today(tx, dto);
+      const todayYear = accYearOf(today);
       await assertAccYearWritable(tx, dto.companyId, todayYear, 'accYear');
       // 3 · the note POSTED.
       const note = await this.lockNote(tx, dto.companyId, dto.sdnId, dto.branchId);
@@ -764,7 +767,7 @@ export class DeliveryNoteService {
       // today's year (decision 71).
       const corrections = await this.corrections.post(
         tx,
-        this.correctionDoc(note, todayYear, now),
+        this.correctionDoc(note, todayYear, now, today),
         asks.map((a) => this.correctionLineOf(a.item, a.qty)),
         actor,
         { undo: true },
@@ -1224,7 +1227,7 @@ export class DeliveryNoteService {
           sdnDeviceId: dto.deviceId,
           sdnSlno: n.lastNo,
           sdnRefno: n.refno,
-          sdnDate: new Date(`${istToday()}T00:00:00Z`),
+          sdnDate: new Date(`${await this.today(tx, dto)}T00:00:00Z`),
           sdnDatetime: now,
           sdnStatus: DN_STATUS.DRAFT,
           sdnRevisionNo: 1,
@@ -1355,7 +1358,15 @@ export class DeliveryNoteService {
     return new Map(rows.map((r) => [r.line_id, dec(r.q)]));
   }
 
-  private correctionDoc(note: SaleDeliveryNote, shadowAccYear: string, now: Date) {
+  /**
+   * Txn date rule P0 §4.4: "today" for a note is the shop's business day at its branch
+   * ((now in Asia/Kolkata) − till.day_cutoff), not the bare IST calendar day.
+   */
+  private today(tx: Tx, scope: { companyId: string; branchId: string }): Promise<string> {
+    return businessTodayFor(tx, { companyId: scope.companyId, branchId: scope.branchId });
+  }
+
+  private correctionDoc(note: SaleDeliveryNote, shadowAccYear: string, now: Date, today: string) {
     return {
       sdnId: note.sdnId,
       noteAccYear: note.sdnAccYear.trim(),
@@ -1365,7 +1376,7 @@ export class DeliveryNoteService {
       tenantId: note.sdnTenantId,
       deviceId: note.sdnDeviceId,
       refno: note.sdnRefno,
-      docDate: istToday(),
+      docDate: today,
       docDatetime: now,
     };
   }
@@ -1468,7 +1479,11 @@ export function parseQty(v: string | number | null | undefined): Prisma.Decimal 
   return new Prisma.Decimal(s);
 }
 
-/** Today's IST date, YYYY-MM-DD (db-session-timezone-ist). */
+/**
+ * Today's IST date, YYYY-MM-DD (db-session-timezone-ist).
+ * @deprecated Txn date rule P0 §4.4: blind to till.day_cutoff. The note's own dates use
+ * `businessTodayFor` (DeliveryNoteService.today); kept for its importers' labels.
+ */
 export function istToday(now: Date = new Date()): string {
   return new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10);
 }

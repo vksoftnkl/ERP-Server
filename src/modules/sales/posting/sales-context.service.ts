@@ -7,6 +7,8 @@ import { AppSettingValueService } from '../../settings/appSettings/app-setting-v
 import { loadRights, type SalesRight, NO_RIGHTS } from './sales.guards';
 import { readSalesSettings, type SalesSettings } from './sales.settings';
 import type { RightsBlock } from './types/posting.types';
+import { DAY_CUTOFF_KEY, normalizeCutoff } from '../../txn-date/business-day';
+import { businessDateNow } from '../../till/till-dates';
 
 /**
  * What every sales verb needs before it touches a row: WHO is calling, WHAT
@@ -31,6 +33,12 @@ export interface SalesCallContext {
   /** `accounts.cogs_mode` — PERPETUAL writes the COGS pair, PERIODIC does not. */
   cogsMode: 'PERPETUAL' | 'PERIODIC';
   rights: RightsBlock;
+  /**
+   * Txn date rule P0 §4.4: the shop's business day for this company / branch, 'YYYY-MM-DD' —
+   * (now in Asia/Kolkata) − till.day_cutoff, read once per request. Every sales "today" (the
+   * backdate check, a default document date, a cancel / void date) uses it, never the UTC day.
+   */
+  businessToday: string;
 }
 
 @Injectable()
@@ -74,6 +82,7 @@ export class SalesContextService {
     const rights = isUuid(userId)
       ? await loadRights(client ?? this.prisma, userId, menuId)
       : { ...NO_RIGHTS };
+    const cutoff = normalizeCutoff(effective.find((i) => i.asdKey === DAY_CUTOFF_KEY)?.value ?? null);
 
     return {
       userId: userId ?? DEFAULT_ACTOR,
@@ -82,6 +91,7 @@ export class SalesContextService {
       settings,
       cogsMode: cogs === 'PERIODIC' ? 'PERIODIC' : 'PERPETUAL',
       rights,
+      businessToday: await businessDateNow(client ?? this.prisma, cutoff),
     };
   }
 

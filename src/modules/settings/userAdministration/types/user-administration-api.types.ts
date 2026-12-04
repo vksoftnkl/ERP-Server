@@ -74,6 +74,8 @@ export interface UserAdminPayload {
   usrEditRate: boolean;
   /** Review step 6: max discount % on a Sale Bill as a decimal string ("12.50"); null = no limit. */
   usrMaxDiscPerc: string | null;
+  /** Txn date rule P0: "Back date days" with usrEditDate (null = no day limit; null without the tick). */
+  usrBackDateDays: number | null;
   usrDesktopLogin: boolean;
   usrWebLogin: boolean;
   usrMobileLogin: boolean;

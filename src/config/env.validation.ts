@@ -116,4 +116,8 @@ export const envValidationSchema = Joi.object({
   REDIS_DB: Joi.number().integer().min(0).default(0),
   REDIS_TLS: Joi.boolean().default(false),
   REDIS_CONNECT_TIMEOUT_MS: Joi.number().integer().min(100).default(5000),
+  // Txn date rule P0 (src/modules/clock). Plain strings on purpose: a bad value must not stop
+  // the boot (SERVER_ROLE: anything but SITE / LIVE runs as SITE with a warning, decision 58).
+  SERVER_ROLE: Joi.string().allow('').optional(),
+  CLOCK_INTERNET_URL: Joi.string().allow('').optional(),
 });

@@ -61,7 +61,7 @@ another company is a 404, never a 403) · 409 state · 422 rule refusals, all in
 | Step | Piece | Where |
 |---|---|---|
 | rights | `loadRights` on `vchr_menu_id` | `common/posting/rights.ts` |
-| calendar | year status, `fy_lock_date` ≥ date → `VCH_PERIOD_LOCKED`; partition | `prepare()`, `receipt.guards.assertVoucherPartitionExists` |
+| calendar | year status, `comp_books_lock_date` ≥ date → `VCH_PERIOD_LOCKED` (txn date rule P0: the company's books lock, not `fy_lock_date`); partition | `prepare()`, `receipt.guards.assertVoucherPartitionExists` |
 | typed lines, GST, TDS, party leg, balance | `derive()` | `voucher-derive.ts` |
 | number + header + legs | `VoucherPostingService.postLegs` (new, or `draftVoucherId` into the draft) | `common/posting/voucher-posting.service.ts` |
 | bills + allocations | `raiseBill`, `writeAllocations`, then `BillBalanceRecomputeService.recomputeBills` | `voucher-billwise.helper.ts`, `billBalance/` |

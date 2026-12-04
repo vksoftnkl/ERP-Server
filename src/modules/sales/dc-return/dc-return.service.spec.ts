@@ -243,6 +243,7 @@ describe('DcReturnService', () => {
     cogsMode: 'PERPETUAL' | 'PERIODIC';
     rights: { post: boolean; cancel: boolean; override: boolean; create?: boolean; edit?: boolean };
     settings: SalesSettings;
+    businessToday: string;
   };
   let salesContext: { actor: jest.Mock; rights: jest.Mock; resolve: jest.Mock; values: jest.Mock };
   let statutory: { withinCancelWindow: jest.Mock; limit: jest.Mock };
@@ -324,6 +325,8 @@ describe('DcReturnService', () => {
       cogsMode: 'PERPETUAL',
       rights: { post: true, cancel: true, override: false, create: true, edit: true },
       settings: { ...SALES_SETTING_DEFAULTS, backdateMode: 'ALLOW' },
+      // Txn date rule P0: the UTC day the old isoToday() gave, so the fixtures' dates still hold.
+      businessToday: new Date().toISOString().slice(0, 10),
     };
     salesContext = {
       actor: jest.fn().mockReturnValue(USER_ID),

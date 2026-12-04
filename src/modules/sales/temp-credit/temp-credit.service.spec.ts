@@ -17,8 +17,10 @@ const PARTY_ID = '019c6f6c-be87-7a11-8905-36092c46e304';
 const BILL_ID = '019c6f6c-be87-7a11-8905-36092c46e305';
 const USER_ID = '019c6f6c-be87-7a11-8905-36092c46e306';
 const ACC_YEAR = '2026-2027';
-/** 11:30 IST on 19 Oct 2026 — isoToday() reads the UTC date, 2026-10-19. */
+/** 11:30 IST on 19 Oct 2026. */
 const NOW = new Date('2026-10-19T06:00:00.000Z');
+/** The shop's business day the fake database answers (Asia/Kolkata less till.day_cutoff). */
+const BUSINESS_DAY = '2026-10-19';
 
 /** One row of the open-credits query, as $queryRaw hands it back. */
 const gridRow = (overrides: Record<string, unknown> = {}) => ({
@@ -112,12 +114,26 @@ describe('TempCreditService', () => {
 
   afterEach(() => jest.useRealTimers());
 
-  /** The values bound into the tagged-template query, in order. */
-  const boundValues = () => (prisma.$queryRaw.mock.calls[0] as unknown[]).slice(1);
+  /** The grid query's call (the business-day reads come first). */
+  const gridCalls = () =>
+    (prisma.$queryRaw.mock.calls as unknown[][]).filter((c) =>
+      (c[0] as string[]).join('?').includes('acc_temp_credit'),
+    );
+  /** The values bound into the grid query, in order. */
+  const boundValues = () => gridCalls()[0].slice(1);
+  /** open()'s fake database: the cut-off, the shop's business day, then the grid rows. */
+  const openAnswers = (rows: unknown[], day = BUSINESS_DAY) =>
+    prisma.$queryRaw.mockImplementation(async (q: readonly string[]) => {
+      const sql = q.join('?');
+      if (sql.includes('fn_app_settings_effective')) return [{ v: '04:00' }];
+      if (sql.includes("AT TIME ZONE 'Asia/Kolkata'")) return [{ d: day }];
+      return rows;
+    });
   const auditEntry = () => audit.logEntityChange.mock.calls[0][0] as Record<string, unknown>;
 
   describe('open', () => {
     it('reads OPEN and PARTIAL credits of the company by default, as of today', async () => {
+      openAnswers([]);
       await service.open({ companyId: COMPANY_ID });
 
       expect(boundValues()).toEqual([
@@ -132,6 +148,7 @@ describe('TempCreditService', () => {
     });
 
     it('takes a comma list of statuses, upper-cased and with blanks dropped', async () => {
+      openAnswers([]);
       await service.open({
         companyId: COMPANY_ID,
         branchId: BRANCH_ID,
@@ -151,7 +168,7 @@ describe('TempCreditService', () => {
     });
 
     it('turns each row into the grid shape, money as plain numbers on the wire', async () => {
-      prisma.$queryRaw.mockResolvedValue([
+      openAnswers([
         gridRow({
           atc_promise_date: new Date('2026-10-22T00:00:00.000Z'),
           atc_followup_on: new Date('2026-10-18T09:15:00.000Z'),
@@ -187,9 +204,7 @@ describe('TempCreditService', () => {
     });
 
     it('counts no overdue days on a credit with nothing left to pay', async () => {
-      prisma.$queryRaw.mockResolvedValue([
-        gridRow({ atc_balance_amount: new Prisma.Decimal(0), atc_status: 'SETTLED' }),
-      ]);
+      openAnswers([gridRow({ atc_balance_amount: new Prisma.Decimal(0), atc_status: 'SETTLED' })]);
 
       const [row] = await service.open({ companyId: COMPANY_ID });
 
@@ -197,13 +212,32 @@ describe('TempCreditService', () => {
     });
 
     it('counts no overdue days before the due date', async () => {
-      prisma.$queryRaw.mockResolvedValue([
-        gridRow({ atc_due_date: new Date('2026-10-30T00:00:00.000Z') }),
-      ]);
+      openAnswers([gridRow({ atc_due_date: new Date('2026-10-30T00:00:00.000Z') })]);
 
       const [row] = await service.open({ companyId: COMPANY_ID });
 
       expect(row.daysOverdue).toBe(0);
+    });
+
+    it('judges overdue on the shop business day, not the UTC date', async () => {
+      // 04:30 IST on 05/12 is 23:00 UTC on 04/12: the UTC date (04/12) would leave a credit
+      // due 04/12 not yet overdue. The business day (05/12 after the 04:00 cut-off) makes it
+      // one day overdue, and the cut-off is the branch's.
+      jest.setSystemTime(new Date('2026-12-04T23:00:00.000Z'));
+      openAnswers([gridRow({ atc_due_date: new Date('2026-12-04T00:00:00.000Z') })], '2026-12-05');
+
+      const [row] = await service.open({
+        companyId: COMPANY_ID,
+        branchId: BRANCH_ID,
+        overdueOnly: true,
+      });
+
+      expect(boundValues()[6]).toBe('2026-12-05');
+      expect(row.daysOverdue).toBe(1);
+      const cutoffCall = (prisma.$queryRaw.mock.calls as unknown[][]).find((c) =>
+        (c[0] as string[]).join('?').includes('fn_app_settings_effective'),
+      );
+      expect(cutoffCall?.slice(1, 3)).toEqual([COMPANY_ID, BRANCH_ID]);
     });
   });
 

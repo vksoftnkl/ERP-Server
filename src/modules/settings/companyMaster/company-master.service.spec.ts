@@ -167,7 +167,7 @@ type PrismaMock = {
     update: jest.Mock;
     updateMany: jest.Mock;
   };
-  fiscalYear: { create: jest.Mock; findFirst: jest.Mock };
+  fiscalYear: { create: jest.Mock; findFirst: jest.Mock; findUnique: jest.Mock };
   accLedgerMaster: { findUnique: jest.Mock };
   appThemeMaster: { findFirst: jest.Mock };
   $queryRaw: jest.Mock;
@@ -177,7 +177,10 @@ type PrismaMock = {
 describe('CompanyMasterService', () => {
   let prisma: PrismaMock;
   let audit: { logEntityChange: jest.Mock };
-  let context: { getUserId: jest.Mock };
+  let context: { getUserId: jest.Mock; getWorkBranchId: jest.Mock };
+  /** Txn date rule P0: the business day the raw reads answer, and the year that holds it. */
+  let businessToday: string;
+  let currentYearRow: FiscalYear | null;
   let branches: { seedMainBranch: jest.Mock; syncOnlyBranch: jest.Mock };
   let service: CompanyMasterService;
   /** What the existence reads (get / update / delete / restore) find. */
@@ -188,6 +191,8 @@ describe('CompanyMasterService', () => {
   beforeEach(() => {
     stored = null;
     clash = { name: false, code: false, gstin: false };
+    businessToday = '2026-10-01';
+    currentYearRow = null;
     prisma = {
       company: {
         findFirst: jest.fn(async ({ where }: { where: Where }) => {
@@ -208,15 +213,37 @@ describe('CompanyMasterService', () => {
       fiscalYear: {
         create: jest.fn(async ({ data }: { data: Partial<FiscalYear> }) => yearRow(data)),
         findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn(async () => currentYearRow),
       },
       accLedgerMaster: { findUnique: jest.fn().mockResolvedValue({ ledName: 'HDFC Current' }) },
       appThemeMaster: { findFirst: jest.fn().mockResolvedValue({ thmId: 4 }) },
-      // countLiveReferences: one row per reference that has any.
-      $queryRaw: jest.fn().mockResolvedValue([]),
+      // countLiveReferences: one row per reference that has any. Txn date rule P0: the
+      // business day (till.day_cutoff → today) and the year holding it are raw reads too.
+      $queryRaw: jest.fn(async (query: unknown) => {
+        const sql = Array.isArray(query) ? (query as readonly string[]).join('?') : String(query);
+        if (sql.includes("AT TIME ZONE 'Asia/Kolkata'")) return [{ d: businessToday }];
+        if (sql.includes('FROM public.fiscal_years') && currentYearRow) {
+          return [
+            {
+              fy_id: currentYearRow.fyId,
+              fy_year_name: currentYearRow.fyYearName,
+              fy_begin_date: currentYearRow.fyBeginDate.toISOString().slice(0, 10),
+              fy_end_date: currentYearRow.fyEndDate.toISOString().slice(0, 10),
+              fy_books_begin_date: null,
+              fy_status: currentYearRow.fyStatus,
+              fy_is_current: currentYearRow.fyIsCurrent,
+            },
+          ];
+        }
+        return [];
+      }),
       $transaction: jest.fn(async (callback: (tx: PrismaMock) => unknown) => callback(prisma)),
     };
     audit = { logEntityChange: jest.fn().mockResolvedValue(undefined) };
-    context = { getUserId: jest.fn().mockReturnValue(USER_ID) };
+    context = {
+      getUserId: jest.fn().mockReturnValue(USER_ID),
+      getWorkBranchId: jest.fn().mockReturnValue(null),
+    };
     branches = {
       seedMainBranch: jest.fn().mockResolvedValue(MAIN_BRANCH),
       syncOnlyBranch: jest.fn().mockResolvedValue(null),
@@ -1122,9 +1149,7 @@ describe('CompanyMasterService', () => {
 
     it('ignores the year dates and reports the current year (C2), but saves the lock date (18/11)', async () => {
       stored = companyRow();
-      prisma.fiscalYear.findFirst.mockResolvedValue(
-        yearRow({ fyBooksBeginDate: day('2026-05-01'), fyLockDate: day('2026-06-30') }),
-      );
+      currentYearRow = yearRow({ fyBooksBeginDate: day('2026-05-01'), fyLockDate: day('2026-06-30') });
 
       const payload = await update({
         compFinYearFrom: day('2020-01-01'),
@@ -1142,9 +1167,9 @@ describe('CompanyMasterService', () => {
         compBooksLockDate: day('2026-09-30'),
       });
       expect(prisma.fiscalYear.create).not.toHaveBeenCalled();
-      expect(prisma.fiscalYear.findFirst).toHaveBeenCalledWith({
-        where: { compId: COMPANY_ID, fyIsCurrent: true, isDeleted: false },
-      });
+      // Txn date rule decision 63: the year holding today, not the fy_is_current flag.
+      expect(prisma.fiscalYear.findFirst).not.toHaveBeenCalled();
+      expect(prisma.fiscalYear.findUnique).toHaveBeenCalledWith({ where: { fyId: yearRow().fyId } });
       expect(payload).toMatchObject({
         compFinYearFrom: day('2026-04-01').toISOString(),
         compFinYearTo: day('2027-03-31').toISOString(),
@@ -1196,7 +1221,7 @@ describe('CompanyMasterService', () => {
 
     it('audits the before and after against the current year', async () => {
       stored = companyRow();
-      prisma.fiscalYear.findFirst.mockResolvedValue(yearRow());
+      currentYearRow = yearRow();
 
       const payload = await update({ compName: 'Zeta Traders Pvt' });
 
@@ -1224,7 +1249,7 @@ describe('CompanyMasterService', () => {
         stylesheet: { thmName: 'Ocean' },
       } as Company;
       // The year's whole-year lock is not the company's Books Lock Date.
-      prisma.fiscalYear.findFirst.mockResolvedValue(yearRow({ fyLockDate: day('2026-06-30') }));
+      currentYearRow = yearRow({ fyLockDate: day('2026-06-30') });
 
       const payload = await service.getById(COMPANY_ID);
 
@@ -1390,6 +1415,96 @@ describe('CompanyMasterService', () => {
       const refusal = await refusalOf(service.restore(COMPANY_ID));
 
       expect(refusal.status).toBe(404);
+    });
+  });
+  describe('books lock date (txn date rule P0)', () => {
+    it('refuses a changed lock date on or after today, naming the last day allowed', async () => {
+      stored = companyRow();
+
+      for (const lock of ['2026-10-01', '2026-12-31']) {
+        const refusal = await refusalOf(update({ compBooksLockDate: day(lock) }));
+        expect(refusal.status).toBe(422);
+        expect(errorsOf(refusal)).toEqual([
+          expect.objectContaining({
+            field: 'compBooksLockDate',
+            code: CompanyMasterErrorCode.BOOKS_LOCK_NOT_PAST,
+            params: { today: '01/10/2026', lastDate: '30/09/2026' },
+          }),
+        ]);
+      }
+      expect(prisma.company.update).not.toHaveBeenCalled();
+    });
+
+    it('takes yesterday, a move back and a clear', async () => {
+      stored = companyRow({ compBooksLockDate: day('2026-09-15') });
+
+      await update({ compBooksLockDate: day('2026-09-30') });
+      expect(updatedData().compBooksLockDate).toEqual(day('2026-09-30'));
+
+      prisma.company.update.mockClear();
+      await update({ compBooksLockDate: day('2026-06-30') });
+      expect(updatedData().compBooksLockDate).toEqual(day('2026-06-30'));
+
+      prisma.company.update.mockClear();
+      await update({ compBooksLockDate: null });
+      expect(updatedData().compBooksLockDate).toBeNull();
+    });
+
+    it('does not judge an unchanged stored lock date (an unrelated edit still saves)', async () => {
+      // Stored "today" (e.g. set before the rule existed, then the clock moved back).
+      stored = companyRow({ compBooksLockDate: day('2026-10-01') });
+
+      await update({ compName: 'Zeta Traders Pvt', compBooksLockDate: day('2026-10-01') });
+
+      expect(prisma.company.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads today at the working branch (its till.day_cutoff)', async () => {
+      stored = companyRow();
+      context.getWorkBranchId.mockReturnValue('019c6f6c-be87-7a11-8905-36092c46f0b1');
+
+      await update({ compBooksLockDate: day('2026-09-30') });
+
+      const cutoffRead = prisma.$queryRaw.mock.calls.find(([q]) =>
+        (q as readonly string[]).join('?').includes('fn_app_settings_effective'),
+      );
+      expect(cutoffRead?.slice(1)).toEqual([COMPANY_ID, '019c6f6c-be87-7a11-8905-36092c46f0b1', 'till.day_cutoff']);
+    });
+
+    it('refuses a new company created with a lock date of today', async () => {
+      const refusal = await refusalOf(create({ compBooksLockDate: day('2026-10-01') }));
+
+      expect(refusal.status).toBe(422);
+      expect(errorsOf(refusal)[0].code).toBe(CompanyMasterErrorCode.BOOKS_LOCK_NOT_PAST);
+      expect(prisma.company.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('current year (txn date rule decision 63)', () => {
+    it('reports no year when none holds today and none is flagged', async () => {
+      stored = companyRow();
+
+      const payload = await service.getById(COMPANY_ID);
+
+      expect(prisma.fiscalYear.findUnique).not.toHaveBeenCalled();
+      expect(payload.compFinYearFrom).toBe(companyRow().compFinYearFrom?.toISOString() ?? null);
+    });
+
+    it('asks for the year holding the business day, the flag only as the fallback', async () => {
+      stored = companyRow();
+      businessToday = '2027-04-01';
+      currentYearRow = yearRow({ fyId: '019c6f6c-be87-7a11-8905-36092c46e107', fyYearName: '2027-2028' });
+
+      await service.getById(COMPANY_ID);
+
+      const yearRead = prisma.$queryRaw.mock.calls.find(([q]) =>
+        (q as readonly string[]).join('?').includes('FROM public.fiscal_years'),
+      );
+      expect((yearRead?.[0] as readonly string[]).join('?')).toContain('fy_is_current = true');
+      expect(yearRead?.slice(1)).toEqual([COMPANY_ID, '2027-04-01', '2027-04-01']);
+      expect(prisma.fiscalYear.findUnique).toHaveBeenCalledWith({
+        where: { fyId: '019c6f6c-be87-7a11-8905-36092c46e107' },
+      });
     });
   });
 });

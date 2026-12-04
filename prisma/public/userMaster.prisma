@@ -68,6 +68,13 @@ model UserMaster {
   // (ck_usr_max_disc_perc, DB-only). usrEditRate above = "Allow rate / discount change".
   usrMaxDiscPerc         Decimal?  @db.Decimal(5, 2) @map("usr_max_disc_perc")
 
+  // ── Txn date rule P0 (migration 20261204100000; physically after usr_max_disc_perc) ──────
+  // "Back date days": with usrEditDate ("Change date") at most this many days before today;
+  // NULL = no day limit (down to the books lock / books-begin date). Read only with usrEditDate;
+  // saved as NULL when the tick is off. 0 … 999 (ck_usr_back_date_days, DB-only; the server
+  // answers 400 USER_BACK_DATE_DAYS_INVALID first).
+  usrBackDateDays        Int?      @db.SmallInt @map("usr_back_date_days")
+
   // ── Relations ──────────────────────────────────────────────────────────────
   userMenus              UserMenus[]
   deviceMasters          DeviceMaster[]

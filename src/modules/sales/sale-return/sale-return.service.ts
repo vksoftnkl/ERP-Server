@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { Prisma } from '@prisma/client';
 import { withBatchDetails } from '../../stocks/batch-detail/batch-detail.helper';
 import { PrismaService } from '../../../database/prisma/prisma.service';
@@ -384,7 +385,12 @@ export class SaleReturnService {
       companyId: header.srCompanyId as string,
       branchId: header.srBranchId as string,
       custId: (header.srCustId as string | null) ?? null,
-      returnDate: isoDate(header.srReturnDate as Date | string | null) ?? isoToday(),
+      returnDate:
+        isoDate(header.srReturnDate as Date | string | null) ??
+        (await businessTodayFor(tx, {
+          companyId: header.srCompanyId as string,
+          branchId: header.srBranchId as string,
+        })),
       againstBill: header.srIsAgainstBill !== false && !!header.srBillId,
       billId: (header.srBillId as string | null) ?? null,
       billAccYear: ((header.srBillAccYear as string | null) ?? null)?.trim() ?? null,
@@ -653,7 +659,13 @@ export class SaleReturnService {
         : chargeAsksOfStored(await this.reader.returnCharges(tx, dto.srId));
     const money = await this.moneyOf(
       tx,
-      { ...body, srReturnDate: body.srReturnDate ?? stored?.srReturnDate ?? isoToday() },
+      {
+        ...body,
+        srReturnDate:
+          body.srReturnDate ??
+          stored?.srReturnDate ??
+          (await businessTodayFor(tx, { companyId: dto.srCompanyId, branchId: dto.srBranchId })),
+      },
       items,
       asks,
       ms,
@@ -1489,7 +1501,7 @@ export class SaleReturnService {
       tenantId: (row.srTenantId as string | null) ?? null,
       accYear: row.srAccYear as string,
       event,
-      onDate: isoDate(row.srReturnDate as Date | string | null) ?? isoToday(),
+      onDate: isoDate(row.srReturnDate as Date | string | null) ?? ctx.businessToday,
       amount: amount.toDecimalPlaces(2),
       requesterId: ctx.actor,
       deviceId: isUuid(deviceId) ? deviceId : null,
@@ -1863,8 +1875,8 @@ export class SaleReturnService {
     const companyId = row.srCompanyId as string;
     const branchId = row.srBranchId as string;
     const accYear = row.srAccYear as string;
-    const docDate = isoDate(row.srReturnDate as Date | string | null) ?? isoToday();
-    const today = isoToday();
+    const docDate = isoDate(row.srReturnDate as Date | string | null) ?? ctx.businessToday;
+    const today = ctx.businessToday; // txn date rule P0 §4.4 (J)
     await assertAccYearWritable(tx, companyId, accYear, 'srAccYear');
     await assertVoucherPartitionExists(tx, accYear, 'srAccYear');
     if (docDate > today) {
@@ -2053,7 +2065,7 @@ export class SaleReturnService {
     const keys = this.store.keysOf(row);
     const partyId = row.srCustId as string;
     const refno = (row.srReturnRefno as string) ?? keys.id;
-    const docDate = isoDate(row.srReturnDate as Date) ?? isoToday();
+    const docDate = isoDate(row.srReturnDate as Date) ?? ctx.businessToday;
     const t = money.totals;
     const returnAmt = t.creditNote;
     const financial = ((row.srGstMode as string | null) ?? 'GST') === 'FINANCIAL';
@@ -2963,7 +2975,9 @@ export class SaleReturnService {
     verb: 'cancel' | 'amend',
   ): Promise<void> {
     const keys = this.store.keysOf(row);
-    const docDate = isoDate(row.srReturnDate as Date) ?? isoToday();
+    const docDate =
+      isoDate(row.srReturnDate as Date) ??
+      (await businessTodayFor(tx, { companyId: keys.companyId, branchId: keys.branchId }));
     await assertAccYearWritable(tx, keys.companyId, keys.accYear, 'srAccYear');
     if (await loadDayClosed(tx, keys.companyId, keys.branchId, docDate)) {
       throwSalesLocked(

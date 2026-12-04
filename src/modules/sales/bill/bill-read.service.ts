@@ -1,4 +1,5 @@
 import { DELIVERY_SETTING_KEYS, DEFAULT_OLD_DAYS } from '../delivery/core/delivery.constants';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { DeliveryPendingService } from '../delivery/core/delivery-pending.service';
 import { billDeliveryRead, oldPendingDeliveries } from './bill-delivery-read';
 import { Injectable } from '@nestjs/common';
@@ -421,7 +422,9 @@ export class BillReadService {
     accYear: string;
     billDate?: string | null;
   }): Promise<Record<string, unknown>> {
-    const billDate = q.billDate ?? isoToday();
+    // Txn date rule P0 §4.4 (D): no date sent = the shop's business day.
+    const billDate =
+      q.billDate ?? (await businessTodayFor(this.prisma, { companyId: q.companyId, branchId: q.branchId }));
     const settings = await this.salesContext.settings(q.companyId, q.branchId);
 
     const [cus] = await this.prisma.$queryRaw<
@@ -789,7 +792,9 @@ export class BillReadService {
        WHERE t.td_src_module = 'SALES' AND t.td_src_doc_type = 'SALE_BILL' AND t.td_src_doc_id = ${keys.sbId}::uuid
          AND t.td_acc_year = ${keys.sbAccYear}::char(9) AND t.td_is_deleted = false
        ORDER BY t.td_row_no`;
-    const billDate = isoDate(bill.sbBillDate) ?? isoToday();
+    const billDate =
+      isoDate(bill.sbBillDate) ??
+      (await businessTodayFor(this.prisma, { companyId: bill.sbCompanyId, branchId: bill.sbBranchId }));
     const dayClosed = await loadDayClosed(
       this.prisma as unknown as Prisma.TransactionClient,
       bill.sbCompanyId,

@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Injectable, Post, Query, Version } from '@nestjs/common';
+import { businessTodayFor } from '../../txn-date/business-day';
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { ArrayMinSize, IsArray, IsBoolean, IsDateString, IsInt, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, ValidateNested } from 'class-validator';
@@ -127,7 +128,6 @@ interface PoChargeEstimate {
   /** Own GST — an after-tax, tax-applicable, on-bill charge only (as the bill). */
   taxApl: boolean; taxPct: Prisma.Decimal; cgst: Prisma.Decimal; sgst: Prisma.Decimal; igst: Prisma.Decimal;
 }
-const today = () => new Date().toISOString().slice(0, 10);
 const isoDay = (d: Date | string) => (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10);
 /** DOC-01 line status, derived (never stored): DONE = all came; SHORT_CLOSED = the rest closed; PART = some came; OPEN = nothing yet. */
 export function poLineStatus(qty: Prisma.Decimal, received: Prisma.Decimal, shortClosed: Prisma.Decimal) {
@@ -727,7 +727,10 @@ export class PurchaseOrderService {
     const h = src.header;
     const save: SavePurchaseOrderDto = {
       header: { companyId: String(h.poCompanyId), branchId: String(h.poBranchId), accYear: dto.toAccYear ?? dto.accYear, deviceId: dto.deviceId,
-                supplierId: String(h.poSupplierId), docDate: dto.docDate ?? today(), godownId: (h.poDeliverGodownId as string | null) ?? undefined,
+                supplierId: String(h.poSupplierId),
+                // Txn date rule P0 §4.4 (D): the shop's business day, not the UTC day.
+                docDate: dto.docDate ?? (await businessTodayFor(this.prisma, { companyId: String(h.poCompanyId), branchId: String(h.poBranchId) })),
+                godownId: (h.poDeliverGodownId as string | null) ?? undefined,
                 creditDays: (h.poCreditDays as number | null) ?? undefined, contact: (h.poContact as string | null) ?? undefined, agentId: (h.poAgentId as string | null) ?? undefined,
                 termsText: (h.poTermsText as string | null) ?? undefined, termsId: (await pickableTermsId(this.prisma, h.poTermsId as string | null, String(h.poCompanyId))) ?? undefined, remarks: `Copy of ${h.poRefno}`.slice(0, 500) },
       charges: ((src as unknown as { charges: Record<string, unknown>[] }).charges ?? []).map((c) => ({ chgId: String(c.chgId), rate: Number(c.rate), amount: Number(c.amount) })),
@@ -780,7 +783,9 @@ export class PurchaseOrderService {
       const refs = srcs.map((p) => p.poRefno);
       const save: SavePurchaseOrderDto = {
         header: { companyId: first.poCompanyId, branchId: first.poBranchId, accYear: dto.accYear, deviceId: dto.deviceId, supplierId: first.poSupplierId,
-                  docDate: dto.docDate ?? today(), godownId: first.poDeliverGodownId ?? undefined, creditDays: first.poCreditDays ?? undefined,
+                  // Txn date rule P0 §4.4 (D): the shop's business day, not the UTC day.
+                  docDate: dto.docDate ?? (await businessTodayFor(this.prisma, { companyId: first.poCompanyId, branchId: first.poBranchId })),
+                  godownId: first.poDeliverGodownId ?? undefined, creditDays: first.poCreditDays ?? undefined,
                   remarks: `Merged from ${refs.join(', ')}`.slice(0, 500) },
         lines: [...merged.values()].map((a, i) => ({ lineNo: i + 1, itemId: a.itemId, uomId: a.uomId, qty: Number(a.qty.toDecimalPlaces(6)), rate: Number(a.rate),
           discPct: Number(a.discPct), schPct: Number(a.schPct), taxId: a.taxId ?? undefined, mrp: a.mrp != null ? Number(a.mrp) : undefined, weight: a.weight != null ? Number(a.weight) : undefined })),

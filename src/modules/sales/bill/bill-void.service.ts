@@ -205,7 +205,7 @@ export class BillVoidService {
         tenantId: bill.sbTenantId,
         accYear: bill.sbAccYear,
         event: 'VOID_BILL',
-        onDate: isoDate(bill.sbBillDate) ?? isoToday(),
+        onDate: isoDate(bill.sbBillDate) ?? ctx.businessToday,
         amount: new Prisma.Decimal(bill.sbBillAmt),
         requesterId: ctx.actor,
         deviceId: caller.deviceId,

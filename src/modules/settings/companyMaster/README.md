@@ -73,9 +73,14 @@ CRUD API for the **company master** — the tenant / legal company entity that o
   else ending on `compFinYearTo` (must be the following 31 March), else containing
   `compBooksBeginFrom`, else today; books from `compBooksBeginFrom` (inside the year) or 1 April. On update those three
   are ignored; GET reports the current year's begin / end / books-begin dates (C2).
-- **Books Lock Date (plan 18/11 Q1)** — `compBooksLockDate` is the company's own
-  `comp_books_lock_date`, saved and returned as sent (null clears it). Nothing enforces it yet
-  (the next job); it is not the year's `fy_lock_date`.
+- **Books Lock Date (plan 18/11 Q1; txn date rule P0)** — `compBooksLockDate` is the company's
+  own `comp_books_lock_date` and THE books lock: nothing is dated on or before it (the year's
+  `fy_lock_date` is no longer read). A changed value must be before today (the business day
+  at the working branch; a new company: the global cut-off): 422 `COMPANY_BOOKS_LOCK_NOT_PAST`
+  (params today / lastDate). An unchanged stored value is not judged. Company edit moves it
+  either way; the audit row keeps each move. null clears it.
+- **Current year (txn date rule decision 63)** — the year GET / save report is the one holding
+  the business day, `fy_is_current` only when none holds it (Start New Year never moves the flag).
 - **GST (notes 72 C3 / C7)** — `compGstRegType` is REGULAR / COMPOSITION / UNREGISTERED / SEZ
   (`ck_comp_gst_reg_type`). The GSTIN's state digits must equal `compStateCode` and its PAN
   `compPanNo`; a blank PAN is filled from it.

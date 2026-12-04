@@ -1579,4 +1579,76 @@ describe('MasterLookupService', () => {
       ).toEqual([{ iucIsDefaultUnit: 'desc' }, { iucIsBaseUnit: 'desc' }, { iucUnitSlno: 'asc' }]);
     });
   });
+  describe('getFiscalYearsByCompany (txn date rule decision 63)', () => {
+    const COMPANY = '019c8ea6-19e9-78a8-b15f-749e1cde7292';
+    const d = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+    const year = (name: string, begin: string, end: string, isCurrent: boolean) => ({
+      fyId: `fy-${name}`,
+      fyYearName: `${name}`,
+      fyBeginDate: d(begin),
+      fyEndDate: d(end),
+      fyStatus: 'OPEN',
+      fyIsCurrent: isCurrent,
+    });
+    const withYears = (rows: unknown[], today: string) => {
+      const raw = jest.fn(async (query: readonly string[]) =>
+        query.join('?').includes("AT TIME ZONE 'Asia/Kolkata'") ? [{ d: today }] : [],
+      );
+      const client = {
+        ...prisma,
+        fiscalYear: { findMany: jest.fn().mockResolvedValue(rows) },
+        $queryRaw: raw,
+      };
+      return {
+        raw,
+        service: new MasterLookupService(client as unknown as PrismaService, pg as unknown as PgService, undefined, {
+          getWorkBranchId: () => null,
+        } as unknown as RequestContextService),
+      };
+    };
+
+    it('puts the year holding the business day first, even when the flag names the old one', async () => {
+      const { service: s } = withYears(
+        [year('2027-2028', '2027-04-01', '2028-03-31', false), year('2026-2027', '2026-04-01', '2027-03-31', true)],
+        '2027-04-01',
+      );
+
+      const list = await s.getFiscalYearsByCompany(COMPANY);
+
+      expect(list.map((y) => [y.name, y.isCurrent])).toEqual([
+        ['2027-2028', true],
+        ['2026-2027', false],
+      ]);
+    });
+
+    it('keeps the old year current until the business day moves (00:30 on 1 April is still 31 March)', async () => {
+      const { service: s } = withYears(
+        [year('2027-2028', '2027-04-01', '2028-03-31', false), year('2026-2027', '2026-04-01', '2027-03-31', true)],
+        '2027-03-31',
+      );
+
+      const list = await s.getFiscalYearsByCompany(COMPANY);
+
+      expect(list.map((y) => [y.name, y.isCurrent])).toEqual([
+        ['2026-2027', true],
+        ['2027-2028', false],
+      ]);
+    });
+
+    it('falls back to fy_is_current when no year holds today, and reads no clock for no years', async () => {
+      const { service: s } = withYears(
+        [year('2025-2026', '2025-04-01', '2026-03-31', false), year('2024-2025', '2024-04-01', '2025-03-31', true)],
+        '2026-12-04',
+      );
+      const list = await s.getFiscalYearsByCompany(COMPANY);
+      expect(list.map((y) => [y.name, y.isCurrent])).toEqual([
+        ['2024-2025', true],
+        ['2025-2026', false],
+      ]);
+
+      const empty = withYears([], '2026-12-04');
+      expect(await empty.service.getFiscalYearsByCompany(COMPANY)).toEqual([]);
+      expect(empty.raw).not.toHaveBeenCalled();
+    });
+  });
 });
