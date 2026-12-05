@@ -14,6 +14,9 @@
 #       package.json, package-lock.json
 #       build-info.json, compat.json, releases.json
 #       .env.example             a template only; the real .env lives OUTSIDE the folder
+#       install-service.bat/.ps1, uninstall-service.bat, erp-server-service.bat
+#                                win only: auto-start at boot (Task Scheduler), CRLF
+#       erp-server.exe           win only, when ERP_EXE is set (scripts/build-exe.js)
 #   + <zip>.sha256               "<sha256>  <zip name>"
 #
 # Run from the repo root AFTER `npm run build` and `npm ci --omit=dev`, with the three
@@ -29,6 +32,8 @@
 #                  cross build (ci/backend/release-local.sh): node_modules must come from
 #                  `npm ci --omit=dev --os=win32 --cpu=x64` with PRISMA_CLI_BINARY_TARGETS=windows
 #   NODE_EXE       the Windows node.exe to ship; required for win-x64 built on Linux
+#   ERP_EXE        optional: an erp-server.exe (scripts/build-exe.js win) to ship beside
+#                  node.exe; check-package then requires it
 #   OUT_DIR        default: release
 #   PACKAGE_MOVE   1 = move dist/ and node_modules/ into the package instead of copying
 #                  (CI only: fast on Windows, but it empties the working tree)
@@ -61,6 +66,15 @@ for need in dist/src/main.js node_modules prisma/schema.prisma prisma/migrations
             build-info.json compat.json releases.json; do
   [[ -e "$need" ]] || die "$need is missing"
 done
+# Windows auto-start at boot (Task Scheduler task "ERP Server"), copied to the zip's top.
+win_service=(install-service.bat install-service.ps1 uninstall-service.bat erp-server-service.bat)
+if [[ $plat == win ]]; then
+  for f in "${win_service[@]}"; do [[ -f "deploy/exe/$f" ]] || die "deploy/exe/$f is missing"; done
+fi
+if [[ -n "${ERP_EXE:-}" ]]; then
+  [[ $plat == win ]] || die "ERP_EXE is for a win-x64 package only"
+  [[ -f "$ERP_EXE" ]] || die "ERP_EXE $ERP_EXE does not exist"
+fi
 node -e '
   const info = require("./build-info.json");
   if (String(info.build) !== process.argv[1]) { console.error(`build-info.json is for build ${info.build}`); process.exit(1); }
@@ -106,6 +120,10 @@ cp -R prisma/migrations prisma/seed "$stage/prisma/"
 cp -R assets "$stage/"
 cp package.json package-lock.json build-info.json compat.json releases.json "$stage/"
 cp deploy/exe/.env.example "$stage/.env.example"
+if [[ $plat == win ]]; then
+  for f in "${win_service[@]}"; do sed 's/\r$//; s/$/\r/' "deploy/exe/$f" >"$stage/$f"; done # CRLF for cmd
+  [[ -z "${ERP_EXE:-}" ]] || cp "$ERP_EXE" "$stage/erp-server.exe"
+fi
 # Never shipped, wherever they came from: maps (dist and node_modules), build-info
 # caches, stray engine backups, .env files.
 find "$stage" -type f \( -name '*.map' -o -name '*.tsbuildinfo' \) -delete
@@ -135,7 +153,7 @@ find "$stage" -type f \( -name '.env' -o -name '.env.*' \) ! -name '.env.example
 )
 
 # ---- content check (§2.2 step 9)
-node "$(dirname "${BASH_SOURCE[0]}")/check-package.mjs" "$zip" --platform "$plat" --build "$BUILD" ${COMMIT:+--commit "$COMMIT"}
+node "$(dirname "${BASH_SOURCE[0]}")/check-package.mjs" "$zip" --platform "$plat" --build "$BUILD" ${COMMIT:+--commit "$COMMIT"} ${ERP_EXE:+--exe}
 
 # ---- sha256 (§2.2 step 10)
 sha="$(sha256sum "$zip" | cut -d' ' -f1)"

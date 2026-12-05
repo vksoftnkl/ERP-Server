@@ -6,7 +6,7 @@
  * Node itself is 57 / 74 MB. Zstd builds faster (25 s vs ~170 s) but is 7 MB
  * bigger and doubled the server's memory in testing; None is 179 MB on Linux.
  *
- *   node scripts/build-exe.js [win|linux] [--out <dir>] [--compress Brotli|GZip|Zstd|None]
+ *   node scripts/build-exe.js [win|linux] [--out <dir>] [--compress Brotli|GZip|Zstd|None] [--no-bytecode]
  *
  *   win   (default) -> release/erp-server-win/erp-server.exe
  *   linux           -> release/erp-server-linux-x64/erp-server
@@ -20,8 +20,17 @@
  * Windows, start-erp-server.sh on Linux). The Linux folder also gets
  * run-erp-server.sh (the double-click launcher) and install-service.sh /
  * uninstall-service.sh / erp-server-service.sh, which set the server up as a
- * systemd service that starts at boot. The templates live in deploy/exe/.
+ * systemd service that starts at boot. The Windows folder gets
+ * install-service.bat (+ .ps1) / uninstall-service.bat / erp-server-service.bat,
+ * which do the same with a Task Scheduler task. The templates live in deploy/exe/.
  * The dev .env is never packed.
+ *
+ * Bytecode: pkg normally stores dist/ as V8 bytecode made by the BUILDING machine's
+ * Node. A cross build (win on Linux, or the other way) gives bytecode the target's V8
+ * rejects at start ("V8 rejected the bytecode cache", 12-04, the exe never started on
+ * Windows). So a cross build, or --no-bytecode, packs plain JavaScript instead
+ * (--no-bytecode --public-packages "*" --public). The compiled JS can then be read
+ * inside the exe, as it can in the release zip's dist/ anyway.
  *
  * The Linux build carries Prisma's debian-openssl-3.0.x engine, so the target
  * needs OpenSSL 3 (Ubuntu 22.04+, Debian 12+, RHEL 9+) and glibc 2.28+.
@@ -61,7 +70,8 @@ const TARGETS = {
     engine: 'node_modules/.prisma/client/query_engine-windows.dll.node',
     eol: '\r\n',
     launcher: 'start-erp-server.bat',
-    extras: [],
+    // Auto-start at boot (Task Scheduler task "ERP Server", runs as SYSTEM).
+    extras: ['install-service.bat', 'install-service.ps1', 'uninstall-service.bat', 'erp-server-service.bat'],
   },
   linux: {
     pkgTarget: `${NODE_RANGE}-linux-x64`,
@@ -85,6 +95,7 @@ function parseArgs(argv) {
   let targetName = 'win';
   let outDir = null;
   let compress = DEFAULT_COMPRESSION;
+  let noBytecode = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--out') {
@@ -95,14 +106,17 @@ function parseArgs(argv) {
       compress = COMPRESSIONS.find((c) => c.toLowerCase() === String(argv[i + 1]).toLowerCase());
       i += 1;
       if (!compress) fail(`--compress takes one of ${COMPRESSIONS.join(', ')}.`);
+    } else if (arg === '--no-bytecode') {
+      noBytecode = true;
     } else if (TARGETS[arg]) {
       targetName = arg;
     } else {
-      fail(`Unknown argument "${arg}". Usage: node scripts/build-exe.js [win|linux] [--out <dir>] [--compress ${COMPRESSIONS.join('|')}]`);
+      fail(`Unknown argument "${arg}". Usage: node scripts/build-exe.js [win|linux] [--out <dir>] [--compress ${COMPRESSIONS.join('|')}] [--no-bytecode]`);
     }
   }
   const target = TARGETS[targetName];
-  return { targetName, target, compress, outDir: outDir ? path.resolve(outDir) : target.outDir };
+  const crossBuild = (targetName === 'win') !== (process.platform === 'win32');
+  return { targetName, target, compress, bytecode: !noBytecode && !crossBuild, crossBuild, outDir: outDir ? path.resolve(outDir) : target.outDir };
 }
 
 function read(rel) {
@@ -177,8 +191,9 @@ function buildConfig(target) {
     }
   }
 
-  // dist/ itself is not listed: pkg follows its requires from main.js and stores
-  // it as V8 bytecode only, so the compiled source is not readable in the exe.
+  // dist/ itself is not listed: pkg follows its requires from main.js. With
+  // bytecode (a native build) it is stored as V8 bytecode only; a cross build or
+  // --no-bytecode stores the plain compiled JavaScript (see the header).
   const assets = [
     ...prismaFiles,
     // The boot seed reads prisma/seed through its __dirname fallback. Migrations
@@ -213,7 +228,16 @@ function buildConfig(target) {
       ignore,
       // pdfkit's entry and its standard-font modules are loaded through the
       // "imports" map that the patches rewrite, so list them for compilation.
-      scripts: ['node_modules/pdfkit/js/pdfkit.js', 'node_modules/pdfkit/js/output.cjs', 'node_modules/pdfkit/js/standard-fonts/*.cjs'],
+      // generator-function / async-function (exceljs, since Customer Import) have an
+      // array-form "exports" pkg does not follow: it packs only "main" (legacy.js)
+      // while Node loads index.js.
+      scripts: [
+        'node_modules/pdfkit/js/pdfkit.js',
+        'node_modules/pdfkit/js/output.cjs',
+        'node_modules/pdfkit/js/standard-fonts/*.cjs',
+        'node_modules/generator-function/index.js',
+        'node_modules/async-function/index.js',
+      ],
       patches: buildPatches(),
       targets: [target.pkgTarget],
     },
@@ -239,12 +263,18 @@ function relocate(config) {
   };
 }
 
-function runPkg(target, outFile, compress) {
-  const args = ['--yes', PKG_PACKAGE, '--config', CONFIG_FILE, '--fallback-to-source', '--compress', compress, '--output', outFile, path.join(ROOT, 'dist', 'src', 'main.js')];
+function runPkg(target, outFile, compress, bytecode) {
+  const noBytecode = bytecode ? [] : ['--no-bytecode', '--public-packages', '*', '--public'];
+  // Node 22 resolves the "module-sync" export condition to an .mjs file that pkg does
+  // not pack (generator-function / async-function, via exceljs): the exe died at start
+  // with "Cannot find module ...generator-function/require.mjs". With require(esm)
+  // off, those packages load their CommonJS file. Nothing in dist/ needs require(esm).
+  const nodeOptions = ['--options', 'no-experimental-require-module'];
+  const args = ['--yes', PKG_PACKAGE, '--config', CONFIG_FILE, '--fallback-to-source', ...noBytecode, ...nodeOptions, '--compress', compress, '--output', outFile, path.join(ROOT, 'dist', 'src', 'main.js')];
   const isWin = process.platform === 'win32';
   // On Windows npx is a .cmd and needs a shell, so quote the paths (the repo path has a space).
   const shellArgs = isWin ? args.map((a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)) : args;
-  console.log(`[build-exe] npx ${PKG_PACKAGE} -> ${target.pkgTarget}, compress=${compress}`);
+  console.log(`[build-exe] npx ${PKG_PACKAGE} -> ${target.pkgTarget}, compress=${compress}, ${bytecode ? 'bytecode' : 'no bytecode (plain JS)'}`);
   const result = spawnSync(isWin ? 'npx.cmd' : 'npx', shellArgs, { cwd: ROOT, stdio: 'inherit', shell: isWin });
   if (result.error) return `Could not start npx: ${result.error.message}`;
   if (result.status !== 0) return `pkg exited with code ${result.status}.`;
@@ -257,7 +287,8 @@ function copyTemplate(name, destDir, eol) {
 }
 
 function main() {
-  const { targetName, target, compress, outDir } = parseArgs(process.argv.slice(2));
+  const { targetName, target, compress, bytecode, crossBuild, outDir } = parseArgs(process.argv.slice(2));
+  if (crossBuild) console.log(`[build-exe] cross build (${process.platform} -> ${targetName}): bytecode off, or the target's V8 rejects it at start`);
 
   const mainJs = path.join(ROOT, 'dist', 'src', 'main.js');
   if (!fs.existsSync(mainJs)) fail('dist/src/main.js is missing. Run "npm run build" first.');
@@ -275,7 +306,7 @@ function main() {
   fs.writeFileSync(CONFIG_FILE, `${JSON.stringify(relocate(config), null, 2)}\n`);
   let error;
   try {
-    error = runPkg(target, tempExe, compress);
+    error = runPkg(target, tempExe, compress, bytecode);
   } finally {
     fs.rmSync(CONFIG_DIR, { recursive: true, force: true });
   }

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Release pipeline §2.2 step 9: the content check of a backend release zip.
 //
-//   node ci/backend/check-package.mjs <zip> [--platform win|linux] [--build <n>] [--commit <sha>]
+//   node ci/backend/check-package.mjs <zip> [--platform win|linux] [--build <n>] [--commit <sha>] [--exe]
+//   (--exe: erp-server.exe must be in a win package too)
 //
 // Lists the zip (its own reader: ZIP64 aware, no unzip/7z needed, same result on
 // the Windows and Linux runners) and fails when
@@ -29,6 +30,7 @@ const option = (name, fallback = null) => {
 const platform = option('platform', 'win');
 const expectBuild = option('build');
 const expectCommit = option('commit');
+const expectExe = args.includes('--exe');
 if (!zipPath || !['win', 'linux'].includes(platform)) {
   console.error('usage: check-package.mjs <zip> [--platform win|linux] [--build <n>] [--commit <sha>]');
   process.exit(2);
@@ -149,6 +151,9 @@ const REQUIRED = [
   'compat.json',
   'releases.json',
   '.env.example',
+  // Windows auto-start at boot (deploy/exe), and the packed exe when asked for.
+  ...(win ? ['install-service.bat', 'install-service.ps1', 'uninstall-service.bat', 'erp-server-service.bat'] : []),
+  ...(win && expectExe ? ['erp-server.exe'] : []),
 ];
 
 // [rule, why]. Paths are relative to the top folder.

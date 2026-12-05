@@ -29,6 +29,9 @@
 #   PRISMA_CLI_BINARY_TARGETS=windows        schema-engine-windows.exe (prisma migrate deploy)
 #   binaryTargets ["native","windows"]       query_engine-windows.dll.node in the Prisma client
 #   node.exe                                 nodejs.org, the .nvmrc version, sha256-checked
+#   erp-server.exe                           scripts/build-exe.js win over the same dist/ and
+#                                            Windows node_modules, as plain JS (a Linux build's
+#                                            V8 bytecode is rejected on Windows)
 # Linux-only engines are removed, and check-package.mjs --platform win proves every Windows
 # piece is in the zip.
 set -euo pipefail
@@ -151,6 +154,7 @@ cleanup() {
   git worktree remove --force "$src" 2>/dev/null || rm -rf "$src"
   git worktree prune
   rm -rf "$work/docs" # prisma-docs-generator writes ../../docs during npm ci
+  [[ -z "${exe_dir:-}" ]] || rm -rf "$exe_dir"
 }
 trap cleanup EXIT
 git worktree prune
@@ -179,7 +183,7 @@ maps="$(find dist -name '*.map' -type f | head -n 5)"
 BUILD="$build" COMMIT="$commit" VERSION="$version" node "$ci/write-package-files.mjs"
 
 # ---------------------------------------------------------------- 6. Windows runtime
-step "6/8 Windows production dependencies + node.exe"
+step "6/8 Windows production dependencies + node.exe + erp-server.exe"
 PRISMA_CLI_BINARY_TARGETS=windows npm ci --omit=dev --os=win32 --cpu=x64 --no-audit --no-fund --loglevel=error
 # (package.sh drops the Linux Prisma engines from a win-x64 zip.)
 rm -rf node_modules/msgpackr-extract/build # a Linux compile, if npm made one; the win32 prebuild is used
@@ -195,11 +199,16 @@ if [[ ! -f "$node_exe" ]] || [[ "$(sha256sum "$node_exe" | cut -d' ' -f1)" != "$
   mv -f "$node_exe.tmp" "$node_exe"
 fi
 note "node.exe v$node_want sha256 ok"
+exe_dir="$work/exe-b$build"
+rm -rf "$exe_dir"
+node scripts/build-exe.js win --out "$exe_dir" --no-bytecode
+[[ -f "$exe_dir/erp-server.exe" ]] || die "scripts/build-exe.js made no $exe_dir/erp-server.exe"
+note "erp-server.exe built ($(( $(wc -c <"$exe_dir/erp-server.exe") / 1048576 )) MB)"
 
 # ---------------------------------------------------------------- 7. zip
 step "7/8 package, content check, sha256"
 BUILD="$build" COMMIT="$commit" VERSION="$version" TARGET=win-x64 NODE_EXE="$node_exe" \
-  OUT_DIR="$out" PACKAGE_MOVE=1 bash "$ci/package.sh"
+  ERP_EXE="$exe_dir/erp-server.exe" OUT_DIR="$out" PACKAGE_MOVE=1 bash "$ci/package.sh"
 name="vknex-backend-$version-b$build-win-x64"
 zip="$out/$name.zip"
 rm -rf "${out:?}/$name" # the unzipped staging folder; the zip + .sha256 stay
