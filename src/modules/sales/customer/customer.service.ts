@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { AccLedgerMaster, Customer, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
@@ -31,6 +31,15 @@ import {
 } from './types/customer-api.types';
 import { CUSTOMER_RIGHT_PREFIX, CustomerErrorCode } from './types/customer-error-codes';
 import { assertGstinFree, gstinCheckNeeded } from '../../../common/party/party-gstin-duplicate';
+import {
+  buildNameOffer,
+  holderOf,
+  loadNameHolders,
+  nameExistsParams,
+  offerCandidateNames,
+  offerHolderOf,
+  type NameOfferHolder,
+} from '../../../common/party/party-name-offer';
 import {
   DEFAULT_ACTOR,
   SalesWriteClient,
@@ -82,10 +91,9 @@ function rethrowLedgerNameClash(error: unknown): void {
   if (!errors.some((detail) => detail.code === AccountLedgerErrorCode.NAME_TAKEN)) {
     return;
   }
-  throwSalesConflict<CustomerErrorDetail, CustomerErrorResponse>(
-    'Customer name already exists for this company',
-    [CUSTOMER_NAME_EXISTS_DETAIL],
-  );
+  throwSalesConflict<CustomerErrorDetail, CustomerErrorResponse>(CUSTOMER_NAME_EXISTS_MESSAGE, [
+    CUSTOMER_NAME_EXISTS_DETAIL,
+  ]);
 }
 // R4 — the ledger-name unique indexes (uq_led_name_company / uq_led_name_shared, on
 // lower(led_name)). Two saves of one new name can both pass the ledger's pre-check; the
@@ -108,6 +116,27 @@ const CUSTOMER_NAME_EXISTS_DETAIL: CustomerErrorDetail = {
   message: 'Duplicate customer name is not allowed for this company',
   code: CustomerErrorCode.NAME_EXISTS,
 };
+const CUSTOMER_NAME_EXISTS_MESSAGE = 'Customer name already exists for this company';
+/** The second argument of `save` (Customer Import plan rev 3 decision 23). */
+export interface CustomerSaveOptions {
+  /** The History note of a create, in place of "Customer created". */
+  auditNote?: string;
+  /**
+   * Runs inside a create's transaction, after the customer row and its History line (Customer
+   * Import Addendum L: the wallet and the opening loyalty points). A throw rolls the customer
+   * back with it. An update never calls it.
+   */
+  afterCreate?: (tx: Prisma.TransactionClient, created: CustomerPayload) => Promise<void>;
+}
+// The CUSTOMER_NAME_EXISTS detail an error carries, if it is that refusal.
+function nameExistsDetailOf(error: unknown): CustomerErrorDetail | null {
+  if (!(error instanceof ConflictException)) {
+    return null;
+  }
+  const body = error.getResponse() as { errors?: CustomerErrorDetail[] } | string;
+  const errors = typeof body === 'object' && Array.isArray(body.errors) ? body.errors : [];
+  return errors.find((detail) => detail.code === CustomerErrorCode.NAME_EXISTS) ?? null;
+}
 const CUSTOMER_OPTIONAL_FIELDS = [
   'cusTitle',
   'cusShort',
@@ -239,6 +268,7 @@ function toLedgerItCollectionFlags(saveCustomerDto: SaveCustomerDto): {
 type CustomerWriteClient = SalesWriteClient;
 @Injectable()
 export class CustomerService {
+  private readonly logger = new Logger(CustomerService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditLogService: AuditLogService,
@@ -247,7 +277,12 @@ export class CustomerService {
     private readonly partyBalanceService: PartyBalanceService,
     private readonly partySyncService: PartySyncService,
   ) {}
-  async save(saveCustomerDto: SaveCustomerDto): Promise<CustomerSavePayload> {
+  // Customer Import plan rev 3 decision 23: `auditNote` replaces the History note of a create
+  // ("Imported from <file>, row N"); an update keeps its own notes.
+  async save(
+    saveCustomerDto: SaveCustomerDto,
+    options: CustomerSaveOptions = {},
+  ): Promise<CustomerSavePayload> {
     if (saveCustomerDto.cusId) {
       // A client may echo the link it created the customer with; only a different ledger is wrong.
       if (saveCustomerDto.cusLinkLedId && saveCustomerDto.cusLinkLedId !== saveCustomerDto.cusId) {
@@ -261,7 +296,7 @@ export class CustomerService {
       }
       return this.updateCustomer(saveCustomerDto);
     }
-    return this.createCustomer(saveCustomerDto);
+    return this.createCustomer(saveCustomerDto, options.auditNote ?? null, options.afterCreate);
   }
   async getById(cusId: string): Promise<CustomerPayload> {
     const record = await this.prisma.customer.findFirst({
@@ -441,7 +476,11 @@ export class CustomerService {
       };
     });
   }
-  private async createCustomer(saveCustomerDto: SaveCustomerDto): Promise<CustomerSavePayload> {
+  private async createCustomer(
+    saveCustomerDto: SaveCustomerDto,
+    auditNote: string | null = null,
+    afterCreate?: CustomerSaveOptions['afterCreate'],
+  ): Promise<CustomerSavePayload> {
     try {
       return await this.prisma.$transaction(async (tx) => {
         // Notes 81: with cusLinkLedId the customer joins an existing party ledger instead of
@@ -504,7 +543,8 @@ export class CustomerService {
           confirmed: dto.cusGstinConfirmed,
         });
         if (linkLedger) {
-          const linked = await this.createCustomerOnLedger(tx, data, linkLedger);
+          const linked = await this.createCustomerOnLedger(tx, data, linkLedger, auditNote);
+          await afterCreate?.(tx, linked);
           const supplierLive = (await this.findSupplierRole(tx, linkLedger.ledId)) !== null;
           return {
             ...(await this.withLastBilled(tx, linked)),
@@ -547,18 +587,18 @@ export class CustomerService {
             originalRecord: null,
             modifiedRecord: payload,
             userId: createdBy,
-            notes: 'Customer created',
+            notes: auditNote ?? 'Customer created',
           },
           tx,
         );
+        await afterCreate?.(tx, payload);
         return { ...payload, partySync: { ...NO_PARTY_SYNC, fields: [] } };
       });
     } catch (error: unknown) {
-      if (isLedgerNameUniqueViolation(error)) {
-        throwSalesConflict<CustomerErrorDetail, CustomerErrorResponse>(
-          'Customer name already exists for this company',
-          [CUSTOMER_NAME_EXISTS_DETAIL],
-        );
+      // Customer Import plan rev 3 §5.5: a NEW customer's taken name (the ledger pre-check or
+      // the race) is refused with the offer, built after the rollback.
+      if (isLedgerNameUniqueViolation(error) || nameExistsDetailOf(error)) {
+        await this.throwNameExistsWithOffer(saveCustomerDto);
       }
       throwOnUniqueConstraintError<CustomerErrorDetail, CustomerErrorResponse>(
         error,
@@ -587,6 +627,7 @@ export class CustomerService {
     tx: CustomerWriteClient,
     data: Prisma.CustomerUncheckedCreateInput,
     ledger: AccLedgerMaster,
+    auditNote: string | null = null,
   ): Promise<CustomerPayload> {
     const cusId = ledger.ledId;
     const previous = await tx.customer.findUnique({ where: { cusId } });
@@ -628,9 +669,9 @@ export class CustomerService {
         originalRecord: previous ? this.toPayload(previous) : null,
         modifiedRecord: payload,
         userId: saved.cusModifiedBy,
-        notes: previous
-          ? 'Customer restored on its existing ledger'
-          : 'Customer created on an existing ledger',
+        notes:
+          auditNote ??
+          (previous ? 'Customer restored on its existing ledger' : 'Customer created on an existing ledger'),
       },
       tx,
     );
@@ -712,6 +753,8 @@ export class CustomerService {
   }
   private async updateCustomer(saveCustomerDto: SaveCustomerDto): Promise<CustomerSavePayload> {
     const cusId = saveCustomerDto.cusId!;
+    // The name and company the linked ledger's name check runs on, for the holder of a refusal.
+    let ledgerNameScope: { name: string; companyId: string | null } | null = null;
     try {
       return await this.prisma.$transaction(async (tx) => {
         // D4: the ledger row first, so a customer save and a supplier save of one party
@@ -846,6 +889,10 @@ export class CustomerService {
           if (supplierRole) {
             ledgerDto.ledIsActive = updated.cusIsActive || supplierRole.supIsActive;
           }
+          ledgerNameScope = {
+            name: ledgerDto.ledName,
+            companyId: companySent ? nextCompanyId : (linkedLedger.ledCompanyId ?? null),
+          };
           try {
             await this.accountLedgerMastersService.updateLedgerWithinTx(ledgerDto, tx);
           } catch (error: unknown) {
@@ -891,11 +938,14 @@ export class CustomerService {
         return { ...(await this.withLastBilled(tx, payload)), partySync };
       });
     } catch (error: unknown) {
-      if (isLedgerNameUniqueViolation(error)) {
-        throwSalesConflict<CustomerErrorDetail, CustomerErrorResponse>(
-          'Customer name already exists for this company',
-          [CUSTOMER_NAME_EXISTS_DETAIL],
-        );
+      // Plan rev 3, decision 49: a rename gets no offer, only the holder (offer "no"). The
+      // shared-supplier check already names its holder.
+      const nameExists = nameExistsDetailOf(error);
+      if (nameExists && 'offer' in nameExists) {
+        throw error;
+      }
+      if (isLedgerNameUniqueViolation(error) || nameExists) {
+        await this.throwNameExistsOnRename(ledgerNameScope, cusId);
       }
       throwOnUniqueConstraintError<CustomerErrorDetail, CustomerErrorResponse>(
         error,
@@ -1136,19 +1186,111 @@ export class CustomerService {
         supName: { equals: name, mode: 'insensitive' },
         supId: { not: ownId },
       },
-      select: { supId: true },
+      select: { supId: true, supName: true },
     });
     if (clash) {
-      throwSalesConflict<CustomerErrorDetail, CustomerErrorResponse>(
-        'Customer name already exists for this company',
-        [
-          {
-            ...CUSTOMER_NAME_EXISTS_DETAIL,
-            message: 'Another supplier of this company has this name; the shared supplier would clash',
-          },
-        ],
-      );
+      // Plan rev 3, decision 49: a rename, so the holder and offer "no", no suggestions.
+      const holder: NameOfferHolder = {
+        id: clash.supId,
+        name: clash.supName ?? name,
+        kind: 'SUPPLIER',
+      };
+      throwSalesConflict<CustomerErrorDetail, CustomerErrorResponse>(CUSTOMER_NAME_EXISTS_MESSAGE, [
+        {
+          ...CUSTOMER_NAME_EXISTS_DETAIL,
+          message: 'Another supplier of this company has this name; the shared supplier would clash',
+          offer: 'no',
+          params: nameExistsParams(holder, name),
+          holder,
+        },
+      ]);
     }
+  }
+  /**
+   * Customer Import plan rev 3 §4.5 / §5.5 — the 409 CUSTOMER_NAME_EXISTS of a NEW customer,
+   * with the offer: the holder, "<name> (<area>)" / "<name> (<mobile>)" with free / usable /
+   * reason, and the "looks like the same customer" warnings. Built after the save rolled
+   * back: one area read and one ledger query, only on a refused save. If building it fails,
+   * the plain refusal still goes out (offer "no", no suggestions).
+   */
+  private async throwNameExistsWithOffer(dto: SaveCustomerDto): Promise<never> {
+    const name = (dto.cusName ?? '').trim();
+    let detail: CustomerErrorDetail;
+    try {
+      const area = dto.cusAreaId
+        ? await this.prisma.areaMaster.findFirst({
+            where: { armId: dto.cusAreaId },
+            select: { armName: true },
+          })
+        : null;
+      const areaName = area?.armName ?? null;
+      const holders = await loadNameHolders(this.prisma, {
+        names: offerCandidateNames(name, areaName, dto.cusPhone1),
+        companyId: dto.cusCompanyId ?? null,
+      });
+      const offer = buildNameOffer({
+        name,
+        areaId: dto.cusAreaId,
+        areaName,
+        mobile: dto.cusPhone1,
+        holders,
+      });
+      detail = {
+        ...CUSTOMER_NAME_EXISTS_DETAIL,
+        offer: offer.offer,
+        params: nameExistsParams(offer.holder, name),
+        holder: offer.holder,
+        suggestions: offer.suggestions,
+        looksSame: offer.looksSame,
+      };
+    } catch (lookupError: unknown) {
+      this.logger.warn(`Name offer not built: ${String(lookupError)}`);
+      detail = {
+        ...CUSTOMER_NAME_EXISTS_DETAIL,
+        offer: 'no',
+        params: nameExistsParams(null, name),
+        holder: null,
+        suggestions: [],
+        looksSame: [],
+      };
+    }
+    throwSalesConflict<CustomerErrorDetail, CustomerErrorResponse>(CUSTOMER_NAME_EXISTS_MESSAGE, [
+      detail,
+    ]);
+  }
+  /**
+   * Plan rev 3, decision 49 — a rename to a taken name: the same 409, with only the holder and
+   * offer "no" (the offer=no wording names the holder). No suggestions, no looksSame.
+   */
+  private async throwNameExistsOnRename(
+    scope: { name: string; companyId: string | null } | null,
+    cusId: string,
+  ): Promise<never> {
+    if (!scope) {
+      throwSalesConflict<CustomerErrorDetail, CustomerErrorResponse>(CUSTOMER_NAME_EXISTS_MESSAGE, [
+        CUSTOMER_NAME_EXISTS_DETAIL,
+      ]);
+    }
+    let holder: NameOfferHolder | null = null;
+    try {
+      const holders = await loadNameHolders(this.prisma, {
+        names: [scope.name],
+        companyId: scope.companyId,
+        excludeId: cusId,
+      });
+      const found = holderOf(scope.name, holders);
+      holder = found ? offerHolderOf(found) : null;
+    } catch (lookupError: unknown) {
+      this.logger.warn(`Name holder not read: ${String(lookupError)}`);
+    }
+    throwSalesConflict<CustomerErrorDetail, CustomerErrorResponse>(CUSTOMER_NAME_EXISTS_MESSAGE, [
+      {
+        ...CUSTOMER_NAME_EXISTS_DETAIL,
+        offer: 'no',
+        params: nameExistsParams(holder, scope.name),
+        holder,
+      },
+    ]);
   }
   // sales.customers.cus_state_code carries no foreign key to fixed.state_codes,
   // so nothing but this stops a customer being saved with a code that is not a
@@ -1353,8 +1495,9 @@ export class CustomerService {
     };
   }
 }
-// The party GST refusals (common/party/party-gst-type.ts) in the customer's codes.
-function customerGstRefusal(refusal: PartyGstRefusal): CustomerErrorDetail {
+// The party GST refusals (common/party/party-gst-type.ts) in the customer's codes. Exported
+// for the Customer Import's row check (plan rev 3 §5.3 step 6), so both say it alike.
+export function customerGstRefusal(refusal: PartyGstRefusal): CustomerErrorDetail {
   switch (refusal.kind) {
     case 'TYPE_INVALID':
       return {

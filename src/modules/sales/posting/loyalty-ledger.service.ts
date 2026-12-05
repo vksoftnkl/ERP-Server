@@ -13,11 +13,16 @@ import type {
   LoyaltyConsumeOptions,
   LoyaltyConsumeType,
   LoyaltyEarnResult,
+  LoyaltyEnrolInput,
   LoyaltyLedgerRowInput,
   LoyaltyLot,
   LoyaltyLotKey,
+  LoyaltyMemberSource,
+  LoyaltyOpeningInput,
+  LoyaltyOpeningResult,
   LoyaltyPreview,
   LoyaltyScheme,
+  LoyaltySchemeSource,
   LoyaltySrcDocType,
 } from './types/loyalty.types';
 
@@ -817,7 +822,7 @@ export class LoyaltyLedgerService {
    */
   async resolveMember(
     tx: Prisma.TransactionClient,
-    bill: LoyaltyBillSource,
+    bill: LoyaltyMemberSource,
     opts: { autoEnrol: boolean; isWalkIn: boolean; createdBy?: string } = {
       autoEnrol: true,
       isWalkIn: false,
@@ -868,7 +873,7 @@ export class LoyaltyLedgerService {
    */
   async resolveScheme(
     tx: Prisma.TransactionClient,
-    bill: LoyaltyBillSource,
+    bill: LoyaltySchemeSource,
     opts: { at?: string; forRedeem?: boolean } = {},
   ): Promise<LoyaltyScheme | null> {
     const wantTypes = opts.forRedeem ? ['REDEEM', 'BOTH'] : ['EARN', 'BOTH'];
@@ -936,6 +941,179 @@ export class LoyaltyLedgerService {
        LIMIT 1`;
 
     return rows.length === 0 ? null : toScheme(rows[0]);
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  //  Opening points — Customer Import Addendum L (05-12-2026)
+  // ═════════════════════════════════════════════════════════════════════════
+
+  /**
+   * A customer's wallet for opening points or a card: `resolveMember()` with auto-enrol, then
+   * the program (`lmb_lsc_id`, only when the wallet has none — the first program stays, as
+   * EARN's stamp) and the card (`lmb_card_no`, when given). A card on another live wallet of
+   * the company is refused by `ux_lmb_card_no` (a raw 23505); the caller words it.
+   */
+  async enrol(tx: Prisma.TransactionClient, input: LoyaltyEnrolInput): Promise<string> {
+    const memberId = await this.resolveMember(
+      tx,
+      {
+        companyId: input.companyId,
+        branchId: input.branchId,
+        accYear: input.accYear,
+        custId: input.custId,
+        docDate: input.enrolledOn,
+      },
+      { autoEnrol: true, isWalkIn: false, createdBy: input.createdBy ?? 'SYSTEM' },
+    );
+    if (!memberId) {
+      // resolveMember with autoEnrol and no walk-in always answers a wallet.
+      throw new Error(`No loyalty wallet could be opened for customer ${input.custId}`);
+    }
+    const cardNo = input.cardNo?.trim() ? input.cardNo.trim() : null;
+    await tx.$executeRaw`
+      UPDATE sales.loyalty_member
+         SET lmb_lsc_id      = COALESCE(lmb_lsc_id, ${input.schemeId}::uuid),
+             lmb_card_no     = COALESCE(${cardNo}::varchar, lmb_card_no),
+             lmb_modified_on = now(),
+             lmb_modified_by = ${input.createdBy ?? 'SYSTEM'}
+       WHERE lmb_id = ${memberId}::uuid`;
+    return memberId;
+  }
+
+  /**
+   * Opening points: ONE OPENING row through the one writer, so the lot and the wallet
+   * recompute exactly as an EARN's do. An OPENING row is a lot (`LOYALTY_LOT_TXN_TYPES`):
+   * spendable at once (no cooling period: the points were earned before this system), counted
+   * as earned by the member recompute and by Loyalty Status.
+   *
+   * Expiry: the date given, else the program's own rule from `txnDate` — `lotExpiry()`, the
+   * function EARN uses. Refused (as ADJUST's guards): points ≤ 0, a lapse before `txnDate`.
+   *
+   * Idempotent on its source FOR ONE WALLET: `lld_src_doc_id` is `md5('OPENING|member|srcKey')`,
+   * so a repeat of the call on the same wallet finds the row it wrote and writes nothing
+   * (`rowsWritten` 0); two racing calls queue on the wallet lock, and `ux_lld_src_row` stops a
+   * second row should one ever get past it. A caller that would open a NEW wallet on a retry
+   * must stop the retry itself (the Customer Import does: the row is then a Duplicate).
+   * `ck_lld_src_module` / `ck_lld_src_doc_type` admit no import module, so the row is filed as
+   * module SALES (default), document OTHER, with `srcRefno` naming the file and row.
+   */
+  async opening(
+    tx: Prisma.TransactionClient,
+    input: LoyaltyOpeningInput,
+  ): Promise<LoyaltyOpeningResult> {
+    if (!Number.isFinite(input.points) || input.points <= 0) {
+      throwSalesInvalid(
+        'Opening points must be more than zero',
+        SALES_ERROR_CODES.LOYALTY_CAP,
+        'points',
+      );
+    }
+    if (input.expiresOn && input.expiresOn < input.txnDate) {
+      throwSalesInvalid(
+        'A lot cannot lapse before the day it is given',
+        SALES_ERROR_CODES.LOYALTY_CAP,
+        'expiresOn',
+      );
+    }
+    const member = await this.lockMember(tx, input.memberId, input.companyId, ['CLOSED', 'MERGED']);
+    const docId = deterministicUuid(`OPENING|${input.memberId}|${input.srcKey}`);
+
+    const already = await tx.$queryRaw<
+      { lld_id: string; lld_acc_year: string; lld_points: Prisma.Decimal; expires_on: string | null }[]
+    >`
+      SELECT lld_id, lld_acc_year, lld_points,
+             to_char(lld_expires_on, 'YYYY-MM-DD') AS expires_on
+        FROM sales.loyalty_ledger
+       WHERE lld_src_doc_type = 'OTHER'
+         AND lld_src_doc_id   = ${docId}::uuid
+         AND lld_txn_type     = 'OPENING'
+         AND lld_is_deleted   = false
+       LIMIT 1`;
+    if (already.length > 0) {
+      return {
+        ledgerId: already[0].lld_id,
+        accYear: already[0].lld_acc_year,
+        docId,
+        points: Number(already[0].lld_points),
+        expiresOn: already[0].expires_on,
+        rowsWritten: 0,
+        balance: await this.balance(input.memberId, tx),
+      };
+    }
+
+    const scheme = await this.schemeById(tx, input.schemeId, input.companyId);
+    const expiresOn = input.expiresOn ?? lotExpiry(scheme, input.txnDate);
+    if (expiresOn && expiresOn < input.txnDate) {
+      throwSalesInvalid(
+        `Program "${scheme.name}" would lapse these points on ${expiresOn}, before ${input.txnDate}`,
+        SALES_ERROR_CODES.LOYALTY_CAP,
+        'expiresOn',
+      );
+    }
+    const points = round(input.points, 4);
+    const [written] = await this.writeLedgerRows(tx, [
+      {
+        compId: input.companyId,
+        branchId: input.branchId,
+        accYear: input.accYear,
+        memberId: input.memberId,
+        custId: member.custId,
+        lscId: scheme.lscId,
+        txnType: 'OPENING',
+        rowNo: 1,
+        points,
+        txnDate: input.txnDate,
+        expiresOn,
+        activeFrom: null,
+        srcModule: input.srcModule ?? 'SALES',
+        srcDocType: 'OTHER',
+        srcDocId: docId,
+        srcAccYear: input.accYear,
+        srcDocRefno: input.srcRefno.slice(0, 100),
+        remarks: input.remarks ? input.remarks.slice(0, 250) : null,
+        userId: input.userId ?? null,
+        deviceId: input.deviceId ?? null,
+        createdBy: input.createdBy ?? 'SYSTEM',
+      },
+    ]);
+    // The wallet names the first program it holds points of (as EARN's notes-91 stamp).
+    await tx.$executeRaw`
+      UPDATE sales.loyalty_member
+         SET lmb_lsc_id = ${scheme.lscId}::uuid
+       WHERE lmb_id = ${input.memberId}::uuid
+         AND lmb_lsc_id IS NULL`;
+
+    return {
+      ledgerId: written.id,
+      accYear: written.accYear,
+      docId,
+      points,
+      expiresOn,
+      rowsWritten: 1,
+      balance: await this.balance(input.memberId, tx),
+    };
+  }
+
+  /** One scheme of the company by id, live or not (the caller resolved it); 400 when none. */
+  private async schemeById(
+    tx: Prisma.TransactionClient,
+    lscId: string,
+    companyId: string,
+  ): Promise<LoyaltyScheme> {
+    const rows = await tx.$queryRaw<SchemeRow[]>`
+      SELECT s.*
+        FROM sales.loyalty_scheme s
+       WHERE s.lsc_id         = ${lscId}::uuid
+         AND s.lsc_comp_id    = ${companyId}::uuid
+         AND s.lsc_is_deleted = false`;
+    if (rows.length === 0) {
+      throwSalesInvalid(
+        `Loyalty program ${lscId} does not exist in this company`,
+        SALES_ERROR_CODES.LOYALTY_CAP,
+        'schemeId',
+      );
+    }
+    return toScheme(rows[0]);
   }
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -2575,8 +2753,11 @@ function award(
   return p;
 }
 
-/** `lsc_expiry_basis` — when this lot lapses, decided once at earn time. */
-function lotExpiry(scheme: LoyaltyScheme, docDate: string): string | null {
+/**
+ * `lsc_expiry_basis` — when this lot lapses, decided once at earn time. Exported for the
+ * Customer Import check (Addendum L), which shows the date `opening()` will write: one rule.
+ */
+export function lotExpiry(scheme: LoyaltyScheme, docDate: string): string | null {
   const d = new Date(`${docDate}T00:00:00Z`);
   switch (scheme.expiryBasis) {
     case 'EARN_DATE':

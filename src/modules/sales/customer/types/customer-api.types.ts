@@ -5,10 +5,29 @@ import type {
 } from 'src/common/types/module-api.types';
 import type { CustomerErrorCode } from './customer-error-codes';
 import type { PartySyncResult } from 'src/common/party/party-sync.service';
+import type {
+  NameExistsParams,
+  NameLooksSame,
+  NameOfferHolder,
+  NameSuggestion,
+} from 'src/common/party/party-name-offer';
 
 /** Notes 119: every refusal names its code — see customer-error-codes.ts. */
 export interface CustomerErrorDetail extends ModuleApiErrorDetail {
   code: CustomerErrorCode;
+  /**
+   * Customer Import plan rev 2 / 3 §4.5 — on CUSTOMER_NAME_EXISTS only. A NEW customer gets
+   * all five keys; a rename (and the shared-supplier name check) gets `offer: "no"`,
+   * `params` and `holder` only. `offer` picks the wording variant (offer=yes|no).
+   */
+  offer?: 'yes' | 'no';
+  params?: NameExistsParams;
+  /** Who holds the name; null when it could not be read. */
+  holder?: NameOfferHolder | null;
+  /** AREA then MOBILE, 0–2 items (new customer only). */
+  suggestions?: NameSuggestion[];
+  /** "Looks like the same customer" warnings, CUSTOMER holder only (new customer only). */
+  looksSame?: NameLooksSame[];
 }
 export type CustomerErrorResponse = ModuleApiErrorResponse<CustomerErrorDetail>;
 export type CustomerSuccessResponse<

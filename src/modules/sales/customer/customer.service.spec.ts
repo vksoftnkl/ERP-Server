@@ -297,6 +297,31 @@ describe('CustomerService', () => {
       });
     });
 
+    it('writes the import\'s History note in place of "Customer created" (Customer Import decision 23)', async () => {
+      await service.save(createDto(), { auditNote: 'Imported from customers.xlsx, row 4' });
+
+      expect(auditEntry()).toMatchObject({ action: 'New', notes: 'Imported from customers.xlsx, row 4' });
+    });
+
+    it('runs afterCreate inside the create\'s transaction with the new customer (Addendum L)', async () => {
+      const afterCreate = jest.fn().mockResolvedValue(undefined);
+
+      const saved = await service.save(createDto(), { auditNote: 'Imported from c.xlsx, row 2', afterCreate });
+
+      expect(afterCreate).toHaveBeenCalledTimes(1);
+      const [tx, created] = afterCreate.mock.calls[0];
+      expect(tx).toBe(prisma);
+      expect(created).toMatchObject({ cusId: saved.cusId, cusName: 'Ravi Stores' });
+      // After the History line, so a refused opening rolls the line back with the customer.
+      expect(audit.logEntityChange.mock.invocationCallOrder[0]).toBeLessThan(afterCreate.mock.invocationCallOrder[0]);
+    });
+
+    it('a throw in afterCreate refuses the save (the whole row fails)', async () => {
+      const afterCreate = jest.fn().mockRejectedValue(new Error('opening refused'));
+
+      await expect(service.save(createDto(), { afterCreate })).rejects.toThrow('opening refused');
+    });
+
     it('copies the shared fields it was sent onto the ledger under their ledger names', async () => {
       await service.save(
         createDto({
@@ -697,6 +722,17 @@ describe('CustomerService', () => {
           ],
         },
       });
+    });
+
+    it('takes the History note it is given (Customer Import decision 23)', async () => {
+      prisma.accLedgerMaster.findFirst.mockResolvedValue(ledgerRow());
+
+      await service.save(linkDto(), { auditNote: 'Imported from c.csv, row 9' });
+
+      expect(audit.logEntityChange).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'New', notes: 'Imported from c.csv, row 9' }),
+        expect.anything(),
+      );
     });
 
     it('accepts an untyped ledger that a live supplier already holds', async () => {
@@ -1683,6 +1719,326 @@ describe('CustomerService', () => {
         expect(refusal).toMatchObject({ status: 409, body: { errors: [{ code: 'PARTY_GSTIN_IN_USE' }] } });
         expect(gstinLookups()[0]).toContain(CUS_ID);
         expect(prisma.customer.update).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('the name offer (Customer Import plan rev 3, P1-N, §4.5 / §5.5)', () => {
+    const HOLDER_ID = '019c6f6c-be87-7a11-8905-36092c46e1a1';
+    const OTHER_AREA_ID = '019c6f6c-be87-7a11-8905-36092c46e1a2';
+    const isNameLookup = (strings: TemplateStringsArray) =>
+      strings.join('?').includes('regexp_replace(l.led_name');
+    /** One row of the name lookup (loadNameHolders). */
+    const holderRow = (overrides: Record<string, unknown> = {}) => ({
+      id: HOLDER_ID,
+      name: 'Ravi Stores',
+      company_id: null,
+      ledger_type: 'PARTY',
+      is_customer: true,
+      is_supplier: false,
+      area_id: OTHER_AREA_ID,
+      area_name: 'MUSIRI',
+      phone: '+91 98430 11223',
+      created_on: STAMP,
+      ...overrides,
+    });
+    /** $queryRaw: the name lookup answers `rows`, anything else []. */
+    const nameHolders = (rows: unknown[] | Error) =>
+      prisma.$queryRaw.mockImplementation((strings: TemplateStringsArray) =>
+        isNameLookup(strings)
+          ? rows instanceof Error
+            ? Promise.reject(rows)
+            : Promise.resolve(rows)
+          : Promise.resolve([]),
+      );
+    const nameLookups = () =>
+      prisma.$queryRaw.mock.calls.filter((call: unknown[]) =>
+        isNameLookup(call[0] as TemplateStringsArray),
+      );
+    const firstError = (refusal: { body: unknown }) =>
+      (refusal.body as { errors: Record<string, unknown>[] }).errors[0];
+
+    describe('a NEW customer (/customers/create with no cusId)', () => {
+      beforeEach(() => {
+        ledgers.createLedgerWithinTx.mockRejectedValue(ledgerNameTaken());
+        // Beat 4 is the area the new customer is in (the areaMaster mock).
+      });
+
+      it('G1: answers 409 CUSTOMER_NAME_EXISTS with the holder, two usable suggestions and offer "yes"', async () => {
+        nameHolders([holderRow()]);
+
+        const refusal = await refusalOf(service.save(createDto({ cusPhone1: '95000 11122' })));
+
+        expect(refusal.status).toBe(409);
+        expect(firstError(refusal)).toEqual({
+          field: 'cusName',
+          code: CustomerErrorCode.NAME_EXISTS,
+          message: 'Duplicate customer name is not allowed for this company',
+          offer: 'yes',
+          params: { holderWord: 'customer', holder: 'Ravi Stores' },
+          holder: {
+            id: HOLDER_ID,
+            name: 'Ravi Stores',
+            kind: 'CUSTOMER',
+            areaName: 'MUSIRI',
+            mobile: '9843011223',
+          },
+          suggestions: [
+            {
+              kind: 'AREA',
+              name: 'Ravi Stores (Beat 4)',
+              free: true,
+              usable: true,
+              reason: null,
+              reasonText: null,
+            },
+            {
+              kind: 'MOBILE',
+              name: 'Ravi Stores (9500011122)',
+              free: true,
+              usable: true,
+              reason: null,
+              reasonText: null,
+            },
+          ],
+          looksSame: [],
+        });
+        expect(prisma.customer.create).not.toHaveBeenCalled();
+        // One lookup for the name and both suggestions, in the customer's reach.
+        expect(nameLookups()).toHaveLength(1);
+        expect(nameLookups()[0]).toContainEqual([
+          'ravi stores',
+          'ravi stores (beat 4)',
+          'ravi stores (9500011122)',
+        ]);
+      });
+
+      it('reads the holders in the company the customer is saved in', async () => {
+        nameHolders([holderRow({ company_id: COMPANY_ID })]);
+
+        await refusalOf(service.save(createDto({ cusCompanyId: COMPANY_ID })));
+
+        expect(nameLookups()[0]).toContain(COMPANY_ID);
+      });
+
+      it('gives the same offer on the race (P2002 on uq_led_name_*)', async () => {
+        ledgers.createLedgerWithinTx.mockRejectedValue(
+          Object.assign(new Error('unique'), { code: 'P2002', meta: { target: 'uq_led_name_company' } }),
+        );
+        nameHolders([holderRow()]);
+
+        const refusal = await refusalOf(service.save(createDto({ cusPhone1: '9500011122' })));
+
+        expect(refusal.status).toBe(409);
+        expect(firstError(refusal)).toMatchObject({
+          code: CustomerErrorCode.NAME_EXISTS,
+          offer: 'yes',
+          holder: { id: HOLDER_ID, kind: 'CUSTOMER' },
+        });
+      });
+
+      it('G3: the holder in the same area → a looksSame AREA line, the AREA name still usable', async () => {
+        nameHolders([holderRow({ area_id: AREA_ID, area_name: 'Beat 4' })]);
+
+        const refusal = await refusalOf(service.save(createDto({ cusPhone1: '9500011122' })));
+
+        expect(firstError(refusal)).toMatchObject({
+          offer: 'yes',
+          suggestions: [{ kind: 'AREA', name: 'Ravi Stores (Beat 4)', usable: true }, { kind: 'MOBILE' }],
+          looksSame: [{ by: 'AREA', value: 'Beat 4', code: 'PARTY_NAME_OFFER_SAME_AREA' }],
+        });
+      });
+
+      it('G4: the holder with the same mobile → a looksSame MOBILE line, both still usable', async () => {
+        nameHolders([holderRow()]);
+
+        const refusal = await refusalOf(service.save(createDto({ cusPhone1: '098430 11223' })));
+
+        const detail = firstError(refusal);
+        expect(detail.looksSame).toEqual([
+          expect.objectContaining({ by: 'MOBILE', value: '9843011223', code: 'PARTY_NAME_OFFER_SAME_MOBILE' }),
+        ]);
+        expect((detail.suggestions as { usable: boolean }[]).map((s) => s.usable)).toEqual([true, true]);
+      });
+
+      it('G5: a mobile of fewer than 10 digits → MOBILE is NO_MOBILE', async () => {
+        nameHolders([holderRow()]);
+
+        const refusal = await refusalOf(service.save(createDto({ cusPhone1: '12345' })));
+
+        expect(firstError(refusal)).toMatchObject({
+          offer: 'yes',
+          suggestions: [
+            { kind: 'AREA', usable: true },
+            { kind: 'MOBILE', name: null, usable: false, reason: 'PARTY_NAME_OFFER_NO_MOBILE' },
+          ],
+        });
+      });
+
+      it('G6: both suggestions already taken → both TAKEN and offer "no"', async () => {
+        nameHolders([
+          holderRow(),
+          holderRow({ id: 'a', name: 'RAVI STORES (BEAT 4)', is_customer: false, ledger_type: 'EXPENSE' }),
+          holderRow({ id: 'b', name: 'Ravi Stores (9500011122)', is_customer: false, is_supplier: true }),
+        ]);
+
+        const refusal = await refusalOf(service.save(createDto({ cusPhone1: '9500011122' })));
+
+        expect(firstError(refusal)).toMatchObject({
+          offer: 'no',
+          suggestions: [
+            { kind: 'AREA', free: false, usable: false, reason: 'PARTY_NAME_OFFER_TAKEN' },
+            { kind: 'MOBILE', free: false, usable: false, reason: 'PARTY_NAME_OFFER_TAKEN' },
+          ],
+        });
+      });
+
+      it.each([
+        ['a supplier', { is_customer: false, is_supplier: true }, 'SUPPLIER', 'supplier'],
+        ['a party account', { is_customer: false, ledger_type: 'PARTY' }, 'PARTY', 'account'],
+        ['another account', { is_customer: false, ledger_type: 'EXPENSE' }, 'LEDGER', 'account'],
+      ])('G8 / G9: %s holds the name → its kind, suggestions as usual, no looksSame', async (_l, row, kind, word) => {
+        nameHolders([holderRow({ ...row, area_id: null, area_name: null, phone: null })]);
+
+        const refusal = await refusalOf(service.save(createDto({ cusPhone1: '9843011223' })));
+
+        expect(firstError(refusal)).toMatchObject({
+          offer: 'yes',
+          params: { holderWord: word, holder: 'Ravi Stores' },
+          holder: { id: HOLDER_ID, name: 'Ravi Stores', kind },
+          looksSame: [],
+        });
+        expect(firstError(refusal).holder).not.toHaveProperty('areaName');
+      });
+
+      it('still refuses, plainly (offer "no", no suggestions), when the offer cannot be built', async () => {
+        nameHolders(new Error('connection reset'));
+
+        const refusal = await refusalOf(service.save(createDto()));
+
+        expect(refusal.status).toBe(409);
+        expect(firstError(refusal)).toEqual({
+          ...{ field: 'cusName', code: CustomerErrorCode.NAME_EXISTS },
+          message: 'Duplicate customer name is not allowed for this company',
+          offer: 'no',
+          params: { holderWord: 'account', holder: 'Ravi Stores' },
+          holder: null,
+          suggestions: [],
+          looksSame: [],
+        });
+      });
+
+      it('G12: a link create (cusLinkLedId) never meets the name check, so no lookup', async () => {
+        ledgers.createLedgerWithinTx.mockReset();
+        prisma.accLedgerMaster.findFirst.mockResolvedValue(ledgerRow());
+
+        await service.save(
+          createDto({
+            cusLinkLedId: LEDGER_ID,
+            cusName: undefined,
+            cusStateName: '',
+            cusStateCode: '',
+            cusGstType: 'REGULAR',
+          }),
+        );
+
+        expect(nameLookups()).toHaveLength(0);
+        expect(prisma.customer.create).toHaveBeenCalled();
+      });
+    });
+
+    describe('a rename (cusId given): no offer (decision 49)', () => {
+      const updateDto = (overrides: Partial<SaveCustomerDto> = {}) =>
+        createDto({ cusId: CUS_ID, cusName: 'Lakshmi Traders', ...overrides });
+
+      beforeEach(() => {
+        prisma.customer.findFirst.mockResolvedValue(customerRow());
+        prisma.accLedgerMaster.findFirst.mockResolvedValue({
+          ledId: CUS_ID,
+          ledName: 'Ravi Stores',
+          ledGroupId: AREA_ID,
+          ledCompanyId: COMPANY_ID,
+        });
+      });
+
+      it('G10: answers 409 with the holder and offer "no", no suggestions, no looksSame', async () => {
+        ledgers.updateLedgerWithinTx.mockRejectedValue(ledgerNameTaken());
+        nameHolders([holderRow({ name: 'Lakshmi Traders', company_id: COMPANY_ID })]);
+
+        const refusal = await refusalOf(service.save(updateDto({ cusPhone1: '9843011223' })));
+
+        expect(refusal.status).toBe(409);
+        expect(firstError(refusal)).toEqual({
+          field: 'cusName',
+          code: CustomerErrorCode.NAME_EXISTS,
+          message: 'Duplicate customer name is not allowed for this company',
+          offer: 'no',
+          params: { holderWord: 'customer', holder: 'Lakshmi Traders' },
+          holder: {
+            id: HOLDER_ID,
+            name: 'Lakshmi Traders',
+            kind: 'CUSTOMER',
+            areaName: 'MUSIRI',
+            mobile: '9843011223',
+          },
+        });
+        // Only the name, in the ledger's company, leaving out the customer itself.
+        const lookup = nameLookups()[0];
+        expect(lookup).toContainEqual(['lakshmi traders']);
+        expect(lookup).toContain(COMPANY_ID);
+        expect(lookup).toContain(CUS_ID);
+      });
+
+      it('gives the same on the rename race (P2002)', async () => {
+        ledgers.updateLedgerWithinTx.mockRejectedValue(
+          Object.assign(new Error('unique'), { code: 'P2002', meta: { target: 'uq_led_name_company' } }),
+        );
+        nameHolders([holderRow({ name: 'Lakshmi Traders', is_customer: false, is_supplier: true })]);
+
+        const refusal = await refusalOf(service.save(updateDto()));
+
+        expect(firstError(refusal)).toMatchObject({
+          offer: 'no',
+          params: { holderWord: 'supplier', holder: 'Lakshmi Traders' },
+          holder: { kind: 'SUPPLIER' },
+        });
+        expect(firstError(refusal)).not.toHaveProperty('suggestions');
+        expect(firstError(refusal)).not.toHaveProperty('looksSame');
+      });
+
+      it('names the other supplier on the shared-supplier name check, with no lookup', async () => {
+        prisma.supplier.findFirst.mockImplementation(
+          async (args: { where?: Record<string, unknown>; select?: Record<string, unknown> }) => {
+            if (args.select?.supIsActive) return { supIsActive: true };
+            if (args.where?.supName) return { supId: HOLDER_ID, supName: 'Lakshmi Traders' };
+            if (args.select?.supGstType) return null;
+            return { supId: CUS_ID, supCompanyId: null, supIsActive: true, supName: 'Ravi Stores' };
+          },
+        );
+
+        const refusal = await refusalOf(service.save(updateDto()));
+
+        expect(firstError(refusal)).toMatchObject({
+          code: CustomerErrorCode.NAME_EXISTS,
+          message: 'Another supplier of this company has this name; the shared supplier would clash',
+          offer: 'no',
+          params: { holderWord: 'supplier', holder: 'Lakshmi Traders' },
+          holder: { id: HOLDER_ID, name: 'Lakshmi Traders', kind: 'SUPPLIER' },
+        });
+        expect(nameLookups()).toHaveLength(0);
+      });
+
+      it('falls back to "account" and the name sent when the holder cannot be read', async () => {
+        ledgers.updateLedgerWithinTx.mockRejectedValue(ledgerNameTaken());
+        nameHolders(new Error('connection reset'));
+
+        const refusal = await refusalOf(service.save(updateDto()));
+
+        expect(firstError(refusal)).toMatchObject({
+          offer: 'no',
+          params: { holderWord: 'account', holder: 'Lakshmi Traders' },
+          holder: null,
+        });
       });
     });
   });

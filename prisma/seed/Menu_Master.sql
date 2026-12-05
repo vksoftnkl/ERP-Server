@@ -51,9 +51,12 @@ INSERT INTO fixed.menu_master
      menu_icon_location_desktop, menu_icon_location_web, menu_icon_location_mobile,
      menu_is_active, menu_separator)
 VALUES
-    -- ============ &1 Sales (menu 1, 42 rows) ============
+    -- ============ &1 Sales (menu 1, 44 rows) ============
      (   1, NULL, '&1 Sales'                             , NULL                  , true ,  10.00, '0', NULL, NULL, true , false)
     ,(  10,    1, 'Customers'                            , 'CTRL+SHIFT+C'        , true ,  60.00, '0', NULL, NULL, true , true)
+    -- 313 Customer Import (20261205100000_customer_import, plan-customer-import-2026-12-04 rev 3 Q10 / Q11):
+    -- the Excel / CSV import of new customers, its own right, right after 10 Customers. Verbs below.
+    ,( 313,    1, 'Customer Import'                      , NULL                  , true ,  61.00, NULL, NULL, NULL, true , false)
     ,(  11,    1, 'Sales Order'                          , 'CTRL+SHIFT+S'        , true ,  30.00, NULL, NULL, NULL, true , false)
     ,(  12,    1, 'Sales Bill'                           , 'CTRL+S'              , true ,  10.00, '0', NULL, NULL, true , false)
     -- 13 Sales Return, re-added by 20261113160000_sale_return_screen (plan-sale-return v5 §5.4)
@@ -563,6 +566,16 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE}'
  WHERE menu_id = 312
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Customer Import (313, 20261205100000_customer_import, plan-customer-import-2026-12-04 rev 3 Q10): its own right,
+-- ticked per user (Create on Customers 10 does not imply it). VIEW opens the screen, downloads the template, checks a
+-- file and saves the problem rows; CREATE imports. No user_menus rows here: the admin ticks each right (rule 11-20);
+-- the migration grants VIEW + CREATE to VKPOS only, for the tests. The migration sets the same list; this catches a
+-- fresh database. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE}'
+ WHERE menu_id = 313
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

@@ -61,7 +61,15 @@ export class CustomerController {
     description:
       'Menu-10 right: create (no cusId) or edit (cusId) — 403 CUSTOMER_RIGHT_CREATE / _EDIT. ' +
       '409 PARTY_GSTIN_IN_USE (confirmable) when the GST No is new or changed and another supplier / ' +
-      'customer / ledger of the company holds it; re-post with cusGstinConfirmed: true to save anyway.',
+      'customer / ledger of the company holds it; re-post with cusGstinConfirmed: true to save anyway. ' +
+      '409 CUSTOMER_NAME_EXISTS (field cusName) when another account in reach has the name. For a NEW ' +
+      'customer (no cusId) the error item also carries the name offer: offer ("yes" when a suggestion ' +
+      'is usable, else "no"), params {holderWord, holder}, holder {id, name, kind CUSTOMER|SUPPLIER|' +
+      'PARTY|LEDGER, areaName + mobile for a customer}, suggestions [{kind AREA|MOBILE, name, free, ' +
+      'usable, reason PARTY_NAME_OFFER_TAKEN|_NO_MOBILE|_TOO_LONG|null, reasonText}] and looksSame ' +
+      '[{by AREA|MOBILE, value, code PARTY_NAME_OFFER_SAME_AREA|_SAME_MOBILE, text}] (warnings only). ' +
+      'Re-post the same body with the chosen cusName. A rename (cusId) gets only offer "no", params ' +
+      'and holder.',
   })
   @ApiCreatedResponse({ type: CustomerSuccessSaveDto })
   @ApiBadRequestResponse({ type: CustomerErrorResponseDto })

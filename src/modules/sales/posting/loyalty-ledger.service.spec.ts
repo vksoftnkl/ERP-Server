@@ -106,6 +106,7 @@ type Db = {
   lapsed: unknown[];
   lapsedCoupons: unknown[];
   redeemedLots: unknown[];
+  openings: unknown[];
 };
 
 const lotRow = (id: string, balance: number, overrides: Record<string, unknown> = {}) => ({
@@ -150,6 +151,7 @@ function fakeDb(overrides: Partial<Db> = {}) {
     lapsed: [],
     lapsedCoupons: [],
     redeemedLots: [{ lld_lsc_id: SCHEME_ID, expires_on: null, never: false }],
+    openings: [],
     ...overrides,
   };
   let lld = 0;
@@ -159,6 +161,7 @@ function fakeDb(overrides: Partial<Db> = {}) {
       return [{ lld_id: `lld-${++lld}`, lld_acc_year: YEAR }];
     }
     if (sql.includes('INSERT INTO sales.loyalty_member')) return [{ lmb_id: 'new-member' }];
+    if (sql.includes("lld_txn_type     = 'OPENING'")) return db.openings;
     if (sql.includes('lmb_status, lmb_branch_id')) return db.lockMember;
     if (sql.includes('SELECT lmb_comp_id, lmb_cust_id')) return db.consumeMember;
     if (sql.includes('SELECT lmb_balance_points')) return [{ lmb_balance_points: db.balance }];
@@ -782,6 +785,236 @@ describe('LoyaltyLedgerService', () => {
         '2026-10-19',
         'cashier1',
       ]);
+    });
+  });
+
+  // Customer Import Addendum L (05-12-2026): opening points and the wallet they go on.
+  describe('opening', () => {
+    const openingScheme = (over: Record<string, unknown> = {}) => ({
+      lsc_id: SCHEME_ID, lsc_code: 'GOLD', lsc_name: 'Gold rewards', lsc_type: 'BOTH', lsc_priority: 5,
+      lsc_apply_on: 'BILL_AMOUNT', lsc_calc_on_amount_type: 'NET_AMOUNT', lsc_include_tax: true,
+      lsc_bill_type: 'ALL', lsc_item_scope: 'ALL', lsc_branch_scope: 'ALL', lsc_cust_scope: 'ALL',
+      lsc_min_bill_amount: null, lsc_max_earn_points: null, lsc_earn_on_discounted: true,
+      lsc_earn_on_charges: false, lsc_earn_with_redeem: false, lsc_rounding_method: 'FLOOR',
+      lsc_points_decimals: 2, lsc_allow_point_redeem: true, lsc_redeem_value_per_point: null,
+      lsc_min_redeem_points: null, lsc_max_redeem_points: null, lsc_max_redeem_perc: null,
+      lsc_redeem_min_bill_amount: null, lsc_redeem_multiple: null, lsc_redeem_tender_id: null,
+      lsc_expiry_basis: 'EARN_DATE', lsc_points_valid_days: 365, lsc_activation_days: 7,
+      lsc_return_mode: 'REVERSE', lsc_start_date: null, lsc_end_date: null, lsc_pool_mode: null,
+      lsc_allow_cross_branch_redeem: true,
+      ...over,
+    }); // prettier-ignore
+    const input = {
+      companyId: COMPANY_ID,
+      branchId: BRANCH_ID,
+      accYear: YEAR,
+      memberId: MEMBER_ID,
+      schemeId: SCHEME_ID,
+      points: 250,
+      txnDate: '2026-12-05',
+      srcKey: 'CUSTOMER_IMPORT|abc|row 4',
+      srcRefno: 'customers.xlsx row 4',
+      createdBy: 'VKPOS',
+    };
+
+    it('writes ONE OPENING lot with the program’s own expiry from the day, then the wallet', async () => {
+      const { client, queryRaw, executeRaw } = fakeDb({ schemes: [openingScheme()], balance: 250 });
+
+      const result = await service.opening(client, input);
+
+      const rows = ledgerRows(queryRaw);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        compId: COMPANY_ID,
+        branchId: BRANCH_ID,
+        accYear: YEAR,
+        memberId: MEMBER_ID,
+        custId: CUST_ID,
+        lscId: SCHEME_ID,
+        txnType: 'OPENING',
+        rowNo: 1,
+        points: '250.0000',
+        txnDate: '2026-12-05',
+        // EARN's lotExpiry: EARN_DATE + 365 days. No cooling period on opening points.
+        expiresOn: '2027-12-05',
+        activeFrom: null,
+        lotId: null,
+        srcModule: 'SALES',
+        srcDocType: 'OTHER',
+        srcAccYear: YEAR,
+        srcDocRefno: 'customers.xlsx row 4',
+        createdBy: 'VKPOS',
+      });
+      expect(rows[0].srcDocId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(result).toMatchObject({
+        points: 250,
+        expiresOn: '2027-12-05',
+        rowsWritten: 1,
+        balance: 250,
+        docId: rows[0].srcDocId,
+      });
+      // The lot recompute is not needed (a new lot draws on none); the member recompute is.
+      expect(executeRaw.mock.calls.map((c) => sqlOf(c)).join('\n')).toContain(
+        'UPDATE sales.loyalty_member m',
+      );
+      // The wallet names the program when it has none.
+      expect(statements(executeRaw, 'lmb_lsc_id IS NULL')[0].values).toEqual([SCHEME_ID, MEMBER_ID]);
+    });
+
+    it('takes the expiry it is given over the program’s rule', async () => {
+      const { client, queryRaw } = fakeDb({ schemes: [openingScheme()] });
+
+      const result = await service.opening(client, { ...input, expiresOn: '2027-03-31' });
+
+      expect(ledgerRows(queryRaw)[0].expiresOn).toBe('2027-03-31');
+      expect(result.expiresOn).toBe('2027-03-31');
+    });
+
+    it.each([
+      ['MONTH_END', {}, '2026-12-31'],
+      ['YEAR_END', {}, '2027-03-31'],
+      ['NONE', { lsc_points_valid_days: null }, null],
+    ])('reuses EARN’s expiry rule for %s', async (basis, over, expected) => {
+      const { client, queryRaw } = fakeDb({
+        schemes: [openingScheme({ lsc_expiry_basis: basis, ...over })],
+      });
+
+      await service.opening(client, input);
+
+      expect(ledgerRows(queryRaw)[0].expiresOn).toBe(expected);
+    });
+
+    it.each([0, -5, Number.NaN])('refuses points ≤ 0 (or not a number): %p, with a 400 before reading', async (points) => {
+      const { client, queryRaw } = fakeDb();
+
+      expect(await refusalOf(service.opening(client, { ...input, points }))).toMatchObject(
+        refused(400, 'points'),
+      );
+      expect(queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('refuses an expiry before the day the points are given', async () => {
+      const { client, queryRaw } = fakeDb();
+
+      expect(
+        await refusalOf(service.opening(client, { ...input, expiresOn: '2026-12-04' })),
+      ).toMatchObject(refused(400, 'expiresOn'));
+      expect(ledgerRows(queryRaw)).toEqual([]);
+    });
+
+    it('refuses a program whose own rule lapses before the day (an ended program)', async () => {
+      const { client, queryRaw } = fakeDb({
+        schemes: [
+          openingScheme({
+            lsc_expiry_basis: 'SCHEME_END_DATE',
+            lsc_end_date: new Date('2026-11-30T00:00:00.000Z'),
+          }),
+        ],
+      });
+
+      expect(await refusalOf(service.opening(client, input))).toMatchObject(refused(400, 'expiresOn'));
+      expect(ledgerRows(queryRaw)).toEqual([]);
+    });
+
+    it('refuses a program that is not the company’s', async () => {
+      const { client } = fakeDb({ schemes: [] });
+
+      expect(await refusalOf(service.opening(client, input))).toMatchObject(refused(400, 'schemeId'));
+    });
+
+    it('refuses a closed wallet', async () => {
+      const { client } = fakeDb({
+        lockMember: [
+          { lmb_comp_id: COMPANY_ID, lmb_cust_id: CUST_ID, lmb_status: 'CLOSED', lmb_is_deleted: false },
+        ],
+      });
+
+      expect(await refusalOf(service.opening(client, input))).toMatchObject(refused(422, 'memberId'));
+    });
+
+    it('is idempotent on its source for one wallet: a repeat on the same member finds the row and writes nothing', async () => {
+      const first = fakeDb({ schemes: [openingScheme()] });
+      await service.opening(first.client, input);
+      const docId = ledgerRows(first.queryRaw)[0].srcDocId;
+
+      const retry = fakeDb({
+        schemes: [openingScheme()],
+        balance: 250,
+        openings: [
+          {
+            lld_id: 'lld-earlier',
+            lld_acc_year: YEAR,
+            lld_points: new Prisma.Decimal('250'),
+            expires_on: '2027-12-05',
+          },
+        ],
+      });
+      const result = await service.opening(retry.client, input);
+
+      // The same member + key derive the same document id, and that is what the retry looks up.
+      expect(statements(retry.queryRaw, "= 'OPENING'")[0].values).toEqual([docId]);
+      expect(ledgerRows(retry.queryRaw)).toEqual([]);
+      expect(retry.executeRaw).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        ledgerId: 'lld-earlier',
+        accYear: YEAR,
+        docId,
+        points: 250,
+        expiresOn: '2027-12-05',
+        rowsWritten: 0,
+        balance: 250,
+      });
+    });
+
+    it('derives a different document for another source key or another member', async () => {
+      const a = fakeDb({ schemes: [openingScheme()] });
+      const b = fakeDb({ schemes: [openingScheme()] });
+      const c = fakeDb({ schemes: [openingScheme()] });
+
+      await service.opening(a.client, input);
+      await service.opening(b.client, { ...input, srcKey: 'CUSTOMER_IMPORT|abc|row 5' });
+      await service.opening(c.client, { ...input, memberId: OTHER_BRANCH });
+
+      const ids = [a, b, c].map((f) => ledgerRows(f.queryRaw)[0].srcDocId);
+      expect(new Set(ids).size).toBe(3);
+    });
+  });
+
+  describe('enrol', () => {
+    const input = {
+      companyId: COMPANY_ID,
+      branchId: BRANCH_ID,
+      accYear: YEAR,
+      custId: CUST_ID,
+      enrolledOn: '2026-12-05',
+      schemeId: SCHEME_ID,
+      cardNo: ' LC-1001 ',
+      createdBy: 'VKPOS',
+    };
+
+    it('opens the wallet and stamps the program (when it has none) and the card', async () => {
+      const { client, queryRaw, executeRaw } = fakeDb();
+
+      await expect(service.enrol(client, input)).resolves.toBe('new-member');
+      expect(statements(queryRaw, 'INSERT INTO sales.loyalty_member')[0].values).toEqual([
+        COMPANY_ID,
+        BRANCH_ID,
+        YEAR,
+        CUST_ID,
+        '2026-12-05',
+        'VKPOS',
+      ]);
+      const update = statements(executeRaw, 'lmb_card_no')[0];
+      expect(update.sql).toContain('COALESCE(lmb_lsc_id');
+      expect(update.values).toEqual([SCHEME_ID, 'LC-1001', 'VKPOS', 'new-member']);
+    });
+
+    it('keeps the wallet the customer already has, and leaves the card alone when none is given', async () => {
+      const { client, queryRaw, executeRaw } = fakeDb({ existingMember: [{ lmb_id: 'existing' }] });
+
+      await expect(service.enrol(client, { ...input, cardNo: '  ' })).resolves.toBe('existing');
+      expect(statements(queryRaw, 'INSERT INTO sales.loyalty_member')).toEqual([]);
+      expect(statements(executeRaw, 'lmb_card_no')[0].values).toEqual([SCHEME_ID, null, 'VKPOS', 'existing']);
     });
   });
 

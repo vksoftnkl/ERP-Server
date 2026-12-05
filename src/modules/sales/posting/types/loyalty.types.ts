@@ -292,6 +292,25 @@ export interface LoyaltyBillSource {
   lines: LoyaltyBillLine[];
 }
 
+/**
+ * What `resolveMember()` reads off a document: the customer, the company, and where and when a
+ * new wallet opens. A bill satisfies it; so does a customer the import has just created
+ * (Customer Import Addendum L), which has no bill.
+ */
+export type LoyaltyMemberSource = Pick<
+  LoyaltyBillSource,
+  'companyId' | 'branchId' | 'accYear' | 'custId' | 'docDate'
+> & { memberId?: string | null };
+
+/**
+ * What `resolveScheme()` reads off a document. `billType` absent = ALL; `custGroupId` is the
+ * customer's Customer type, for a scheme scoped to CUSTOMER_GROUP.
+ */
+export type LoyaltySchemeSource = Pick<
+  LoyaltyBillSource,
+  'companyId' | 'branchId' | 'custId' | 'docDate'
+> & { billType?: string | null; custGroupId?: string | null };
+
 /** What `earn()` returns — the caller writes the snapshot columns from it. */
 export interface LoyaltyEarnResult {
   memberId: string | null;
@@ -382,4 +401,67 @@ export interface LoyaltyAdjustResult {
   rowsWritten: number;
   balance: number;
   redeemable: number;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Opening points — Customer Import Addendum L (05-12-2026)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** `enrol()` — a customer's wallet, opened if it has none, stamped with a program and a card. */
+export interface LoyaltyEnrolInput {
+  companyId: string;
+  branchId: string;
+  /** The fiscal year of `enrolledOn` (`lmb_acc_year`). */
+  accYear: string;
+  custId: string;
+  /** YYYY-MM-DD: the business day. */
+  enrolledOn: string;
+  /** `lmb_lsc_id` when the wallet has none yet (the first program, as EARN stamps it). */
+  schemeId: string;
+  /** `lmb_card_no` (varchar 30, unique per company case-insensitive); absent = left as it is. */
+  cardNo?: string | null;
+  createdBy?: string | null;
+}
+
+/** `opening()` — ONE OPENING row: points brought in from before this system. */
+export interface LoyaltyOpeningInput {
+  companyId: string;
+  branchId: string;
+  /** The fiscal year `txnDate` falls in — the ledger's partition key. */
+  accYear: string;
+  memberId: string;
+  /** The program the points belong to (`lld_lsc_id`); its expiry rule fills a blank `expiresOn`. */
+  schemeId: string;
+  /** More than zero. */
+  points: number;
+  /** YYYY-MM-DD: the business day. */
+  txnDate: string;
+  /** The lot's lapse date; absent = the program's rule counted from `txnDate` (as EARN). */
+  expiresOn?: string | null;
+  /**
+   * What the opening came from, e.g. `CUSTOMER_IMPORT|<file hash>|row 12`. One opening per
+   * member per key: the row's `lld_src_doc_id` is derived from it, so a retry writes nothing.
+   */
+  srcKey: string;
+  /** The statement's reference (`lld_src_doc_refno`, at most 100), e.g. `customers.xlsx row 12`. */
+  srcRefno: string;
+  /** `ck_lld_src_module`; default SALES. */
+  srcModule?: LoyaltySrcModule;
+  remarks?: string | null;
+  userId?: string | null;
+  deviceId?: string | null;
+  createdBy?: string | null;
+}
+
+export interface LoyaltyOpeningResult {
+  /** The OPENING row (the one written, or the one a retry found). */
+  ledgerId: string;
+  accYear: string;
+  /** `lld_src_doc_id`: derived from the member and `srcKey`. */
+  docId: string;
+  points: number;
+  expiresOn: string | null;
+  /** 0 when the opening was already there (a retry). */
+  rowsWritten: 0 | 1;
+  balance: number;
 }
