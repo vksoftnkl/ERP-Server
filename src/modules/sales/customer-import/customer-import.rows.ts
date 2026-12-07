@@ -29,7 +29,7 @@ import {
   resolvePartyGstType,
   type PartyGstType,
 } from 'src/common/party/party-gst-type';
-import { gstinKindOf, PARTY_GSTIN_PATTERN, PARTY_PAN_PATTERN } from 'src/common/party/party-gstin';
+import { gstinCheckCharOk, gstinKindOf, PARTY_GSTIN_PATTERN, PARTY_PAN_PATTERN } from 'src/common/party/party-gstin';
 import {
   holderOf,
   lastTenDigits,
@@ -385,7 +385,11 @@ export function checkCustomerRow(row: ImportSheetRow, ctx: RowCheckContext, memo
         }
         values[spec.key] = read.value;
         const isGstin = spec.key === 'cusGstNo';
-        const ok = isGstin ? PARTY_GSTIN_PATTERN.test(read.value) : PARTY_PAN_PATTERN.test(read.value);
+        // A GSTIN also needs its check character right: the customer card refuses a
+        // mismatch on every save, so an import must not create one (2026-12-07).
+        const ok = isGstin
+          ? PARTY_GSTIN_PATTERN.test(read.value) && gstinCheckCharOk(read.value)
+          : PARTY_PAN_PATTERN.test(read.value);
         if (!ok) {
           add('ERROR', isGstin ? Code.GSTIN_INVALID : Code.PAN_INVALID, spec.key, { value: shown });
         } else {

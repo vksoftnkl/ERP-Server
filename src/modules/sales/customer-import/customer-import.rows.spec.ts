@@ -1,6 +1,7 @@
 import { setErrorWording } from 'src/common/error-wording/error-wording';
 import { matchHeaders } from 'src/common/master-import/import-columns';
 import type { ImportSheetRow, RawCell } from 'src/common/master-import/import-types';
+import { gstinCheckCharOk } from 'src/common/party/party-gstin';
 import type { NameHolder } from 'src/common/party/party-name-offer';
 import { customerColumns, type CustomerFormField } from './customer-import.columns';
 import { resolveDefaults } from './customer-import.defaults';
@@ -184,7 +185,7 @@ describe('customer import row check (plan rev 3 §5.3)', () => {
   });
 
   it('a GSTIN fills a blank State and makes the type Regular; the four address parts are then needed', () => {
-    const out = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '29aaaca1234b1z5' }), context(), memory);
+    const out = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '29aaaca1234b1ze' }), context(), memory);
     expect(out.values.cusStateCode).toBe('29 · Karnataka');
     expect(out.filled).toMatchObject({ cusStateCode: 'GSTIN', cusGstType: 'RULE' });
     expect(out.values.cusGstType).toBe('Regular');
@@ -194,9 +195,9 @@ describe('customer import row check (plan rev 3 §5.3)', () => {
     expect(out.ticked).toBe(false);
     expect(out.dto).toBeNull();
 
-    const full = checkCustomerRow(row(3, { 'Customer name': 'B', GSTIN: '29AAACA1234B1Z6', ...ADDRESS }), context(), memory);
+    const full = checkCustomerRow(row(3, { 'Customer name': 'B', GSTIN: '29AAACA1234B2ZD', ...ADDRESS }), context(), memory);
     expect(full.status).toBe('READY');
-    expect(full.dto).toMatchObject({ cusGstNo: '29AAACA1234B1Z6', cusGstType: 'REGULAR', cusStateCode: '29', cusPin: '641001' });
+    expect(full.dto).toMatchObject({ cusGstNo: '29AAACA1234B2ZD', cusGstType: 'REGULAR', cusStateCode: '29', cusPin: '641001' });
   });
 
   it('a typed State that differs from the GSTIN is STATE_GSTIN_DIFFER', () => {
@@ -205,16 +206,16 @@ describe('customer import row check (plan rev 3 §5.3)', () => {
         line: 'The GSTIN is for state {gstinState} ({gstinStateName}), but State is {state}.', todo: 'Fix one of them.' }],
       't',
     );
-    const out = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '29AAACA1234B1Z5', State: 'Tamil Nadu', ...ADDRESS }), context(), memory);
+    const out = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '29AAACA1234B1ZE', State: 'Tamil Nadu', ...ADDRESS }), context(), memory);
     expect(codes(out)).toEqual(['CUSTOMER_IMPORT_STATE_GSTIN_DIFFER']);
     expect(out.problems[0].line).toBe('The GSTIN is for state 29 (Karnataka), but State is Tamil Nadu.');
     expect(out.marks).toMatchObject({ cusStateCode: 'ERROR', cusGstNo: 'ERROR' });
   });
 
   it('review N8: the address a GST type needs is reported alongside a State error', () => {
-    const out = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '29AAACA1234B1Z5', State: 'Tamil Nadu' }), context(), memory);
+    const out = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '29AAACA1234B1ZE', State: 'Tamil Nadu' }), context(), memory);
     expect(codes(out)).toEqual(['CUSTOMER_IMPORT_STATE_GSTIN_DIFFER', ...Array(4).fill('CUSTOMER_IMPORT_GST_ADDRESS')]);
-    const unknownState = checkCustomerRow(row(3, { 'Customer name': 'B', 'GST type': 'Regular', GSTIN: '33AAACA1234B1Z5', State: 'Atlantis' }), context(), memory);
+    const unknownState = checkCustomerRow(row(3, { 'Customer name': 'B', 'GST type': 'Regular', GSTIN: '33AAACA1234B1ZP', State: 'Atlantis' }), context(), memory);
     expect(codes(unknownState)).toEqual(['CUSTOMER_IMPORT_STATE_NOT_FOUND', ...Array(4).fill('CUSTOMER_IMPORT_GST_ADDRESS')]);
   });
 
@@ -225,7 +226,7 @@ describe('customer import row check (plan rev 3 §5.3)', () => {
   });
 
   it('the GST refusals come in the card\'s codes; Overseas takes state 96', () => {
-    const withGstin = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '33AAACA1234B1Z5', 'GST type': 'Unregistered' }), context(), memory);
+    const withGstin = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '33AAACA1234B1ZP', 'GST type': 'Unregistered' }), context(), memory);
     expect(codes(withGstin)).toEqual(['CUSTOMER_GSTIN_NOT_ALLOWED']);
     const regular = checkCustomerRow(row(3, { 'Customer name': 'B', 'GST type': 'regular', ...ADDRESS }), context(), memory);
     expect(codes(regular)).toEqual(['CUSTOMER_GSTIN_REQUIRED']);
@@ -237,6 +238,22 @@ describe('customer import row check (plan rev 3 §5.3)', () => {
     expect(codes(overseasState)).toEqual(['CUSTOMER_OVERSEAS_STATE']);
     const bad = checkCustomerRow(row(6, { 'Customer name': 'E', 'GST type': 'Exempt' }), context(), memory);
     expect(codes(bad)).toEqual(['CUSTOMER_IMPORT_GST_TYPE_INVALID']);
+  });
+
+  // 2026-12-07 test sheet (CIM-J06 / K01 / K02): an import kept 33ZTCIM0009A1Z5, whose last
+  // character is wrong, and the card then refused that customer on every save.
+  it('a GSTIN whose check character is wrong is GSTIN_INVALID, as on the card', () => {
+    const typo = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '33ZTCIM0009A1Z5', ...ADDRESS }), context(), memory);
+    expect(typo.status).toBe('ERROR');
+    expect(typo.problems).toEqual([
+      expect.objectContaining({ code: 'CUSTOMER_IMPORT_GSTIN_INVALID', field: 'cusGstNo', params: { column: 'GSTIN', value: '33ZTCIM0009A1Z5' } }),
+    ]);
+    const right = checkCustomerRow(row(3, { 'Customer name': 'B', GSTIN: '33ztcim0009a1zd', ...ADDRESS }), context(), memory);
+    expect(right.status).toBe('READY');
+    expect(right.dto).toMatchObject({ cusGstNo: '33ZTCIM0009A1ZD' });
+    expect(gstinCheckCharOk('27AAPFU0939F1ZV')).toBe(true);    // a well-known published GSTIN
+    expect(gstinCheckCharOk('27AAPFU0939F1ZW')).toBe(false);
+    expect(gstinCheckCharOk('0717USA12345NFX')).toBe(true);    // not the NORMAL shape: no check character test
   });
 
   it('lookups: not found, more than one match, by short name or code', () => {
@@ -437,15 +454,15 @@ describe('customer import row check (plan rev 3 §5.3)', () => {
 
   it('warnings: GSTIN on another party / twice; mobile on another customer / twice', () => {
     const ctx = context({
-      gstins: new Map([['33AAACA1234B1Z5', [
-        { gstin: '33AAACA1234B1Z5', id: 's1', name: 'Annapoorna Foods', kind: 'SUPPLIER' },
-        { gstin: '33AAACA1234B1Z5', id: 'c1', name: 'Anna', kind: 'CUSTOMER' },
-        { gstin: '33AAACA1234B1Z5', id: 'l1', name: 'L1', kind: 'LEDGER' },
-        { gstin: '33AAACA1234B1Z5', id: 'l2', name: 'L2', kind: 'LEDGER' },
+      gstins: new Map([['33AAACA1234B1ZP', [
+        { gstin: '33AAACA1234B1ZP', id: 's1', name: 'Annapoorna Foods', kind: 'SUPPLIER' },
+        { gstin: '33AAACA1234B1ZP', id: 'c1', name: 'Anna', kind: 'CUSTOMER' },
+        { gstin: '33AAACA1234B1ZP', id: 'l1', name: 'L1', kind: 'LEDGER' },
+        { gstin: '33AAACA1234B1ZP', id: 'l2', name: 'L2', kind: 'LEDGER' },
       ]]]),
       mobiles: new Map([['9843011223', [{ mobile: '9843011223', id: 'c9', name: 'Old Customer' }]]]),
     });
-    const first = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '33AAACA1234B1Z5', Mobile: '09843011223', ...ADDRESS }), ctx, memory);
+    const first = checkCustomerRow(row(2, { 'Customer name': 'A', GSTIN: '33AAACA1234B1ZP', Mobile: '09843011223', ...ADDRESS }), ctx, memory);
     expect(first.status).toBe('WARNING');
     expect(first.ticked).toBe(true);
     expect(first.problems).toEqual([
@@ -453,7 +470,7 @@ describe('customer import row check (plan rev 3 §5.3)', () => {
       expect.objectContaining({ code: 'CUSTOMER_IMPORT_MOBILE_IN_USE', params: { column: 'Mobile', value: '9843011223', customer: 'Old Customer' } }),
     ]);
     expect(first.dto?.cusGstinConfirmed).toBe(true);
-    const second = checkCustomerRow(row(4, { 'Customer name': 'B', GSTIN: '33AAACA1234B1Z5', Mobile: '9843011223', ...ADDRESS }), ctx, memory);
+    const second = checkCustomerRow(row(4, { 'Customer name': 'B', GSTIN: '33AAACA1234B1ZP', Mobile: '9843011223', ...ADDRESS }), ctx, memory);
     expect(codes(second)).toEqual([
       'CUSTOMER_IMPORT_GSTIN_IN_USE',
       'CUSTOMER_IMPORT_GSTIN_TWICE_IN_FILE',
@@ -474,12 +491,12 @@ describe('customer import row check (plan rev 3 §5.3)', () => {
   it('candidate names: typed + area form + mobile form; GSTINs and mobiles', () => {
     const ctx = context();
     const rows = [
-      row(2, { 'Customer name': 'Ravi', Area: 'thottiyam', Mobile: '9843011223', GSTIN: '33aaaca1234b1z5' }),
+      row(2, { 'Customer name': 'Ravi', Area: 'thottiyam', Mobile: '9843011223', GSTIN: '33aaaca1234b1zp' }),
       row(3, { 'Customer name': 'Kumar' }),
     ];
     expect(candidateNamesOf(rows, ctx.byIndex, MASTERS, ctx.defaults)).toEqual({
       names: ['Ravi', 'Ravi (Thottiyam)', 'Ravi (9843011223)', 'Kumar', 'Kumar (MUSIRI)'],
-      gstins: ['33AAACA1234B1Z5'],
+      gstins: ['33AAACA1234B1ZP'],
       mobiles: ['9843011223'],
     });
   });

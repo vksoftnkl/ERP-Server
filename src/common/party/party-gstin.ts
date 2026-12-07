@@ -12,7 +12,8 @@ import { SkipOnNullish } from 'src/common/dto/dtoDecorators';
  * Every GSTN registration shape a customer or supplier can hold (U1). All are 15 characters, upper
  * case. Written from GSTN's published structure of each number (GSTIN / UIN layouts in
  * the GST registration rules and GSTN FAQs), from knowledge, not copied from a fetched
- * file; there is no checksum test here (Qt adds one for NORMAL):
+ * file. The NORMAL shape also has a check character (gstinCheckCharOk below, the same
+ * mod-36 test as Qt's TaxValidator::isValidGstin); the others are not checked:
  *  - NORMAL: 2-digit state + PAN (AAAAA9999A) + entity no. + 'Z' + check
  *    (regular, composition, SEZ, casual, ISD, e-commerce TCS collector). Same as the
  *    Qt TaxValidator today.
@@ -44,6 +45,28 @@ export function gstinKindOf(gstin: string): PartyGstinKind | null {
   }
   return null;
 }
+const GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+/**
+ * The 15th character of a NORMAL GSTIN is a mod-36 check over the first 14 (GSTN's
+ * published scheme; the Qt cards refuse a mismatch, "a typing mistake?"). Other shapes,
+ * and anything not NORMAL-shaped, pass: this is the check character only, not the shape.
+ * Used where a GSTIN arrives without a card in front of it (customer import, 2026-12-07:
+ * an import kept 33ZTCIM0009A1Z5, which the card then refused on every save).
+ */
+export function gstinCheckCharOk(gstin: string): boolean {
+  if (!PARTY_GSTIN_PATTERNS.NORMAL.test(gstin)) {
+    return true;
+  }
+  let factor = 2;
+  let sum = 0;
+  for (let i = 13; i >= 0; i--) {
+    const d = factor * GSTIN_CHARS.indexOf(gstin[i]);
+    sum += Math.floor(d / 36) + (d % 36);
+    factor = factor === 2 ? 1 : 2;
+  }
+  return GSTIN_CHARS[(36 - (sum % 36)) % 36] === gstin[14];
+}
+
 /** Any accepted shape, as one pattern (Swagger, and for the Qt validator to match). */
 export const PARTY_GSTIN_PATTERN = new RegExp(
   `^(?:${Object.values(PARTY_GSTIN_PATTERNS)
