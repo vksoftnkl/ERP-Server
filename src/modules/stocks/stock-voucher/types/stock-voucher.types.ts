@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { StockErrorDetail, StockErrorResponse } from 'src/common/utils/module-service.utils';
 import type { TxnStatusDocType } from 'src/common/txn-status-log/txn-status-log.helper';
+import type { TxnDateKind } from 'src/modules/txn-date/txn-date.types';
 
 /**
  * Notes 151 #5 — what a type-specific service runs INSIDE the shared post
@@ -374,6 +375,16 @@ export interface StockVoucherTypeRules {
   auditScreenName: string;
 
   /**
+   * Txn date rule (plan rev 2.1 §5.8): the kind TxnDateService judges this
+   * type's document date as, at save / post / cancel. Absent = the type is not
+   * wired yet (its P2 batch adds it) and only the "date inside the filed year"
+   * check runs. Opening Stock = SETUP (P2-2, 2026-12-07): a past date needs
+   * the Change date tick, the per-user day limit is skipped, the books lock
+   * and the books-begin date apply.
+   */
+  txnDateKind?: TxnDateKind;
+
+  /**
    * The `tsl_src_doc_type` this screen's status trail is filed under in
    * public.txn_status_log.
    *
@@ -518,6 +529,8 @@ export interface StockVoucherLinePayload {
   itemCode: string | null;
   itemName: string;
   unitName: string | null;
+  /** The keyed unit's decimal count (item_unit_master.unit_decimal_count); the screen holds Qty to it. */
+  unitDecimalCount?: number | null;
   uomId: string;
   baseUomId: string;
   toBaseFactor: number;

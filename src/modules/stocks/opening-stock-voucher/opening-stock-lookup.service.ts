@@ -25,6 +25,7 @@ interface LookupRow {
   barcode: string | null;
   uomId: string;
   unitName: string;
+  unitDecimalCount: number | null;
   toBaseFactor: Prisma.Decimal;
   baseUomId: string;
   taxPerc: Prisma.Decimal;
@@ -119,6 +120,7 @@ export class OpeningStockLookupService {
              -- svi_base_uom_id both point at the conversion row.
              u.iuc_id                                          AS "uomId",
              um.unit_name                                      AS "unitName",
+             um.unit_decimal_count                             AS "unitDecimalCount",
              u.iuc_to_base_factor                              AS "toBaseFactor",
              b.iuc_id                                          AS "baseUomId",
 
@@ -259,6 +261,7 @@ export class OpeningStockLookupService {
       barcode: row.barcode,
       uomId: row.uomId,
       unitName: row.unitName,
+      unitDecimalCount: row.unitDecimalCount ?? null,
       toBaseFactor: toNumber(row.toBaseFactor),
       baseUomId: row.baseUomId,
       taxPerc: toNumber(row.taxPerc),

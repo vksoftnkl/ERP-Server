@@ -110,6 +110,10 @@ const OPENING_RULES: StockVoucherTypeRules = {
   // Textile plan D3 — the go-live path for existing textile stock.
   autoBatchNo: true,
   auditScreenName: 'Opening Stock',
+  // Txn date rule P2-2 (plan rev 2.1 §5.8 row 3, decision 57): a SETUP
+  // document — the books-begin date or a later one in the year; a past date
+  // needs the Change date tick, no per-user day limit, the books lock applies.
+  txnDateKind: 'SETUP',
   // Its own value since notes 80 C (20261002160000) — it filed as
   // STOCK_ADJUSTMENT before. See StockVoucherTypeRules.statusDocType.
   statusDocType: TxnStatusDocType.OPENING_STOCK,

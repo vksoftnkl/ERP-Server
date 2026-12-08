@@ -265,6 +265,8 @@ describe('StockVoucherService', () => {
           reverseForVoucher: jest.fn().mockResolvedValue(null),
         } as never,
       ),
+      // The txn date rule: these rules name no txnDateKind, so it is never asked.
+      { assertDocDate: jest.fn().mockResolvedValue([]) } as never,
     );
     // Every save reloads the document at the end; the reload itself is raw SQL
     // against tables a unit test has no business standing up.
@@ -4313,6 +4315,7 @@ describe('StockVoucherService', () => {
           itemCode: 'SALT',
           itemName: 'Salt 1kg',
           unitName: 'BOX',
+          unitDecimalCount: null,
           uomId: UOM_ID,
           baseUomId: BASE_UOM_ID,
           toBaseFactor: 12,

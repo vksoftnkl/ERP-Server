@@ -25,6 +25,8 @@ export interface OpeningStockItemLookup {
    */
   uomId: string;
   unitName: string;
+  /** item_unit_master.unit_decimal_count: the decimals a quantity in this unit takes (user 12-07, OS-C13). */
+  unitDecimalCount: number | null;
   toBaseFactor: number;
   baseUomId: string;
 

@@ -21,6 +21,8 @@ const saltRow = (overrides: Record<string, unknown> = {}) => ({
   barcode: '8901234567890',
   uomId: UOM_ID,
   unitName: 'BOX',
+  // OS-C13: a whole-number unit — 0 must come through as 0, not as "unknown".
+  unitDecimalCount: 0,
   toBaseFactor: new Prisma.Decimal(12),
   baseUomId: BASE_UOM_ID,
   taxPerc: new Prisma.Decimal('18.000'),
@@ -76,6 +78,7 @@ describe('OpeningStockLookupService', () => {
       barcode: '8901234567890',
       uomId: UOM_ID,
       unitName: 'BOX',
+      unitDecimalCount: 0,
       toBaseFactor: 12,
       baseUomId: BASE_UOM_ID,
       taxPerc: 18,

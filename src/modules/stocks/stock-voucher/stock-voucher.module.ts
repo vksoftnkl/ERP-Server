@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AuditLogModule } from 'src/modules/audit-log/audit-log.module';
 import { StockPostingModule } from '../posting/stock-posting.module';
+import { TxnDateModule } from 'src/modules/txn-date/txn-date.module';
 import { StockVoucherExceptionFilter } from './stock-voucher-exception.filter';
 import { StockVoucherService } from './stock-voucher.service';
 
@@ -14,7 +15,8 @@ import { StockVoucherService } from './stock-voucher.service';
  * imports it today and the next five screens import the same one.
  */
 @Module({
-  imports: [AuditLogModule, StockPostingModule],
+  // TxnDateModule: the txn date rule on the types whose rules name a txnDateKind.
+  imports: [AuditLogModule, StockPostingModule, TxnDateModule],
   providers: [StockVoucherService, StockVoucherExceptionFilter],
   exports: [StockVoucherService, StockVoucherExceptionFilter],
 })

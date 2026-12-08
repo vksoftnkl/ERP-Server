@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { looseSearchSql } from 'src/common/search/loose-search';
+import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
+import type { TxnDateMode } from 'src/modules/txn-date/txn-date.types';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { AuditLogService } from 'src/modules/audit-log/audit-log.service';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
@@ -346,6 +348,8 @@ interface LineRow {
   item_code: string | null;
   item_name: string;
   unit_name: string | null;
+  /** item_unit_master.unit_decimal_count of the keyed unit — how many decimals its quantity takes. */
+  unit_decimal_count: number | null;
   svi_uom_id: string;
   svi_base_uom_id: string;
   svi_to_base_factor: Prisma.Decimal;
@@ -426,6 +430,8 @@ export class StockVoucherService {
      * MOVEMENT's own timestamp rather than `now()`.
      */
     private readonly stockPosting: StockPostingService,
+    /** Txn date rule — judges the document date of a type whose rules name a txnDateKind. */
+    private readonly txnDate: TxnDateService,
   ) {}
   // ──────────────────────────────────────────────────────────────────────────
   // §4 — save a draft
@@ -493,6 +499,16 @@ export class StockVoucherService {
         );
         this.assertDraft(rules, existing);
       }
+      // Txn date rule (P2-2 Opening Stock): a draft is judged NEW at every
+      // save, under the row lock and before any write (plan §5.9 case 1).
+      await this.assertTxnDate(tx, rules, {
+        companyId: header.companyId,
+        branchId: header.branchId,
+        accYear: header.accYear,
+        docDate: header.docDate,
+        userId: actor,
+        mode: 'NEW',
+      });
       // Notes 150 #2 — ONE FREEZE PER GODOWN AT A TIME, refused at save. The
       // preflight and the posting guard each exclude only the document being
       // posted, so two frozen drafts on one godown refuse each other's post
@@ -2621,6 +2637,7 @@ export class StockVoucherService {
              itm.item_code,
              itm.item_name_en AS item_name,
              unt.unit_name,
+             unt.unit_decimal_count,
              svi.svi_uom_id,
              svi.svi_base_uom_id,
              svi.svi_to_base_factor,
@@ -3180,6 +3197,15 @@ export class StockVoucherService {
       const locked = await this.loadForWrite(tx, rules, svhId, accYear, companyId, branchId);
       this.assertDraft(rules, locked);
       this.assertDocDateInYear(rules, locked.docDate, accYear);
+      // Txn date rule: the draft's own date, judged NEW at the post too.
+      await this.assertTxnDate(tx, rules, {
+        companyId,
+        branchId,
+        accYear,
+        docDate: locked.docDate,
+        userId: actor,
+        mode: 'NEW',
+      });
       await this.lockForPreflight(tx, rules, svhId, accYear);
       // Notes 151 #5 — the type's own rules first, over the LOCKED rows.
       await beforePost?.(tx, svhId);
@@ -3361,6 +3387,18 @@ export class StockVoucherService {
     }
     const cancelledOn = new Date();
     const rowsReversed = await this.prisma.$transaction(async (tx) => {
+      // Txn date rule: a cancel is judged on the STORED date (not in locked
+      // books, not in a closed year) before anything is reversed.
+      if (rules.txnDateKind) {
+        await this.assertTxnDate(tx, rules, {
+          companyId,
+          branchId,
+          accYear,
+          docDate: existing.svhDocDate.toISOString().slice(0, 10),
+          userId: actor,
+          mode: 'CANCEL',
+        });
+      }
       let reversed: number;
       if (isDraft) {
         reversed = await cancelDraftVoucher(tx, {
@@ -4209,6 +4247,40 @@ export class StockVoucherService {
     await lockVoucherItems(tx, svhId, accYear);
   }
   /**
+   * Txn date rule (plan rev 2.1 §5.8) — the document date judged by
+   * TxnDateService when the type's rules name a kind (rules.txnDateKind;
+   * Opening Stock = SETUP since P2-2). Every refusal in one 422
+   * (TXN_DATE_* codes, field docDate) before any write. A type with no kind
+   * is not wired yet and passes untouched.
+   */
+  private async assertTxnDate(
+    client: Prisma.TransactionClient,
+    rules: StockVoucherTypeRules,
+    c: {
+      companyId: string;
+      branchId: string;
+      accYear: string;
+      docDate: string;
+      userId: string;
+      mode: Extract<TxnDateMode, 'NEW' | 'CANCEL'>;
+    },
+  ): Promise<void> {
+    if (!rules.txnDateKind) {
+      return;
+    }
+    await this.txnDate.assertDocDate(client, {
+      companyId: c.companyId,
+      branchId: c.branchId,
+      accYear: c.accYear.trim(),
+      docDate: c.docDate,
+      field: 'docDate',
+      userId: c.userId,
+      kind: rules.txnDateKind,
+      mode: c.mode,
+      storedDate: c.mode === 'CANCEL' ? c.docDate : null,
+    });
+  }
+  /**
    * Notes 143 #6 at post: a draft saved before the date rule existed may still
    * be filed under the wrong year, and posting it would open the stock there.
    */
@@ -4376,6 +4448,8 @@ export class StockVoucherService {
         svhBranchId: true,
         // Notes 160 B — recall tells a godown transfer from a branch despatch.
         svhToBranchId: true,
+        // The txn date rule judges a cancel on the stored date.
+        svhDocDate: true,
         // For the txn_status_log row every status step writes — see
         // logStatusChange.
         svhTenantId: true,
@@ -4511,6 +4585,7 @@ export class StockVoucherService {
       itemCode: row.item_code,
       itemName: row.item_name,
       unitName: row.unit_name,
+      unitDecimalCount: row.unit_decimal_count ?? null,
       uomId: row.svi_uom_id,
       baseUomId: row.svi_base_uom_id,
       toBaseFactor: toNumber(row.svi_to_base_factor),
