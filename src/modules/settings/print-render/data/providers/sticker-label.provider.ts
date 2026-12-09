@@ -18,6 +18,13 @@ import { PrintDataProvider, PrintDataProviderField, PrintRow } from '../print-da
  * `packed_on` / `use_by` are ISO `YYYY-MM-DD` (for the `date` transform),
  * `printed_on` is display text dd/MM/yyyy hh:mm AM, `doc_date` (S-P2) is
  * display text dd/MM/yyyy.
+ *
+ * Kit phase 1 B2 (sticker S-P3, plan §14.2 item 2): the pack fields are filled
+ * from the item's Made from tab and the law (sticker-pack-label.ts): `net_qty`
+ * ("500 g", "1 kg", a hamper "1 BOX"), `unit_price` ("0.05 per g"), `food_mark`
+ * (VEG / NON_VEG), `label_note`, and the two NEW text dates `packed_on_text` /
+ * `use_by_text` (DD/MM/YY or MMM YYYY by FSSAI 5(10)): 39 fields. A Make's job
+ * prints the Make's date as `packed_on` and the made line's expiry as `use_by`.
  */
 
 export const STICKER_LABEL_PROVIDER_CODE = 'stickers.label';
@@ -47,6 +54,10 @@ export const STICKER_LABEL_FIELDS: readonly PrintDataProviderField[] = [
   { name: 'batch', group: 'Lot', label: 'Batch' },
   { name: 'packed_on', group: 'Lot', label: 'Packed on' },
   { name: 'use_by', group: 'Lot', label: 'Use by' },
+  // Kit phase 1 B2 (S13): the two dates as FSSAI 5(10) prints them — DD/MM/YY when the shelf
+  // life is at most FSSAI_DATE_DDMMYY_MAX_DAYS (statutory_limits), else MMM YYYY.
+  { name: 'packed_on_text', group: 'Lot', label: 'Packed on (FSSAI format)' },
+  { name: 'use_by_text', group: 'Lot', label: 'Use by (FSSAI format)' },
   { name: 'packer_name', group: 'Packer / food', label: 'Packer name' },
   { name: 'packer_address', group: 'Packer / food', label: 'Packer address' },
   { name: 'fssai_no', group: 'Packer / food', label: 'FSSAI no' },
@@ -89,8 +100,8 @@ const SAMPLE_PACKER = {
 /**
  * The three SAMPLE rows (plan §4.4): fixed values, no database. Two labels
  * each in the designer's Preview. They fill the S-P3 pack fields too (net
- * qty, unit sale price, food mark, label note) so a pack design can be seen
- * whole; a real sticker job leaves those blank until the kit's Made from tab.
+ * qty, unit sale price, food mark, label note, the FSSAI text dates) so a pack
+ * design can be seen whole; a real job fills them from the item's Made from tab.
  */
 export function stickerSampleRows(): PrintRow[] {
   const base = { ...blankLabelRow(), ...SAMPLE_PACKER };
@@ -113,6 +124,8 @@ export function stickerSampleRows(): PrintRow[] {
       batch: 'B2611',
       packed_on: '2026-11-01',
       use_by: '2027-04-30',
+      packed_on_text: 'NOV 2026',
+      use_by_text: 'APR 2027',
       net_qty: '1 kg',
       unit_price: '0.05 per g',
       food_mark: 'VEG',
@@ -136,6 +149,8 @@ export function stickerSampleRows(): PrintRow[] {
       batch: 'R2611',
       packed_on: '2026-11-10',
       use_by: '2027-11-09',
+      packed_on_text: 'NOV 2026',
+      use_by_text: 'NOV 2027',
       net_qty: '5 kg',
       unit_price: '68.00 per kg',
       food_mark: 'VEG',
@@ -159,6 +174,8 @@ export function stickerSampleRows(): PrintRow[] {
       batch: 'O2611',
       packed_on: '2026-11-15',
       use_by: '2027-05-14',
+      packed_on_text: 'NOV 2026',
+      use_by_text: 'MAY 2027',
       net_qty: '1 litre',
       unit_price: '0.20 per ml',
       food_mark: 'VEG',

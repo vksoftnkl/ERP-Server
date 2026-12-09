@@ -29,6 +29,10 @@ import { API_VERSION } from '../../../common/constants/api-version';
 import { HttpErrorResponseDto } from '../../../common/dto/http-error-response.dto';
 import type { LabelRenderOutcome } from '../../settings/print-render/print-render.service';
 import {
+  WARNING_TEXTS_HEADER,
+  warningTextsHeader,
+} from '../../settings/print-render/print-warning-header';
+import {
   StickerDocStateQueryDto,
   StickerFromDocQueryDto,
   StickerFromItemsQueryDto,
@@ -84,7 +88,10 @@ const JOB_PDF_NOTE =
   'X-Sticker-Labels, X-Sticker-Pages, X-Print-Warnings (the count) and, when there is a warning, ' +
   'X-Print-Warning-Texts (standard base64 of the UTF-8 JSON array of the warning strings, at most 20); ' +
   'inspect=true answers JSON instead (the job is still made; data.warnings holds the same strings). ' +
-  'The job is SENT; the counter reports PRINTED / FAILED through /jobs/status.';
+  'The job is SENT; the counter reports PRINTED / FAILED through /jobs/status. Kit phase 1 B2: a ' +
+  'PACK_LABEL design gets its legal checks (STICKER_PACK_FIELD_MISSING, STICKER_NETQTY_TOO_SMALL) ' +
+  'only on /stickers/preview and the designer /print-render/preview, never on a job print, reprint ' +
+  'or resend (user 2026-12-09); the other render warnings stay.';
 
 /**
  * /stickers — Sticker Printing (menu 32, plan S-P1 §7.2). Own routes, own DTOs.
@@ -148,21 +155,25 @@ export class StickersController {
   @CacheTTL(0)
   @ApiOperation({
     summary:
-      'Load from a document · Ctrl+O: the sticker lines of a posted purchase bill / shortage receipt',
+      'Load from a document · Ctrl+O: the sticker lines of a posted purchase bill / shortage receipt / Make',
     description:
       'S-P2 §7.1. One line per item + lot of the document (two lines of one item + lot merged, srcLineNos), ' +
       'in the item’s Def unit with the row’s lot: needed (received + free, rounded down, min 1; a decimal ' +
       'unit 1), printed (this document’s PRINT jobs, not FAILED), carried (a cancelled bill of the same GRN ' +
       'lines), left; labels = left (0 allowed). A bill made from a GRN reads its GRN rows. stickerOnly ' +
       '(default true) = items ticked Sticker; the others are counted in skipped.notTicked. The same counts as ' +
-      'grid 224.',
+      'grid 224. Kit phase 1 B2: docType STOCK_CONVERSION = a posted Make — its made lines with Stickers > 0 ' +
+      'and a lot (needed = the Stickers column, key D:<scvi_id>:<lotId>), in the line’s OWN unit (scvi_uom_id, ' +
+      'the base row: one label per pack — not the Def unit), packed on = the Make’s date, use by = the line’s ' +
+      'expiry; doc.rule = MAKE. A Make line with Stickers > 0 counts whatever its item’s Sticker tick, ' +
+      'stickerOnly too. A Break → STICKER_DOC_TYPE_INVALID rule=BREAK.',
   })
   @ApiOkResponse(ok('doc, lines, skipped, assignment', StickerFromDocDataDto))
   @ApiNotFoundResponse({ type: HttpErrorResponseDto, description: 'STICKER_DOC_NOT_FOUND' })
   @ApiUnprocessableEntityResponse({
     type: HttpErrorResponseDto,
     description:
-      'STICKER_BRANCH_NOT_IN_COMPANY, STICKER_PURPOSE_INVALID, STICKER_DOC_TYPE_INVALID, ' +
+      'STICKER_BRANCH_NOT_IN_COMPANY, STICKER_PURPOSE_INVALID, STICKER_DOC_TYPE_INVALID (rule=BREAK), ' +
       'STICKER_DOC_OTHER_BRANCH, STICKER_DOC_NOT_POSTED, STICKER_DOC_NOTHING_TICKED',
   })
   async fromDoc(@Query() q: StickerFromDocQueryDto): Promise<Ok<StickerFromDocAnswer>> {
@@ -179,14 +190,16 @@ export class StickersController {
       'S-P2 §7.2. Any status (C14). needed / printed / carried / left over the items ticked Sticker, state ' +
       'NONE | NOT | PART | DONE (as grid 224), the document’s jobs, the cancelled bills it carries from, and ' +
       'afterPost = "Stickers after post" for this counter (purchase.labels_after_post with the session’s ' +
-      'device; ASK when unset).',
+      'device; ASK when unset). Kit phase 1 B2: a Make (STOCK_CONVERSION) answers rule = MAKE (Qt’s ' +
+      'STICKER_DOC_ASK / STICKER_DOC_PRINTED variant; the cancel of a Make reads it too) and counts every ' +
+      'made line with Stickers > 0, ticked Sticker or not; a Break → STICKER_DOC_TYPE_INVALID rule=BREAK.',
   })
   @ApiOkResponse(ok('the document’s sticker state', StickerDocStateDataDto))
   @ApiNotFoundResponse({ type: HttpErrorResponseDto, description: 'STICKER_DOC_NOT_FOUND' })
   @ApiUnprocessableEntityResponse({
     type: HttpErrorResponseDto,
     description:
-      'STICKER_BRANCH_NOT_IN_COMPANY, STICKER_DOC_TYPE_INVALID, STICKER_DOC_OTHER_BRANCH',
+      'STICKER_BRANCH_NOT_IN_COMPANY, STICKER_DOC_TYPE_INVALID (rule=BREAK), STICKER_DOC_OTHER_BRANCH',
   })
   async docState(@Query() q: StickerDocStateQueryDto): Promise<Ok<StickerDocStateAnswer>> {
     const data = await this.docs.state(q);
@@ -241,7 +254,9 @@ export class StickersController {
     summary: 'One label of the selected line (the side pane): a PDF, nothing logged',
     description:
       'The label as a person reads it, alone on its page, through the same label path as the jobs. ' +
-      'printerDpi snaps the bars (else the design’s dpi).',
+      'printerDpi snaps the bars (else the design’s dpi). A PACK_LABEL design adds its legal checks ' +
+      '(STICKER_PACK_FIELD_MISSING, STICKER_NETQTY_TOO_SMALL) to X-Print-Warning-Texts here — the ' +
+      'jobs do not (kit phase 1 B2, user 2026-12-09).',
   })
   @ApiProduces('application/pdf')
   @ApiNotFoundResponse({
@@ -289,8 +304,8 @@ export class StickersController {
       'STICKER_DESIGN_NOT_LABEL (rule=PURPOSE), STICKER_NO_PRINTER, STICKER_NOTHING_TO_PRINT, STICKER_TOO_MANY_ITEMS, ' +
       'STICKER_UNIT_NOT_OF_ITEM, STICKER_LOT_NOT_OF_ITEM, STICKER_LOT_REQUIRED, STICKER_LINE_NO_BARCODE, ' +
       'STICKER_LABELS_INVALID, STICKER_TOO_MANY_LABELS, STICKER_BARCODE_TOO_LONG, STICKER_BATCH_TOO_LONG; ' +
-      'S-P2: STICKER_DOC_TYPE_INVALID, STICKER_DOC_OTHER_BRANCH, STICKER_DOC_NOT_POSTED, ' +
-      'STICKER_DOC_LINE_NOT_ON_DOC (rule=UNIT), STICKER_DOC_OVER_LEFT (rule=LEFT; meta itemId, lotId, needed, ' +
+      'S-P2: STICKER_DOC_TYPE_INVALID (rule=BREAK), STICKER_DOC_OTHER_BRANCH, STICKER_DOC_NOT_POSTED, ' +
+      'STICKER_DOC_LINE_NOT_ON_DOC (rule=UNIT; a Make: rule=MAKE_UNIT), STICKER_DOC_OVER_LEFT (rule=LEFT; meta itemId, lotId, needed, ' +
       'printed, carried, left). 404 STICKER_DOC_NOT_FOUND.',
   })
   async print(
@@ -462,49 +477,13 @@ export class StickersController {
 }
 
 /**
- * The render's warnings, readable before the PDF goes to the printer (review
- * SF3): header `X-Print-Warning-Texts` = standard base64 of the UTF-8 JSON
- * array of the warning strings — the same strings, in the same order, as the
- * inspect answer's `warnings` — at most 20 of them, and at most 2,048
- * characters ENCODED (RR9: a proxy with a 4 KB header buffer must not turn a
- * job already committed as SENT into a 502). Entries are dropped from the end
- * until it fits; a first entry that alone is too long is cut, ending "…". Sent
- * only when there is at least one warning; `X-Print-Warnings` stays the full
- * count. (A header value is Latin-1 on the wire, so the Tamil / "×" in a
- * warning travels base64.)
+ * The warning-texts header (review SF3) lives with print-render since kit
+ * phase 1 B2: the designer's /print-render/preview sends it too. Re-exported
+ * here for the sticker routes and their spec.
  */
-export const WARNING_TEXTS_HEADER = 'X-Print-Warning-Texts';
-export const WARNING_TEXTS_MAX = 20;
-export const WARNING_TEXTS_MAX_ENCODED = 2048;
-
-const encodeTexts = (texts: readonly string[]): string =>
-  Buffer.from(JSON.stringify(texts), 'utf8').toString('base64');
-
-export function warningTextsHeader(outcome: Pick<LabelRenderOutcome, 'warnings'>): string | null {
-  if (outcome.warnings.length === 0) {
-    return null;
-  }
-  let texts = outcome.warnings.slice(0, WARNING_TEXTS_MAX).map((warning) => warning.message);
-  let encoded = encodeTexts(texts);
-  while (encoded.length > WARNING_TEXTS_MAX_ENCODED && texts.length > 1) {
-    texts = texts.slice(0, -1);
-    encoded = encodeTexts(texts);
-  }
-  if (encoded.length <= WARNING_TEXTS_MAX_ENCODED) {
-    return encoded;
-  }
-  // One warning alone is too long: keep the longest start of it that fits
-  // (whole code points, so the UTF-8 stays valid), ending "…".
-  const chars = [...texts[0]];
-  let low = 0;
-  let high = chars.length;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (encodeTexts([`${chars.slice(0, middle).join('')}…`]).length <= WARNING_TEXTS_MAX_ENCODED) {
-      low = middle;
-    } else {
-      high = middle - 1;
-    }
-  }
-  return encodeTexts([`${chars.slice(0, low).join('')}…`]);
-}
+export {
+  WARNING_TEXTS_HEADER,
+  WARNING_TEXTS_MAX,
+  WARNING_TEXTS_MAX_ENCODED,
+  warningTextsHeader,
+} from '../../settings/print-render/print-warning-header';

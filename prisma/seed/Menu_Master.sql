@@ -1,4 +1,4 @@
--- Seed: fixed.menu_master -- the full application menu tree (148 rows).
+-- Seed: fixed.menu_master -- the full application menu tree (150 rows).
 --
 -- Exported from the reference database, so a fresh environment comes up with the
 -- same menu ids every other table points at.
@@ -166,7 +166,7 @@ VALUES
     -- 32 Sticker Printing (20261126100000_sticker_printing_sp1, plan-sticker-printing-sp1 §6.7):
     -- the Print list and Printed jobs, after Qty-wise Prices, before Item Masters. Verbs below.
     ,(  32,    3, 'Sticker Printing'                     , NULL                  , true ,  35.00, NULL, NULL, NULL, true , false)
-    -- ============ &4 Stock (menu 4, 8 rows) ============
+    -- ============ &4 Stock (menu 4, 9 rows) ============
     ,(   4, NULL, '&4 Stock'                             , NULL                  , true ,  40.00, '0', NULL, NULL, true , false)
     ,(  41,    4, 'Godown Transfer'                      , 'CTRL+T'              , true ,  40.00, NULL, NULL, NULL, true , false)
     ,(  44,    4, 'Opening Stock'                        , NULL                  , true ,  10.00, NULL, NULL, NULL, true , false)
@@ -177,6 +177,9 @@ VALUES
     -- 43 Stock Conversion (20261130100000_kit_p1_b1_stock_conversion, plan-kit-phase-1 §9.3): Make / Break,
     -- after Stock Adjustment, before Godown Transfer. Verbs below.
     ,(  43,    4, 'Stock Conversion'                     , NULL                  , true ,  32.00, NULL, NULL, NULL, true , false)
+    -- 42 To Pack (20261209100000_kit_p1_b2_to_pack_make_stickers, plan-kit-phase-1 §14.1): the packs below
+    -- their shelf min (grid 226), after Stock Conversion, before Godown Transfer. Verbs below.
+    ,(  42,    4, 'To Pack'                              , NULL                  , true ,  34.00, NULL, NULL, NULL, true , false)
     ,( 192,    4, 'Branch Outward'                       , NULL                  , true ,  50.00, NULL, NULL, NULL, true , false)
     ,( 193,    4, 'Branch Inward'                        , NULL                  , true ,  60.00, NULL, NULL, NULL, true , false)
     -- ============ &5 Accounts (menu 5, 18 rows) ============
@@ -548,6 +551,15 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE,EDIT,PRINT,EXPORT,POST,CANCEL}'
  WHERE menu_id = 43
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- To Pack (42, 20261209100000_kit_p1_b2_to_pack_make_stickers, plan-kit-phase-1 §14.1 / §15): VIEW opens it and
+-- runs grid 226; PRINT prints the list (Ctrl+P); EXPORT the Excel CSV (Ctrl+Shift+E). Repack selected opens Stock
+-- Conversion (43) and is judged there (CREATE on 43). No user_menus rows: the admin ticks each right (rule 11-20).
+-- The migration sets the same list; this catches a fresh database. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,PRINT,EXPORT}'
+ WHERE menu_id = 42
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Pending GRNs (310, 20261202130000_grn_pending, mockup-grn-pending-v3 Q1 / Q2) is a read-only desk like 304:

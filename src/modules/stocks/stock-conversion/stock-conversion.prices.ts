@@ -48,7 +48,9 @@ export interface ScvOldPriceEntry {
 /**
  * V4 c — PUR_PRICE_KEPT_NEWER for a Make's line (P2's D16 note, purchase-price-step.service
  * keptNewerNote): {n} = the made line, {item} {unit}, and {when} (dd-MM-yyyy hh:mm AM) {who}
- * {source} when the winning line's change is logged.
+ * {source} when the winning line's change is logged. rule MAKE (kit phase 1 B2, catalogue
+ * 2026-12-09.1) picks the Make's wording ("changed it at the same moment … this Make keeps its
+ * typed price as history").
  */
 export function keptNewerNote(
   lineNo: number,
@@ -60,6 +62,7 @@ export function keptNewerNote(
   const source = changed ? sourceWords(changed.source) : null;
   return {
     code: 'PUR_PRICE_KEPT_NEWER',
+    rule: 'MAKE',
     field: `items.${lineNo}`,
     lineNo,
     message:

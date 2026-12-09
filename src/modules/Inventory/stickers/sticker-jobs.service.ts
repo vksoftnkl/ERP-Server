@@ -27,7 +27,15 @@ import {
   StickerLinesService,
   StickerScope,
 } from './sticker-lines.service';
-import { StickerDocSourceService } from './sticker-doc-source.service';
+import { StickerDocSourceService, docFactsInput } from './sticker-doc-source.service';
+import {
+  PackLabelValues,
+  PackRecipe,
+  istDay,
+  loadPackItems,
+  loadPackLaw,
+  packLabelValues,
+} from './sticker-pack-label';
 import { businessTodayFor, yearHoldingDate } from '../../txn-date/business-day';
 import { accYearOf } from '../../till/till-dates';
 import { LabelRowDoc, LabelShop, labelRow } from './sticker-label-row';
@@ -158,6 +166,8 @@ interface JobLineRow {
   brand: string | null;
   group_name: string | null;
   unit_name: string | null;
+  /** Kit phase 1 B2: the job unit's factor to the base unit (the pack's net qty). */
+  unit_factor?: Prisma.Decimal | null;
   size: string | null;
   colour: string | null;
   model: string | null;
@@ -369,17 +379,26 @@ export class StickerJobsService {
       throwRefusal(built.refusal);
     }
     const shop = await this.loadShop(body.companyId, body.branchId);
+    const [pack] = await this.packValues(body.companyId, [this.packInputOf(built)]);
     return this.render.renderLabels({
       versionId: design.ptv_id as string,
       context: this.renderContext(body.companyId, body.branchId),
       rows: [
         {
-          row: labelRow(this.labelInput(built), shop, { jobNo: null, printedOn: new Date() }),
+          row: labelRow(
+            this.labelInput(built),
+            shop,
+            { jobNo: null, printedOn: new Date() },
+            null,
+            pack,
+          ),
           labels: 1,
         },
       ],
       printDpi: body.printerDpi ?? null,
       singleLabel: true,
+      // The pack-design checks show here and in the designer only (SHOULD-FIX 7).
+      packChecks: true,
     });
   }
 
@@ -433,6 +452,8 @@ export class StickerJobsService {
     let doc: LabelRowDoc | null = null;
     let guard: JobDraft['guard'];
     let docSupplierCode: string | null = null;
+    let lineFacts: Awaited<ReturnType<StickerDocSourceService['prepareDocJob']>>['lineFacts'] =
+      new Map();
     if (body.source) {
       const prepared = await this.docs.prepareDocJob({
         companyId: body.companyId,
@@ -444,6 +465,7 @@ export class StickerJobsService {
       doc = { docNo: source.refno, docDate: dmyText(prepared.head.docDate) };
       guard = prepared.guard;
       docSupplierCode = prepared.head.supplierShort;
+      lineFacts = prepared.lineFacts;
     } else {
       this.docs.refuseManualDocLines(body.lines);
     }
@@ -462,6 +484,8 @@ export class StickerJobsService {
         unitId: line.unitId,
         lotId: line.lotId ?? null,
         labels: line.labels,
+        // Kit phase 1 B2: a Make's line prints the Make's date and the line's expiry.
+        ...docFactsInput(line.srcLineId ? lineFacts.get(line.srcLineId) : undefined),
       })),
     );
     built.forEach((entry, index) => {
@@ -489,6 +513,13 @@ export class StickerJobsService {
     this.assertLabelTotal(built.reduce((total, entry) => total + entry.line.labels, 0));
 
     const shop = await this.loadShop(body.companyId, body.branchId);
+    const packs = await this.packValues(
+      body.companyId,
+      built.map((entry, index) => {
+        const srcLineId = source ? body.lines[index].srcLineId : null;
+        return this.packInputOf(entry, srcLineId ? lineFacts.get(srcLineId)?.recipe : undefined);
+      }),
+    );
     const frozen = built.map((entry, index) => ({
       ...this.freeze(entry, index + 1),
       ...(source ? { srcLineId: body.lines[index].srcLineId ?? null } : {}),
@@ -512,7 +543,8 @@ export class StickerJobsService {
       reasonNote: null,
       ...(source ? { source, guard } : {}),
       lines: frozen,
-      rowsFor: (job) => built.map((entry) => labelRow(this.labelInput(entry), shop, job, doc)),
+      rowsFor: (job) =>
+        built.map((entry, index) => labelRow(this.labelInput(entry), shop, job, doc, packs[index])),
     });
   }
 
@@ -711,6 +743,11 @@ export class StickerJobsService {
     // S-P2 §4.5: the reprint keeps its original's source; never limited (S6).
     const docSource = this.sourceOf(original);
     const doc = await this.labelDocOf(docSource);
+    const packs = await this.frozenPackValues(
+      body.companyId,
+      picked.map((entry) => entry.source),
+      docSource,
+    );
     return this.makeJob({
       companyId: body.companyId,
       branchId: body.branchId,
@@ -733,7 +770,9 @@ export class StickerJobsService {
         this.copyFrozen(entry.source, index + 1, entry.labels, entry.source.lbjl_id),
       ),
       rowsFor: (job) =>
-        picked.map((entry) => this.frozenLabelRow(entry.source, levelShort, shop, job, doc)),
+        picked.map((entry, index) =>
+          this.frozenLabelRow(entry.source, levelShort, shop, job, doc, packs[index]),
+        ),
     });
   }
 
@@ -773,6 +812,7 @@ export class StickerJobsService {
     // checked against left again, under the document's lock (below).
     const docSource = this.sourceOf(failed);
     const doc = await this.labelDocOf(docSource);
+    const packs = await this.frozenPackValues(body.companyId, sourceLines, docSource);
     return this.makeJob({
       companyId: body.companyId,
       branchId: body.branchId,
@@ -795,7 +835,9 @@ export class StickerJobsService {
         this.copyFrozen(line, index + 1, line.lbjl_labels, line.lbjl_reprint_of_line_id),
       ),
       rowsFor: (job) =>
-        sourceLines.map((line) => this.frozenLabelRow(line, levelShort, shop, job, doc)),
+        sourceLines.map((line, index) =>
+          this.frozenLabelRow(line, levelShort, shop, job, doc, packs[index]),
+        ),
       guard: async (tx) => {
         const lockKey = `${failed.lbj_id}|${failed.lbj_acc_year}`;
         await tx.$queryRaw`SELECT count(pg_advisory_xact_lock(hashtext('label_job_resend'), hashtext(${lockKey})))::int AS locked`;
@@ -1484,7 +1526,8 @@ export class StickerJobsService {
                WHERE lt.slt_id = l.lbjl_lot_id) AS supplier_code,
              i.item_name_en AS item_name, NULLIF(btrim(i.item_name_ta), '') AS item_name_ta,
              NULLIF(btrim(i.item_code), '') AS item_code, b.brand_name AS brand, g.itg_name AS group_name,
-             um.unit_name, sz.isz_name AS size, cl.icl_name AS colour, NULLIF(btrim(sbd.sbd_model), '') AS model,
+             um.unit_name, COALESCE(NULLIF(c.iuc_to_base_factor, 0), 1) AS unit_factor,
+             sz.isz_name AS size, cl.icl_name AS colour, NULLIF(btrim(sbd.sbd_model), '') AS model,
              COALESCE((SELECT SUM(r.lbjl_labels) FROM inventory.label_job_line r
                          JOIN inventory.label_job rj
                            ON rj.lbj_id = r.lbjl_job_id AND rj.lbj_acc_year = r.lbjl_acc_year
@@ -1657,6 +1700,7 @@ export class StickerJobsService {
     shop: LabelShop,
     job: { jobNo: string; printedOn: Date },
     doc: LabelRowDoc | null = null,
+    pack: PackLabelValues | null = null,
   ): Record<string, unknown> {
     return labelRow(
       {
@@ -1687,6 +1731,90 @@ export class StickerJobsService {
       shop,
       job,
       doc,
+      pack,
+    );
+  }
+
+  // ═══ Pack-label fields (kit phase 1 B2, sticker S-P3) ═════════════════════
+
+  /**
+   * The pack fields of each label line (sticker-pack-label.ts): the items'
+   * Made from tab and label facts, the law for this company today (IST).
+   * Worked out when the label is laid out, never frozen: a reprint shows the
+   * item's facts as they are then (its dates and MRP are the frozen ones).
+   */
+  private async packValues(
+    companyId: string,
+    lines: Array<{
+      itemId: string | null;
+      unitFactor: Prisma.Decimal | null;
+      unitName: string | null;
+      mrp: Prisma.Decimal | null;
+      packedOn: string | null;
+      useBy: string | null;
+      recipe?: PackRecipe | null;
+    }>,
+  ): Promise<PackLabelValues[]> {
+    if (lines.length === 0) {
+      return [];
+    }
+    const [items, law] = await Promise.all([
+      loadPackItems(this.prisma, lines.map((line) => line.itemId ?? '').filter(Boolean)),
+      loadPackLaw(this.prisma, companyId, istDay()),
+    ]);
+    return lines.map((line) =>
+      packLabelValues(
+        {
+          facts: line.itemId ? items.get(line.itemId) : undefined,
+          recipe: line.recipe,
+          unitFactor: line.unitFactor,
+          unitName: line.unitName,
+          mrp: line.mrp,
+          packedOn: line.packedOn,
+          useBy: line.useBy,
+        },
+        law,
+      ),
+    );
+  }
+
+  /** A built line as the pack fields read it; `recipe` = a Make's frozen one. */
+  private packInputOf(entry: BuiltStickerLine, recipe?: PackRecipe | null) {
+    return {
+      itemId: entry.line.itemId,
+      unitFactor: entry.facts.unitFactor ?? null,
+      unitName: entry.line.unitName,
+      mrp: entry.facts.mrp,
+      packedOn: entry.line.mfgDate,
+      useBy: entry.line.expiryDate,
+      ...(recipe !== undefined ? { recipe } : {}),
+    };
+  }
+
+  /** The pack fields of frozen job lines (reprint / resend): a Make's job reads the Make's recipe. */
+  private async frozenPackValues(
+    companyId: string,
+    lines: readonly JobLineRow[],
+    source: StickerJobSource | null,
+  ): Promise<PackLabelValues[]> {
+    const facts = await this.docs.docLineFacts(source);
+    return this.packValues(
+      companyId,
+      lines.map((line) => {
+        const made = line.lbjl_src_line_id ? facts.get(line.lbjl_src_line_id) : undefined;
+        return {
+          itemId: line.lbjl_item_id,
+          unitFactor:
+            line.unit_factor === null || line.unit_factor === undefined
+              ? null
+              : new Prisma.Decimal(line.unit_factor),
+          unitName: line.unit_name,
+          mrp: line.lbjl_mrp === null ? null : new Prisma.Decimal(line.lbjl_mrp),
+          packedOn: isoDay(line.lbjl_mfg_date),
+          useBy: isoDay(line.lbjl_expiry_date),
+          ...(made ? { recipe: made.recipe } : {}),
+        };
+      }),
     );
   }
 }

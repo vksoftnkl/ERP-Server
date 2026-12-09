@@ -160,14 +160,14 @@
           "y": 21.6,
           "w": 31,
           "h": 3.1,
-          "value": "Packed on: {{ label.packed_on|date('MMM yyyy')|upper }}",
+          "value": "Packed on: {{ label.packed_on_text }}",
           "font": {
             "family": "NotoSans",
             "size": 7,
             "bold": true
           },
           "align": "left",
-          "visible": "{{ label.packed_on }}"
+          "visible": "{{ label.packed_on_text }}"
         },
         {
           "kind": "FIELD",
@@ -176,14 +176,14 @@
           "y": 24.8,
           "w": 31,
           "h": 3.1,
-          "value": "Use by: {{ label.use_by|date('MMM yyyy')|upper }}",
+          "value": "Use by: {{ label.use_by_text }}",
           "font": {
             "family": "NotoSans",
             "size": 7,
             "bold": true
           },
           "align": "left",
-          "visible": "{{ label.use_by }}"
+          "visible": "{{ label.use_by_text }}"
         },
         {
           "kind": "BARCODE",

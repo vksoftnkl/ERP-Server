@@ -4,9 +4,11 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma, PrintTemplate, PrintTemplateDataset, PrintTemplateVersion } from '@prisma/client';
 import { PrismaService } from 'src/database/prisma/prisma.service';
+import { PackLabelChecks } from './pack-label-checks';
 import {
   buildSettingsErrorResponse,
   throwSettingsBadRequest,
@@ -176,6 +178,15 @@ export interface LabelRenderRequest {
   readonly singleLabel?: boolean;
   /** Bands built in code standing in for the stored ones (Test print). */
   readonly bands?: TemplateDefinition['bands'];
+  /**
+   * Kit phase 1 B2 (review SHOULD-FIX 7, user 2026-12-09): run a PACK_LABEL
+   * design's legal checks (STICKER_PACK_FIELD_MISSING,
+   * STICKER_NETQTY_TOO_SMALL). true only where a design is made and checked
+   * — the designer's Preview and the sticker preview; a sticker job's print,
+   * reprint and resend leave it out, so no counter is asked Continue / Stop
+   * on every job. Never with `bands` (Test print).
+   */
+  readonly packChecks?: boolean;
 }
 
 export interface LabelRenderOutcome extends RenderOutcome {
@@ -216,6 +227,8 @@ export class PrintRenderService {
     pdf: PdfKitRenderer,
     escpos: EscPosRenderer,
     escp: EscPRenderer,
+    // Kit phase 1 B2. Optional so the engine's own specs build the service without it.
+    @Optional() private readonly packChecks?: PackLabelChecks,
   ) {
     this.renderers = { PDF: pdf, ESCPOS: escpos, ESCP_DOTMATRIX: escp };
     this.pdfRenderer = pdf;
@@ -242,6 +255,8 @@ export class PrintRenderService {
         context: request.context,
         rows: [],
         ...(request.body ? { body: request.body } : {}),
+        // The designer is where a pack label's legal checks are shown.
+        packChecks: true,
       });
     }
 
@@ -386,7 +401,22 @@ export class PrintRenderService {
       'copy_no',
     );
     const started = Date.now();
-    const warnings: RenderWarning[] = [...pass.warnings];
+    // Kit phase 1 B2: a pack label's legal checks come first (the header keeps
+    // at most 20 texts). Only when asked (the designer's Preview, the sticker
+    // preview — SHOULD-FIX 7); never on a job's PDF nor on Test print (bands
+    // built in code).
+    const packWarnings =
+      this.packChecks && request.packChecks === true && !request.bands
+        ? await this.packChecks.check({
+            purposeId: bundle.template.ptlPurposeId ?? null,
+            companyId: context.companyId ?? null,
+            definition,
+            datasetNames: [labelName, STICKER_LABEL_DATASET_NAME],
+            labelWidthMm: stored.labelWidthMm,
+            labelHeightMm: stored.labelHeightMm,
+          })
+        : [];
+    const warnings: RenderWarning[] = [...packWarnings, ...pass.warnings];
     const seen = new Set<string>();
     const note = (kind: string, message: string): void => {
       if (!seen.has(message)) {

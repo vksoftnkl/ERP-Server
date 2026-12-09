@@ -225,6 +225,8 @@ interface FakeDoc {
   carries?: Array<Record<string, unknown>>;
   jobList?: Array<Record<string, unknown>>;
   afterPost?: string | null;
+  /** Kit phase 1 B2: a Make's line facts (stock_conversion_use read). */
+  makeFacts?: Array<Record<string, unknown>>;
 }
 
 const headRow = (over: Record<string, unknown> = {}) => ({
@@ -272,13 +274,16 @@ function fakeDb(doc: FakeDoc, seen: string[] = []) {
       if (sql.includes('pg_advisory_xact_lock')) return Promise.resolve([{ locked: 1 }]);
       if (
         sql.includes('FROM purchase.pur_invoice p') ||
-        sql.includes('FROM purchase.pur_shortage_receipt r')
+        sql.includes('FROM purchase.pur_shortage_receipt r') ||
+        sql.includes('FROM stock.stock_conversion h')
       ) {
         return Promise.resolve(doc.head === null ? [] : [doc.head ?? headRow()]);
       }
       if (sql.includes('from_bills AS')) return Promise.resolve(doc.carries ?? []);
       if (sql.includes('COALESCE(i.item_barcode_sticker')) return Promise.resolve(doc.lines ?? []);
       if (sql.includes('JOIN purchase.pur_item_alloc a')) return Promise.resolve(doc.allocs ?? []);
+      if (sql.includes('scvi_stickers::int AS labels')) return Promise.resolve(doc.allocs ?? []);
+      if (sql.includes('stock.stock_conversion_use u')) return Promise.resolve(doc.makeFacts ?? []);
       if (sql.includes('AS reprinted')) return Promise.resolve(doc.jobs ?? []);
       if (sql.includes('ORDER BY j.lbj_printed_on')) return Promise.resolve(doc.jobList ?? []);
       if (sql.includes('fn_app_settings_effective')) {
@@ -326,7 +331,7 @@ function service(doc: FakeDoc, seen: string[] = []) {
         ),
     ),
   } as unknown as StickerLinesService;
-  return { svc: new StickerDocSourceService(prisma, context, lines), lines };
+  return { svc: new StickerDocSourceService(prisma, context, lines), lines, prisma };
 }
 
 const codeOf = (promise: Promise<unknown>) =>
@@ -913,5 +918,250 @@ describe('Review fixes F1 / F2 / F4 / F9 (2026-11-26)', () => {
         '422:STICKER_DOC_NOT_POSTED',
       );
     });
+  });
+});
+
+describe('Kit phase 1 B2: a Make (STOCK_CONVERSION) as a sticker source', () => {
+  const MAKE = 'e0000000-0000-7000-8000-0000000000aa';
+  const makeHead = (over: Record<string, unknown> = {}) =>
+    headRow({
+      doc_id: MAKE,
+      refno: 'SCV/2026-2027/D9/00250',
+      doc_date: '2026-12-09',
+      supplier_id: null,
+      supplier_name: null,
+      source_kind: null,
+      mode: 'MAKE',
+      ...over,
+    });
+  // made lines: SUGAR 500 g × 30 stickers, DAL 1 kg × 0 stickers (not read), OIL unticked × 12
+  // stickers (counts: SHOULD-FIX 3), SALT unticked × 0 stickers (skipped). Each line's own unit
+  // is its base row base-<item>; the Def unit def-<item> is another row (SHOULD-FIX 2). The
+  // reader's SQL answers own_unit_id and typed_labels (scvi_stickers > 0) per made line.
+  const makeLine = (lineId: string, lineNo: number, itemId: string, typed: boolean, over = {}) =>
+    lineRow(lineId, lineNo, itemId, {
+      own_unit_id: `base-${itemId}`,
+      typed_labels: typed,
+      ...over,
+    });
+  const makeDoc = (over: FakeDoc = {}): FakeDoc => ({
+    head: makeHead(),
+    lines: [
+      makeLine('M1', 1, 'SUGAR500', true),
+      makeLine('M2', 2, 'DAL1K', false),
+      makeLine('M3', 3, 'OIL1L', true, { ticked: false }),
+      makeLine('M4', 4, 'SALT1K', false, { ticked: false }),
+    ],
+    // the reader reads stickers > 0 and a lot only: M2 never comes back
+    allocs: [
+      { line_id: 'M1', lot_id: 'lotS', qty: D(30), row_no: 1, labels: 30 },
+      { line_id: 'M3', lot_id: 'lotO', qty: D(12), row_no: 1, labels: 12 },
+    ],
+    makeFacts: [
+      {
+        line_id: 'M1',
+        packed_on: '2026-12-09',
+        use_by: '2027-06-07',
+        batch_no: 'D9-00250',
+        recipe_lines: 1,
+        qty: D('0.5'),
+        uqc: 'KGS',
+        unit_name: 'KG',
+      },
+      { line_id: 'M3', packed_on: '2026-12-09', use_by: null, batch_no: 'D9-00250', recipe_lines: 0, qty: null, uqc: null, unit_name: null },
+    ],
+    ...over,
+  });
+  const makeRef = { ...ref, docType: 'STOCK_CONVERSION', docId: MAKE };
+
+  it('foldDocCounts: an alloc that says its labels → needed = Σ labels, not the qty', () => {
+    const entries = foldDocCounts({
+      lines: [line({ lineId: 'M1', lineNo: 1, itemId: 'SUGAR500', factor: D(1) })],
+      allocs: [{ lineId: 'M1', lotId: 'lotS', qty: D(30), rowNo: 1, labels: 7 }],
+      jobs: [{ itemId: 'SUGAR500', lotId: 'lotS', printed: 5, reprinted: 0 }],
+      carries: [],
+    });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ needed: 7, printed: 5, left: 2 });
+  });
+
+  it('from-doc: the made lines with stickers, key D:<scvi_id>:<lotId>, labels = left, rule MAKE, the Make’s dates', async () => {
+    const { svc, lines } = service(makeDoc());
+    const answer = await svc.fromDoc({ ...makeRef, purposeCode: 'PACK_LABEL', priceLevel: 2 });
+    expect(answer.doc).toMatchObject({
+      docType: 'STOCK_CONVERSION',
+      rule: 'MAKE',
+      refno: 'SCV/2026-2027/D9/00250',
+      docDate: '09/12/2026',
+      supplierId: null,
+      sourceKind: null,
+      linesAll: 4,
+      linesTicked: 3,
+    });
+    const inputs = (lines.buildLines as jest.Mock).mock.calls[0][1] as Array<Record<string, unknown>>;
+    expect(inputs).toEqual([
+      {
+        key: 'D:M1:lotS',
+        itemId: 'SUGAR500',
+        unitId: 'base-SUGAR500',
+        lotId: 'lotS',
+        labels: 30,
+        docFacts: { mfgDate: '2026-12-09', expiryDate: '2027-06-07', batchNo: 'D9-00250' },
+      },
+      {
+        key: 'D:M3:lotO',
+        itemId: 'OIL1L',
+        unitId: 'base-OIL1L',
+        lotId: 'lotO',
+        labels: 12,
+        docFacts: { mfgDate: '2026-12-09', expiryDate: null, batchNo: 'D9-00250' },
+      },
+    ]);
+    expect(answer.lines.map((entry) => [entry.srcDocType, entry.srcLineId, entry.labels])).toEqual([
+      ['STOCK_CONVERSION', 'M1', 30],
+      ['STOCK_CONVERSION', 'M3', 12],
+    ]);
+    // only the unticked line with Stickers 0 is skipped
+    expect(answer.skipped.notTicked).toEqual([{ itemName: 'ZT SALT1K', lineNo: 4 }]);
+  });
+
+  it('SHOULD-FIX 2: the label unit is the made line’s own unit (scvi_uom_id), read in the lines SQL', async () => {
+    const { svc, prisma } = service(makeDoc());
+    await svc.fromDoc({ ...makeRef, purposeCode: 'PACK_LABEL', priceLevel: 2 });
+    const calls = (prisma.$queryRaw as unknown as jest.Mock).mock.calls as Array<
+      [TemplateStringsArray, ...unknown[]]
+    >;
+    const linesCall = calls.find(([strings]) => strings.join('?').includes('COALESCE(i.item_barcode_sticker'));
+    expect(linesCall).toBeDefined();
+    const outer = (linesCall as [TemplateStringsArray])[0].join('?');
+    expect(outer).toContain('ln.typed_labels, ln.own_unit_id');
+    expect(outer).toContain('ELSE c.iuc_id = ln.own_unit_id END');
+    const inner = (linesCall as [TemplateStringsArray, { sql: string }])[1].sql;
+    expect(inner).toContain('x.scvi_uom_id AS own_unit_id');
+    expect(inner).toContain('(x.scvi_stickers > 0) AS typed_labels');
+  });
+
+  it('SHOULD-FIX 3: a Make whose only Stickers line is unticked still loads with stickerOnly (no NOTHING_TICKED)', async () => {
+    const only = makeDoc({
+      lines: [makeLine('M3', 3, 'OIL1L', true, { ticked: false })],
+      allocs: [{ line_id: 'M3', lot_id: 'lotO', qty: D(12), row_no: 1, labels: 12 }],
+    });
+    const answer = await service(only).svc.fromDoc({ ...makeRef, purposeCode: 'PACK_LABEL', priceLevel: 2 });
+    expect(answer.doc).toMatchObject({ linesAll: 1, linesTicked: 1 });
+    expect(answer.lines.map((entry) => [entry.srcLineId, entry.needed, entry.left])).toEqual([['M3', 12, 12]]);
+    expect(answer.skipped.notTicked).toEqual([]);
+    expect(await service(only).svc.state(makeRef)).toMatchObject({ needed: 12, left: 12, state: 'NOT', linesTicked: 1 });
+    // nothing ticked and no Stickers typed → still STICKER_DOC_NOTHING_TICKED
+    const none = makeDoc({ lines: [makeLine('M4', 4, 'SALT1K', false, { ticked: false })], allocs: [] });
+    expect(
+      await codeOf(service(none).svc.fromDoc({ ...makeRef, purposeCode: 'PACK_LABEL', priceLevel: 2 })),
+    ).toBe('422:STICKER_DOC_NOTHING_TICKED');
+  });
+
+  it('SHOULD-FIX 3: a purchase bill keeps the tick rule (its lines never carry typed labels)', async () => {
+    const answer = await service(billDoc()).svc.state(ref);
+    expect(answer).toMatchObject({ linesAll: 4, linesTicked: 3 });
+  });
+
+  it('docs/state: rule MAKE; needed = the Stickers column of the lines that count; printed off the jobs', async () => {
+    const answer = await service(
+      makeDoc({ jobs: [{ item_id: 'SUGAR500', lot_id: 'lotS', printed: 10, reprinted: 0 }] }),
+    ).svc.state(makeRef);
+    expect(answer).toMatchObject({
+      docType: 'STOCK_CONVERSION',
+      rule: 'MAKE',
+      linesAll: 4,
+      linesTicked: 3,
+      needed: 42,
+      printed: 10,
+      left: 32,
+      state: 'PART',
+      fromGrns: [],
+      carriedFrom: [],
+    });
+  });
+
+  it('a cancelled Make still answers docs/state (the cancel sentence); a draft Make with no lot is NONE', async () => {
+    const cancelled = await service(makeDoc({ head: makeHead({ status: 'CANCELLED' }) })).svc.state(makeRef);
+    expect(cancelled).toMatchObject({ status: 'CANCELLED', rule: 'MAKE', needed: 42 });
+    const draft = await service(makeDoc({ head: makeHead({ status: 'DRAFT' }), allocs: [] })).svc.state(makeRef);
+    expect(draft).toMatchObject({ state: 'NONE', needed: 0 });
+  });
+
+  it('a Break → STICKER_DOC_TYPE_INVALID rule=BREAK {doc}; a draft Make → STICKER_DOC_NOT_POSTED', async () => {
+    const breakDoc = makeDoc({ head: makeHead({ mode: 'BREAK', refno: 'SCV/2026-2027/D9/00251' }) });
+    expect(await codeOf(service(breakDoc).svc.fromDoc({ ...makeRef, purposeCode: 'PACK_LABEL', priceLevel: 2 }))).toBe(
+      '422:STICKER_DOC_TYPE_INVALID/BREAK',
+    );
+    expect(await codeOf(service(breakDoc).svc.state(makeRef))).toBe('422:STICKER_DOC_TYPE_INVALID/BREAK');
+    await expect(service(breakDoc).svc.state(makeRef)).rejects.toMatchObject({
+      response: { errors: [expect.objectContaining({ params: { doc: 'SCV/2026-2027/D9/00251' } })] },
+    });
+    const draft = makeDoc({ head: makeHead({ status: 'DRAFT', refno: '' }) });
+    await expect(
+      service(draft).svc.fromDoc({ ...makeRef, purposeCode: 'PACK_LABEL', priceLevel: 2 }),
+    ).rejects.toMatchObject({
+      response: {
+        errors: [
+          expect.objectContaining({
+            code: 'STICKER_DOC_NOT_POSTED',
+            params: { doc: 'This Make', status: 'draft' },
+          }),
+        ],
+      },
+    });
+  });
+
+  it('print: the Make’s line facts come back by line (the dates and the frozen recipe)', async () => {
+    const prepared = await service(makeDoc()).svc.prepareDocJob({
+      companyId: COMPANY,
+      branchId: BRANCH,
+      source: { docType: 'STOCK_CONVERSION', docId: MAKE, accYear: YEAR },
+      lines: [{ itemId: 'SUGAR500', unitId: 'base-SUGAR500', lotId: 'lotS', labels: 30, srcLineId: 'M1' }],
+    });
+    expect(prepared.source).toMatchObject({ docType: 'STOCK_CONVERSION', refno: 'SCV/2026-2027/D9/00250' });
+    expect(prepared.lineFacts.get('M1')).toEqual({
+      packedOn: '2026-12-09',
+      useBy: '2027-06-07',
+      batchNo: 'D9-00250',
+      recipe: { kind: 'ONE', qtyPer1: D('0.5'), uqc: 'KGS', unitName: 'KG' },
+    });
+    // more than the Stickers column is refused under the lock, as on a bill
+    const over = await service(makeDoc()).svc.prepareDocJob({
+      companyId: COMPANY,
+      branchId: BRANCH,
+      source: { docType: 'STOCK_CONVERSION', docId: MAKE, accYear: YEAR },
+      lines: [{ itemId: 'SUGAR500', unitId: 'base-SUGAR500', lotId: 'lotS', labels: 31, srcLineId: 'M1' }],
+    });
+    expect(await codeOf(over.guard(fakeDb(makeDoc()) as never))).toBe('422:STICKER_DOC_OVER_LEFT/LEFT@1');
+  });
+
+  it('SHOULD-FIX 2: print accepts the line’s own unit; the Def unit is refused (rule UNIT); an unticked Stickers line prints', async () => {
+    const prepare = (lines: Array<Record<string, unknown>>) =>
+      service(makeDoc()).svc.prepareDocJob({
+        companyId: COMPANY,
+        branchId: BRANCH,
+        source: { docType: 'STOCK_CONVERSION', docId: MAKE, accYear: YEAR },
+        lines: lines as never,
+      });
+    expect(
+      await codeOf(
+        prepare([{ itemId: 'SUGAR500', unitId: 'def-SUGAR500', lotId: 'lotS', labels: 1, srcLineId: 'M1' }]),
+      ),
+    ).toBe('422:STICKER_DOC_LINE_NOT_ON_DOC/MAKE_UNIT@1');
+    await expect(
+      prepare([{ itemId: 'SUGAR500', unitId: 'def-SUGAR500', lotId: 'lotS', labels: 1, srcLineId: 'M1' }]),
+    ).rejects.toMatchObject({
+      response: {
+        errors: [
+          expect.objectContaining({
+            message: expect.stringContaining("in the Make line's own unit only (base-SUGAR500)"),
+            params: { doc: 'SCV/2026-2027/D9/00250', item: 'ZT SUGAR500' },
+          }),
+        ],
+      },
+    });
+    const oil = await prepare([{ itemId: 'OIL1L', unitId: 'base-OIL1L', lotId: 'lotO', labels: 12, srcLineId: 'M3' }]);
+    await expect(oil.guard(fakeDb(makeDoc()) as never)).resolves.toBeUndefined();
   });
 });

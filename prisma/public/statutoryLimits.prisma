@@ -42,16 +42,18 @@ model StatutoryLimit {
   stlCompanyId      String?   @db.Uuid                                 @map("stl_company_id")
   /// The application's handle: CASH_TXN_LIMIT_269ST, EWAY_VALUE_LIMIT, …
   stlCode           String    @db.VarChar(40)                          @map("stl_code")
-  /// GST | IT | COMPANIES | OTHER
+  /// GST | IT | COMPANIES | OTHER | LM (Legal Metrology) | FSSAI
   stlLaw            String    @db.VarChar(10)                          @map("stl_law")
   /// '269ST', '206C(1H)', 'R138(1)', …
   stlSection        String?   @db.VarChar(40)                          @map("stl_section")
   stlLabel          String    @db.VarChar(200)                         @map("stl_label")
-  /// AMOUNT | PERCENT | DAYS | HOURS | KM | BOOL | TEXT
+  /// AMOUNT | PERCENT | DAYS | HOURS | KM | BOOL | TEXT | MM | QTY (g / ml)
   stlValueType      String    @db.VarChar(10)                          @map("stl_value_type")
   stlValue          Decimal?  @db.Decimal(18, 4)                       @map("stl_value")
   stlValueText      String?   @db.VarChar(100)                         @map("stl_value_text")
-  /// ALL | INTRA_STATE | INTER_STATE | B2B | B2C | a two-character state code.
+  /// ALL | INTRA_STATE | INTER_STATE | B2B | B2C | a two-character state code;
+  /// LM_NETQTY_MIN_HEIGHT: the label area band UPTO_100 | UPTO_500 |
+  /// UPTO_2500 | ABOVE_2500 (cm², 20261209100000).
   /// A specific value outranks 'ALL' in the resolver.
   stlAppliesTo      String    @default("ALL") @db.VarChar(20)          @map("stl_applies_to")
   /// NULL = any turnover class; else LE_1_5CR | LE_5CR | LE_10CR | GT_10CR.

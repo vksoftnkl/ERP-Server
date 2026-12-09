@@ -311,7 +311,8 @@ export class StockConversionWorker {
     const effective = await this.appSettings.resolveEffective({ companyId: doc.companyId, branchId: doc.branchId });
     const value = (key: string) => effective.find((e) => e.asdKey === key)?.value?.trim() || null;
     return {
-      bulkGodownId: value(BULK_GODOWN_SETTING_KEY),
+      // Lower case, as grid 226 compares it (lower(btrim(value))); usableBulkGodown() judges it.
+      bulkGodownId: value(BULK_GODOWN_SETTING_KEY)?.toLowerCase() ?? null,
       emptyBagItemId: value(EMPTY_BAG_SETTING_KEY),
       belowCost: resolveBelowCostPolicy(effective),
     };
@@ -538,10 +539,11 @@ export class StockConversionWorker {
     );
     const bulkUsers = new Set((await this.recipes.usersOf(client, inputIds)).filter((u) => u.isPackOfInput).map((u) => u.inputItemId));
     const settingGodown = set.bulkGodownId && /^[0-9a-f-]{36}$/i.test(set.bulkGodownId) ? set.bulkGodownId : null;
-    const settingOk = settingGodown
+    const settingFact = settingGodown
       ? (await this.gateway.names(client, { godowns: [settingGodown] })).godown.get(settingGodown)
       : undefined;
-    const bulkGodown = settingOk && settingOk.live && settingOk.branchId.toLowerCase() === doc.branchId.toLowerCase() ? settingGodown : null;
+    // Review NIT 5: the setting as grid 226 (To Pack) reads it, so To Pack and the Make pick one godown.
+    const bulkGodown = usableBulkGodown(settingGodown, settingFact, doc.branchId);
     const inputs: WorkInput[] = inputIds.map((id, k) => {
       const sent = doc.inputs.find((r) => r.inputItemId === id);
       const [ruleGodown, rule]: [string, WorkInput['fromRule']] = ownRows.get(id)
@@ -1281,6 +1283,22 @@ function blankLine(it: NormalItem, fact: ScvItemFact | null): WorkLine {
     lot: null,
     problem: null,
   };
+}
+
+/**
+ * Q18 / review NIT 5: the branch's Bulk godown setting (inventory.bulk_godown) the way grid 226
+ * (To Pack) reads it — its `bulk` CTE: a godown of THIS branch that is not deleted and is active.
+ * Anything else (an inactive or deleted godown, one of another branch, a godown that is gone) is
+ * ignored, and the input falls back to the next rule (the To godown), as the grid falls back to
+ * the shelf godown. The id compares in lower case, as the grid's lower(btrim(value)).
+ */
+export function usableBulkGodown(
+  settingGodownId: string | null,
+  godown: { branchId: string; live: boolean } | undefined,
+  branchId: string,
+): string | null {
+  if (!settingGodownId || !godown || !godown.live) return null;
+  return godown.branchId.toLowerCase() === branchId.toLowerCase() ? settingGodownId.toLowerCase() : null;
 }
 
 function defaultPolicy(): ScvPolicy {

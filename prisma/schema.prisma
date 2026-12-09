@@ -6400,7 +6400,8 @@ model Unit {
 ///   ck_lbj_resend       a resend is kind PRINT
 ///   ck_lbj_src          MANUAL with no source column set, or DOCUMENT with all
 ///                       four set (PURCHASE_BILL | SHORTAGE_RECEIPT; S-P2,
-///                       20261127100000; S-P3 adds the Make's type)
+///                       20261127100000; STOCK_CONVERSION, a posted
+///                       Make: S-P3, 20261209100000)
 ///   ck_lbj_counts       line_count, label_count, start_at, slno >= 1
 ///   ck_lbj_price_level  1-4
 /// Partial indexes (DB-only): ix_lbj_reprint_of, ix_lbj_resend_of (WHERE ...
@@ -6450,9 +6451,10 @@ model LabelJob {
   /// MANUAL (typed / scanned lines) | DOCUMENT (ck_lbj_src). A reprint /
   /// resend copies its original's source. No FK to the documents (§5).
   lbjSrcKind            String    @default("MANUAL") @db.VarChar(20)   @map("lbj_src_kind")
-  /// DOCUMENT: PURCHASE_BILL (pur_invoice) | SHORTAGE_RECEIPT (pur_shortage_receipt).
+  /// DOCUMENT: PURCHASE_BILL (pur_invoice) | SHORTAGE_RECEIPT (pur_shortage_receipt)
+  /// | STOCK_CONVERSION (stock_conversion, a POSTED Make; S-P3).
   lbjSrcDocType         String?   @db.VarChar(30)                      @map("lbj_src_doc_type")
-  /// DOCUMENT: pi_id / psr_id. "Printed" of a document = its PRINT jobs not FAILED.
+  /// DOCUMENT: pi_id / psr_id / scv_id. "Printed" of a document = its PRINT jobs not FAILED.
   lbjSrcDocId           String?   @db.Uuid                             @map("lbj_src_doc_id")
   lbjSrcAccYear         String?   @db.Char(9)                          @map("lbj_src_acc_year")
   // lbjSrcRefno (the document's number) sits at the end of the table: it was
@@ -6545,7 +6547,7 @@ model LabelJobLine {
 
   /// REPRINT job: the original job's line. No FK (§5).
   lbjlReprintOfLineId   String?   @db.Uuid                             @map("lbjl_reprint_of_line_id")
-  /// DOCUMENT jobs: the document line (pii_id / psri_id; the lowest line
+  /// DOCUMENT jobs: the document line (pii_id / psri_id / scvi_id; the lowest line
   /// number when the Print list merged two lines of one item + batch). Trace
   /// only: a document's counts go by item + batch (S-P2).
   lbjlSrcLineId         String?   @db.Uuid                             @map("lbjl_src_line_id")
@@ -9739,16 +9741,18 @@ model StatutoryLimit {
   stlCompanyId      String?   @db.Uuid                                 @map("stl_company_id")
   /// The application's handle: CASH_TXN_LIMIT_269ST, EWAY_VALUE_LIMIT, …
   stlCode           String    @db.VarChar(40)                          @map("stl_code")
-  /// GST | IT | COMPANIES | OTHER
+  /// GST | IT | COMPANIES | OTHER | LM (Legal Metrology) | FSSAI
   stlLaw            String    @db.VarChar(10)                          @map("stl_law")
   /// '269ST', '206C(1H)', 'R138(1)', …
   stlSection        String?   @db.VarChar(40)                          @map("stl_section")
   stlLabel          String    @db.VarChar(200)                         @map("stl_label")
-  /// AMOUNT | PERCENT | DAYS | HOURS | KM | BOOL | TEXT
+  /// AMOUNT | PERCENT | DAYS | HOURS | KM | BOOL | TEXT | MM | QTY (g / ml)
   stlValueType      String    @db.VarChar(10)                          @map("stl_value_type")
   stlValue          Decimal?  @db.Decimal(18, 4)                       @map("stl_value")
   stlValueText      String?   @db.VarChar(100)                         @map("stl_value_text")
-  /// ALL | INTRA_STATE | INTER_STATE | B2B | B2C | a two-character state code.
+  /// ALL | INTRA_STATE | INTER_STATE | B2B | B2C | a two-character state code;
+  /// LM_NETQTY_MIN_HEIGHT: the label area band UPTO_100 | UPTO_500 |
+  /// UPTO_2500 | ABOVE_2500 (cm², 20261209100000).
   /// A specific value outranks 'ALL' in the resolver.
   stlAppliesTo      String    @default("ALL") @db.VarChar(20)          @map("stl_applies_to")
   /// NULL = any turnover class; else LE_1_5CR | LE_5CR | LE_10CR | GT_10CR.

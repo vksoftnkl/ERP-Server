@@ -132,7 +132,8 @@ class StickerInspectLineDto {
 
 /** S-P2: the document a job's lines come from. */
 export class StickerJobSourceDto {
-  @ApiProperty({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT'] }) docType!: string;
+  @ApiProperty({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'STOCK_CONVERSION'] })
+  docType!: string;
   @ApiProperty({ format: 'uuid' }) docId!: string;
   @ApiProperty({ example: '2026-2027' }) accYear!: string;
   @ApiProperty({ example: 'PUR/2026-2027/D8/01177' }) refno!: string;
@@ -202,7 +203,16 @@ export class StickerFromGrnDto {
 }
 
 export class StickerDocHeadDto {
-  @ApiProperty({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT'] }) docType!: string;
+  @ApiProperty({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'STOCK_CONVERSION'] })
+  docType!: string;
+  @ApiPropertyOptional({
+    enum: ['MAKE'],
+    nullable: true,
+    description:
+      'Kit phase 1 B2: MAKE on a Make — Qt words STICKER_DOC_ASK / STICKER_DOC_PRINTED with variant ' +
+      'rule=MAKE; null otherwise',
+  })
+  rule!: string | null;
   @ApiProperty({ format: 'uuid' }) docId!: string;
   @ApiProperty({ example: '2026-2027' }) accYear!: string;
   @ApiProperty({ example: 'PUR/2026-2027/D8/01177' }) refno!: string;
@@ -213,20 +223,27 @@ export class StickerDocHeadDto {
   @ApiPropertyOptional({
     enum: ['DIRECT', 'GRN', 'SISTER_SALE'],
     nullable: true,
-    description: 'null on a shortage receipt',
+    description: 'null on a shortage receipt and a Make',
   })
   sourceKind!: string | null;
   @ApiProperty({ type: [StickerFromGrnDto] }) fromGrns!: StickerFromGrnDto[];
   @ApiProperty() linesAll!: number;
-  @ApiProperty() linesTicked!: number;
+  @ApiProperty({
+    description: 'Lines whose item is ticked Sticker; on a Make also the lines with Stickers > 0',
+  })
+  linesTicked!: number;
 }
 
 export class StickerDocLineDto extends StickerLineDto {
-  @ApiProperty({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT'] }) srcDocType!: string;
+  @ApiProperty({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'STOCK_CONVERSION'] })
+  srcDocType!: string;
   @ApiProperty({ format: 'uuid' }) srcDocId!: string;
   @ApiProperty({ example: '2026-2027' }) srcAccYear!: string;
   @ApiProperty({ example: 'PUR/2026-2027/D8/01177' }) srcRefno!: string;
-  @ApiProperty({ format: 'uuid', description: 'pii_id / psri_id (the lowest line number when merged)' })
+  @ApiProperty({
+    format: 'uuid',
+    description: 'pii_id / psri_id / scvi_id (a Make) — the lowest line number when merged',
+  })
   srcLineId!: string;
   @ApiProperty({ example: 2 }) srcLineNo!: number;
   @ApiProperty({ type: [Number], example: [1, 7] }) srcLineNos!: number[];
@@ -253,7 +270,9 @@ class StickerDocSkippedDto {
   @ApiProperty({
     type: 'array',
     items: { type: 'object', additionalProperties: true },
-    description: 'stickerOnly: lines whose item is not ticked Sticker: lineNo, itemName',
+    description:
+      'stickerOnly: lines whose item is not ticked Sticker: lineNo, itemName (a Make line with Stickers > 0 ' +
+      'counts as ticked and is never here)',
   })
   notTicked!: Array<{ lineNo: number; itemName: string | null }>;
 }
@@ -289,7 +308,16 @@ class StickerCarriedFromDto {
 }
 
 export class StickerDocStateDataDto {
-  @ApiProperty({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT'] }) docType!: string;
+  @ApiProperty({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'STOCK_CONVERSION'] })
+  docType!: string;
+  @ApiPropertyOptional({
+    enum: ['MAKE'],
+    nullable: true,
+    description:
+      'Kit phase 1 B2: MAKE on a Make — Qt words STICKER_DOC_ASK / STICKER_DOC_PRINTED with variant ' +
+      'rule=MAKE ({items} = linesAll); null otherwise',
+  })
+  rule!: string | null;
   @ApiProperty({ format: 'uuid' }) docId!: string;
   @ApiProperty({ example: '2026-2027' }) accYear!: string;
   @ApiProperty() refno!: string;
@@ -297,7 +325,10 @@ export class StickerDocStateDataDto {
   @ApiPropertyOptional({ nullable: true }) sourceKind!: string | null;
   @ApiProperty({ type: [StickerFromGrnDto] }) fromGrns!: StickerFromGrnDto[];
   @ApiProperty() linesAll!: number;
-  @ApiProperty() linesTicked!: number;
+  @ApiProperty({
+    description: 'Lines whose item is ticked Sticker; on a Make also the lines with Stickers > 0',
+  })
+  linesTicked!: number;
   @ApiProperty() needed!: number;
   @ApiProperty() printed!: number;
   @ApiProperty() carried!: number;

@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { blankLabelRow } from '../../settings/print-render/data/providers/sticker-label.provider';
 import { istDateTimeText, money, savingOf } from './sticker.rules';
+import { PackLabelValues } from './sticker-pack-label';
 
 /**
  * One sticker line as the `label` dataset row a label design reads (plan
@@ -9,8 +10,9 @@ import { istDateTimeText, money, savingOf } from './sticker.rules';
  *
  * The keys are exactly STICKER_LABEL_FIELDS (print-render's stickers.label
  * provider, which the designer's Data panel lists): a key with no value is
- * null and prints blank. The S-P3 fields (net_qty, unit_price, food_mark,
- * label_note) stay blank.
+ * null and prints blank. Kit phase 1 B2 (S-P3): the pack fields (net_qty,
+ * unit_price, food_mark, label_note, packed_on_text, use_by_text) come in
+ * `pack` (sticker-pack-label.ts), worked out by the caller; absent = blank.
  *
  * S-P2 (plan §7.5, C8): `doc_no` / `doc_date` come from the job's source
  * document (its frozen lbj_src_refno, the document's date dd/MM/yyyy; blank
@@ -75,6 +77,7 @@ export function labelRow(
   shop: LabelShop,
   job: { jobNo: string | null; printedOn: Date | null },
   doc: LabelRowDoc | null = null,
+  pack: PackLabelValues | null = null,
 ): Record<string, unknown> {
   return {
     ...blankLabelRow(),
@@ -109,5 +112,6 @@ export function labelRow(
     doc_no: doc?.docNo ?? null,
     doc_date: doc?.docDate ?? null,
     supplier_code: line.supplierCode ?? null,
+    ...(pack ?? {}),
   };
 }

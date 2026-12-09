@@ -1,4 +1,4 @@
--- Seed: fixed.grid_columns -- the column layout of every configured grid (3556 rows).
+-- Seed: fixed.grid_columns -- the column layout of every configured grid (3589 rows).
 --
 -- Runs after Grid_Details.sql -- grid_id is a foreign key into it, ON DELETE CASCADE.
 --
@@ -15,6 +15,8 @@
 -- 225 MAIN LIST - STOCK CONVERSION (20 columns, 13 shown), 227 POPUP - ITEMS MADE FROM AN INPUT (15, 9 shown) and
 -- 228 POPUP - MADE STOCK TO BREAK (15, 8 shown), Stock Conversion menu 43: pinned uuids 01a2129c-2250-...-000000225001,
 -- ...2270-...227001, ...2280-...228001 onwards, as migration 20261130100000_kit_p1_b1_stock_conversion inserts them.
+-- 226 TO PACK - PACKS TO MAKE (33 columns, 12 shown), To Pack (menu 42) and Stock Conversion's F7: pinned uuids
+-- 01a2129c-2260-...-000000226001 - ...033, as migration 20261209100000_kit_p1_b2_to_pack_make_stickers inserts them.
 -- 229 POPUP - PO TIMELINE (9 columns, 5 shown), 230 POPUP - PO RECEIVED AGAINST (12, 9 shown) and 231 POPUP -
 -- ITEM SUPPLIER RATES (14, 10 shown), Purchase Order rework (menu 23): pinned uuids 01a2129c-2290-...-000000229001,
 -- ...2300-...230001, ...2310-...231001 onwards, as migration 20261130100400_po_rework_p2a_seeds inserts them;
@@ -3700,6 +3702,40 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-2250-7000-8000-000000225018', 225, 18 , 'Mode'            , 'scv_mode'                 , 'Text'      , 0.00  , 18.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'scv_mode'             , false, 'system')
     ,('01a2129c-2250-7000-8000-000000225019', 225, 19 , 'Title code'      , 'title_code'               , 'Text'      , 0.00  , 19.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'title_code'           , false, 'system')
     ,('01a2129c-2250-7000-8000-000000225020', 225, 20 , 'Device id'       , 'scv_device_id'            , 'Text'      , 0.00  , 20.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'scv_device_id'        , false, 'system')
+    -- ============ TO PACK - PACKS TO MAKE (id 226) ============
+    ,('01a2129c-2260-7000-8000-000000226001', 226, 1  , 'Input'            , 'input_text'               , 'Text'      , 14.00 , 1.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'input_text'           , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226002', 226, 2  , 'Pack item'        , 'pack_name'                , 'Text'      , 16.00 , 2.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'pack_name'            , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226003', 226, 3  , 'Unit'             , 'unit_name'                , 'Text'      , 5.00  , 3.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'unit_name'            , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226004', 226, 4  , 'On shelf'         , 'on_shelf'                 , 'Number'    , 6.00  , 4.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'on_shelf'             , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226005', 226, 5  , 'Shelf min'        , 'shelf_min'                , 'Number'    , 6.00  , 5.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'shelf_min'            , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226006', 226, 6  , 'Fill up to'       , 'fill_up_to'               , 'Number'    , 6.00  , 6.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'fill_up_to'           , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226007', 226, 7  , 'Short'            , 'short_qty'                , 'Number'    , 5.00  , 7.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'short_qty'            , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226008', 226, 8  , 'Suggested'        , 'suggested_qty'            , 'Number'    , 7.00  , 8.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'suggested_qty'        , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226009', 226, 9  , 'Input needed'     , 'input_needed_text'        , 'Text'      , 8.00  , 9.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'input_needed_text'    , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226010', 226, 10 , 'Input godown'     , 'input_godown_text'        , 'Text'      , 9.00  , 10.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'input_godown_text'    , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226011', 226, 11 , 'Input available'  , 'input_available_text'     , 'Text'      , 8.00  , 11.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, 'input_available_text' , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226012', 226, 12 , 'Note'             , 'note_text'                , 'Text'      , 10.00 , 12.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'note_text'            , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226013', 226, 13 , 'Input name'       , 'input_name'               , 'Text'      , 0.00  , 13.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_name'           , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226014', 226, 14 , 'Item id'          , 'item_id'                  , 'Text'      , 0.00  , 14.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'item_id'              , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226015', 226, 15 , 'Base unit id'     , 'base_uom_id'              , 'Text'      , 0.00  , 15.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'base_uom_id'          , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226016', 226, 16 , 'Pack code'        , 'pack_code'                , 'Text'      , 0.00  , 16.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'pack_code'            , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226017', 226, 17 , 'Input item id'    , 'input_item_id'            , 'Text'      , 0.00  , 17.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_item_id'        , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226018', 226, 18 , 'Line no'          , 'iri_line_no'              , 'Number'    , 0.00  , 18.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'iri_line_no'          , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226019', 226, 19 , 'Choice no'        , 'iri_choice_no'            , 'Number'    , 0.00  , 19.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'iri_choice_no'        , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226020', 226, 20 , 'Qty per 1'        , 'qty_per_1'                , 'Number'    , 0.00  , 20.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'qty_per_1'            , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226021', 226, 21 , 'Input needed qty' , 'input_needed'             , 'Number'    , 0.00  , 21.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_needed'         , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226022', 226, 22 , 'Input available qty', 'input_available'          , 'Number'    , 0.00  , 22.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_available'      , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226023', 226, 23 , 'Input needed total', 'input_needed_total'       , 'Number'    , 0.00  , 23.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_needed_total'   , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226024', 226, 24 , 'Input unit'       , 'input_unit_name'          , 'Text'      , 0.00  , 24.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_unit_name'      , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226025', 226, 25 , 'Input godown name', 'input_godown_name'        , 'Text'      , 0.00  , 25.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_godown_name'    , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226026', 226, 26 , 'Input godown id'  , 'input_godown_id'          , 'Text'      , 0.00  , 26.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_godown_id'      , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226027', 226, 27 , 'Input godown rule', 'input_godown_rule'        , 'Text'      , 0.00  , 27.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_godown_rule'    , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226028', 226, 28 , 'Can make'         , 'can_make'                 , 'Number'    , 0.00  , 28.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'can_make'             , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226029', 226, 29 , 'Note code'        , 'note_code'                , 'Text'      , 0.00  , 29.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'note_code'            , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226030', 226, 30 , 'Is short'         , 'is_short'                 , 'Number'    , 0.00  , 30.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'is_short'             , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226031', 226, 31 , 'Input row no'     , 'input_row_no'             , 'Number'    , 0.00  , 31.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_row_no'         , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226032', 226, 32 , 'Input pack count' , 'input_pack_count'         , 'Number'    , 0.00  , 32.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'input_pack_count'     , false, 'system')
+    ,('01a2129c-2260-7000-8000-000000226033', 226, 33 , 'Sort key'         , 'sort_key'                 , 'Number'    , 0.00  , 33.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'sort_key'             , false, 'system')
     -- ============ POPUP - ITEMS MADE FROM AN INPUT (id 227) ============
     ,('01a2129c-2270-7000-8000-000000227001', 227, 1  , 'Item made'       , 'item_name_en'             , 'Text'      , 34.00 , 1.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'item_name_en'         , false, 'system')
     ,('01a2129c-2270-7000-8000-000000227002', 227, 2  , 'Code'            , 'item_code'                , 'Text'      , 10.00 , 2.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'item_code'            , false, 'system')

@@ -55,7 +55,11 @@ export const STICKER_ERROR = {
   // The wording rows read `{doc}`, `{status}`, `{item}`, `{printed}`, `{needed}`,
   // `{left}` from the error's `params` (the refusals fill them). ALREADY_LISTED,
   // ASK and PRINTED are worded for Qt's own popups / sentences and filled there.
-  /** docType is not PURCHASE_BILL or SHORTAGE_RECEIPT (422). */
+  /**
+   * docType is not PURCHASE_BILL, SHORTAGE_RECEIPT or STOCK_CONVERSION (422).
+   * Kit phase 1 B2: variant rule=BREAK = a stock conversion that is a Break
+   * (it makes no packs), params {doc}.
+   */
   DOC_TYPE_INVALID: 'STICKER_DOC_TYPE_INVALID',
   /** No such live document in this company (404). */
   DOC_NOT_FOUND: 'STICKER_DOC_NOT_FOUND',
@@ -72,12 +76,13 @@ export const STICKER_ERROR = {
   /**
    * A job line that is not on the document (422): plain = not a line of it /
    * not its item / not its lot / a source job line with no srcLineId / a
-   * manual job line with one (C6); variant rule=UNIT = not the Def unit (C2).
+   * manual job line with one (C6); variant rule=UNIT = not the Def unit (C2);
+   * a Make (B2): rule=MAKE_UNIT = not the Make line's own unit.
    */
   DOC_LINE_NOT_ON_DOC: 'STICKER_DOC_LINE_NOT_ON_DOC',
-  /** Qt's question after Post (variant rule=CARRIED). */
+  /** Qt's question after Post (variant rule=CARRIED; B2 rule=MAKE, docs/state `rule`). */
   DOC_ASK: 'STICKER_DOC_ASK',
-  /** Qt's sentence in the cancel reason box (variant rule=GRN_BILL). */
+  /** Qt's sentence in the cancel reason box (variant rule=GRN_BILL; B2 rule=MAKE). */
   DOC_PRINTED: 'STICKER_DOC_PRINTED',
 } as const;
 

@@ -75,6 +75,8 @@ export interface StickerLineFacts {
   unitHasDecimals: boolean;
   /** S-P2 C8: the lot's supplier's Short name (`supplier_code`); absent / null = blank. */
   supplierCode?: string | null;
+  /** Kit phase 1 B2: the label unit's factor to the base unit (the pack's net qty); absent = 1. */
+  unitFactor?: Prisma.Decimal | null;
 }
 
 export interface BuiltStickerLine {

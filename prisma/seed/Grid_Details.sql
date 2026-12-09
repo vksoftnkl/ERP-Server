@@ -1,4 +1,4 @@
--- Seed: fixed.grid_details -- the configured list/report grids and the SQL behind them (225 rows).
+-- Seed: fixed.grid_details -- the configured list/report grids and the SQL behind them (226 rows).
 --
 -- 116 MAIN LIST - DELIVERY CHALLANS as migration 20261118100000_dc_dc_return leaves it: days,
 -- open_pkgs, open_kg, age_level and the tokens iamber_days / iold_days (an unsent one reads as
@@ -28,16 +28,27 @@
 -- ibranch_id, ifrom_date, ito_date, idoc_type, isupplier_id, idoc_text, ishow, isticker_only,
 -- every one always sent and compared as text. As 20261127100100_sticker_sp2_fixes leaves it
 -- (F2): printed and carried count only lines with lbjl_reprint_of_line_id IS NULL (a resend
--- of a failed reprint is a reprint). Its 13 columns are in Grid_Columns.sql.
+-- of a failed reprint is a reprint). As 20261209100000_kit_p1_b2_to_pack_make_stickers leaves it
+-- (kit phase 1 B2, S-P3): a third source, the POSTED Makes of the branch (type Stock Conversion,
+-- idoc_type STOCK_CONVERSION), Labels = the made line's Stickers per item + lot made. As
+-- 20261209110000_kit_p1_b2_fixes leaves it (review SHOULD-FIX 3, user 2026-12-09): a Make's line
+-- with Stickers > 0 counts whether or not its item is ticked Sticker (isticker_only never filters a
+-- Make), and counts as ticked in Lines. Its 13 columns are in Grid_Columns.sql.
 --
 -- 225 MAIN LIST - STOCK CONVERSION, 227 POPUP - ITEMS MADE FROM AN INPUT (Quick fill) and 228 POPUP - MADE
 -- STOCK TO BREAK (Break batch picker) for Stock Conversion, menu 43, as migration
 -- 20261130100000_kit_p1_b1_stock_conversion inserts them: tokens always sent and compared as text, never
 -- cast; 225 icompany_id, ibranch_id, iacc_year, ifrom_date, ito_date, istatus, imode; 227 icompany_id,
--- iinput_item_id; 228 icompany_id, ibranch_id, igodown_id. 226 is kit phase 1 B2's To Pack grid. Their
+-- iinput_item_id; 228 icompany_id, ibranch_id, igodown_id. 226 is kit phase 1 B2's To Pack grid (below). Their
 -- 20 / 15 / 15 columns are in Grid_Columns.sql. 228 as 20261130100100_kit_p1_b1_fixes leaves it: the
 -- per-lot stock is the CTE lot_stock (WITH lot_stock AS (...) SELECT ... FROM lot_stock b), because the
 -- grid runner anchors a grid on the first top-level FROM of its main SELECT and refuses a FROM (SELECT ...).
+--
+-- 226 TO PACK - PACKS TO MAKE (To Pack, menu 42, and Stock Conversion menu 43's F7 Fill short packs) as migration
+-- 20261209100000_kit_p1_b2_to_pack_make_stickers inserts it: the packs (items ticked A pack of its input) with their
+-- shelf levels, short qty and suggestion, and their input's godown (Q18) and stock; tokens icompany_id, ibranch_id,
+-- ishelf_godown_id, igroup_id, iinput_item_id, ishow_all, always sent, compared as text, never cast; sorted by the
+-- hidden sort_key. Its 33 columns (12 shown) are in Grid_Columns.sql.
 --
 -- 229 POPUP - PO TIMELINE, 230 POPUP - PO RECEIVED AGAINST and 231 POPUP - ITEM SUPPLIER RATES (Purchase Order,
 -- menu 23: History > Timeline / Received against, Last purchases F11) and 71 POPUP - ITEMS with the optional
@@ -5702,7 +5713,7 @@ SELECT x.when_text,
                       AND i.item_name_en ILIKE '%' || 'iitem_text' || '%'))
    AND ('isrc_text' IN ('', 'isrc' || '_text') OR COALESCE(j.lbj_src_refno, '') ILIKE '%' || 'isrc_text' || '%')
  ORDER BY j.lbj_printed_on DESC, j.lbj_id DESC$seed$)
-    ,(224, 'POPUP - STICKER SOURCE DOCUMENTS', 'Sticker Printing (menu 32) Load from a document picker (Ctrl+O): one row per posted Purchase Entry or Shortage Receipt of this branch, newest document date first, with the stickers it needs and those printed. Tokens (send every one; compared as text): icompany_id, ibranch_id, ifrom_date, ito_date (yyyy-MM-dd on the document date; '''' = no bound), idoc_type ('''' / PURCHASE_BILL / SHORTAGE_RECEIPT), isupplier_id ('''' = all), idoc_text ('''' = all; else part of the number), ishow (NOTPART = not printed + part printed, the default; NOT / PART / DONE / ALL), isticker_only (1 = items ticked Sticker only, and documents with nothing to print left out; 0 = every item). Per document + item + batch: Labels = saleable received + free in the item''s default unit, rounded down, at least 1 (1 when that unit has decimals); Printed = the labels of the document''s PRINT jobs that did not fail plus, for a bill made from a GRN, the labels of cancelled bills of the same GRN lines, at most Labels; a line that reprints another (a resend of a failed reprint) never counts. Lines = lines ticked Sticker of all lines. Hidden: doc_type, doc_id, acc_year, state_code (NONE / NOT / PART / DONE), source_kind.', 'refno', 'Descending', 'Desktop', true , false, 'system', $seed$WITH docs AS (
+    ,(224, 'POPUP - STICKER SOURCE DOCUMENTS', 'Sticker Printing (menu 32) Load from a document picker (Ctrl+O): one row per posted Purchase Entry, Shortage Receipt or Stock Conversion Make of this branch, newest document date first, with the stickers it needs and those printed. Tokens (send every one; compared as text): icompany_id, ibranch_id, ifrom_date, ito_date (yyyy-MM-dd on the document date; '''' = no bound), idoc_type ('''' / PURCHASE_BILL / SHORTAGE_RECEIPT / STOCK_CONVERSION), isupplier_id ('''' = all; a Make has no supplier, so a supplier leaves Makes out), idoc_text ('''' = all; else part of the number), ishow (NOTPART = not printed + part printed, the default; NOT / PART / DONE / ALL), isticker_only (1 = items ticked Sticker only, and documents with nothing to print left out; 0 = every item). Per document + item + batch: Labels = saleable received + free in the item''s default unit, rounded down, at least 1 (1 when that unit has decimals); Printed = the labels of the document''s PRINT jobs that did not fail plus, for a bill made from a GRN, the labels of cancelled bills of the same GRN lines, at most Labels; a line that reprints another (a resend of a failed reprint) never counts. A Make (type Stock Conversion): Labels = the made line''s Stickers per item + lot made, one label per pack (the line''s own unit), whether or not the item is ticked Sticker (a typed count counts, so isticker_only never filters a Make''s lines), Printed = its PRINT jobs that did not fail (docType STOCK_CONVERSION). Lines = lines ticked Sticker of all lines (a Make''s line also counts when its Stickers > 0). Hidden: doc_type, doc_id, acc_year, state_code (NONE / NOT / PART / DONE), source_kind (NULL for a shortage receipt and a Make).', 'refno', 'Descending', 'Desktop', true , false, 'system', $seed$WITH docs AS (
     SELECT 'PURCHASE_BILL'::text AS doc_type,
            p.pi_id AS doc_id,
            p.pi_acc_year AS acc_year,
@@ -5738,6 +5749,25 @@ SELECT x.when_text,
        AND (NULLIF('ito_date', '') IS NULL OR to_char(r.psr_doc_date, 'YYYY-MM-DD') <= 'ito_date')
        AND ('isupplier_id' = '' OR r.psr_supplier_id::text = 'isupplier_id')
        AND ('idoc_text' = '' OR r.psr_refno ILIKE '%' || 'idoc_text' || '%')
+    UNION ALL
+    SELECT 'STOCK_CONVERSION'::text,
+           h.scv_id,
+           h.scv_acc_year,
+           h.scv_refno,
+           h.scv_doc_date,
+           NULL::uuid,
+           NULL::text
+      FROM stock.stock_conversion h
+     WHERE h.scv_company_id = (SELECT c.comp_id FROM public.companys c WHERE c.comp_id::text = 'icompany_id')
+       AND h.scv_branch_id = (SELECT b.br_id FROM public.branch_master b WHERE b.br_id::text = 'ibranch_id')
+       AND h.scv_is_deleted = false
+       AND h.scv_mode = 'MAKE'
+       AND h.scv_status = 'POSTED'
+       AND 'idoc_type' IN ('', 'STOCK_CONVERSION')
+       AND (NULLIF('ifrom_date', '') IS NULL OR to_char(h.scv_doc_date, 'YYYY-MM-DD') >= 'ifrom_date')
+       AND (NULLIF('ito_date', '') IS NULL OR to_char(h.scv_doc_date, 'YYYY-MM-DD') <= 'ito_date')
+       AND 'isupplier_id' = ''
+       AND ('idoc_text' = '' OR h.scv_refno ILIKE '%' || 'idoc_text' || '%')
 ),
 lines AS (
     SELECT d.doc_type,
@@ -5773,6 +5803,23 @@ lines AS (
        AND l.psri_acc_year = d.acc_year
        AND l.psri_is_deleted = false
      WHERE d.doc_type = 'SHORTAGE_RECEIPT'
+    UNION ALL
+    SELECT d.doc_type,
+           d.doc_id,
+           d.acc_year,
+           x.scvi_item_id,
+           1::numeric,
+           NULL::text,
+           NULL::uuid,
+           NULL::character(9),
+           NULL::uuid,
+           NULL::character(9)
+      FROM docs d
+      JOIN stock.stock_conversion_item x
+        ON x.scvi_conversion_id = d.doc_id
+       AND x.scvi_acc_year = d.acc_year
+       AND x.scvi_is_deleted = false
+     WHERE d.doc_type = 'STOCK_CONVERSION'
 ),
 items AS (
     SELECT i.item_id,
@@ -5821,6 +5868,22 @@ need AS (
       FROM alloc a
       JOIN items it ON it.item_id = a.item_id
      WHERE 'isticker_only' = '0' OR it.ticked
+    UNION ALL
+    SELECT d.doc_type,
+           d.doc_id,
+           d.acc_year,
+           x.scvi_item_id,
+           x.scvi_lot_id,
+           SUM(x.scvi_stickers)
+      FROM docs d
+      JOIN stock.stock_conversion_item x
+        ON x.scvi_conversion_id = d.doc_id
+       AND x.scvi_acc_year = d.acc_year
+       AND x.scvi_is_deleted = false
+     WHERE d.doc_type = 'STOCK_CONVERSION'
+       AND x.scvi_stickers > 0
+       AND x.scvi_lot_id IS NOT NULL
+     GROUP BY d.doc_type, d.doc_id, d.acc_year, x.scvi_item_id, x.scvi_lot_id
 ),
 printed AS (
     SELECT k.doc_id,
@@ -5911,7 +5974,21 @@ line_counts AS (
            count(*) FILTER (WHERE it.ticked) AS lines_ticked
       FROM lines ln
       JOIN items it ON it.item_id = ln.item_id
+     WHERE ln.doc_type <> 'STOCK_CONVERSION'
      GROUP BY ln.doc_id, ln.acc_year
+    UNION ALL
+    SELECT d.doc_id,
+           d.acc_year,
+           count(*),
+           count(*) FILTER (WHERE it.ticked OR x.scvi_stickers > 0)
+      FROM docs d
+      JOIN stock.stock_conversion_item x
+        ON x.scvi_conversion_id = d.doc_id
+       AND x.scvi_acc_year = d.acc_year
+       AND x.scvi_is_deleted = false
+      JOIN items it ON it.item_id = x.scvi_item_id
+     WHERE d.doc_type = 'STOCK_CONVERSION'
+     GROUP BY d.doc_id, d.acc_year
 ),
 shown AS (
     SELECT d.doc_type,
@@ -5940,7 +6017,8 @@ shown AS (
 )
 SELECT COALESCE(s.refno, '') AS refno,
        to_char(s.doc_date, 'DD-MM-YYYY') AS doc_date_text,
-       CASE WHEN s.doc_type = 'SHORTAGE_RECEIPT' THEN 'Shortage Receipt'
+       CASE WHEN s.doc_type = 'STOCK_CONVERSION' THEN 'Stock Conversion'
+            WHEN s.doc_type = 'SHORTAGE_RECEIPT' THEN 'Shortage Receipt'
             WHEN s.source_kind = 'GRN' THEN 'Purchase Entry · from GRN'
             WHEN s.source_kind = 'SISTER_SALE' THEN 'Purchase Entry · sister'
             ELSE 'Purchase Entry'
@@ -6020,6 +6098,250 @@ SELECT COALESCE(s.refno, '') AS refno,
    AND ('istatus' = '' OR h.scv_status = 'istatus')
    AND ('imode' = '' OR h.scv_mode = 'imode' OR t.title_code = 'imode')
  ORDER BY h.scv_doc_date DESC, h.scv_doc_datetime DESC, h.scv_id DESC$seed$)
+    ,(226, 'TO PACK - PACKS TO MAKE', 'To Pack (menu 42), and Stock Conversion (menu 43) F7 Fill short packs: one row per live item ticked A pack of its input (not No stock of its own) with a live Made from row: its first choice, or the row naming iinput_item_id when sent. Tokens (send every one; compared as text): icompany_id, ibranch_id, ishelf_godown_id ('''' = the branch''s default godown; menu 43 sends its To godown), igroup_id ('''' = all; else the group and its sub-groups), iinput_item_id ('''' = all; menu 43 F7 sends the one input), ishow_all (1 = every pack; else only short packs, On shelf below Shelf min). Shelf min / Fill up to = the pack''s reorder row at this branch in its base unit, the shelf godown''s row else the branch''s (as the item card); Fill up to = Max, else Min. On shelf = SALEABLE stock in the shelf godown. Short = Shelf min - On shelf; Suggested = Fill up to - On shelf, never below 0 (0 with no reorder row); Input needed = Suggested x qty per 1. Input godown (Q18) = the input''s own bulk godown row at this branch, else the branch''s Bulk godown setting, else the shelf godown; Input available = its SALEABLE stock there, lots expired before today left out. Input, godown, available and Note show on the input''s first row only (sorted: input, then bigger packs first); Note = no input: order X (NONE) or the input is enough for N packs / short by Q (PART). Hidden: input_name, item_id (the pack), base_uom_id, pack_code, input_item_id, iri_line_no, iri_choice_no, qty_per_1, input_needed, input_available, input_needed_total, input_unit_name, input_godown_name, input_godown_id, input_godown_rule (OWN_ROW / BULK_GODOWN / TO_GODOWN), can_make, note_code (NONE / PART / ''''), is_short (1 / 0), input_row_no, input_pack_count, sort_key.', 'sort_key', 'Ascending', 'Desktop', true , false, 'system', $seed$WITH scope AS (
+    SELECT c.comp_id AS company_id,
+           b.br_id AS branch_id,
+           COALESCE(g.gdl_id, CASE WHEN 'ishelf_godown_id' = '' THEN b.br_default_godown_id END) AS shelf_id,
+           (now() AT TIME ZONE 'Asia/Kolkata')::date AS today
+      FROM public.companys c
+      JOIN public.branch_master b
+        ON b.br_comp_id = c.comp_id
+       AND b.br_id::text = 'ibranch_id'
+      LEFT JOIN inventory.godown_locations g
+        ON g.gdl_id::text = 'ishelf_godown_id'
+       AND g.gdl_branch_id = b.br_id
+     WHERE c.comp_id::text = 'icompany_id'
+),
+packs AS (
+    SELECT p.item_id AS pack_id,
+           p.item_name_en AS pack_name,
+           COALESCE(p.item_code, '') AS pack_code,
+           p.item_base_unit_id AS pack_unit_id,
+           r.iri_input_item_id AS input_id,
+           r.iri_line_no,
+           r.iri_choice_no,
+           r.iri_qty AS qty_per_1
+      FROM inventory.item_master p
+      CROSS JOIN LATERAL (
+            SELECT x.iri_input_item_id,
+                   x.iri_line_no,
+                   x.iri_choice_no,
+                   x.iri_qty
+              FROM inventory.item_recipe_input x
+             WHERE x.iri_item_id = p.item_id
+               AND x.iri_is_deleted = false
+               AND x.iri_is_active = true
+             ORDER BY (x.iri_input_item_id::text = 'iinput_item_id') DESC, x.iri_line_no, x.iri_choice_no
+             LIMIT 1) r
+     WHERE p.item_is_pack_of_input = true
+       AND p.item_is_deleted = false
+       AND p.item_is_active = true
+       AND p.item_stock_policy <> 'NO_STOCK'
+       AND (p.item_company_id IS NULL OR p.item_company_id::text = 'icompany_id')
+       AND ('iinput_item_id' = '' OR r.iri_input_item_id::text = 'iinput_item_id')
+       AND (   'igroup_id' = ''
+            OR p.item_group_id IN (WITH RECURSIVE gt AS (
+                                        SELECT g.itg_id
+                                          FROM inventory.item_group_master g
+                                         WHERE g.itg_id::text = 'igroup_id'
+                                        UNION
+                                        SELECT c.itg_id
+                                          FROM inventory.item_group_master c
+                                          JOIN gt ON c.itg_parent_id = gt.itg_id)
+                                   SELECT gt.itg_id FROM gt))
+),
+levels AS (
+    SELECT DISTINCT ON (ir.ir_item_id)
+           ir.ir_item_id AS pack_id,
+           ir.ir_min_level AS min_level,
+           ir.ir_max_level AS max_level
+      FROM scope s
+      JOIN inventory.item_reorders ir
+        ON ir.ir_branch_id = s.branch_id
+       AND (ir.ir_godown_id IS NULL OR ir.ir_godown_id = s.shelf_id)
+      JOIN inventory.item_unit_conversion c
+        ON c.iuc_id = ir.ir_uc_unit_id
+       AND c.iuc_is_base_unit = true
+       AND c.iuc_is_deleted = false
+     WHERE ir.ir_is_deleted = false
+       AND ir.ir_item_id IN (SELECT k.pack_id FROM packs k)
+     ORDER BY ir.ir_item_id, (ir.ir_godown_id IS NULL), ir.ir_modified_on DESC
+),
+shelf AS (
+    SELECT b.sbl_item_id AS pack_id,
+           SUM(b.sbl_on_hand_qty) AS qty
+      FROM scope s
+      JOIN stock.stock_balance b
+        ON b.sbl_company_id = s.company_id
+       AND b.sbl_branch_id = s.branch_id
+       AND b.sbl_godown_id = s.shelf_id
+     WHERE b.sbl_is_deleted = false
+       AND b.sbl_bucket = 'SALEABLE'
+       AND b.sbl_item_id IN (SELECT k.pack_id FROM packs k)
+     GROUP BY b.sbl_item_id
+),
+bulk AS (
+    SELECT g.gdl_id AS godown_id
+      FROM scope s
+      CROSS JOIN LATERAL public.fn_app_settings_effective(s.company_id, s.branch_id, NULL::uuid, NULL::uuid) e
+      JOIN inventory.godown_locations g
+        ON g.gdl_id::text = lower(btrim(e.out_effective_value))
+       AND g.gdl_branch_id = s.branch_id
+       AND g.gdl_is_deleted = false
+       AND g.gdl_is_active = true
+     WHERE e.out_asd_key = 'inventory.bulk_godown'
+),
+inputs AS (
+    SELECT i.input_id,
+           COALESCE(o.godown_id, (SELECT bk.godown_id FROM bulk bk LIMIT 1), (SELECT s.shelf_id FROM scope s)) AS godown_id,
+           CASE WHEN o.godown_id IS NOT NULL THEN 'OWN_ROW'
+                WHEN EXISTS (SELECT 1 FROM bulk) THEN 'BULK_GODOWN'
+                ELSE 'TO_GODOWN' END AS godown_rule
+      FROM (SELECT DISTINCT k.input_id FROM packs k) i
+      LEFT JOIN LATERAL (
+            SELECT ib.ibg_godown_id AS godown_id
+              FROM scope s
+              JOIN inventory.item_bulk_godown ib
+                ON ib.ibg_branch_id = s.branch_id
+              JOIN inventory.godown_locations g
+                ON g.gdl_id = ib.ibg_godown_id
+               AND g.gdl_branch_id = ib.ibg_branch_id
+               AND g.gdl_is_deleted = false
+               AND g.gdl_is_active = true
+             WHERE ib.ibg_item_id = i.input_id
+               AND ib.ibg_is_deleted = false
+             ORDER BY ib.ibg_modified_on DESC
+             LIMIT 1) o ON true
+),
+avail AS (
+    SELECT n.input_id,
+           SUM(b.sbl_on_hand_qty) AS qty
+      FROM inputs n
+      CROSS JOIN scope s
+      JOIN stock.stock_balance b
+        ON b.sbl_company_id = s.company_id
+       AND b.sbl_branch_id = s.branch_id
+       AND b.sbl_godown_id = n.godown_id
+       AND b.sbl_item_id = n.input_id
+     WHERE b.sbl_is_deleted = false
+       AND b.sbl_bucket = 'SALEABLE'
+       AND NOT EXISTS (SELECT 1
+                         FROM stock.stock_lot l
+                        WHERE l.slt_id = b.sbl_lot_id
+                          AND l.slt_expiry_date < s.today)
+     GROUP BY n.input_id
+),
+calc AS (
+    SELECT k.pack_id,
+           k.pack_name,
+           k.pack_code,
+           k.input_id,
+           k.iri_line_no,
+           k.iri_choice_no,
+           k.qty_per_1,
+           COALESCE(im.item_name_en, '') AS input_name,
+           COALESCE(pu.unit_name, '') AS unit_name,
+           COALESCE(iu.unit_name, '') AS input_unit_name,
+           COALESCE(iu.unit_decimal_count, 3) AS input_decimals,
+           bu.iuc_id AS base_uom_id,
+           COALESCE(sh.qty, 0) AS on_shelf,
+           lv.min_level AS shelf_min,
+           CASE WHEN lv.pack_id IS NULL THEN NULL
+                WHEN lv.max_level > 0 THEN lv.max_level
+                ELSE lv.min_level END AS fill_up_to,
+           CASE WHEN lv.pack_id IS NOT NULL AND COALESCE(sh.qty, 0) < lv.min_level
+                THEN lv.min_level - COALESCE(sh.qty, 0) END AS short_qty,
+           CASE WHEN lv.pack_id IS NULL THEN 0
+                ELSE GREATEST((CASE WHEN lv.max_level > 0 THEN lv.max_level ELSE lv.min_level END) - COALESCE(sh.qty, 0), 0)
+           END AS suggested_qty,
+           n.godown_id AS input_godown_id,
+           n.godown_rule AS input_godown_rule,
+           COALESCE(gd.gdl_name, '') AS input_godown_name,
+           COALESCE(av.qty, 0) AS input_available
+      FROM packs k
+      LEFT JOIN levels lv ON lv.pack_id = k.pack_id
+      LEFT JOIN shelf sh ON sh.pack_id = k.pack_id
+      LEFT JOIN inputs n ON n.input_id = k.input_id
+      LEFT JOIN avail av ON av.input_id = k.input_id
+      LEFT JOIN inventory.godown_locations gd ON gd.gdl_id = n.godown_id
+      LEFT JOIN inventory.item_master im ON im.item_id = k.input_id
+      LEFT JOIN inventory.item_unit_master pu ON pu.unit_id = k.pack_unit_id
+      LEFT JOIN inventory.item_unit_master iu ON iu.unit_id = im.item_base_unit_id
+      LEFT JOIN inventory.item_unit_conversion bu
+             ON bu.iuc_item_id = k.pack_id
+            AND bu.iuc_is_base_unit = true
+            AND bu.iuc_is_active = true
+            AND bu.iuc_is_deleted = false
+),
+shown AS (
+    SELECT c.*,
+           round(c.suggested_qty * c.qty_per_1, 6) AS input_needed
+      FROM calc c
+     WHERE 'ishow_all' = '1'
+        OR c.short_qty IS NOT NULL
+),
+fin AS (
+    SELECT w.*,
+           SUM(w.input_needed) OVER (PARTITION BY w.input_id) AS input_needed_total,
+           count(*) OVER (PARTITION BY w.input_id) AS input_pack_count,
+           count(*) FILTER (WHERE w.input_needed > 0) OVER (PARTITION BY w.input_id) AS input_needing_count,
+           max(CASE WHEN w.input_needed > 0 AND w.input_available > 0 THEN floor(w.input_available / w.qty_per_1) END)
+               OVER (PARTITION BY w.input_id) AS needing_can_make,
+           row_number() OVER (PARTITION BY w.input_id ORDER BY w.qty_per_1 DESC, w.pack_name, w.pack_id) AS input_row_no,
+           row_number() OVER (ORDER BY w.input_name, w.input_id, w.qty_per_1 DESC, w.pack_name, w.pack_id) AS sort_key,
+           CASE WHEN w.input_available > 0 THEN floor(w.input_available / w.qty_per_1) ELSE 0 END AS can_make
+      FROM shown w
+)
+SELECT CASE WHEN f.input_row_no = 1 THEN f.input_name ELSE '' END AS input_text,
+       f.pack_name,
+       f.unit_name,
+       f.on_shelf,
+       f.shelf_min,
+       f.fill_up_to,
+       f.short_qty,
+       f.suggested_qty,
+       round(f.input_needed, f.input_decimals)::text
+           || CASE WHEN f.input_unit_name = '' THEN '' ELSE ' ' || f.input_unit_name END AS input_needed_text,
+       CASE WHEN f.input_row_no = 1 THEN f.input_godown_name ELSE '' END AS input_godown_text,
+       CASE WHEN f.input_row_no > 1 THEN ''
+            ELSE round(f.input_available, f.input_decimals)::text
+                 || CASE WHEN f.input_unit_name = '' THEN '' ELSE ' ' || f.input_unit_name END
+       END AS input_available_text,
+       CASE WHEN f.input_row_no > 1 THEN ''
+            WHEN f.input_needed_total <= 0 THEN ''
+            WHEN f.input_available <= 0 THEN 'no input: order ' || f.input_name
+            WHEN f.input_available >= f.input_needed_total THEN ''
+            WHEN f.input_needing_count = 1 THEN 'the input is enough for ' || COALESCE(f.needing_can_make, 0)::text || ' packs'
+            ELSE 'the input is short by ' || round(f.input_needed_total - f.input_available, f.input_decimals)::text
+                 || CASE WHEN f.input_unit_name = '' THEN '' ELSE ' ' || f.input_unit_name END
+       END AS note_text,
+       f.input_name,
+       f.pack_id AS item_id,
+       f.base_uom_id,
+       f.pack_code,
+       f.input_id AS input_item_id,
+       f.iri_line_no,
+       f.iri_choice_no,
+       f.qty_per_1,
+       f.input_needed,
+       f.input_available,
+       f.input_needed_total,
+       f.input_unit_name,
+       f.input_godown_name,
+       f.input_godown_id,
+       f.input_godown_rule,
+       f.can_make,
+       CASE WHEN f.input_needed_total <= 0 THEN ''
+            WHEN f.input_available <= 0 THEN 'NONE'
+            WHEN f.input_available < f.input_needed_total THEN 'PART'
+            ELSE '' END AS note_code,
+       CASE WHEN f.short_qty IS NULL THEN 0 ELSE 1 END AS is_short,
+       f.input_row_no,
+       f.input_pack_count,
+       f.sort_key
+  FROM fin f
+ ORDER BY f.sort_key
+$seed$)
     ,(227, 'POPUP - ITEMS MADE FROM AN INPUT', 'Stock Conversion (menu 43) Quick fill: the live, active items whose Made from names this input (first choice or an "or" row), "No stock of its own" items left out (SCV_ITEM_NO_STOCK). Tokens (send every one; compared as text): icompany_id, iinput_item_id (ibranch_id may be sent, it is not used). Packs first. Hidden: item_id, base_uom_id (the made item''s base unit row), iri_line_no, iri_choice_no, item_is_pack_of_input, item_stock_policy.', 'item_name_en', 'Ascending', 'Desktop', true , false, 'system', $seed$SELECT i.item_name_en,
        COALESCE(i.item_code, '') AS item_code,
        COALESCE(u.unit_name, '') AS unit_name,

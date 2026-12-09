@@ -99,6 +99,14 @@ export interface StickerLineInput {
   /** F7 "Design for this job" for this line. */
   templateId?: string | null;
   labels?: number | null;
+  /**
+   * Kit phase 1 B2 (sticker S-P3): what a Make's made line says — the label's
+   * packed on is the Make's date and its use by the line's expiry (else the
+   * lot's); its batch is the lot's, else the line's (a pack that tracks no
+   * batch keeps the Make's batch on the line only). Set by the document reader
+   * only (never by a client); frozen into the job line like the lot's figures.
+   */
+  docFacts?: { mfgDate: string | null; expiryDate: string | null; batchNo: string | null };
 }
 
 interface ItemRow {
@@ -707,6 +715,7 @@ export class StickerLinesService {
     line.unitName = unit.unit_name;
     line.isDefaultUnit = unit.is_default;
     built.facts.unitHasDecimals = unit.decimals > 0;
+    built.facts.unitFactor = unit.factor;
     const total = ctx.totals.get(item.item_id);
     line.stockQty = total ? Number(total.dividedBy(unit.factor).toFixed(3)) : 0;
     const last = ctx.lastPrinted.get(`${item.item_id}|${unit.iuc_id}`);
@@ -741,6 +750,11 @@ export class StickerLinesService {
       line.batchNo = lot.batch_no;
       line.mfgDate = lot.mfg_date;
       line.expiryDate = lot.expiry_date;
+      if (input.docFacts) {
+        line.mfgDate = input.docFacts.mfgDate ?? line.mfgDate;
+        line.expiryDate = input.docFacts.expiryDate ?? line.expiryDate;
+        line.batchNo = line.batchNo ?? input.docFacts.batchNo;
+      }
       // C8 / F4: the lot's supplier; a lot with none takes the document's (a
       // job from a document). A blank Short name stays blank (user 2026-11-26).
       built.facts.supplierCode = lot.supplier_id
@@ -820,11 +834,11 @@ export class StickerLinesService {
         ),
       );
     }
-    if (lot?.batch_no && lot.batch_no.length > STICKER_BATCH_MAX) {
+    if (line.batchNo && line.batchNo.length > STICKER_BATCH_MAX) {
       return fail(
         new StickerRefusal(
           STICKER_ERROR.BATCH_TOO_LONG,
-          `The batch "${lot.batch_no}" is longer than ${STICKER_BATCH_MAX} characters`,
+          `The batch "${line.batchNo}" is longer than ${STICKER_BATCH_MAX} characters`,
           'lotId',
         ),
       );

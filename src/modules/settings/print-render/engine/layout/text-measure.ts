@@ -104,6 +104,21 @@ export class TextMeasurer {
   }
 
   /**
+   * Height of the face's capitals and flat figures (its OS/2 cap height; the
+   * ascent when the face has none), millimetres. Kit phase 1 B2: the Legal
+   * Metrology check of the net qty's figure height on a pack label.
+   */
+  capHeightMm(font: MeasuredFont): number {
+    const face = this.fonts.resolve({
+      family: font.family,
+      bold: font.bold,
+      italic: font.italic,
+    });
+    const cap = face.font.capHeight > 0 ? face.font.capHeight : face.ascent;
+    return pointsToMm((cap / face.unitsPerEm) * font.sizePt);
+  }
+
+  /**
    * Greedy word wrap to a millimetre width.
    *
    * Greedy rather than Knuth-Plass on purpose: an invoice column is narrow, the

@@ -314,8 +314,8 @@ describe('A — no menu-32 right needed', () => {
     const provider = (res.body as { data: Array<{ code: string; fields?: unknown[] }> }).data.find(
       (p) => p.code === 'stickers.label',
     );
-    // 36 in S-P1; S-P2 added doc_date (plan S-P2 §7.5)
-    expect(provider?.fields?.length).toBe(37);
+    // 36 in S-P1; S-P2 added doc_date (plan S-P2 §7.5); kit phase 1 B2 packed_on_text / use_by_text
+    expect(provider?.fields?.length).toBe(39);
     keep('providers-stickers-label', provider);
   });
 

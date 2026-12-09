@@ -101,14 +101,16 @@ export class StickerFromItemsQueryDto extends StickerScopeDto {
   labelsEach?: number;
 }
 
-// ─── S-P2: a document (purchase bill / shortage receipt) ────────────────────
+// ─── S-P2: a document (purchase bill / shortage receipt; B2: a Make) ─────────
 
 /** The document a sticker list / job comes from. docType is checked by the service (coded 422). */
 class StickerDocRefFields extends StickerScopeDto {
   @ApiProperty({
     example: 'PURCHASE_BILL',
     description:
-      'PURCHASE_BILL (pur_invoice) | SHORTAGE_RECEIPT (pur_shortage_receipt); else STICKER_DOC_TYPE_INVALID.',
+      'PURCHASE_BILL (pur_invoice) | SHORTAGE_RECEIPT (pur_shortage_receipt) | STOCK_CONVERSION ' +
+      '(stock_conversion, a Make only — a Break is STICKER_DOC_TYPE_INVALID rule=BREAK); else ' +
+      'STICKER_DOC_TYPE_INVALID.',
   })
   @IsString()
   @MaxLength(30)
@@ -139,7 +141,8 @@ export class StickerFromDocQueryDto extends StickerDocRefFields {
   @ApiPropertyOptional({
     default: true,
     description:
-      'Only lines of items ticked "Sticker" (C9: none ticked → STICKER_DOC_NOTHING_TICKED); false loads all.',
+      'Only lines of items ticked "Sticker" (C9: none ticked → STICKER_DOC_NOTHING_TICKED); false loads all. ' +
+      'On a Make a line with Stickers > 0 counts as ticked (kit phase 1 B2).',
   })
   @OptionalQueryBoolean()
   stickerOnly?: boolean;
@@ -298,7 +301,10 @@ export class StickerPrintLineDto {
 
 /** S-P2: the posted document a job's lines come from (one per job, C6). */
 export class StickerSourceDto {
-  @ApiProperty({ example: 'PURCHASE_BILL', description: 'PURCHASE_BILL | SHORTAGE_RECEIPT' })
+  @ApiProperty({
+    example: 'PURCHASE_BILL',
+    description: 'PURCHASE_BILL | SHORTAGE_RECEIPT | STOCK_CONVERSION (a posted Make)',
+  })
   @IsString()
   @MaxLength(30)
   docType!: string;
@@ -354,7 +360,8 @@ export class StickerPrintDto extends StickerScopeDto {
     type: StickerSourceDto,
     description:
       'S-P2: the document the lines come from. Then every line names its srcLineId, its lot and the ' +
-      'item’s Def unit, and the labels per item + lot must be ≤ what is left (checked under a lock).',
+      'item’s Def unit — on a Make the line’s own unit (from-doc’s unitId: the base row) — and the labels ' +
+      'per item + lot must be ≤ what is left (checked under a lock).',
   })
   @IsOptional()
   @ValidateNested()

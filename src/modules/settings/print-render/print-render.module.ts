@@ -49,6 +49,7 @@ import { GodownPositionModule } from '../../stocks/reports/godown-position/godow
 import { FontRegistry } from './engine/fonts/font.registry';
 import { LayoutEngine } from './engine/layout/layout.engine';
 import { TextMeasurer } from './engine/layout/text-measure';
+import { PackLabelChecks } from './pack-label-checks';
 import { EscPRenderer } from './engine/renderers/grid/escp.renderer';
 import { EscPosRenderer } from './engine/renderers/grid/escpos.renderer';
 import { BarcodeFactory } from './engine/renderers/barcode.factory';
@@ -122,6 +123,8 @@ import { PrintShareService } from './print-share.service';
     PdfKitRenderer,
     EscPosRenderer,
     EscPRenderer,
+    // Kit phase 1 B2: a PACK_LABEL design's legal checks (render warnings).
+    PackLabelChecks,
 
     // The data layer.
     CompanyProfileProvider,

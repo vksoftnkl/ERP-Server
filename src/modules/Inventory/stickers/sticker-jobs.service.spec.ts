@@ -278,6 +278,9 @@ function setup(world: World) {
       // Txn date rule P0: the business day (till.day_cutoff, then today on the shop's clock).
       if (sql.includes('fn_app_settings_effective')) return Promise.resolve([{ v: '04:00' }]);
       if (sql.includes("AT TIME ZONE 'Asia/Kolkata'")) return Promise.resolve([{ d: '2026-11-26' }]);
+      // Kit phase 1 B2: the pack fields' item facts and law (none here: blank).
+      if (sql.includes('i.item_food_type AS food_type')) return Promise.resolve([]);
+      if (sql.includes('FROM public.statutory_limits s')) return Promise.resolve([]);
       throw new Error(`prisma: unexpected ${sql.slice(0, 80)}`);
     }),
   } as unknown as PrismaService;
@@ -315,8 +318,14 @@ function setup(world: World) {
   } as unknown as PrintRenderService;
 
   const service = new StickerJobsService(prisma, context, lines, render);
-  return { service, created, steps, updates, rowsSeen, buildLines, sqls, txSqls };
+  return { service, created, steps, updates, rowsSeen, buildLines, sqls, txSqls, render };
 }
+
+/** SHOULD-FIX 7: a job's render never asks for the pack-design checks. */
+const askedPackChecks = (render: PrintRenderService): unknown[] =>
+  (render.renderLabels as unknown as jest.Mock).mock.calls.map(
+    ([request]: [{ packChecks?: boolean }]) => request.packChecks,
+  );
 
 const printBody = (over: Record<string, unknown> = {}) => ({
   companyId: COMPANY,
@@ -387,6 +396,42 @@ describe('StickerJobsService.print (J1, J4)', () => {
     });
     // Every line re-resolved with the job's design.
     expect(buildLines.mock.calls[0][0].jobTemplateId).toBe(TEMPLATE);
+  });
+
+  it('SHOULD-FIX 7: print, reprint and resend render without the pack-design checks', async () => {
+    const printed = setup({ jobs: {}, lines: {} });
+    await printed.service.print(
+      printBody({ lines: [{ itemId: 'item-1', unitId: 'iuc-1', labels: 3, mrp: 1 }] }),
+    );
+    expect(askedPackChecks(printed.render)).toEqual([undefined]);
+    const reprinted = setup({
+      jobs: { 'job-orig': jobRow() },
+      lines: { 'job-orig': [jobLine('line-1', 1), jobLine('line-2', 2)] },
+    });
+    await reprinted.service.reprint({
+      companyId: COMPANY,
+      branchId: BRANCH,
+      accYear: '2026-2027',
+      jobId: 'job-orig',
+      reasonCode: 'TORN',
+      printerName: 'TSC TE244',
+      lines: [{ lineId: 'line-2', labels: 2 }],
+    });
+    const resent = setup({
+      jobs: { 'job-orig': jobRow({ lbj_status: 'FAILED' }) },
+      lines: { 'job-orig': [jobLine('line-1', 1)] },
+    });
+    await resent.service.resend({
+      companyId: COMPANY,
+      branchId: BRANCH,
+      accYear: '2026-2027',
+      jobId: 'job-orig',
+      printerName: 'TSC TE244',
+    });
+    expect([...askedPackChecks(reprinted.render), ...askedPackChecks(resent.render)]).toEqual([
+      undefined,
+      undefined,
+    ]);
   });
 
   it('refuses in the §7.2 order', async () => {

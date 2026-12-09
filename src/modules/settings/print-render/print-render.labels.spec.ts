@@ -16,6 +16,7 @@ import { EscPRenderer } from './engine/renderers/grid/escp.renderer';
 import { EscPosRenderer } from './engine/renderers/grid/escpos.renderer';
 import { ImageCache } from './engine/renderers/image.cache';
 import { PdfKitRenderer } from './engine/renderers/pdfkit.renderer';
+import { PackLabelChecks } from './pack-label-checks';
 import { PrintLogService } from './print-log.service';
 import { PrintRenderService } from './print-render.service';
 
@@ -116,7 +117,10 @@ const LABEL_DATASET = {
   ptdModifiedBy: null,
 } as PrintTemplateDataset;
 
-function buildService(version: PrintTemplateVersion): {
+function buildService(
+  version: PrintTemplateVersion,
+  packChecks?: PackLabelChecks,
+): {
   service: PrintRenderService;
   runs: number[];
 } {
@@ -159,6 +163,7 @@ function buildService(version: PrintTemplateVersion): {
     new PdfKitRenderer(fonts, new BarcodeFactory(), new ImageCache()),
     new EscPosRenderer(),
     new EscPRenderer(),
+    packChecks,
   );
   return { service, runs };
 }
@@ -337,6 +342,46 @@ describe('PrintRenderService — the label path (sticker printing S-P1)', () => 
       expect(Number(clip[1])).toBeCloseTo((50 * 72) / 25.4, 2);
       expect(Number(clip[2])).toBeCloseTo((25 * 72) / 25.4, 2);
     }
+  });
+
+  it('SHOULD-FIX 7 (user 2026-12-09): the pack-design checks run on the previews only, never on a job', async () => {
+    const check = jest.fn(() =>
+      Promise.resolve([{ kind: 'STICKER_PACK_FIELD_MISSING', message: 'no FSSAI no' }]),
+    );
+    const { service } = buildService(
+      labelVersion(fixture('sticker-sample-pack-75x50.json'), PACK_SHEET),
+      { check } as unknown as PackLabelChecks,
+    );
+    const rows = stickerSampleRows().map((row) => ({ row, labels: 1 }));
+    const kinds = (outcome: { warnings: ReadonlyArray<{ kind: string }> }) =>
+      outcome.warnings.map((warning) => warning.kind);
+
+    // a job's print / reprint / resend: renderLabels without packChecks
+    expect(kinds(await service.renderLabels({ versionId: 'v', context, rows }))).toEqual([]);
+    expect(check).not.toHaveBeenCalled();
+    // Test print (bands built in code) never, even when asked
+    await service.renderLabels({
+      versionId: 'v',
+      context,
+      rows: [{ row: {}, labels: 1 }],
+      packChecks: true,
+      bands: testLabelBands({ widthMm: 75, heightMm: 50, across: 1, dpi: 203, counter: 'D8', printer: 'P' }),
+    });
+    expect(check).not.toHaveBeenCalled();
+    // the sticker preview asks for them
+    const preview = await service.renderLabels({
+      versionId: 'v',
+      context,
+      rows: rows.slice(0, 1),
+      singleLabel: true,
+      packChecks: true,
+    });
+    expect(kinds(preview)).toEqual(['STICKER_PACK_FIELD_MISSING']);
+    expect(check).toHaveBeenCalledTimes(1);
+    // the designer's Preview always runs them
+    const designer = await service.preview({ versionId: '0196-label-version', context, params: {} });
+    expect(kinds(designer)[0]).toBe('STICKER_PACK_FIELD_MISSING');
+    expect(check).toHaveBeenCalledTimes(2);
   });
 
   it('a design with no label sheet is refused STICKER_DESIGN_NOT_LABEL', async () => {

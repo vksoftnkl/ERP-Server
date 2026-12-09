@@ -732,7 +732,8 @@ describe('Swagger and removals', () => {
       (entry) => entry.code === 'stickers.label',
     );
     const names = provider!.fields.map((field) => field.name);
-    expect(names.length).toBe(37);
+    // kit phase 1 B2 added packed_on_text / use_by_text (39)
+    expect(names.length).toBe(39);
     expect(names.slice(names.indexOf('doc_no'), names.indexOf('doc_no') + 3)).toEqual([
       'doc_no',
       'doc_date',

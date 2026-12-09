@@ -5,19 +5,35 @@ import { RequestContextService } from 'src/common/request-context/request-contex
 import { StickerLinesService } from './sticker-lines.service';
 import { refuseSticker } from './sticker.errors';
 import { STICKER_MAX_LABELS_PER_LINE, dmyText, isoDay, istDateTimeText } from './sticker.rules';
+import { PackRecipe, recipeOf } from './sticker-pack-label';
 import { STICKER_ERROR } from './types/sticker-error-codes';
 import { StickerAssignment, StickerJobSource, StickerLine } from './types/sticker.types';
 
 /**
  * Stickers of a posted document (plan S-P2 §4.1 / §4.2 / §4.4 / §7.1 / §7.2).
  *
- * ONE reader per document type (S-P3 adds the Make's here):
+ * ONE reader per document type:
  *   - PURCHASE_BILL: its lines' pur_item_alloc rows — its own (PURCHASE_BILL)
  *     for a direct / sister line, the GRN's (pia_doc_type GRN, pia_line_id =
  *     pii_src_item_id, pia_acc_year = pii_src_doc_year) for a line made from
  *     a GRN; one bill may mix both;
  *   - SHORTAGE_RECEIPT: its own rows (pia_doc_type SHORTAGE_RECEIPT).
- * Only SALEABLE, live rows with a lot count.
+ *   Only SALEABLE, live rows with a lot count.
+ *   - STOCK_CONVERSION (kit phase 1 B2, sticker S-P3, plan §14.2 item 1): a
+ *     POSTED Make (a Break → STICKER_DOC_TYPE_INVALID rule=BREAK). Its made
+ *     lines (stock_conversion_item) with scvi_stickers > 0 and a lot: needed =
+ *     scvi_stickers (the Stickers column, the user's own count: one label per
+ *     pack), the line's lot scvi_lot_id, and the line's OWN unit scvi_uom_id
+ *     (the base row the Make counts packs in — never the Def unit, review
+ *     SHOULD-FIX 2); key D:<scvi_id>:<lotId>. A line with Stickers > 0 counts
+ *     whatever its item's Sticker tick, stickerOnly too (SHOULD-FIX 3, user
+ *     2026-12-09: a count typed on a Make counts). Each line also
+ *     brings its packed on (the Make's date), use by (the line's expiry), its
+ *     batch (scvi_batch_no, for a pack whose lot keeps none) and the Make's
+ *     frozen recipe (stock_conversion_use: the label's net qty).
+ *     MRP and Our price come from the lot and the price row as on any label
+ *     (B1 wrote the typed RET there unless a newer price was kept). Grid
+ *     224's third branch counts the same.
  *
  * Counts per document + item + lot — THE SAME RULE AS GRID 224 (the picker,
  * prisma/seed/Grid_Details.sql): its CTEs are mirrored here one for one, so
@@ -38,7 +54,8 @@ import { StickerAssignment, StickerJobSource, StickerLine } from './types/sticke
  *     grid's Printed (LEAST(needed, printed + carried)).
  *   - state (the grid's state_code): NONE when needed sums to 0, NOT when
  *     nothing printed or carried, DONE when every item + lot is covered, else
- *     PART. Ticked items only (stickerOnly = the grid's isticker_only '1').
+ *     PART. Ticked items only (stickerOnly = the grid's isticker_only '1');
+ *     on a Make, "ticked" = the item's tick OR Stickers > 0 on the line.
  *
  * "Left" at print is re-counted inside the job's transaction after a lock on
  * the document (C5), so two counters printing one bill cannot both pass.
@@ -46,7 +63,7 @@ import { StickerAssignment, StickerJobSource, StickerLine } from './types/sticke
 
 type Db = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
-export const STICKER_DOC_TYPES = ['PURCHASE_BILL', 'SHORTAGE_RECEIPT'] as const;
+export const STICKER_DOC_TYPES = ['PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'STOCK_CONVERSION'] as const;
 export type StickerDocType = (typeof STICKER_DOC_TYPES)[number];
 
 /** The per-counter question after Post (C1): app_setting_def, max scope DEVICE. */
@@ -59,7 +76,19 @@ export type StickerDocState = 'NONE' | 'NOT' | 'PART' | 'DONE';
 const DOC_WORDS: Record<StickerDocType, string> = {
   PURCHASE_BILL: 'This purchase bill',
   SHORTAGE_RECEIPT: 'This shortage receipt',
+  STOCK_CONVERSION: 'This Make',
 };
+
+/**
+ * The wording variant of Qt's STICKER_DOC_ASK / STICKER_DOC_PRINTED sentences
+ * for this document (catalogue 2026-12-09.1): MAKE for a Make, null otherwise
+ * (Qt picks CARRIED / GRN_BILL itself, as in S-P2).
+ */
+export type StickerDocRule = 'MAKE' | null;
+
+export function docRuleOf(docType: StickerDocType): StickerDocRule {
+  return docType === 'STOCK_CONVERSION' ? 'MAKE' : null;
+}
 
 export function asStickerDocType(value: string | null | undefined): StickerDocType | null {
   const upper = (value ?? '').trim().toUpperCase();
@@ -83,19 +112,45 @@ export interface StickerDocHead {
   supplierName: string | null;
   /** The supplier's Short name (blank → null): a label's supplier_code when the lot has no supplier (F4). */
   supplierShort: string | null;
-  /** DIRECT | GRN | SISTER_SALE on a bill; null on a shortage receipt. */
+  /** DIRECT | GRN | SISTER_SALE on a bill; null on a shortage receipt and a Make. */
   sourceKind: string | null;
+  /** MAKE | BREAK on a stock conversion; absent / null otherwise. */
+  mode?: string | null;
 }
 
-/** One live line of the document, with its item's tick and Def unit. */
+/**
+ * Kit phase 1 B2: what a Make's made line says about its labels (plan §14.2
+ * item 2). Absent on a purchase bill / shortage receipt line.
+ */
+export interface StickerDocLineFacts {
+  /** 'YYYY-MM-DD': the Make's date — the label's packed_on. */
+  packedOn: string | null;
+  /** 'YYYY-MM-DD': the made line's expiry (scvi_expiry_date) — use_by; null = the lot's. */
+  useBy: string | null;
+  /** The made line's batch (scvi_batch_no): the label's batch when its lot keeps none. */
+  batchNo: string | null;
+  /** The Make's frozen recipe of the line (stock_conversion_use); null = none recorded. */
+  recipe: PackRecipe | null;
+}
+
+/** One live line of the document, with its item's tick and its label unit. */
 export interface StickerDocLine {
   lineId: string;
   lineNo: number;
   itemId: string;
   itemName: string | null;
+  /**
+   * The line counts for stickers: its item is ticked Sticker; on a Make also
+   * a line whose Stickers column is above 0 (SHOULD-FIX 3).
+   */
   ticked: boolean;
   /** The line's *_to_base_factor (0 → 1). */
   factor: Prisma.Decimal;
+  /**
+   * The label unit: the item's Def unit on a purchase bill / shortage receipt
+   * (C2); on a Make the line's own unit scvi_uom_id, the base row (SHOULD-FIX
+   * 2: one label per pack). defFactor / defDecimals are that unit's.
+   */
   defUnitId: string | null;
   defFactor: Prisma.Decimal;
   defDecimals: number;
@@ -104,6 +159,8 @@ export interface StickerDocLine {
   grnId: string | null;
   grnYear: string | null;
   grnRefno: string | null;
+  /** A Make's line: its label facts (kit phase 1 B2). */
+  make?: StickerDocLineFacts;
 }
 
 /** Σ (qty + free) of one line's SALEABLE rows of one lot, in the line's unit. */
@@ -112,6 +169,11 @@ export interface StickerDocAlloc {
   lotId: string;
   qty: Prisma.Decimal;
   rowNo: number;
+  /**
+   * A Make's line: its Stickers column (scvi_stickers). When given, needed =
+   * the sum of these, not worked from the qty.
+   */
+  labels?: number;
 }
 
 /** Labels of this document's jobs per item + lot (not FAILED). */
@@ -195,7 +257,7 @@ export function foldDocCounts(input: {
   const lineById = new Map(input.lines.map((line) => [line.lineId, line]));
   const byKey = new Map<
     string,
-    StickerDocEntry & { defFactor: Prisma.Decimal; defDecimals: number }
+    StickerDocEntry & { defFactor: Prisma.Decimal; defDecimals: number; asked: number | null }
   >();
   for (const alloc of input.allocs) {
     const line = lineById.get(alloc.lineId);
@@ -223,10 +285,14 @@ export function foldDocCounts(input: {
         reprinted: 0,
         lines: [],
         order: [line.lineNo, alloc.rowNo],
+        asked: null,
       };
       byKey.set(key, entry);
     }
     entry.base = entry.base.plus(alloc.qty.times(line.factor));
+    if (alloc.labels !== undefined) {
+      entry.asked = (entry.asked ?? 0) + Math.max(0, Math.trunc(alloc.labels));
+    }
     if (!entry.lines.some((seen) => seen.lineId === line.lineId)) {
       entry.lines.push({ lineId: line.lineId, lineNo: line.lineNo, grnRefno: line.grnRefno });
     }
@@ -245,8 +311,9 @@ export function foldDocCounts(input: {
   }
   const entries: StickerDocEntry[] = [];
   for (const [key, entry] of byKey) {
-    const { defFactor, defDecimals, ...rest } = entry;
-    rest.needed = neededLabels(rest.base, defFactor, defDecimals);
+    const { defFactor, defDecimals, asked, ...rest } = entry;
+    // A Make's line says its own count (the Stickers column); a purchase line's is worked out.
+    rest.needed = asked !== null ? asked : neededLabels(rest.base, defFactor, defDecimals);
     rest.printedRaw = jobs.get(key)?.printed ?? 0;
     rest.reprinted = jobs.get(key)?.reprinted ?? 0;
     rest.carriedRaw = carried.get(key) ?? 0;
@@ -328,6 +395,8 @@ export interface StickerFromGrn {
 export interface StickerFromDocAnswer {
   doc: {
     docType: StickerDocType;
+    /** MAKE on a Make (Qt's ASK / PRINTED sentences take that variant), else null. */
+    rule: StickerDocRule;
     docId: string;
     accYear: string;
     refno: string;
@@ -347,6 +416,8 @@ export interface StickerFromDocAnswer {
 
 export interface StickerDocStateAnswer {
   docType: StickerDocType;
+  /** MAKE on a Make (Qt's ASK / PRINTED sentences take that variant), else null. */
+  rule: StickerDocRule;
   docId: string;
   accYear: string;
   refno: string;
@@ -430,8 +501,10 @@ export class StickerDocSourceService {
       (entry) => entry.needed > 0 && (!stickerOnly || entry.ticked),
     );
     // The builder decides barcode, MRP, Our price, design, codes and Last
-    // printed exactly as for a typed line, with the Def unit and the row's lot.
+    // printed exactly as for a typed line, with the label unit (the Def unit;
+    // a Make line's own unit) and the row's lot.
     // It needs labels 1-9,999 to call a line good; the answer then says left.
+    const facts = docLineFactsOf(counts.lines);
     const built = await this.lines.buildLines(
       scope,
       entries.map((entry) => ({
@@ -440,6 +513,7 @@ export class StickerDocSourceService {
         unitId: entry.defUnitId,
         lotId: entry.lotId,
         labels: Math.min(Math.max(entry.left, 1), STICKER_MAX_LABELS_PER_LINE),
+        ...docFactsInput(facts.get(entry.lines[0]?.lineId ?? '')),
       })),
     );
     const lines: StickerDocLineAnswer[] = built.map((entry, index) => {
@@ -467,6 +541,7 @@ export class StickerDocSourceService {
     return {
       doc: {
         docType: head.docType,
+        rule: docRuleOf(head.docType),
         docId: head.docId,
         accYear: head.accYear,
         refno: head.refno,
@@ -530,6 +605,7 @@ export class StickerDocSourceService {
     }
     return {
       docType: head.docType,
+      rule: docRuleOf(head.docType),
       docId: head.docId,
       accYear: head.accYear,
       refno: head.refno,
@@ -564,6 +640,8 @@ export class StickerDocSourceService {
     source: StickerJobSource;
     head: StickerDocHead;
     guard: (tx: Prisma.TransactionClient) => Promise<void>;
+    /** Kit phase 1 B2: a Make's line facts by document line (empty for a purchase document). */
+    lineFacts: Map<string, StickerDocLineFacts>;
   }> {
     const docType = this.docTypeOf(args.source.docType, 'source.docType');
     const head = await this.loadHead(this.prisma, {
@@ -590,6 +668,7 @@ export class StickerDocSourceService {
         refno: head.refno,
       },
       head,
+      lineFacts: docLineFactsOf(counts.lines),
       guard: async (tx) => {
         await this.lockDocument(tx, head);
         // Read again under the lock: the document may have been cancelled, and
@@ -668,7 +747,10 @@ export class StickerDocSourceService {
     }
   }
 
-  /** §7.3 step 2: every line is of this document, its item and lot, in the Def unit. */
+  /**
+   * §7.3 step 2: every line is of this document, its item and lot, in the
+   * label unit — the Def unit (C2), on a Make the line's own unit (SHOULD-FIX 2).
+   */
   private checkDocLines(
     head: StickerDocHead,
     counts: StickerDocCounts,
@@ -716,9 +798,12 @@ export class StickerDocSourceService {
       if (!docLine.defUnitId || docLine.defUnitId !== line.unitId) {
         refuseSticker(
           STICKER_ERROR.DOC_LINE_NOT_ON_DOC,
-          `Line ${lineNo}: ${item} prints from ${doc} in its default unit only (C2)`,
+          head.docType === 'STOCK_CONVERSION'
+            ? `Line ${lineNo}: ${item} prints from ${doc} in the Make line's own unit only ` +
+                `(${docLine.defUnitId ?? 'none'}): one label per pack`
+            : `Line ${lineNo}: ${item} prints from ${doc} in its default unit only (C2)`,
           'unitId',
-          { rule: 'UNIT', line: lineNo, params: { doc, item } },
+          { rule: head.docType === 'STOCK_CONVERSION' ? 'MAKE_UNIT' : 'UNIT', line: lineNo, params: { doc, item } },
         );
       }
     });
@@ -780,7 +865,7 @@ export class StickerDocSourceService {
     if (!docType) {
       refuseSticker(
         STICKER_ERROR.DOC_TYPE_INVALID,
-        `docType "${value}" is not PURCHASE_BILL or SHORTAGE_RECEIPT`,
+        `docType "${value}" is not PURCHASE_BILL, SHORTAGE_RECEIPT or STOCK_CONVERSION`,
         field,
       );
     }
@@ -799,8 +884,17 @@ export class StickerDocSourceService {
     },
   ): Promise<StickerDocHead> {
     const rows =
-      args.docType === 'PURCHASE_BILL'
+      args.docType === 'STOCK_CONVERSION'
         ? await db.$queryRaw<HeadRow[]>`
+            SELECT h.scv_id AS doc_id, h.scv_acc_year::text AS acc_year, h.scv_company_id AS company_id,
+                   h.scv_branch_id AS branch_id, COALESCE(h.scv_refno, '') AS refno,
+                   h.scv_doc_date::text AS doc_date, h.scv_status AS status, h.scv_is_deleted AS is_deleted,
+                   NULL::uuid AS supplier_id, NULL::text AS supplier_name, NULL::text AS supplier_short,
+                   NULL::text AS source_kind, h.scv_mode AS mode
+              FROM stock.stock_conversion h
+             WHERE h.scv_id = ${args.docId}::uuid AND h.scv_acc_year = ${args.accYear}::char(9)`
+        : args.docType === 'PURCHASE_BILL'
+          ? await db.$queryRaw<HeadRow[]>`
             SELECT p.pi_id AS doc_id, p.pi_acc_year::text AS acc_year, p.pi_company_id AS company_id,
                    p.pi_branch_id AS branch_id, COALESCE(p.pi_refno, '') AS refno,
                    p.pi_doc_date::text AS doc_date, p.pi_status AS status, p.pi_is_deleted AS is_deleted,
@@ -810,7 +904,7 @@ export class StickerDocSourceService {
               FROM purchase.pur_invoice p
               LEFT JOIN purchase.suppliers s ON s.sup_id = p.pi_supplier_id
              WHERE p.pi_id = ${args.docId}::uuid AND p.pi_acc_year = ${args.accYear}::char(9)`
-        : await db.$queryRaw<HeadRow[]>`
+          : await db.$queryRaw<HeadRow[]>`
             SELECT r.psr_id AS doc_id, r.psr_acc_year::text AS acc_year, r.psr_company_id AS company_id,
                    r.psr_branch_id AS branch_id, COALESCE(r.psr_refno, '') AS refno,
                    r.psr_doc_date::text AS doc_date, r.psr_status AS status, r.psr_is_deleted AS is_deleted,
@@ -842,7 +936,18 @@ export class StickerDocSourceService {
       supplierName: row.supplier_name,
       supplierShort: row.supplier_short ?? null,
       sourceKind: row.source_kind,
+      mode: row.mode ?? null,
     };
+    // A Break makes no packs (plan §14.2 item 1): never a sticker source.
+    if (head.docType === 'STOCK_CONVERSION' && head.mode !== 'MAKE') {
+      const doc = head.refno.trim() || 'This Break';
+      refuseSticker(
+        STICKER_ERROR.DOC_TYPE_INVALID,
+        `${doc} is a ${head.mode ?? 'stock conversion'}, not a Make: it makes no packs, so it has no stickers`,
+        'docId',
+        { rule: 'BREAK', params: { doc } },
+      );
+    }
     if (row.branch_id !== args.branchId) {
       refuseSticker(
         STICKER_ERROR.DOC_OTHER_BRANCH,
@@ -893,6 +998,7 @@ export class StickerDocSourceService {
       SELECT ln.line_id, ln.line_no, ln.item_id, ln.factor, ln.grn_line_id, ln.grn_id,
              ln.grn_year::text AS grn_year, g.grn_refno,
              i.item_name_en AS item_name, COALESCE(i.item_barcode_sticker, false) AS ticked,
+             ln.typed_labels, ln.own_unit_id,
              u.iuc_id AS def_unit_id, COALESCE(u.factor, 1) AS def_factor,
              COALESCE(u.decimals, 0)::int AS def_decimals
         FROM ln
@@ -905,11 +1011,23 @@ export class StickerDocSourceService {
                 FROM inventory.item_unit_conversion c
                 LEFT JOIN inventory.item_unit_master m ON m.unit_id = c.iuc_unit_id
                WHERE c.iuc_item_id = i.item_id
-                 AND c.iuc_is_deleted = false
+                 AND CASE WHEN ln.own_unit_id IS NULL THEN c.iuc_is_deleted = false
+                          ELSE c.iuc_id = ln.own_unit_id END
                ORDER BY c.iuc_is_default_unit DESC, c.iuc_is_base_unit DESC, c.iuc_unit_slno
                LIMIT 1) u ON true
        ORDER BY ln.line_no, ln.line_id`;
-    const allocRows = await db.$queryRaw<AllocRow[]>`
+    const make = head.docType === 'STOCK_CONVERSION';
+    const allocRows = make
+      ? await db.$queryRaw<AllocRow[]>`
+          SELECT x.scvi_id AS line_id, x.scvi_lot_id AS lot_id, x.scvi_qty AS qty,
+                 1 AS row_no, x.scvi_stickers::int AS labels
+            FROM stock.stock_conversion_item x
+           WHERE x.scvi_conversion_id = ${head.docId}::uuid
+             AND x.scvi_acc_year = ${head.accYear}::char(9)
+             AND x.scvi_is_deleted = false
+             AND x.scvi_stickers > 0
+             AND x.scvi_lot_id IS NOT NULL`
+      : await db.$queryRaw<AllocRow[]>`
       WITH ln AS (${ln})
       SELECT ln.line_id, a.pia_lot_id AS lot_id, SUM(a.pia_qty + a.pia_free_qty) AS qty,
              MIN(a.pia_row_no)::int AS row_no
@@ -922,6 +1040,9 @@ export class StickerDocSourceService {
        WHERE a.pia_bucket = 'SALEABLE'
          AND a.pia_lot_id IS NOT NULL
        GROUP BY ln.line_id, a.pia_lot_id`;
+    const makeFacts = make
+      ? await this.readMakeFacts(db, head)
+      : new Map<string, StickerDocLineFacts>();
     const jobRows = await db.$queryRaw<JobSumRow[]>`
       SELECT l.lbjl_item_id AS item_id, l.lbjl_lot_id AS lot_id,
              COALESCE(SUM(l.lbjl_labels) FILTER (
@@ -942,15 +1063,18 @@ export class StickerDocSourceService {
       lineNo: Number(row.line_no),
       itemId: row.item_id,
       itemName: row.item_name,
-      ticked: row.ticked === true,
+      // SHOULD-FIX 3: a Make line's typed Stickers count counts as the tick.
+      ticked: row.ticked === true || row.typed_labels === true,
       factor: new Prisma.Decimal(row.factor as Prisma.Decimal.Value),
-      defUnitId: row.def_unit_id,
+      // SHOULD-FIX 2: a Make line labels in its own unit (the SQL reads that row too).
+      defUnitId: row.own_unit_id ?? row.def_unit_id,
       defFactor: new Prisma.Decimal(row.def_factor as Prisma.Decimal.Value),
       defDecimals: Number(row.def_decimals ?? 0),
       grnLineId: row.grn_line_id,
       grnId: row.grn_id,
       grnYear: row.grn_year,
       grnRefno: row.grn_refno,
+      ...(makeFacts.has(row.line_id) ? { make: makeFacts.get(row.line_id) } : {}),
     }));
     const carries =
       head.docType === 'PURCHASE_BILL' && lines.some((line) => line.grnLineId)
@@ -963,6 +1087,7 @@ export class StickerDocSourceService {
         lotId: row.lot_id,
         qty: new Prisma.Decimal(row.qty as Prisma.Decimal.Value),
         rowNo: Number(row.row_no ?? 0),
+        ...(row.labels !== undefined && row.labels !== null ? { labels: Number(row.labels) } : {}),
       })),
       jobs: jobRows.map((row) => ({
         itemId: row.item_id,
@@ -1038,12 +1163,109 @@ export class StickerDocSourceService {
     }));
   }
 
+  /**
+   * Kit phase 1 B2: each made line's label facts — the Make's date (packed
+   * on), the line's expiry (use by) and its frozen recipe
+   * (the use rows of the line: one recipe line → its qty per 1 and the
+   * input's base unit; several → a hamper).
+   */
+  private async readMakeFacts(
+    db: Db,
+    head: Pick<StickerDocHead, 'docId' | 'accYear'>,
+  ): Promise<Map<string, StickerDocLineFacts>> {
+    const rows = await db.$queryRaw<
+      Array<{
+        line_id: string;
+        packed_on: string | null;
+        use_by: string | null;
+        batch_no: string | null;
+        recipe_lines: number | null;
+        qty: Prisma.Decimal | string | null;
+        uqc: string | null;
+        unit_name: string | null;
+      }>
+    >`
+      SELECT x.scvi_id AS line_id, h.scv_doc_date::text AS packed_on,
+             x.scvi_expiry_date::text AS use_by, NULLIF(btrim(x.scvi_batch_no), '') AS batch_no,
+             COALESCE(r.lines, 0)::int AS recipe_lines, r.qty, r.uqc, r.unit_name
+        FROM stock.stock_conversion_item x
+        JOIN stock.stock_conversion h
+          ON h.scv_id = x.scvi_conversion_id AND h.scv_acc_year = x.scvi_acc_year
+        LEFT JOIN LATERAL (
+              SELECT count(DISTINCT u.scvu_recipe_line_no) AS lines,
+                     (array_agg(u.scvu_qty_per_1 ORDER BY u.scvu_recipe_line_no, u.scvu_choice_no))[1] AS qty,
+                     (array_agg(m.unit_uqc ORDER BY u.scvu_recipe_line_no, u.scvu_choice_no))[1] AS uqc,
+                     (array_agg(m.unit_name ORDER BY u.scvu_recipe_line_no, u.scvu_choice_no))[1] AS unit_name
+                FROM stock.stock_conversion_use u
+                JOIN inventory.item_master n ON n.item_id = u.scvu_input_item_id
+                LEFT JOIN inventory.item_unit_master m ON m.unit_id = n.item_base_unit_id
+               WHERE u.scvu_conversion_id = x.scvi_conversion_id
+                 AND u.scvu_acc_year = x.scvi_acc_year
+                 AND u.scvu_item_line_no = x.scvi_line_no
+                 AND u.scvu_is_deleted = false) r ON true
+       WHERE x.scvi_conversion_id = ${head.docId}::uuid
+         AND x.scvi_acc_year = ${head.accYear}::char(9)
+         AND x.scvi_is_deleted = false`;
+    return new Map(
+      rows.map((row) => [
+        row.line_id,
+        {
+          packedOn: isoDay(row.packed_on),
+          useBy: isoDay(row.use_by),
+          batchNo: row.batch_no ?? null,
+          recipe: recipeOf(Number(row.recipe_lines ?? 0), row.qty, row.uqc, row.unit_name),
+        },
+      ]),
+    );
+  }
+
+  /**
+   * A job's source's line facts (reprint / resend of a Make's job: the
+   * label's packed on, use by and net qty come from the Make, read when the
+   * label is laid out). Empty for a purchase document, a manual job or a
+   * document that is gone.
+   */
+  async docLineFacts(
+    source: {
+      docType: string;
+      docId: string;
+      accYear: string;
+    } | null,
+  ): Promise<Map<string, StickerDocLineFacts>> {
+    if (!source || asStickerDocType(source.docType) !== 'STOCK_CONVERSION') {
+      return new Map();
+    }
+    return this.readMakeFacts(this.prisma, source);
+  }
+
   /** §4.1: the document's live lines and where their allocation rows are. */
   private linesSql(head: StickerDocHead): Prisma.Sql {
+    if (head.docType === 'STOCK_CONVERSION') {
+      // A made line is in its base unit (scvi_uom_id = the base row): factor 1.
+      // Its labels are in that unit too (own_unit_id, SHOULD-FIX 2), and a typed
+      // Stickers count makes it count whatever the item's tick (SHOULD-FIX 3).
+      return Prisma.sql`
+        SELECT x.scvi_id AS line_id, x.scvi_line_no AS line_no, x.scvi_item_id AS item_id,
+               1::numeric AS factor,
+               x.scvi_uom_id AS own_unit_id,
+               (x.scvi_stickers > 0) AS typed_labels,
+               NULL::text AS alloc_type,
+               NULL::uuid AS alloc_line_id,
+               NULL::character(9) AS alloc_year,
+               NULL::uuid AS grn_line_id,
+               NULL::uuid AS grn_id,
+               NULL::character(9) AS grn_year
+          FROM stock.stock_conversion_item x
+         WHERE x.scvi_conversion_id = ${head.docId}::uuid
+           AND x.scvi_acc_year = ${head.accYear}::char(9)
+           AND x.scvi_is_deleted = false`;
+    }
     if (head.docType === 'PURCHASE_BILL') {
       return Prisma.sql`
         SELECT l.pii_id AS line_id, l.pii_line_no AS line_no, l.pii_item_id AS item_id,
                COALESCE(NULLIF(l.pii_to_base_factor, 0), 1) AS factor,
+               NULL::uuid AS own_unit_id,
+               false AS typed_labels,
                CASE WHEN l.pii_src_doc_type = 'GRN' THEN 'GRN' ELSE 'PURCHASE_BILL' END AS alloc_type,
                CASE WHEN l.pii_src_doc_type = 'GRN' THEN l.pii_src_item_id ELSE l.pii_id END AS alloc_line_id,
                CASE WHEN l.pii_src_doc_type = 'GRN' THEN l.pii_src_doc_year ELSE l.pii_acc_year END AS alloc_year,
@@ -1058,6 +1280,8 @@ export class StickerDocSourceService {
     return Prisma.sql`
       SELECT l.psri_id AS line_id, l.psri_line_no AS line_no, l.psri_item_id AS item_id,
              COALESCE(NULLIF(l.psri_to_base_factor, 0), 1) AS factor,
+             NULL::uuid AS own_unit_id,
+             false AS typed_labels,
              'SHORTAGE_RECEIPT'::text AS alloc_type,
              l.psri_id AS alloc_line_id,
              l.psri_acc_year AS alloc_year,
@@ -1161,13 +1385,18 @@ export class StickerDocSourceService {
       return { docDate: null, supplierCode: null };
     }
     const [row] =
-      docType === 'PURCHASE_BILL'
+      docType === 'STOCK_CONVERSION'
         ? await this.prisma.$queryRaw<{ d: string | null; short: string | null }[]>`
+            SELECT h.scv_doc_date::text AS d, NULL::text AS short
+              FROM stock.stock_conversion h
+             WHERE h.scv_id = ${source.docId}::uuid AND h.scv_acc_year = ${source.accYear}::char(9)`
+        : docType === 'PURCHASE_BILL'
+          ? await this.prisma.$queryRaw<{ d: string | null; short: string | null }[]>`
             SELECT p.pi_doc_date::text AS d, NULLIF(btrim(s.sup_short), '') AS short
               FROM purchase.pur_invoice p
               LEFT JOIN purchase.suppliers s ON s.sup_id = p.pi_supplier_id
              WHERE p.pi_id = ${source.docId}::uuid AND p.pi_acc_year = ${source.accYear}::char(9)`
-        : await this.prisma.$queryRaw<{ d: string | null; short: string | null }[]>`
+          : await this.prisma.$queryRaw<{ d: string | null; short: string | null }[]>`
             SELECT r.psr_doc_date::text AS d, NULLIF(btrim(s.sup_short), '') AS short
               FROM purchase.pur_shortage_receipt r
               LEFT JOIN purchase.suppliers s ON s.sup_id = r.psr_supplier_id
@@ -1189,6 +1418,8 @@ interface HeadRow {
   supplier_name: string | null;
   supplier_short: string | null;
   source_kind: string | null;
+  /** A stock conversion's MAKE / BREAK. */
+  mode?: string | null;
 }
 
 interface LineRow {
@@ -1202,6 +1433,10 @@ interface LineRow {
   grn_refno: string | null;
   item_name: string | null;
   ticked: boolean | null;
+  /** A Make line with Stickers > 0 (SHOULD-FIX 3); false / absent otherwise. */
+  typed_labels?: boolean | null;
+  /** A Make line's own unit scvi_uom_id (SHOULD-FIX 2); null / absent otherwise. */
+  own_unit_id?: string | null;
   def_unit_id: string | null;
   def_factor: unknown;
   def_decimals: number | null;
@@ -1212,6 +1447,26 @@ interface AllocRow {
   lot_id: string;
   qty: unknown;
   row_no: number | null;
+  /** A Make's line: scvi_stickers. */
+  labels?: number | null;
+}
+
+/** The Make facts of a document's lines, by line id. */
+function docLineFactsOf(lines: readonly StickerDocLine[]): Map<string, StickerDocLineFacts> {
+  return new Map(
+    lines
+      .filter((line) => line.make)
+      .map((line) => [line.lineId, line.make as StickerDocLineFacts]),
+  );
+}
+
+/** What the line builder takes from a Make's line (absent on a purchase line). */
+export function docFactsInput(facts: StickerDocLineFacts | undefined): {
+  docFacts?: { mfgDate: string | null; expiryDate: string | null; batchNo: string | null };
+} {
+  return facts
+    ? { docFacts: { mfgDate: facts.packedOn, expiryDate: facts.useBy, batchNo: facts.batchNo } }
+    : {};
 }
 
 interface JobSumRow {

@@ -8,8 +8,21 @@
  * was in force when it was raised.
  */
 
-/** `public.statutory_limits.stl_value_type` */
-export type StatutoryValueType = 'AMOUNT' | 'PERCENT' | 'DAYS' | 'HOURS' | 'KM' | 'BOOL' | 'TEXT';
+/**
+ * `public.statutory_limits.stl_value_type`. MM (a height in millimetres) and QTY (a quantity, g / ml)
+ * came with kit phase 1 B2 (migration 20261209100000, ck_stl_value_type): the Legal Metrology and
+ * FSSAI rows a pack label reads.
+ */
+export type StatutoryValueType =
+  | 'AMOUNT'
+  | 'PERCENT'
+  | 'DAYS'
+  | 'HOURS'
+  | 'KM'
+  | 'BOOL'
+  | 'TEXT'
+  | 'MM'
+  | 'QTY';
 
 /** `stl_enforce` — what a guard does when the figure is exceeded. */
 export type StatutoryEnforce = 'WARN' | 'REFUSE' | 'INFO';
@@ -81,6 +94,18 @@ export const STATUTORY_CODES = {
   HSN_DIGITS: 'HSN_DIGITS',
   CREDIT_NOTE_CUTOFF: 'CREDIT_NOTE_CUTOFF',
   DC_RETURN_WINDOW_DAYS: 'DC_RETURN_WINDOW_DAYS',
+  /**
+   * Kit phase 1 B2 (pack labels, sticker S-P3; laws LM / FSSAI of ck_stl_law). FSSAI 5(10): the
+   * dates print DD/MM/YY when the shelf life is at most this many days, else MMM YYYY.
+   */
+  FSSAI_DATE_DDMMYY_MAX_DAYS: 'FSSAI_DATE_DDMMYY_MAX_DAYS',
+  /** LM PC r.6: the unit sale price is per g / ml up to this net qty (g / ml), else per kg / L. */
+  LM_UNIT_PRICE_SMALL_MAX: 'LM_UNIT_PRICE_SMALL_MAX',
+  /**
+   * LM PC r.7 Table I: the least height (mm) of the net qty figures; one row per label-area band,
+   * stl_applies_to UPTO_<cm²> / ABOVE_<cm²>.
+   */
+  LM_NETQTY_MIN_HEIGHT: 'LM_NETQTY_MIN_HEIGHT',
 } as const;
 
 export type StatutoryCode = (typeof STATUTORY_CODES)[keyof typeof STATUTORY_CODES];

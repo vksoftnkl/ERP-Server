@@ -3972,8 +3972,9 @@ Table label_job {
   lbjReasonNote String [note: 'Required for OTHER (ck_lbj_reprint).']
   lbjSrcKind String [not null, default: 'MANUAL', note: 'MANUAL (typed / scanned lines) | DOCUMENT (ck_lbj_src). A reprint /
 resend copies its original\'s source. No FK to the documents (§5).']
-  lbjSrcDocType String [note: 'DOCUMENT: PURCHASE_BILL (pur_invoice) | SHORTAGE_RECEIPT (pur_shortage_receipt).']
-  lbjSrcDocId String [note: 'DOCUMENT: pi_id / psr_id. "Printed" of a document = its PRINT jobs not FAILED.']
+  lbjSrcDocType String [note: 'DOCUMENT: PURCHASE_BILL (pur_invoice) | SHORTAGE_RECEIPT (pur_shortage_receipt)
+| STOCK_CONVERSION (stock_conversion, a POSTED Make; S-P3).']
+  lbjSrcDocId String [note: 'DOCUMENT: pi_id / psr_id / scv_id. "Printed" of a document = its PRINT jobs not FAILED.']
   lbjSrcAccYear String
   lbjLineCount Int [not null]
   lbjLabelCount Int [not null]
@@ -4034,7 +4035,8 @@ ck_lbj_reprint      REPRINT <=> reprint_of_id set <=> reason set; OTHER needs a 
 ck_lbj_resend       a resend is kind PRINT
 ck_lbj_src          MANUAL with no source column set, or DOCUMENT with all
 four set (PURCHASE_BILL | SHORTAGE_RECEIPT; S-P2,
-20261127100000; S-P3 adds the Make\'s type)
+20261127100000; STOCK_CONVERSION, a posted
+Make: S-P3, 20261209100000)
 ck_lbj_counts       line_count, label_count, start_at, slno >= 1
 ck_lbj_price_level  1-4
 Partial indexes (DB-only): ix_lbj_reprint_of, ix_lbj_resend_of (WHERE ...
@@ -4060,7 +4062,7 @@ Table label_job_line {
   lbjlPriceCode String
   lbjlLabels Int [not null, note: '1-9,999 (ck_lbjl_labels).']
   lbjlReprintOfLineId String [note: 'REPRINT job: the original job\'s line. No FK (§5).']
-  lbjlSrcLineId String [note: 'DOCUMENT jobs: the document line (pii_id / psri_id; the lowest line
+  lbjlSrcLineId String [note: 'DOCUMENT jobs: the document line (pii_id / psri_id / scvi_id; the lowest line
 number when the Print list merged two lines of one item + batch). Trace
 only: a document\'s counts go by item + batch (S-P2).']
   lbjlSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
@@ -6146,13 +6148,15 @@ Table statutory_limits {
   stlCompanyId String [note: 'NULL = the shipped pack, applying to every company. A company that
 differs adds its OWN row; it never edits a pack row.']
   stlCode String [not null, note: 'The application\'s handle: CASH_TXN_LIMIT_269ST, EWAY_VALUE_LIMIT, …']
-  stlLaw String [not null, note: 'GST | IT | COMPANIES | OTHER']
+  stlLaw String [not null, note: 'GST | IT | COMPANIES | OTHER | LM (Legal Metrology) | FSSAI']
   stlSection String [note: '\'269ST\', \'206C(1H)\', \'R138(1)\', …']
   stlLabel String [not null]
-  stlValueType String [not null, note: 'AMOUNT | PERCENT | DAYS | HOURS | KM | BOOL | TEXT']
+  stlValueType String [not null, note: 'AMOUNT | PERCENT | DAYS | HOURS | KM | BOOL | TEXT | MM | QTY (g / ml)']
   stlValue Decimal
   stlValueText String
-  stlAppliesTo String [not null, default: 'ALL', note: 'ALL | INTRA_STATE | INTER_STATE | B2B | B2C | a two-character state code.
+  stlAppliesTo String [not null, default: 'ALL', note: 'ALL | INTRA_STATE | INTER_STATE | B2B | B2C | a two-character state code;
+LM_NETQTY_MIN_HEIGHT: the label area band UPTO_100 | UPTO_500 |
+UPTO_2500 | ABOVE_2500 (cm², 20261209100000).
 A specific value outranks \'ALL\' in the resolver.']
   stlAatoClass String [note: 'NULL = any turnover class; else LE_1_5CR | LE_5CR | LE_10CR | GT_10CR.']
   stlEffectiveFrom DateTime [not null]
@@ -9222,7 +9226,7 @@ line regardless of any broader rule.
 
 Read only when prm_item_scope = \'LIST\'.
 
-── The discount trio ───────────────────────────────────────────────────
+── The discount trio ─────────────���─────────────────────────────────────
 A rate may be stated here, on the item row, instead of on a slab band —
 that is all "Discount On Items (Offer Per Item)" ever was. Stored in the
 bill\'s own idiom because they are copied straight onto

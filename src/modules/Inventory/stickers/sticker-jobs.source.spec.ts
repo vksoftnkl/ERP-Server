@@ -174,6 +174,9 @@ function setup(
     built?: BuiltStickerLine[];
     jobs?: Record<string, Record<string, unknown>>;
     lines?: Record<string, Array<Record<string, unknown>>>;
+    /** Kit phase 1 B2: loadPackItems rows and statutory rows by code. */
+    packItems?: Array<Record<string, unknown>>;
+    law?: Record<string, number>;
   } = {},
   docs?: Partial<StickerDocSourceService>,
 ) {
@@ -255,6 +258,33 @@ function setup(
       // Txn date rule P0: the business day (till.day_cutoff, then today on the shop's clock).
       if (sql.includes('fn_app_settings_effective')) return Promise.resolve([{ v: '04:00' }]);
       if (sql.includes("AT TIME ZONE 'Asia/Kolkata'")) return Promise.resolve([{ d: '2026-11-26' }]);
+      // Kit phase 1 B2: the pack fields' item facts and law (none here: blank).
+      if (sql.includes('i.item_food_type AS food_type')) return Promise.resolve(world.packItems ?? []);
+      if (sql.includes('FROM public.statutory_limits s')) {
+        const code = values[0] as string;
+        const value = world.law?.[code];
+        return Promise.resolve(
+          value === undefined
+            ? []
+            : [
+                {
+                  stl_id: code,
+                  stl_code: code,
+                  stl_section: null,
+                  stl_label: code,
+                  stl_value_type: 'DAYS',
+                  stl_value: D(value),
+                  stl_value_text: null,
+                  stl_enforce: 'INFO',
+                  stl_effective_from: new Date('2020-01-01'),
+                  stl_effective_to: null,
+                  stl_source_ref: null,
+                  stl_applies_to: 'ALL',
+                  is_company_override: false,
+                },
+              ],
+        );
+      }
       throw new Error(`prisma: unexpected ${sql.slice(0, 80)}`);
     }),
   } as unknown as PrismaService;
@@ -323,6 +353,7 @@ describe('StickerJobsService.print with a source (S-P2 §7.3)', () => {
         source: { ...SOURCE, refno: 'PUR/2026-2027/D8/01177' },
         head: { docDate: '2026-11-26', supplierShort: 'ZES' },
         guard,
+        lineFacts: new Map(),
       }),
     );
     const world = setup({}, { prepareDocJob } as unknown as Partial<StickerDocSourceService>);
@@ -580,5 +611,100 @@ describe('Reprint / resend copy the source (S-P2 §4.5, §7.4)', () => {
     });
     expect(plain.job).toMatchObject({ srcKind: 'MANUAL', srcDocId: null, srcRefno: null });
     expect(plain.lines[0]).toMatchObject({ srcLineId: null });
+  });
+});
+
+describe('Kit phase 1 B2: a Make job’s pack fields (S-P3)', () => {
+  const MAKE_SOURCE = { docType: 'STOCK_CONVERSION', docId: BILL, accYear: YEAR };
+  const LAW = { FSSAI_DATE_DDMMYY_MAX_DAYS: 90, LM_UNIT_PRICE_SMALL_MAX: 1000 };
+  const SUGAR_FACTS = {
+    item_id: 'SUGAR500',
+    food_type: 'VEG',
+    label_note: 'Store dry',
+    expiry_days: 180,
+    // the item's CURRENT recipe says 1 kg: the Make's frozen 0.5 kg wins
+    recipe_lines: 1,
+    qty: D(1),
+    uqc: 'KGS',
+    unit_name: 'KG',
+  };
+
+  it('print: the docFacts go to the builder; net qty / unit price / FSSAI dates / food mark fill the row', async () => {
+    const line = built('SUGAR500', 'lotS', 30);
+    line.line.mfgDate = '2026-12-09';
+    line.line.expiryDate = '2027-06-07';
+    line.facts.mrp = D(34);
+    line.facts.unitFactor = D(1);
+    const prepareDocJob = jest.fn(() =>
+      Promise.resolve({
+        source: { ...MAKE_SOURCE, refno: 'SCV/2026-2027/D9/00250' },
+        head: { docDate: '2026-12-09', supplierShort: null },
+        guard: () => Promise.resolve(),
+        lineFacts: new Map([
+          [
+            'M1',
+            {
+              packedOn: '2026-12-09',
+              useBy: '2027-06-07',
+              batchNo: 'D9-00250',
+              recipe: { kind: 'ONE', qtyPer1: D('0.5'), uqc: 'KGS', unitName: 'KG' },
+            },
+          ],
+        ]),
+      }),
+    );
+    const world = setup(
+      { built: [line], packItems: [SUGAR_FACTS], law: LAW },
+      { prepareDocJob } as unknown as Partial<StickerDocSourceService>,
+    );
+    await world.service.print(
+      printBody({
+        source: MAKE_SOURCE,
+        lines: [{ itemId: 'SUGAR500', unitId: 'def-SUGAR500', lotId: 'lotS', labels: 30, srcLineId: 'M1' }],
+      }),
+    );
+    expect(world.buildLines.mock.calls[0][1]).toEqual([
+      expect.objectContaining({
+        key: '1',
+        docFacts: { mfgDate: '2026-12-09', expiryDate: '2027-06-07', batchNo: 'D9-00250' },
+      }),
+    ]);
+    expect(world.rowsSeen[0][0]).toMatchObject({
+      doc_no: 'SCV/2026-2027/D9/00250',
+      doc_date: '09/12/2026',
+      packed_on: '2026-12-09',
+      use_by: '2027-06-07',
+      net_qty: '500 g',
+      unit_price: '0.07 per g',
+      food_mark: 'VEG',
+      label_note: 'Store dry',
+      packed_on_text: 'DEC 2026',
+      use_by_text: 'JUN 2027',
+    });
+    expect(world.created[0]).toMatchObject({
+      lbjSrcDocType: 'STOCK_CONVERSION',
+      lbjSrcRefno: 'SCV/2026-2027/D9/00250',
+    });
+  });
+
+  it('a manual job reads the item’s current recipe; no law row → DD/MM/YY and no unit price', async () => {
+    const line = built('SUGAR500', 'lotS', 2);
+    line.line.mfgDate = '2026-12-09';
+    line.line.expiryDate = '2027-06-07';
+    line.facts.mrp = D(68);
+    line.facts.unitFactor = D(1);
+    const world = setup({ built: [line], packItems: [SUGAR_FACTS] });
+    await world.service.print(
+      printBody({
+        source: null,
+        lines: [{ itemId: 'SUGAR500', unitId: 'def-SUGAR500', lotId: 'lotS', labels: 2 }],
+      }),
+    );
+    expect(world.rowsSeen[0][0]).toMatchObject({
+      net_qty: '1 kg',
+      unit_price: null,
+      packed_on_text: '09/12/26',
+      use_by_text: '07/06/27',
+    });
   });
 });

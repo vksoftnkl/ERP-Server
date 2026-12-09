@@ -135,6 +135,7 @@ describe('StockConversionPrices — fix batch 11-30', () => {
     expect(out.notes).toEqual([
       {
         code: 'PUR_PRICE_KEPT_NEWER',
+        rule: 'MAKE',
         field: 'items.2',
         lineNo: 2,
         message: `Line 2: Sugar 500 g Pkt Packet price not updated — changed at the same moment on ${when} (item card, VKPOS); that change stands and the entry keeps its typed price as history.`,
@@ -148,6 +149,7 @@ describe('StockConversionPrices — fix batch 11-30', () => {
     });
     const none = await bare.svc.apply(tx() as never, work(false), { refno: 'SCV/1', actor: 'u', today: '2026-11-24' });
     expect(none.notes.map((n) => n.params)).toEqual([{ n: 2, item: 'Sugar 500 g Pkt', unit: 'Packet' }]);
+    expect(none.notes.map((n) => n.rule)).toEqual(['MAKE']);
   });
 
   it('N2: an UPDATE of an existing line is not wrapped; the confirmed below-cost RETs reach the price audit', async () => {

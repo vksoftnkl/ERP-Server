@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { StockConversionWorker, renumberLines, type NormalDoc } from './stock-conversion.worker';
+import { StockConversionWorker, renumberLines, usableBulkGodown, type NormalDoc } from './stock-conversion.worker';
 import { D } from './stock-conversion.rules';
 import type { ScvItemFact, ScvPolicy, ScvSourceMake } from './stock-conversion.gateway';
 import { refuse } from './stock-conversion.service';
@@ -66,6 +66,8 @@ interface Fixture {
   sourceUses?: Array<{ inputItemId: string; per1: number; outLineNo: number; recipeLineNo: number }>;
   outRows?: Array<{ lineNo: number; lotId: string; qty: number; rate: number }>;
   employees?: Record<string, { name: string; companyId: string | null }>;
+  /** Godowns that are deleted or inactive (names → live false). */
+  deadGodowns?: string[];
 }
 
 function worker(fx: Fixture) {
@@ -101,8 +103,14 @@ function worker(fx: Fixture) {
           .filter((i) => fx.prices?.[i])
           .map((i) => [i, { itemId: i, ipmId: `${i}-ipm`, uomId: `${i}-uom`, branchId: BR, mrp: fx.prices![i].mrp === null ? null : D(fx.prices![i].mrp!), bucketMrp: null, maxPrice: null, prices: [D(0), D(fx.prices![i].ret), D(0), D(0)], pricesWot: [D(0), D(0), D(0), D(0)], markups: [D(0), D(0), D(0), D(0)], cost: D(0), costWot: D(0), minPrice: null, roundOff: null, profitType: null }]),
       ),
+    // as PG answers: the id in lower case (gdl_id = ANY(uuid[]) matches any case)
     names: async (_c: unknown, ids: { godowns?: string[] }) => ({
-      godown: new Map((ids.godowns ?? []).filter((g) => !!g).map((g) => [g, { name: fx.godowns?.[g] ?? g, branchId: g === OTHER ? 'other-branch' : BR, live: true }])),
+      godown: new Map(
+        (ids.godowns ?? [])
+          .filter((g) => !!g)
+          .map((g) => g.toLowerCase())
+          .map((g) => [g, { name: fx.godowns?.[g] ?? g, branchId: g === OTHER ? 'other-branch' : BR, live: !(fx.deadGodowns ?? []).includes(g) }]),
+      ),
       employee: new Map(),
       device: new Map(),
     }),
@@ -243,6 +251,65 @@ describe('StockConversionWorker — a Make', () => {
       [BAG_ID, '1', '12.00', true],
     ]);
     expect([work.madeValue.toFixed(2), work.packingValue.toFixed(2), work.scrapValue.toFixed(2)]).toEqual(['5414.16', '83.20', '36.00']);
+  });
+
+  describe('NIT 5 (review 2026-12-09): the Bulk godown setting as grid 226 reads it', () => {
+    const noOwnRows = (bulkGodown: string, more: Partial<Fixture> = {}): Fixture => ({
+      ...picture4,
+      bulk: [],
+      settings: { ...picture4.settings, 'inventory.bulk_godown': bulkGodown },
+      ...more,
+    });
+    const rules = async (fx: Fixture) => {
+      const { w, client } = worker(fx);
+      const work = await w.buildMake(client, repack({ inputs: [] }));
+      return work.inputs.map((r) => [r.inputItemId, r.godownId, r.fromRule]);
+    };
+
+    it('a live godown of this branch → BULK_GODOWN for a pack’s input', async () => {
+      expect(await rules(noOwnRows(WH))).toEqual([
+        ['sugar', WH, 'BULK_GODOWN'],
+        ['toor', WH, 'BULK_GODOWN'],
+      ]);
+    });
+
+    it('an inactive / deleted godown or one of another branch is ignored → the To godown', async () => {
+      expect(await rules(noOwnRows(WH, { deadGodowns: [WH] }))).toEqual([
+        ['sugar', MAIN, 'TO_GODOWN'],
+        ['toor', MAIN, 'TO_GODOWN'],
+      ]);
+      expect(await rules(noOwnRows(OTHER))).toEqual([
+        ['sugar', MAIN, 'TO_GODOWN'],
+        ['toor', MAIN, 'TO_GODOWN'],
+      ]);
+      expect(await rules(noOwnRows('not-a-godown'))).toEqual([
+        ['sugar', MAIN, 'TO_GODOWN'],
+        ['toor', MAIN, 'TO_GODOWN'],
+      ]);
+    });
+
+    it('the setting typed in upper case with spaces still finds its godown (grid: lower(btrim()))', async () => {
+      expect(await rules(noOwnRows(`  ${WH.toUpperCase()} `))).toEqual([
+        ['sugar', WH, 'BULK_GODOWN'],
+        ['toor', WH, 'BULK_GODOWN'],
+      ]);
+    });
+
+    it('the input’s own bulk godown row still comes first', async () => {
+      expect(await rules(noOwnRows(WH, { bulk: [{ itemId: 'toor', godownId: MAIN }] }))).toEqual([
+        ['sugar', WH, 'BULK_GODOWN'],
+        ['toor', MAIN, 'OWN_ROW'],
+      ]);
+    });
+
+    it('usableBulkGodown: live + this branch only; lower case', () => {
+      expect(usableBulkGodown(WH, { branchId: BR, live: true }, BR)).toBe(WH);
+      expect(usableBulkGodown(WH.toUpperCase(), { branchId: BR.toUpperCase(), live: true }, BR)).toBe(WH);
+      expect(usableBulkGodown(WH, { branchId: BR, live: false }, BR)).toBeNull();
+      expect(usableBulkGodown(WH, { branchId: 'other-branch', live: true }, BR)).toBeNull();
+      expect(usableBulkGodown(WH, undefined, BR)).toBeNull();
+      expect(usableBulkGodown(null, { branchId: BR, live: true }, BR)).toBeNull();
+    });
   });
 
   it('a qty-0 empty-bag line stops the suggestion (N4)', async () => {

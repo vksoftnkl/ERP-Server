@@ -26,6 +26,7 @@ import {
   PrintRenderLogSuccessDto,
 } from './dto/print-render-response.dto';
 import { PrintRenderService } from './print-render.service';
+import { WARNING_TEXTS_HEADER, warningTextsHeader } from './print-warning-header';
 import { OutputMode } from './definition/template-definition.schema';
 import {
   PrintRenderErrorDetail,
@@ -354,6 +355,12 @@ export class PrintRenderController {
     response.setHeader('X-Print-Pages', String(outcome.pageCount));
     response.setHeader('X-Print-Copies', String(outcome.copies));
     response.setHeader('X-Print-Warnings', String(outcome.warnings.length));
+    // Kit phase 1 B2: the warnings' own words (base64 JSON, as the sticker
+    // PDFs send them) — the designer shows a pack label's legal checks.
+    const texts = warningTextsHeader(outcome);
+    if (texts) {
+      response.setHeader(WARNING_TEXTS_HEADER, texts);
+    }
     // A render is not cacheable: the same URL renders today's data.
     response.setHeader('Cache-Control', 'no-store');
 

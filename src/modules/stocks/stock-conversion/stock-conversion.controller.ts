@@ -116,7 +116,7 @@ export class StockConversionController {
   @ApiOperation({
     summary: 'Post a DRAFT: REPACK_OUT then REPACK_IN through the stock engine, Q4 prices, the SCV accounts voucher (PERPETUAL), in one transaction',
     description:
-      'data.notes [ { code, field, lineNo, message, params, rule?, user } ] (the /cancel shape): PUR_PRICE_KEPT_NEWER (field items.N, params n, item, unit, when, who, source) when a typed MRP / RET lost its new price line to another writer at the same moment; usually empty.',
+      'data.notes [ { code, field, lineNo, message, params, rule?, user } ] (the /cancel shape): PUR_PRICE_KEPT_NEWER (rule MAKE, field items.N, params n, item, unit, when, who, source) when a typed MRP / RET lost its new price line to another writer at the same moment; usually empty.',
   })
   @ApiOkResponse({ type: StockConversionDocumentResponseDto })
   @ApiConflictResponse({ type: HttpErrorResponseDto })
