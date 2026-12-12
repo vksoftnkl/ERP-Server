@@ -175,6 +175,10 @@
       "description": "fixed.form_section + fixed.form_field for menu 45 (Physical Stock), platform Desktop: section line_card (the this-line card under the grid) and its 5 parts for the Qt screen's Visibility Settings, matched by name, ids from the sequences; the same rows as migration 20261207100000; after Menu_Master.sql (FK) and Form_Section.sql / Form_Field.sql"
     },
     {
+      "file": "Supplier_Widget_Config_Menu22_Desktop.sql",
+      "description": "fixed.form_section + fixed.form_field for menu 22 (Suppliers), platform Desktop: 12 sections / 47 fields for the Qt Supplier card's Visibility Settings (and the columns Supplier Import 314 leaves out), matched by name, ids from the sequences; the same rows as migration 20261209130000_supplier_import; after Menu_Master.sql (FK), Form_Section.sql / Form_Field.sql and Supplier_Widget_Config_Menu22.sql (Web)"
+    },
+    {
       "file": "Gsp_Providers.sql",
       "description": "public.gst_provider + service/account/endpoint/field-map/error-map — the GSP catalogue (NIC direct, CHARTERED wrapper seeded INACTIVE). Depends only on 20260921120000_add_gst_provider_integration, so it can run anywhere in the order; kept last because nothing else reads it"
     }

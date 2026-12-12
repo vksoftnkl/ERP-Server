@@ -10,5 +10,7 @@ import { PartyModule } from '../../../common/party/party.module';
   imports: [AuditLogModule, AccountLedgerMastersModule, PartyModule],
   controllers: [SuppliersController],
   providers: [SuppliersService, SupplierExceptionFilter],
+  // Supplier Import (menu 314) saves each row through SuppliersService.save.
+  exports: [SuppliersService],
 })
 export class SuppliersModule {}

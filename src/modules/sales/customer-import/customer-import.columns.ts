@@ -1,5 +1,11 @@
-import { headerFullKey, headerKey, type ImportColumnSpec } from 'src/common/master-import/import-columns';
+import {
+  gridColumnsOf,
+  regionalHeader,
+  takenHeaderKeys,
+  type ImportColumnSpec,
+} from 'src/common/master-import/import-columns';
 import type { ImportColumnKind } from 'src/common/master-import/import-types';
+import type { ImportFormField } from 'src/common/master-import/import-visibility';
 import type { CustomerImportColumn } from './types/customer-import-api.types';
 
 /**
@@ -163,14 +169,8 @@ export const CUSTOMER_GRID_LEAD = [
   'cusPriceLevelId',
 ];
 
-/** One Desktop form_field row of menu 10 with its section's visibility. */
-export interface CustomerFormField {
-  fieldName: string;
-  guiName: string | null;
-  secondaryText: string | null;
-  sectionVisible: boolean;
-  fieldVisible: boolean;
-}
+/** One Desktop form_field row of menu 10 with its section's visibility (the engine's shape). */
+export type CustomerFormField = ImportFormField;
 
 /**
  * The client's columns in card order (the form rows' order), each with its header (the client
@@ -243,43 +243,13 @@ export function customerColumns(formFields: readonly CustomerFormField[]): Impor
   return out;
 }
 
-/** Every header / alias / key of `specs`, in both the forms `matchHeaders` compares. */
-function takenHeaderKeys(specs: readonly ImportColumnSpec[]): Set<string> {
-  const taken = new Set<string>();
-  for (const spec of specs) {
-    for (const name of [spec.header, spec.key, ...spec.aliases]) {
-      taken.add(`F:${headerFullKey(name)}`);
-      taken.add(`S:${headerKey(name)}`);
-    }
-  }
-  return taken;
-}
+// Supplier Import plan rev 1 §5.0: in the engine now (the Supplier card's Regional tab too).
+export { regionalHeader };
 
-/**
- * A Regional label as its header: as it is, unless it would read as a column already there (in
- * full or without its brackets, review N6) — then "Regional " in front ("City" → "Regional City").
- */
-export function regionalHeader(label: string, taken: ReadonlySet<string>): string {
-  const clashes = taken.has(`F:${headerFullKey(label)}`) || taken.has(`S:${headerKey(label)}`);
-  return clashes && !/^regional\b/i.test(label) ? `Regional ${label}` : label;
-}
-
-/** The check answer's `columns[]`: the visible columns in grid order. */
+/** The check answer's `columns[]`: the visible columns in grid order (the engine's gridColumnsOf). */
 export function gridColumns(
   specs: readonly ImportColumnSpec[],
   inFile: ReadonlySet<string>,
 ): CustomerImportColumn[] {
-  const visible = specs.filter((spec) => !spec.hidden);
-  const lead = CUSTOMER_GRID_LEAD.map((key) => visible.find((spec) => spec.key === key)).filter(
-    (spec): spec is ImportColumnSpec => spec !== undefined,
-  );
-  const rest = visible.filter((spec) => !CUSTOMER_GRID_LEAD.includes(spec.key));
-  return [...lead, ...rest].map((spec) => ({
-    key: spec.key,
-    header: spec.header,
-    required: spec.required,
-    inFile: inFile.has(spec.key),
-    frozen: spec.key === 'cusName',
-    kind: spec.kind,
-  }));
+  return gridColumnsOf(specs, inFile, CUSTOMER_GRID_LEAD, 'cusName');
 }

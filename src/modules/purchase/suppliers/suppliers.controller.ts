@@ -63,7 +63,15 @@ export class SuppliersController {
     description:
       'Menu-22 right: create (no supId) or edit (supId) — 403 PURCHASE_SUPPLIER_RIGHT_CREATE / _EDIT. ' +
       '409 PARTY_GSTIN_IN_USE (confirmable) when the GST No is new or changed and another supplier / ' +
-      'customer / ledger of the company holds it; re-post with supGstinConfirmed: true to save anyway.',
+      'customer / ledger of the company holds it; re-post with supGstinConfirmed: true to save anyway. ' +
+      '409 PURCHASE_SUPPLIER_NAME_EXISTS on supName for EVERY name clash (another supplier, a customer, ' +
+      'any account ledger in reach, or the race). A NEW supplier\'s error item carries the offer: ' +
+      'offer ("yes" when a suggestion is usable, else "no"; it picks the wording), params {holderWord, holder}, ' +
+      'holder {id, name, kind CUSTOMER|SUPPLIER|PARTY|LEDGER, city? mobile? (a supplier), areaName? mobile? (a customer)}, ' +
+      'suggestions[{kind CITY|MOBILE, name, free, usable, reason PARTY_NAME_OFFER_TAKEN|_NO_CITY|_NO_MOBILE|_TOO_LONG, reasonText}] ' +
+      '(from supCity and the last 10 digits of supPhone), looksSame[{by CITY|MOBILE|CUSTOMER, value, code ' +
+      'PARTY_NAME_OFFER_SAME_CITY|_SAME_SUPPLIER_MOBILE|_IS_CUSTOMER, text}]. Re-post the same body with the chosen supName. ' +
+      'A rename (supId) gets holder + offer "no" only; a link create (supLinkLedId) is unchanged.',
   })
   @ApiCreatedResponse({ type: SupplierSuccessSaveDto })
   @ApiBadRequestResponse({ type: SupplierErrorResponseDto })

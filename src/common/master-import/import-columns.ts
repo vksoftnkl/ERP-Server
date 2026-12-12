@@ -1,4 +1,4 @@
-import type { ImportColumnKind } from './import-types';
+import type { ImportCheckColumn, ImportColumnKind } from './import-types';
 
 /**
  * Customer Import plan rev 3 §5.1 / §5.2 — a master's column list, and the header matcher. The
@@ -123,4 +123,54 @@ export function matchHeaders(fileHeaders: readonly string[], specs: readonly Imp
     byIndex.set(index, spec);
   });
   return { byIndex, found, twice, unknown, hidden };
+}
+
+/**
+ * Supplier Import plan rev 1 §5.0 (P1-E) — the check answer's `columns[]`: the visible columns in
+ * grid order (`lead` first, as the master's mock-up has them, then the rest in template order);
+ * the name column is frozen.
+ */
+export function gridColumnsOf(
+  specs: readonly ImportColumnSpec[],
+  inFile: ReadonlySet<string>,
+  lead: readonly string[],
+  nameKey: string,
+): ImportCheckColumn[] {
+  const visible = specs.filter((spec) => !spec.hidden);
+  const first = lead
+    .map((key) => visible.find((spec) => spec.key === key))
+    .filter((spec): spec is ImportColumnSpec => spec !== undefined);
+  const rest = visible.filter((spec) => !lead.includes(spec.key));
+  return [...first, ...rest].map((spec) => ({
+    key: spec.key,
+    header: spec.header,
+    required: spec.required,
+    inFile: inFile.has(spec.key),
+    frozen: spec.key === nameKey,
+    kind: spec.kind,
+  }));
+}
+
+/**
+ * Every header / alias / key of `specs`, in both the forms `matchHeaders` compares (moved out of
+ * customer-import.columns.ts unchanged, Supplier Import plan rev 1 §5.0).
+ */
+export function takenHeaderKeys(specs: readonly ImportColumnSpec[]): Set<string> {
+  const taken = new Set<string>();
+  for (const spec of specs) {
+    for (const name of [spec.header, spec.key, ...spec.aliases]) {
+      taken.add(`F:${headerFullKey(name)}`);
+      taken.add(`S:${headerKey(name)}`);
+    }
+  }
+  return taken;
+}
+
+/**
+ * A Regional label as its header: as it is, unless it would read as a column already there (in
+ * full or without its brackets, review N6) — then "Regional " in front ("City" → "Regional City").
+ */
+export function regionalHeader(label: string, taken: ReadonlySet<string>): string {
+  const clashes = taken.has(`F:${headerFullKey(label)}`) || taken.has(`S:${headerKey(label)}`);
+  return clashes && !/^regional\b/i.test(label) ? `Regional ${label}` : label;
 }

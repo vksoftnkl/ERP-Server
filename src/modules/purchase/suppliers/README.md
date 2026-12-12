@@ -111,8 +111,20 @@ create/update payload but are **owned by the linked ledger** (`acc_ledger_bank_a
 
 ## Validation & business rules
 
-- **Supplier name uniqueness** is per company, case-insensitive (`ensureNameIsUnique`), backed by
-  the partial unique DB index `uq_sup_company_name` (where `sup_is_deleted = false`).
+- **Supplier name uniqueness** is per company, case-insensitive: `ensureNameIsUnique` among the live
+  suppliers, then the linked ledger's own check plus its indexes `uq_led_name_company` /
+  `uq_led_name_shared`. There is **no** supplier name index (`uq_sup_company_name` / `idx_sup_active`
+  named here before do not exist; Supplier Import plan rev 1, decision 26).
+- **Every name clash answers 409 `PURCHASE_SUPPLIER_NAME_EXISTS` on `supName`** (N2), whoever holds the
+  name: a supplier (the supplier check), a customer or any account (the ledger's `LEDGER_NAME_TAKEN`,
+  translated), or the race on `uq_led_name_*`. On a **new** supplier the error item carries the name
+  offer (`offer`, `params`, `holder`, `suggestions` "Name (City)" / "Name (last 10 digits of the
+  phone)", `looksSame` same city / same phone / the holder is a customer), built by
+  `buildSupplierNameOffer` in `common/party/party-name-offer.ts`. A rename carries `holder` +
+  `offer: "no"` only; a link create (`supLinkLedId`) is unchanged.
+- `save(dto, { auditNote })`: a create writes `auditNote` as its History note instead of
+  "Supplier created" (Supplier Import: "Imported from <file>, row N"). `SuppliersModule` exports
+  the service for the import.
 - The target **supplier group must exist and be active** (`ensureSupplierGroupExists`, validates
   `supGroupId` against `supplier_group`).
 - **Soft delete only** — deleting flags `supIsDeleted = true` / `supIsActive = false` (and mirrors

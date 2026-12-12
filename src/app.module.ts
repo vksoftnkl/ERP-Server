@@ -80,6 +80,7 @@ import { CityModule } from './modules/sales/city/city.module';
 import { StateModule } from './modules/sales/state/state.module';
 import { CustomerModule } from './modules/sales/customer/customer.module';
 import { CustomerImportModule } from './modules/sales/customer-import/customer-import.module';
+import { SupplierImportModule } from './modules/purchase/supplier-import/supplier-import.module';
 import { MobileModulesModule } from './mobile-modules/mobile-modules.module';
 import { CustomerGroupModule } from './modules/sales/customer-group/customer-group.module';
 import { SaleAgentModule } from './modules/sales/sale-agent/sale-agent.module';
@@ -282,6 +283,7 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     SaleLoadingChargeModule,
     CustomerModule,
     CustomerImportModule,
+    SupplierImportModule,
     // React Native app routes, /mobile/* (customers first).
     MobileModulesModule,
     CustomerGroupModule,

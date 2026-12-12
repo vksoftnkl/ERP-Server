@@ -404,7 +404,9 @@ describe('SuppliersService', () => {
       const promise = service.save(createDto());
 
       await expect(promise).rejects.toBeInstanceOf(ConflictException);
-      await expect(bodyOf(promise)).resolves.toEqual({
+      // Supplier Import plan rev 1 §4.5: a new supplier's refusal also carries the offer keys
+      // (checked in "the name offer on a new supplier" below).
+      await expect(bodyOf(promise)).resolves.toMatchObject({
         success: false,
         message: 'Supplier name already exists for this company',
         errors: [
@@ -1103,6 +1105,293 @@ describe('SuppliersService', () => {
         expect(gstinLookups()[0]).toContain(SUP_ID);
         expect(prisma.supplier.update).not.toHaveBeenCalled();
       });
+    });
+  });
+
+  // Supplier Import plan rev 1 (08-12) P1-S: the History note of a create, the name offer on a
+  // new supplier (§4.5), every name clash in the supplier's words (N2), a rename's holder.
+  describe('Supplier Import P1-S', () => {
+    const HOLDER_ID = '019c6f6c-be87-7a11-8905-36092c46f5a1';
+    const holderRow = (over: Record<string, unknown> = {}) => ({
+      id: HOLDER_ID,
+      name: 'Velan Agencies',
+      company_id: COMPANY_ID,
+      ledger_type: 'PARTY',
+      is_customer: false,
+      is_supplier: true,
+      area_id: null,
+      area_name: null,
+      phone: null,
+      created_on: null,
+      sup_city: 'Erode',
+      sup_phone: '+91 98422 61145',
+      sup_created_on: CREATED_ON,
+      ...over,
+    });
+    /** The name-holder query answers `rows`; every other raw query keeps its default. */
+    const nameHolders = (rows: Record<string, unknown>[]) =>
+      prisma.$queryRaw.mockImplementation((strings: TemplateStringsArray) =>
+        Promise.resolve(strings.join('?').includes('regexp_replace(l.led_name') ? rows : [{ um_can_delete: true }]),
+      );
+    const holderQueries = () =>
+      prisma.$queryRaw.mock.calls.filter((call: unknown[]) =>
+        (call[0] as TemplateStringsArray).join('?').includes('regexp_replace(l.led_name'),
+      );
+    const takenBySupplier = () => prisma.supplier.findFirst.mockResolvedValueOnce({ supId: HOLDER_ID });
+    const ledgerNameTaken = () =>
+      ledgers.createLedgerWithinTx.mockRejectedValueOnce(
+        new ConflictException({
+          success: false,
+          message: 'Account ledger name already exists',
+          errors: [{ field: 'ledName', message: 'Duplicate ledName is not allowed for this company', code: 'LEDGER_NAME_TAKEN' }],
+        }),
+      );
+    const newSupplier = (over: Partial<SaveSupplierDto> = {}) =>
+      createDto({
+        supName: 'Velan Agencies',
+        supCompanyId: COMPANY_ID,
+        supCity: 'Salem',
+        supPhone: '9443300112',
+        ...over,
+      });
+
+    it('writes the auditNote as the History note of a create', async () => {
+      await service.save(createDto(), { auditNote: 'Imported from suppliers.xlsx, row 4' });
+
+      expect(auditLogService.logEntityChange.mock.calls[0][0]).toMatchObject({
+        action: 'New',
+        notes: 'Imported from suppliers.xlsx, row 4',
+      });
+    });
+
+    it('keeps "Supplier created" with no auditNote, and an update ignores it', async () => {
+      await service.save(createDto());
+      expect(auditLogService.logEntityChange.mock.calls[0][0]).toMatchObject({ notes: 'Supplier created' });
+
+      prisma.supplier.findFirst.mockImplementation(({ where }) =>
+        Promise.resolve(where.supId === SUP_ID ? makeSupplier() : null),
+      );
+      await service.save(createDto({ supId: SUP_ID }), { auditNote: 'x' });
+      expect(auditLogService.logEntityChange.mock.calls[1][0]).toMatchObject({ notes: 'Supplier updated' });
+    });
+
+    it('offers "Name (City)" and "Name (mobile)" when a supplier holds the name', async () => {
+      takenBySupplier();
+      nameHolders([holderRow()]);
+
+      const body = (await bodyOf(service.save(newSupplier()))) as { message: string; errors: Record<string, unknown>[] };
+
+      expect(body.message).toBe('Supplier name already exists for this company');
+      expect(body.errors).toHaveLength(1);
+      expect(body.errors[0]).toMatchObject({
+        field: 'supName',
+        code: SupplierErrorCode.NAME_EXISTS,
+        offer: 'yes',
+        params: { holderWord: 'supplier', holder: 'Velan Agencies' },
+        holder: { id: HOLDER_ID, name: 'Velan Agencies', kind: 'SUPPLIER', city: 'Erode', mobile: '9842261145' },
+        suggestions: [
+          { kind: 'CITY', name: 'Velan Agencies (Salem)', free: true, usable: true, reason: null },
+          { kind: 'MOBILE', name: 'Velan Agencies (9443300112)', free: true, usable: true, reason: null },
+        ],
+        looksSame: [],
+      });
+      // One query for the name and both suggestions, the company's reach.
+      expect(holderQueries()).toHaveLength(1);
+      expect(holderQueries()[0]).toContainEqual(['velan agencies', 'velan agencies (salem)', 'velan agencies (9443300112)']);
+      expect(ledgers.createLedgerWithinTx).not.toHaveBeenCalled();
+    });
+
+    it('warns "looks like the same supplier" on the same city and the same phone', async () => {
+      takenBySupplier();
+      nameHolders([holderRow()]);
+
+      const body = (await bodyOf(
+        service.save(newSupplier({ supCity: ' erode ', supPhone: '98422-61145' })),
+      )) as { errors: Record<string, unknown>[] };
+
+      expect(body.errors[0]).toMatchObject({
+        offer: 'yes',
+        looksSame: [
+          { by: 'CITY', value: 'Erode', code: 'PARTY_NAME_OFFER_SAME_CITY' },
+          { by: 'MOBILE', value: '9842261145', code: 'PARTY_NAME_OFFER_SAME_SUPPLIER_MOBILE' },
+        ],
+      });
+    });
+
+    it('translates the ledger pre-check (a customer holds the name) and adds the IS_CUSTOMER line', async () => {
+      ledgerNameTaken();
+      nameHolders([
+        holderRow({ is_customer: true, is_supplier: false, area_name: ' MUSIRI ', phone: '9843011223', sup_city: null, sup_phone: null }),
+      ]);
+
+      const body = (await bodyOf(service.save(newSupplier()))) as { message: string; errors: Record<string, unknown>[] };
+
+      expect(body.message).toBe('Supplier name already exists for this company');
+      expect(body.errors[0]).toMatchObject({
+        field: 'supName',
+        code: SupplierErrorCode.NAME_EXISTS,
+        offer: 'yes',
+        params: { holderWord: 'customer', holder: 'Velan Agencies' },
+        holder: { kind: 'CUSTOMER', areaName: 'MUSIRI', mobile: '9843011223' },
+        looksSame: [{ by: 'CUSTOMER', code: 'PARTY_NAME_OFFER_IS_CUSTOMER' }],
+      });
+      expect(JSON.stringify(body)).not.toContain('LEDGER_NAME_TAKEN');
+    });
+
+    it('names a party account and another account as "account"', async () => {
+      ledgerNameTaken();
+      nameHolders([holderRow({ is_supplier: false, sup_city: null, sup_phone: null })]);
+      const party = (await bodyOf(service.save(newSupplier()))) as { errors: Record<string, unknown>[] };
+      expect(party.errors[0]).toMatchObject({
+        params: { holderWord: 'account' },
+        holder: { kind: 'PARTY' },
+        looksSame: [],
+      });
+
+      ledgerNameTaken();
+      nameHolders([holderRow({ is_supplier: false, ledger_type: 'EXPENSE', sup_city: null, sup_phone: null })]);
+      const ledger = (await bodyOf(service.save(newSupplier()))) as { errors: Record<string, unknown>[] };
+      expect(ledger.errors[0]).toMatchObject({ params: { holderWord: 'account' }, holder: { kind: 'LEDGER' } });
+    });
+
+    it('says why a suggestion is not usable: taken, no city, no mobile, too long', async () => {
+      takenBySupplier();
+      nameHolders([holderRow(), holderRow({ id: 'x', name: 'Velan Agencies (Salem)' })]);
+      const taken = (await bodyOf(service.save(newSupplier({ supPhone: '12345' })))) as {
+        errors: Record<string, unknown>[];
+      };
+      expect(taken.errors[0]).toMatchObject({
+        offer: 'no',
+        suggestions: [
+          { kind: 'CITY', name: 'Velan Agencies (Salem)', free: false, usable: false, reason: 'PARTY_NAME_OFFER_TAKEN' },
+          { kind: 'MOBILE', name: null, usable: false, reason: 'PARTY_NAME_OFFER_NO_MOBILE' },
+        ],
+      });
+
+      takenBySupplier();
+      nameHolders([holderRow()]);
+      const noCity = (await bodyOf(service.save(newSupplier({ supCity: null })))) as {
+        errors: Record<string, unknown>[];
+      };
+      expect(noCity.errors[0]).toMatchObject({
+        offer: 'yes',
+        suggestions: [
+          { kind: 'CITY', name: null, usable: false, reason: 'PARTY_NAME_OFFER_NO_CITY' },
+          { kind: 'MOBILE', usable: true },
+        ],
+      });
+
+      const long = 'V'.repeat(195);
+      takenBySupplier();
+      nameHolders([holderRow({ name: long })]);
+      const tooLong = (await bodyOf(service.save(newSupplier({ supName: long })))) as {
+        errors: Record<string, unknown>[];
+      };
+      expect(tooLong.errors[0]).toMatchObject({
+        offer: 'no',
+        suggestions: [
+          { kind: 'CITY', reason: 'PARTY_NAME_OFFER_TOO_LONG' },
+          { kind: 'MOBILE', reason: 'PARTY_NAME_OFFER_TOO_LONG' },
+        ],
+      });
+    });
+
+    it('answers the race on the ledger name index with the offer', async () => {
+      ledgers.createLedgerWithinTx.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed'), {
+          code: 'P2002',
+          meta: { target: 'uq_led_name_company' },
+        }),
+      );
+      nameHolders([holderRow()]);
+
+      const body = (await bodyOf(service.save(newSupplier()))) as { message: string; errors: Record<string, unknown>[] };
+
+      expect(body.message).toBe('Supplier name already exists for this company');
+      expect(body.errors[0]).toMatchObject({ code: SupplierErrorCode.NAME_EXISTS, offer: 'yes' });
+    });
+
+    it('still refuses, plainly, when the offer cannot be built', async () => {
+      takenBySupplier();
+      prisma.$queryRaw.mockRejectedValue(new Error('db down'));
+
+      const body = (await bodyOf(service.save(newSupplier()))) as { errors: Record<string, unknown>[] };
+
+      expect(body.errors[0]).toMatchObject({
+        code: SupplierErrorCode.NAME_EXISTS,
+        offer: 'no',
+        params: { holderWord: 'account', holder: 'Velan Agencies' },
+        holder: null,
+        suggestions: [],
+        looksSame: [],
+      });
+    });
+
+    it('a rename to a taken name: the holder and offer "no", no suggestions (ledger clash translated)', async () => {
+      prisma.supplier.findFirst.mockImplementation(({ where }) =>
+        Promise.resolve(where.supId === SUP_ID ? makeSupplier() : null),
+      );
+      ledgers.updateLedgerWithinTx.mockRejectedValueOnce(
+        new ConflictException({
+          success: false,
+          message: 'Account ledger name already exists',
+          errors: [{ field: 'ledName', message: 'm', code: 'LEDGER_NAME_TAKEN' }],
+        }),
+      );
+      nameHolders([holderRow({ is_customer: true, is_supplier: false, area_name: 'MUSIRI', sup_city: null, sup_phone: null })]);
+
+      const body = (await bodyOf(service.save(createDto({ supId: SUP_ID, supName: 'Velan Agencies' })))) as {
+        errors: Record<string, unknown>[];
+      };
+
+      expect(body.errors).toEqual([
+        {
+          field: 'supName',
+          message: 'Duplicate supplier name is not allowed for this company',
+          code: SupplierErrorCode.NAME_EXISTS,
+          offer: 'no',
+          params: { holderWord: 'customer', holder: 'Velan Agencies' },
+          holder: { id: HOLDER_ID, name: 'Velan Agencies', kind: 'CUSTOMER', areaName: 'MUSIRI', mobile: null },
+        },
+      ]);
+      // The holder is read without the supplier itself.
+      expect(holderQueries()[0]).toContain(SUP_ID);
+    });
+
+    it('a rename to another supplier\'s name: holder with city and mobile, offer "no"', async () => {
+      prisma.supplier.findFirst.mockImplementation(({ where }) =>
+        Promise.resolve(where.supId === SUP_ID ? makeSupplier() : where.supName ? { supId: HOLDER_ID } : null),
+      );
+      nameHolders([holderRow()]);
+
+      const body = (await bodyOf(service.save(createDto({ supId: SUP_ID, supName: 'Velan Agencies' })))) as {
+        errors: Record<string, unknown>[];
+      };
+
+      expect(body.errors[0]).toMatchObject({
+        offer: 'no',
+        holder: { kind: 'SUPPLIER', city: 'Erode', mobile: '9842261145' },
+      });
+      expect(body.errors[0]).not.toHaveProperty('suggestions');
+    });
+
+    it('a link create ("Also a supplier") keeps its plain refusal, no offer', async () => {
+      prisma.accLedgerMaster.findFirst.mockResolvedValue(linkLedger({ ledGstinNo: null }));
+      takenBySupplier();
+      nameHolders([holderRow()]);
+
+      const body = (await bodyOf(service.save(createDto({ supLinkLedId: LINK_LED_ID })))) as {
+        errors: Record<string, unknown>[];
+      };
+
+      expect(body.errors).toEqual([
+        {
+          field: 'supName',
+          message: 'Duplicate supplier name is not allowed for this company',
+          code: SupplierErrorCode.NAME_EXISTS,
+        },
+      ]);
+      expect(holderQueries()).toHaveLength(0);
     });
   });
 });

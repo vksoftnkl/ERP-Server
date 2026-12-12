@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { AccLedgerMaster, Prisma, Supplier } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
@@ -7,7 +7,22 @@ import { SaveAccountLedgerMasterDto } from '../../accountsModule/accountLedgerMa
 import { SaveSupplierDto } from './dto/save-supplier.dto';
 import { LedgerBankAccountPayload, SupplierPayload } from './types/supplier-api.types';
 import { SUPPLIER_RIGHT_PREFIX, SupplierErrorCode } from './types/supplier-error-codes';
-import type { SupplierErrorDetail, SupplierSavePayload } from './types/supplier-api.types';
+import type {
+  SupplierErrorDetail,
+  SupplierErrorResponse,
+  SupplierSavePayload,
+} from './types/supplier-api.types';
+import { AccountLedgerErrorCode } from '../../accountsModule/accountLedgerMasters/types/account-ledger-master-error-codes';
+import {
+  buildSupplierNameOffer,
+  isLedgerNameUniqueViolation,
+  loadNameHolders,
+  nameExistsParams,
+  supplierHolderOf,
+  supplierOfferCandidateNames,
+  supplierOfferHolderOf,
+  type NameOfferHolder,
+} from '../../../common/party/party-name-offer';
 import { assertMenuRight } from '../../../common/posting/rights';
 import { assertGstinFree, gstinCheckNeeded } from '../../../common/party/party-gstin-duplicate';
 import {
@@ -78,6 +93,44 @@ const SUPPLIER_LINK_MAX_LENGTH: Partial<Record<keyof SaveSupplierDto, number>> =
   supRegionName: 200,
 };
 type SupplierWriteClient = PurchaseWriteClient;
+/** The second argument of `save` (Supplier Import plan rev 1, SI-09). */
+export interface SupplierSaveOptions {
+  /** The History note of a NEW supplier, in place of "Supplier created" (the import's row note). */
+  auditNote?: string;
+}
+// Supplier Import plan rev 1, N2 / decision 28: every name clash of a supplier save — the
+// supplier check, the linked ledger's pre-check (LEDGER_NAME_TAKEN on ledName) or the race on
+// uq_led_name_* — answers 409 PURCHASE_SUPPLIER_NAME_EXISTS on supName.
+const SUPPLIER_NAME_EXISTS_MESSAGE = 'Supplier name already exists for this company';
+const SUPPLIER_NAME_EXISTS_DETAIL: SupplierErrorDetail = {
+  field: 'supName',
+  message: 'Duplicate supplier name is not allowed for this company',
+  code: SupplierErrorCode.NAME_EXISTS,
+};
+/** The error details of a ConflictException, or [] for anything else. */
+function conflictDetailsOf(error: unknown): Array<{ code?: unknown }> {
+  if (!(error instanceof ConflictException)) {
+    return [];
+  }
+  const body = error.getResponse() as { errors?: Array<{ code?: unknown }> } | string;
+  return typeof body === 'object' && Array.isArray(body.errors) ? body.errors : [];
+}
+/** The linked ledger's name pre-check said LEDGER_NAME_TAKEN: re-thrown in the supplier's words. */
+function rethrowSupplierNameClash(error: unknown): void {
+  if (conflictDetailsOf(error).some((detail) => detail.code === AccountLedgerErrorCode.NAME_TAKEN)) {
+    throwPurchaseConflict<SupplierErrorDetail, SupplierErrorResponse>(SUPPLIER_NAME_EXISTS_MESSAGE, [
+      SUPPLIER_NAME_EXISTS_DETAIL,
+    ]);
+  }
+}
+/** The PURCHASE_SUPPLIER_NAME_EXISTS detail an error carries, if it is that refusal. */
+function supplierNameExistsDetailOf(error: unknown): (SupplierErrorDetail & { offer?: unknown }) | null {
+  return (
+    (conflictDetailsOf(error).find((detail) => detail.code === SupplierErrorCode.NAME_EXISTS) as
+      | (SupplierErrorDetail & { offer?: unknown })
+      | undefined) ?? null
+  );
+}
 // D1 + masters batch 12-01: the codes the supplier delete refuses with.
 const SUPPLIER_DELETE_CODES = {
   hasBalance: SupplierErrorCode.HAS_BALANCE,
@@ -86,6 +139,8 @@ const SUPPLIER_DELETE_CODES = {
 };
 @Injectable()
 export class SuppliersService {
+  private readonly logger = new Logger(SuppliersService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditLogService: AuditLogService,
@@ -94,7 +149,11 @@ export class SuppliersService {
     private readonly partyBalanceService: PartyBalanceService,
     private readonly partySyncService: PartySyncService,
   ) {}
-  async save(rawDto: SaveSupplierDto): Promise<SupplierSavePayload> {
+  /**
+   * Create (no supId) or update. `options.auditNote` replaces the History note of a create
+   * (Supplier Import: "Imported from <file>, row N"); an update ignores it.
+   */
+  async save(rawDto: SaveSupplierDto, options: SupplierSaveOptions = {}): Promise<SupplierSavePayload> {
     // The GSTIN is upper-cased and trimmed here: a supplier edit now writes the customer's.
     const saveSupplierDto = normalizeSupplierGstin(rawDto);
     if (saveSupplierDto.supId) {
@@ -110,7 +169,7 @@ export class SuppliersService {
       }
       return this.updateSupplier(saveSupplierDto);
     }
-    return this.createSupplier(saveSupplierDto);
+    return this.createSupplier(saveSupplierDto, options.auditNote ?? null);
   }
   async getById(supId: string): Promise<SupplierPayload> {
     const record = await this.prisma.supplier.findFirst({
@@ -271,7 +330,10 @@ export class SuppliersService {
       return { supId, deleted: true };
     });
   }
-  private async createSupplier(saveSupplierDto: SaveSupplierDto): Promise<SupplierSavePayload> {
+  private async createSupplier(
+    saveSupplierDto: SaveSupplierDto,
+    auditNote: string | null = null,
+  ): Promise<SupplierSavePayload> {
     try {
       return await this.prisma.$transaction(async (tx) => {
         // Notes 81: with supLinkLedId the supplier joins an existing party ledger instead of
@@ -356,7 +418,14 @@ export class SuppliersService {
           { name: normalizedName, stateName: normalizedStateName, stateCode: normalizedStateCode },
           { gstType: normalizedGstType, shared: false },
         );
-        const ledger = await this.accountLedgerMastersService.createLedgerWithinTx(ledgerDto, tx);
+        let ledger: Awaited<ReturnType<AccountLedgerMastersService['createLedgerWithinTx']>>;
+        try {
+          ledger = await this.accountLedgerMastersService.createLedgerWithinTx(ledgerDto, tx);
+        } catch (error: unknown) {
+          // N2: a customer's / an account's name, in the supplier's words.
+          rethrowSupplierNameClash(error);
+          throw error;
+        }
         data.supId = ledger.ledId;
         const created = await tx.supplier.create({ data });
         const payload = this.toPayload(created, ledger.ledgerBankAccount);
@@ -371,13 +440,22 @@ export class SuppliersService {
             originalRecord: null,
             modifiedRecord: payload,
             userId: createdBy,
-            notes: 'Supplier created',
+            notes: auditNote ?? 'Supplier created',
           },
           tx,
         );
         return { ...payload, partySync: { ...NO_PARTY_SYNC, fields: [] } };
       });
     } catch (error: unknown) {
+      // Supplier Import plan rev 1 §4.5 / §5.5: a NEW supplier's taken name (the supplier
+      // check, the ledger pre-check or the race) is refused with the offer, built after the
+      // rollback. A link create (the Customer card's "Also a supplier") is unchanged.
+      if (
+        !saveSupplierDto.supLinkLedId &&
+        (isLedgerNameUniqueViolation(error) || supplierNameExistsDetailOf(error))
+      ) {
+        await this.throwNameExistsWithOffer(saveSupplierDto);
+      }
       throwOnUniqueConstraintError(error, 'Supplier already exists', [
         {
           field: 'supName',
@@ -477,6 +555,8 @@ export class SuppliersService {
   }
   private async updateSupplier(saveSupplierDto: SaveSupplierDto): Promise<SupplierSavePayload> {
     const supId = saveSupplierDto.supId!;
+    // The name and company the name checks run on, for the holder of a refusal (N2).
+    let nameScope: { name: string; companyId: string | null } | null = null;
     try {
       return await this.prisma.$transaction(async (tx) => {
         // D4: the ledger row first, so a supplier save and a customer save of one party
@@ -519,6 +599,7 @@ export class SuppliersService {
         const nextCompanyId = companySent
           ? (saveSupplierDto.supCompanyId ?? null)
           : existing.supCompanyId;
+        nameScope = { name: normalizedName, companyId: nextCompanyId };
         await this.ensureNameIsUnique(tx, normalizedName, nextCompanyId, supId);
         // Masters batch 12-01 (decision 3): asked only when the GST No or the company changes.
         const nextGstNo = isPresentField(saveSupplierDto, 'supGstNo')
@@ -587,7 +668,14 @@ export class SuppliersService {
             ledgerDto.ledGroupId = linkedLedger.ledGroupId;
             ledgerDto.ledIsActive = updated.supIsActive || customerRole.cusIsActive;
           }
-          const ledger = await this.accountLedgerMastersService.updateLedgerWithinTx(ledgerDto, tx);
+          let ledger: Awaited<ReturnType<AccountLedgerMastersService['updateLedgerWithinTx']>>;
+          try {
+            ledger = await this.accountLedgerMastersService.updateLedgerWithinTx(ledgerDto, tx);
+          } catch (error: unknown) {
+            // N2: the linked ledger's name check, in the supplier's words.
+            rethrowSupplierNameClash(error);
+            throw error;
+          }
           ledgerBankAccount = ledger.ledgerBankAccount;
         }
         // D4: the same party details onto the customer of this ledger (audited there). The
@@ -625,6 +713,10 @@ export class SuppliersService {
         return { ...payload, partySync };
       });
     } catch (error: unknown) {
+      // Decision 28 / Q8: a rename gets no offer, only the holder (offer "no").
+      if (isLedgerNameUniqueViolation(error) || supplierNameExistsDetailOf(error)) {
+        await this.throwNameExistsOnRename(nameScope, supId);
+      }
       throwOnUniqueConstraintError(error, 'Supplier already exists', [
         {
           field: 'supName',
@@ -634,6 +726,77 @@ export class SuppliersService {
       ]);
       throw error;
     }
+  }
+  /**
+   * Supplier Import plan rev 1 §4.5 / §5.5 — the 409 PURCHASE_SUPPLIER_NAME_EXISTS of a NEW
+   * supplier, with the offer: the holder (a supplier with its city and mobile, a customer with
+   * its area and mobile), "<name> (<city>)" / "<name> (<mobile>)" with free / usable / reason,
+   * and the looksSame warnings. Built after the save rolled back: one ledger query, only on a
+   * refused save. If building it fails, the plain refusal still goes out (offer "no").
+   */
+  private async throwNameExistsWithOffer(dto: SaveSupplierDto): Promise<never> {
+    const name = (dto.supName ?? '').trim();
+    let detail: SupplierErrorDetail;
+    try {
+      const holders = await loadNameHolders(this.prisma, {
+        names: supplierOfferCandidateNames(name, dto.supCity, dto.supPhone),
+        companyId: dto.supCompanyId ?? null,
+      });
+      const offer = buildSupplierNameOffer({ name, city: dto.supCity, mobile: dto.supPhone, holders });
+      detail = {
+        ...SUPPLIER_NAME_EXISTS_DETAIL,
+        offer: offer.offer,
+        params: nameExistsParams(offer.holder, name),
+        holder: offer.holder,
+        suggestions: offer.suggestions,
+        looksSame: offer.looksSame,
+      };
+    } catch (lookupError: unknown) {
+      this.logger.warn(`Supplier name offer not built: ${String(lookupError)}`);
+      detail = {
+        ...SUPPLIER_NAME_EXISTS_DETAIL,
+        offer: 'no',
+        params: nameExistsParams(null, name),
+        holder: null,
+        suggestions: [],
+        looksSame: [],
+      };
+    }
+    throwPurchaseConflict<SupplierErrorDetail, SupplierErrorResponse>(SUPPLIER_NAME_EXISTS_MESSAGE, [detail]);
+  }
+  /**
+   * Decision 28 / Q8 — a rename to a taken name: the same 409, with only the holder and offer
+   * "no" (the offer=no wording names the holder). No suggestions, no looksSame.
+   */
+  private async throwNameExistsOnRename(
+    scope: { name: string; companyId: string | null } | null,
+    supId: string,
+  ): Promise<never> {
+    if (!scope) {
+      throwPurchaseConflict<SupplierErrorDetail, SupplierErrorResponse>(SUPPLIER_NAME_EXISTS_MESSAGE, [
+        SUPPLIER_NAME_EXISTS_DETAIL,
+      ]);
+    }
+    let holder: NameOfferHolder | null = null;
+    try {
+      const holders = await loadNameHolders(this.prisma, {
+        names: [scope.name],
+        companyId: scope.companyId,
+        excludeId: supId,
+      });
+      const found = supplierHolderOf(scope.name, holders);
+      holder = found ? supplierOfferHolderOf(found) : null;
+    } catch (lookupError: unknown) {
+      this.logger.warn(`Supplier name holder not read: ${String(lookupError)}`);
+    }
+    throwPurchaseConflict<SupplierErrorDetail, SupplierErrorResponse>(SUPPLIER_NAME_EXISTS_MESSAGE, [
+      {
+        ...SUPPLIER_NAME_EXISTS_DETAIL,
+        offer: 'no',
+        params: nameExistsParams(holder, scope.name),
+        holder,
+      },
+    ]);
   }
   private async resolveRelatedNames(
     client: SupplierWriteClient,
@@ -994,8 +1157,9 @@ function normalizeSupplierGstin(dto: SaveSupplierDto): SaveSupplierDto {
     supGstNo: gstin === '' ? null : gstin,
   });
 }
-// The party GST refusals (common/party/party-gst-type.ts) in the supplier's codes.
-function supplierGstRefusal(refusal: PartyGstRefusal): SupplierErrorDetail {
+// The party GST refusals (common/party/party-gst-type.ts) in the supplier's codes. Exported for
+// Supplier Import's row check (plan rev 1 §5.3 step 3: the card's GST codes).
+export function supplierGstRefusal(refusal: PartyGstRefusal): SupplierErrorDetail {
   switch (refusal.kind) {
     case 'TYPE_INVALID':
       return {

@@ -256,7 +256,11 @@ describe('One party as customer and supplier on one ledger, notes 81 (e2e — on
     const { dto } = await asDto(SaveSupplierDto, supplierBody('NOLINK'));
     const refused = await refusal(attempt(() => suppliers.save(dto)));
     expect(refused.status).toBe(409);
-    expect(refused.body).toContain('ledName');
+    // Supplier Import plan rev 1, N2: the ledger pre-check's LEDGER_NAME_TAKEN (on ledName) is
+    // now answered in the supplier's words, on supName, with the name offer.
+    expect(refused.body).toContain('"code":"PURCHASE_SUPPLIER_NAME_EXISTS"');
+    expect(refused.body).toContain('"field":"supName"');
+    expect(refused.body).toContain('"code":"PARTY_NAME_OFFER_IS_CUSTOMER"');
   });
 
   // ── 3 — edits leave the shared ledger's group alone ──────────────────────

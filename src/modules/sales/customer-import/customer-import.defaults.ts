@@ -1,13 +1,12 @@
-import { Logger } from '@nestjs/common';
 import {
-  readDecimal,
-  readDigits,
-  readInt,
-  readText,
-  readYesNo,
-  type CellResult,
-} from 'src/common/master-import/import-cells';
-import type { RawCell } from 'src/common/master-import/import-types';
+  cardDefaultDisplay,
+  defaultsListOf,
+  readFormDefaults,
+  readPlainDefault,
+  stateDisplay,
+  templateBranchIdOf,
+  type DefaultValue,
+} from 'src/common/master-import/import-defaults';
 import { nameKey } from 'src/common/party/party-name-offer';
 import type { AppSettingEffectiveItem } from 'src/modules/settings/appSettings/types/app-settings-api.types';
 import type { CustomerImportMasters } from './customer-import.lookups';
@@ -21,8 +20,6 @@ import type { CustomerImportDefault, CustomerImportDefaultSource } from './types
  * identity keys the card never templates (customer_entry.cpp kNotTemplated) are never read.
  */
 export const CUSTOMER_DEFAULTS_SETTING_KEY = 'masters.customer_form_defaults';
-
-const logger = new Logger('CustomerImportDefaults');
 
 type DefaultKind = 'AREA' | 'GROUP' | 'PRICE_LEVEL' | 'STATE' | 'YESNO' | 'INT' | 'DECIMAL' | 'TEXT' | 'DIGITS' | 'INT_LIST';
 
@@ -92,7 +89,8 @@ const CARD_DEFAULTS: Readonly<Record<string, boolean | number | string>> = {
   cusUnloadingCharge: false,
 };
 
-export type DefaultValue = string | number | boolean | number[];
+export type { DefaultValue };
+export { stateDisplay };
 
 export interface ResolvedDefault {
   key: string;
@@ -117,45 +115,12 @@ export interface CustomerImportDefaults {
   branchSource: CustomerImportDefaultSource;
 }
 
-/** The effective template item, as JSON, and where it was set. */
+/** The effective template item, as JSON, and where it was set (the engine's readFormDefaults). */
 export function templateOf(items: readonly AppSettingEffectiveItem[]): {
   json: Record<string, unknown> | null;
   source: CustomerImportDefaultSource;
 } {
-  const item = items.find((entry) => entry.asdKey === CUSTOMER_DEFAULTS_SETTING_KEY);
-  const source: CustomerImportDefaultSource = item?.override?.asvScope === 'BRANCH' ? 'BRANCH' : 'COMPANY';
-  const raw = item?.value;
-  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
-    return { json: null, source };
-  }
-  try {
-    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return { json: parsed as Record<string, unknown>, source };
-    }
-  } catch {
-    // fall through
-  }
-  logger.warn(`${CUSTOMER_DEFAULTS_SETTING_KEY} is not a JSON object; the import uses no template`);
-  return { json: null, source };
-}
-
-function asRaw(value: unknown): RawCell {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-    return value;
-  }
-  return null;
-}
-
-function okValue<T>(result: CellResult<T>): T | null {
-  return result.kind === 'OK' ? result.value : null;
-}
-
-export function stateDisplay(code: string, name: string): string {
-  return `${code} · ${name}`;
+  return readFormDefaults(items, CUSTOMER_DEFAULTS_SETTING_KEY);
 }
 
 /**
@@ -218,44 +183,15 @@ export function resolveDefaults(input: {
           }
           break;
         }
-        case 'YESNO': {
-          const value = okValue(readYesNo(asRaw(raw)));
-          if (value !== null) {
-            put(spec.key, value, value ? 'Yes' : 'No', source);
-          }
-          break;
-        }
-        case 'INT': {
-          const value = okValue(readInt(asRaw(raw)));
-          if (value !== null) {
-            put(spec.key, value, String(value), source);
-          }
-          break;
-        }
-        case 'DECIMAL': {
-          const value = okValue(readDecimal(asRaw(raw)));
-          if (value !== null) {
-            put(spec.key, value, value, source);
-          }
-          break;
-        }
-        case 'DIGITS': {
-          const value = okValue(readDigits(asRaw(raw)));
-          if (value !== null) {
-            put(spec.key, value, value, source);
-          }
-          break;
-        }
-        case 'TEXT': {
-          const value = okValue(readText(asRaw(raw)));
-          if (value !== null) {
-            put(spec.key, value, value, source);
-          }
-          break;
-        }
+        case 'YESNO':
+        case 'INT':
+        case 'DECIMAL':
+        case 'DIGITS':
+        case 'TEXT':
         case 'INT_LIST': {
-          if (Array.isArray(raw) && raw.every((n) => Number.isInteger(n) && n >= 0)) {
-            put(spec.key, raw as number[], (raw as number[]).join(', '), source);
+          const plain = readPlainDefault(spec.kind, raw);
+          if (plain !== null) {
+            put(spec.key, plain.value, plain.display, source);
           }
           break;
         }
@@ -263,7 +199,7 @@ export function resolveDefaults(input: {
     }
     if (!byKey.has(spec.key) && spec.key in CARD_DEFAULTS) {
       const value = CARD_DEFAULTS[spec.key];
-      put(spec.key, value, typeof value === 'boolean' ? (value ? 'Yes' : 'No') : String(value), 'CARD');
+      put(spec.key, value, cardDefaultDisplay(value), 'CARD');
     }
   }
 
@@ -277,8 +213,7 @@ export function resolveDefaults(input: {
 
 /** The template's cusBranchId, to check it is a live branch of the company. */
 export function templateBranchId(json: Record<string, unknown> | null): string | null {
-  const id = json && typeof json.cusBranchId === 'string' ? json.cusBranchId.trim() : '';
-  return /^[0-9a-f-]{36}$/i.test(id) ? id : null;
+  return templateBranchIdOf(json, 'cusBranchId');
 }
 
 /** The header a template key shows in a note / the defaults list. */
@@ -294,38 +229,14 @@ export function defaultsList(
   defaults: CustomerImportDefaults,
   headers: ReadonlyMap<string, string>,
 ): CustomerImportDefault[] {
-  const out: CustomerImportDefault[] = [];
-  const seen = new Set<string>();
-  const push = (key: string, header: string) => {
-    if (seen.has(key) || key === 'cusName') {
-      return;
-    }
-    seen.add(key);
-    const entry = defaults.byKey.get(key);
-    out.push({
-      key,
-      header,
-      value: entry ? (Array.isArray(entry.value) ? entry.value.join(',') : entry.value) : null,
-      display: entry?.display ?? '',
-      source: entry?.source ?? null,
-    });
-  };
-  for (const [key, header] of headers) {
-    push(key, header);
-  }
-  for (const spec of TEMPLATE_KEYS) {
-    push(spec.key, spec.header);
-  }
-  out.push({
-    key: 'cusBranchId',
-    header: 'Branch',
-    value: defaults.branchId,
-    display: defaults.branchName ?? '',
-    // Review N9: the branch comes from the template like every other default, so it carries
-    // that template's scope (it read COMPANY even for a branch's own template).
-    source: defaults.branchId ? defaults.branchSource : null,
+  return defaultsListOf({
+    byKey: defaults.byKey,
+    headers,
+    templateKeys: TEMPLATE_KEYS,
+    nameKey: 'cusName',
+    // Review N9: the branch carries its template's scope (it read COMPANY even for a branch's own).
+    branch: { key: 'cusBranchId', id: defaults.branchId, name: defaults.branchName, source: defaults.branchSource },
   });
-  return out;
 }
 
 /** Case and spaces ignored (the lookups' compare). */

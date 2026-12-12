@@ -1,23 +1,31 @@
-import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { wordingFor } from 'src/common/error-wording/error-wording';
-import { matchHeaders, type HeaderMatch, type ImportColumnSpec } from 'src/common/master-import/import-columns';
-import { cellShown } from 'src/common/master-import/import-cells';
-import { IMPORT_MAX_ROWS, readImportFile } from 'src/common/master-import/import-file.reader';
-import type { ImportProblem, ImportSheet, ImportUpload, RawCell } from 'src/common/master-import/import-types';
-import { writeImportWorkbook, type WorkbookColumn } from 'src/common/master-import/import-workbook.writer';
-import { assertMenuRight, type MenuRight } from 'src/common/posting/rights';
-import { RequestContextService } from 'src/common/request-context/request-context.service';
+import type { HeaderMatch, ImportColumnSpec } from 'src/common/master-import/import-columns';
+import { readImportFile } from 'src/common/master-import/import-file.reader';
+import { countRows, fileNotes } from 'src/common/master-import/import-problems';
 import {
-  throwBadRequest,
-  throwConflict,
-  throwForbidden,
-  throwUnprocessable,
-  isUniqueConstraintError,
-} from 'src/common/utils/module-shared.utils';
-import { validateDto } from 'src/common/utils/request-payload-validation.util';
+  assertBatch,
+  assertHasRows,
+  assertSameFile,
+  matchOrRefuse,
+  parseProblemRows,
+  parseProblemsOrRefuse,
+  problemsOfRefusal as refusalProblems,
+  rowList,
+  validateImportDto,
+} from 'src/common/master-import/import-request';
+import { assertImportAllowed, isLiveBranchOf } from 'src/common/master-import/import-scope';
+import type { ImportProblem, ImportSheet, ImportUpload, RawCell } from 'src/common/master-import/import-types';
+import {
+  PROBLEM_FILE_LEAD,
+  problemFileRows,
+  writeImportWorkbook,
+  type WorkbookColumn,
+} from 'src/common/master-import/import-workbook.writer';
+import type { MenuRight } from 'src/common/posting/rights';
+import { RequestContextService } from 'src/common/request-context/request-context.service';
+import { throwConflict, isUniqueConstraintError } from 'src/common/utils/module-shared.utils';
 import { PrismaService } from 'src/database/prisma/prisma.service';
-import { AuthErrorCode } from 'src/modules/auth/types/auth-error-codes';
 import { AppSettingValueService } from 'src/modules/settings/appSettings/app-setting-value.service';
 import { accYearOf } from 'src/modules/till/till-dates';
 import { businessTodayFor, yearHoldingDate } from 'src/modules/txn-date/business-day';
@@ -44,7 +52,6 @@ import {
   type CustomerImportDefaults,
 } from './customer-import.defaults';
 import {
-  isLiveBranchOf,
   loadCardHolders,
   loadImportHolders,
   loadImportMasters,
@@ -193,88 +200,12 @@ const WHAT_BY_KIND: Record<string, string> = {
   DATE: 'dd/mm/yyyy.',
 };
 
-/** Splits "2, 3,4" into distinct row numbers, in the order sent. */
-export function rowList(text: string | null | undefined): number[] {
-  const out: number[] = [];
-  for (const part of (text ?? '').split(',')) {
-    const trimmed = part.trim();
-    if (trimmed && /^\d+$/.test(trimmed)) {
-      const n = Number.parseInt(trimmed, 10);
-      if (!out.includes(n)) {
-        out.push(n);
-      }
-    }
-  }
-  return out;
-}
+// Supplier Import plan rev 1 §5.0: these live in the engine now (common/master-import).
+export { parseProblemRows, rowList };
 
-/** The problems the problem file takes: `[{ rowNo, text }]`, 1–2,000, or null when not that. */
-export function parseProblemRows(text: string | null | undefined): { rowNo: number; text: string }[] | null {
-  if (!text) {
-    return null;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > IMPORT_MAX_ROWS) {
-    return null;
-  }
-  const out: { rowNo: number; text: string }[] = [];
-  for (const item of parsed) {
-    if (
-      !item ||
-      typeof item !== 'object' ||
-      !Number.isInteger((item as { rowNo?: unknown }).rowNo) ||
-      typeof (item as { text?: unknown }).text !== 'string'
-    ) {
-      return null;
-    }
-    out.push({ rowNo: (item as { rowNo: number }).rowNo, text: (item as { text: string }).text });
-  }
-  return out;
-}
-
-/** The house body of a refused save, as row problems in the card's codes. */
+/** The house body of a refused save, as row problems in the card's codes (the engine's). */
 export function problemsOfRefusal(error: HttpException, specs: readonly ImportColumnSpec[]): ImportProblem[] {
-  const body = error.getResponse();
-  const errors =
-    typeof body === 'object' && body !== null && Array.isArray((body as { errors?: unknown }).errors)
-      ? ((body as { errors: Record<string, unknown>[] }).errors)
-      : [];
-  if (errors.length === 0) {
-    return [wordedProblem({ severity: 'ERROR', code: Code.ROW_FAILED, message: error.message })];
-  }
-  return errors.map((detail) => {
-    const code = typeof detail.code === 'string' ? detail.code : Code.ROW_FAILED;
-    const field = typeof detail.field === 'string' ? detail.field : null;
-    const column = specs.find((spec) => spec.key === field)?.header ?? null;
-    const params =
-      detail.params && typeof detail.params === 'object'
-        ? Object.fromEntries(
-            Object.entries(detail.params as Record<string, unknown>)
-              .filter(([, value]) => value !== null && value !== undefined)
-              .map(([key, value]) => [key, String(value)]),
-          )
-        : undefined;
-    const problem: ImportProblem = {
-      severity: 'ERROR',
-      code,
-      field,
-      column,
-      ...(params ? { params } : {}),
-    };
-    // A name taken since the check: the card's "offer=no" words (no names are offered here).
-    const words = wordingFor(code === 'CUSTOMER_NAME_EXISTS' ? { ...detail, offer: 'no' } : detail);
-    if (words) {
-      problem.title = words.title;
-      problem.line = words.line;
-      problem.todo = words.todo;
-    }
-    return problem;
-  });
+  return refusalProblems(error, specs, { rowFailedCode: Code.ROW_FAILED, nameExistsCode: 'CUSTOMER_NAME_EXISTS' });
 }
 
 @Injectable()
@@ -309,35 +240,16 @@ export class CustomerImportService {
       defaultSheet: CUSTOMER_IMPORT_SHEET,
     });
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
-    if (read.sheet.rows.length === 0) {
-      throwUnprocessable('Import file refused', [
-        { field: 'file', code: Code.NO_ROWS, message: 'The sheet has no data row under the header' },
-      ]);
-    }
+    assertHasRows(read.sheet, CUSTOMER_IMPORT_RIGHT_PREFIX);
     const nameTaken: NameTakenChoice = dto.nameTaken ?? 'SKIP';
     const outcomes = await this.checkRows(ctx, read.sheet, match, nameTaken, null);
     await this.safetyNet(outcomes, ctx.specs);
 
-    const counts: CustomerImportCounts = {
-      all: outcomes.length,
-      ready: 0,
-      warning: 0,
-      duplicate: 0,
-      error: 0,
-      renamed: 0,
-      looksSame: 0,
-    };
+    const counts: CustomerImportCounts = countRows(outcomes, 'cusName');
     let loyaltyPoints = new Prisma.Decimal(0);
     for (const outcome of outcomes) {
-      counts[outcome.status.toLowerCase() as 'ready' | 'warning' | 'duplicate' | 'error'] += 1;
       if (outcome.ticked && outcome.loyalty?.points) {
         loyaltyPoints = loyaltyPoints.plus(outcome.loyalty.points);
-      }
-      if (outcome.filled.cusName === 'RENAMED' && (outcome.status === 'READY' || outcome.status === 'WARNING')) {
-        counts.renamed += 1;
-      }
-      if (outcome.looksSame) {
-        counts.looksSame += 1;
       }
     }
     const inFile = new Set([...match.byIndex.values()].map((spec) => spec.key));
@@ -349,7 +261,7 @@ export class CustomerImportService {
       sheets: read.sheet.sheets,
       nameTaken,
       columns: gridColumns(ctx.specs, inFile),
-      notes: this.fileNotes(match, ctx.defaults),
+      notes: fileNotes(match, ctx.defaults.gone, CUSTOMER_IMPORT_RIGHT_PREFIX, templateHeaderOf),
       defaults: defaultsList(ctx.defaults, headers),
       counts,
       loyaltyPoints: loyaltyPoints.toFixed(2),
@@ -361,20 +273,7 @@ export class CustomerImportService {
   async run(dto: CustomerImportRunDto, upload: ImportUpload | undefined): Promise<CustomerImportRunPayload> {
     await this.assertAllowed('create', 'import customers', dto);
     const wanted = rowList(dto.rows);
-    if (wanted.length === 0) {
-      throwBadRequest('No rows to import', [
-        { field: 'rows', code: Code.ROWS_MISSING, message: 'rows lists no row number' },
-      ]);
-    }
-    if (wanted.length > CUSTOMER_IMPORT_MAX_BATCH) {
-      throwBadRequest('Too many rows at once', [
-        {
-          field: 'rows',
-          code: Code.BATCH_TOO_BIG,
-          message: `rows lists ${wanted.length} rows; one call takes up to ${CUSTOMER_IMPORT_MAX_BATCH}`,
-        },
-      ]);
-    }
+    assertBatch(wanted, CUSTOMER_IMPORT_RIGHT_PREFIX, CUSTOMER_IMPORT_MAX_BATCH);
     const yes = new Set(rowList(dto.yesRows));
     const ctx = await this.loadContext(dto.companyId, dto.branchId);
     const read = await readImportFile(upload, {
@@ -407,16 +306,7 @@ export class CustomerImportService {
   /** POST /customer-import/problem-file — the rows not imported, with their problem (§4.1). View. */
   async problemFile(dto: CustomerImportProblemFileDto, upload: ImportUpload | undefined): Promise<ImportFileBytes> {
     await this.assertAllowed('view', 'open Customer Import', dto);
-    const problems = parseProblemRows(dto.problems);
-    if (!problems) {
-      throwBadRequest('Problem rows refused', [
-        {
-          field: 'problems',
-          code: Code.PROBLEMS_INVALID,
-          message: `problems must be JSON [{ "rowNo": <int>, "text": "…" }] with 1–${IMPORT_MAX_ROWS} items`,
-        },
-      ]);
-    }
+    const problems = parseProblemsOrRefuse(dto.problems, CUSTOMER_IMPORT_RIGHT_PREFIX);
     const ctx = await this.loadContext(dto.companyId, dto.branchId);
     const read = await readImportFile(upload, {
       codePrefix: CUSTOMER_IMPORT_RIGHT_PREFIX,
@@ -425,24 +315,9 @@ export class CustomerImportService {
     });
     this.assertSameFile(read.fileHash, dto.fileHash, read.sheet, problems.map((p) => p.rowNo));
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
-    const byRow = new Map(read.sheet.rows.map((row) => [row.rowNo, row]));
     const columns = ctx.specs.filter((spec) => !spec.hidden);
-    const indexOf = new Map([...match.byIndex].map(([index, spec]) => [spec.key, index]));
-    const rows: RawCell[][] = [...problems]
-      .sort((a, b) => a.rowNo - b.rowNo)
-      .map((problem) => {
-        const sheetRow = byRow.get(problem.rowNo);
-        return [
-          problem.text,
-          problem.rowNo,
-          ...columns.map((spec) => {
-            const index = indexOf.get(spec.key);
-            const raw = index === undefined ? null : (sheetRow?.cells.get(index) ?? null);
-            return raw === null ? null : raw instanceof Date ? raw : spec.kind === 'DIGITS' ? cellShown(raw) : raw;
-          }),
-        ];
-      });
-    const bytes = await this.writeWorkbook(ctx, { lead: ['Problem', 'Row'], rows });
+    const rows: RawCell[][] = problemFileRows(problems, read.sheet, match.byIndex, columns);
+    const bytes = await this.writeWorkbook(ctx, { lead: PROBLEM_FILE_LEAD, rows });
     const stem = read.fileName.replace(/\.[^.]*$/, '') || 'customers';
     return { bytes, fileName: `${stem}-problems.xlsx` };
   }
@@ -454,34 +329,16 @@ export class CustomerImportService {
    * login's working company) and the branch (a live branch of it). Before anything is read.
    */
   private async assertAllowed(right: MenuRight, action: string, scope: { companyId: string; branchId: string }) {
-    await assertMenuRight(this.prisma, {
+    await assertImportAllowed(this.prisma, {
       userId: this.requestContext.getUserId(),
+      workCompanyId: this.requestContext.getCompanyId(),
       menuId: CUSTOMER_IMPORT_MENU_ID,
-      right,
       codePrefix: CUSTOMER_IMPORT_RIGHT_PREFIX,
+      right,
       action,
+      companyId: scope.companyId,
+      branchId: scope.branchId,
     });
-    const work = this.requestContext.getCompanyId();
-    if (!work || work.toLowerCase() !== scope.companyId.toLowerCase()) {
-      throwForbidden('Another company', [
-        {
-          field: 'companyId',
-          code: AuthErrorCode.COMPANY_NOT_ALLOWED,
-          message: work
-            ? `Company ${scope.companyId} is not the company this login works in (${work})`
-            : 'This login works in no company (no home company, and none picked at login)',
-        },
-      ]);
-    }
-    if (!(await isLiveBranchOf(this.prisma, scope.companyId, scope.branchId))) {
-      throwForbidden("Another company's branch", [
-        {
-          field: 'branchId',
-          code: AuthErrorCode.BRANCH_NOT_ALLOWED,
-          message: `Branch ${scope.branchId} is not a live branch of company ${scope.companyId}`,
-        },
-      ]);
-    }
   }
 
   // ── shared steps ─────────────────────────────────────────────────────────────────────────
@@ -520,41 +377,12 @@ export class CustomerImportService {
 
   /** The header row matched; a header twice, or no name column, refuses the file. */
   private matchOrRefuse(sheet: ImportSheet, specs: readonly ImportColumnSpec[]): HeaderMatch {
-    const match = matchHeaders(sheet.headers, specs);
-    if (match.twice !== null) {
-      throwUnprocessable('Import file refused', [
-        {
-          field: 'file',
-          code: Code.HEADER_TWICE,
-          message: `Two columns are both "${match.twice}"`,
-          params: { column: match.twice },
-        },
-      ]);
-    }
-    if (!match.found.has('cusName')) {
-      throwUnprocessable('Import file refused', [
-        { field: 'file', code: Code.NO_NAME_COLUMN, message: 'Row 1 has no Customer name column' },
-      ]);
-    }
-    return match;
+    return matchOrRefuse(sheet, specs, { codePrefix: CUSTOMER_IMPORT_RIGHT_PREFIX, key: 'cusName', header: 'Customer name' });
   }
 
   /** The fileHash the check answered, and only data rows of that file (409 FILE_CHANGED). */
   private assertSameFile(hash: string, sent: string, sheet: ImportSheet, rowNos: readonly number[]): void {
-    const rows = new Set(sheet.rows.map((row) => row.rowNo));
-    const stray = rowNos.find((rowNo) => !rows.has(rowNo));
-    if (hash.toLowerCase() !== sent.toLowerCase() || stray !== undefined) {
-      throwConflict('File changed', [
-        {
-          field: hash.toLowerCase() !== sent.toLowerCase() ? 'fileHash' : 'rows',
-          code: Code.FILE_CHANGED,
-          message:
-            hash.toLowerCase() !== sent.toLowerCase()
-              ? 'The file is not the one that was checked (fileHash differs)'
-              : `Row ${stray} is not a data row of the sheet`,
-        },
-      ]);
-    }
+    assertSameFile(hash, sent, sheet, rowNos, CUSTOMER_IMPORT_RIGHT_PREFIX);
   }
 
   /** The row check over the sheet in file order (up to `lastRow` when set), lookups read once. */
@@ -632,15 +460,7 @@ export class CustomerImportService {
   private async throughPipe(
     dto: Record<string, unknown>,
   ): Promise<{ dto: SaveCustomerDto } | { details: { field?: string | null }[] }> {
-    try {
-      return { dto: await validateDto(dto, SaveCustomerDto) };
-    } catch (error) {
-      if (error instanceof BadRequestException) {
-        const body = error.getResponse() as { errors?: { field?: string | null }[] };
-        return { details: Array.isArray(body.errors) && body.errors.length > 0 ? body.errors : [{ field: null }] };
-      }
-      throw error;
-    }
+    return validateImportDto(dto, SaveCustomerDto);
   }
 
   private async importRow(
@@ -785,21 +605,6 @@ export class CustomerImportService {
     const [user] = await tx.$queryRaw<{ usr_login_name: string | null }[]>`
       SELECT usr_login_name FROM public.user_master WHERE usr_id = ${userId}::uuid`;
     return (user?.usr_login_name ?? 'SYSTEM').slice(0, 50);
-  }
-
-  /** The file-level notes: hidden and unknown columns, a template value that is gone. */
-  private fileNotes(match: HeaderMatch, defaults: CustomerImportDefaults): ImportProblem[] {
-    return [
-      ...match.hidden.map((column) =>
-        wordedProblem({ severity: 'NOTE', code: Code.COLUMN_HIDDEN, column }),
-      ),
-      ...match.unknown.map((column) =>
-        wordedProblem({ severity: 'NOTE', code: Code.COLUMN_UNKNOWN, column }),
-      ),
-      ...defaults.gone.map((key) =>
-        wordedProblem({ severity: 'NOTE', code: Code.DEFAULT_GONE, field: key, column: templateHeaderOf(key) }),
-      ),
-    ];
   }
 
   private rowOf(outcome: RowCheckOutcome): CustomerImportRow {

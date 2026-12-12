@@ -11903,9 +11903,8 @@ model Supplier {
   @@index([supCompanyId], map: "idx_sup_company")
   @@index([supGroupId], map: "idx_sup_group")
   @@index([supGstNo], map: "idx_sup_gst")
-  // NOTE: Partial indexes can't be expressed in Prisma schema:
-  // idx_sup_active (WHERE sup_is_deleted = false)
-  // uq_sup_company_name (WHERE sup_is_deleted = false)
+  // Name uniqueness: SuppliersService.ensureNameIsUnique + the ledger's
+  // uq_led_name_company / uq_led_name_shared (no supplier index).
 }
 
 // ----- prisma/purchase/suppliersGroup.prisma -----

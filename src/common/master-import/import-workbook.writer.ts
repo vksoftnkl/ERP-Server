@@ -1,5 +1,7 @@
 import * as ExcelJS from 'exceljs';
-import type { RawCell } from './import-types';
+import { cellShown } from './import-cells';
+import type { ImportColumnSpec } from './import-columns';
+import type { ImportSheet, RawCell } from './import-types';
 
 /**
  * Customer Import plan rev 3 §5.1 / §5.4 — writes the template (the data sheet with its header
@@ -141,4 +143,38 @@ export async function writeImportWorkbook(spec: WorkbookSpec): Promise<Buffer> {
 
   const bytes = await workbook.xlsx.writeBuffer();
   return Buffer.from(bytes as unknown as ArrayBuffer);
+}
+
+/** The problem file's lead columns, in front of the template's. */
+export const PROBLEM_FILE_LEAD = ['Problem', 'Row'];
+
+/**
+ * Supplier Import plan rev 1 §5.0 (P1-E, moved out of CustomerImportService.problemFile
+ * unchanged) — the problem file's data rows: per problem row (sorted by row number) its text,
+ * its row number, then the file's cells under this client's visible columns (`columns`, template
+ * order) as typed; a DIGITS cell as its shown text (no 9.84E+09), a date as a date. Feed them to
+ * writeImportWorkbook with `lead: PROBLEM_FILE_LEAD`.
+ */
+export function problemFileRows(
+  problems: readonly { rowNo: number; text: string }[],
+  sheet: ImportSheet,
+  byIndex: ReadonlyMap<number, ImportColumnSpec>,
+  columns: readonly ImportColumnSpec[],
+): RawCell[][] {
+  const byRow = new Map(sheet.rows.map((row) => [row.rowNo, row]));
+  const indexOf = new Map([...byIndex].map(([index, spec]) => [spec.key, index]));
+  return [...problems]
+    .sort((a, b) => a.rowNo - b.rowNo)
+    .map((problem) => {
+      const sheetRow = byRow.get(problem.rowNo);
+      return [
+        problem.text,
+        problem.rowNo,
+        ...columns.map((spec) => {
+          const index = indexOf.get(spec.key);
+          const raw = index === undefined ? null : (sheetRow?.cells.get(index) ?? null);
+          return raw === null ? null : raw instanceof Date ? raw : spec.kind === 'DIGITS' ? cellShown(raw) : raw;
+        }),
+      ];
+    });
 }

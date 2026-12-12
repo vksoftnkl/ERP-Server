@@ -1,6 +1,5 @@
 import { Prisma } from '@prisma/client';
 import { isEmail } from 'class-validator';
-import { wordingFor } from 'src/common/error-wording/error-wording';
 import {
   cellShown,
   dmyOf,
@@ -13,6 +12,13 @@ import {
   readYesNo,
 } from 'src/common/master-import/import-cells';
 import type { ImportColumnSpec } from 'src/common/master-import/import-columns';
+import { gstinHoldersText, matchNameFirst, matchOne, matchState as matchStateIn, type Match } from 'src/common/master-import/import-lookups';
+import {
+  addedOnText,
+  applyDtoRefusal as applyRefusal,
+  rowStatusOf,
+  wordedProblem,
+} from 'src/common/master-import/import-problems';
 import type {
   ImportFilled,
   ImportProblem,
@@ -51,7 +57,7 @@ import {
   LOYALTY_POINTS_KEY,
 } from './customer-import.columns';
 import { stateDisplay, type CustomerImportDefaults, type DefaultValue } from './customer-import.defaults';
-import type { CustomerImportHolders, CustomerImportMasters, GstinHolderEntry } from './customer-import.lookups';
+import type { CustomerImportHolders, CustomerImportMasters } from './customer-import.lookups';
 import { CustomerImportErrorCode as Code } from './types/customer-import-error-codes';
 import type {
   CustomerImportLoyalty,
@@ -132,102 +138,12 @@ const ADDRESS_KEY_OF: Record<PartyGstAddressKey, string> = {
   district: 'cusDistrict',
   pin: 'cusPin',
 };
-const STATUS_RANK: Record<ImportRowStatus, number> = { READY: 0, WARNING: 1, ERROR: 2, DUPLICATE: 3 };
-const SEVERITY_STATUS: Partial<Record<ImportSeverity, ImportRowStatus>> = {
-  ERROR: 'ERROR',
-  WARNING: 'WARNING',
-  DUPLICATE: 'DUPLICATE',
-};
-const GSTIN_HOLDER_WORD: Record<GstinHolderEntry['kind'], string> = {
-  SUPPLIER: 'supplier',
-  CUSTOMER: 'customer',
-  LEDGER: 'ledger',
-};
-const MAX_SHOWN = 3;
+// Supplier Import plan rev 1 §5.0: these live in the engine now (common/master-import).
+export { addedOnText, gstinHoldersText, wordedProblem };
 
-/** A problem with its catalogue wording ({placeholders} filled); bare when there is no row. */
-export function wordedProblem(input: {
-  severity: ImportSeverity;
-  code: string;
-  field?: string | null;
-  column?: string | null;
-  params?: Record<string, string>;
-  message?: string;
-}): ImportProblem {
-  const params = { ...(input.column ? { column: input.column } : {}), ...(input.params ?? {}) };
-  const problem: ImportProblem = {
-    severity: input.severity,
-    code: input.code,
-    field: input.field ?? null,
-    column: input.column ?? null,
-    ...(Object.keys(params).length > 0 ? { params } : {}),
-  };
-  const words = wordingFor({ code: input.code, field: input.field ?? undefined, params });
-  if (words) {
-    problem.title = words.title;
-    problem.line = words.line;
-    problem.todo = words.todo;
-  }
-  if (input.message) {
-    problem.message = input.message;
-  }
-  return problem;
-}
-
-/** dd/MM/yyyy in India time (a customer's created-on). */
-export function addedOnText(date: Date | null): string {
-  if (!date || Number.isNaN(date.getTime())) {
-    return '';
-  }
-  // Review S1: by parts, not toLocaleDateString — the Windows exe's small-ICU Node prints a
-  // locale string in US order. The parts are the same whatever the order of the locale.
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  }).formatToParts(date);
-  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-  return `${part('day')}/${part('month')}/${part('year')}`;
-}
-
-/** `supplier "X", customer "Y"` (at most 3, then "and N more"), as gstinInUseRefusal says it. */
-export function gstinHoldersText(holders: readonly GstinHolderEntry[]): string {
-  const named = holders
-    .slice(0, MAX_SHOWN)
-    .map((h) => `${GSTIN_HOLDER_WORD[h.kind]} "${h.name}"`)
-    .join(', ');
-  return holders.length > MAX_SHOWN ? `${named} and ${holders.length - MAX_SHOWN} more` : named;
-}
-
-type Match<T> = { kind: 'OK'; entry: T } | { kind: 'NONE' } | { kind: 'MANY' };
-
-function matchOne<T>(value: string, entries: readonly T[], keysOf: (entry: T) => (string | null)[], idOf: (entry: T) => string): Match<T> {
-  const key = nameKey(value);
-  const hits = new Map<string, T>();
-  for (const entry of entries) {
-    if (keysOf(entry).some((k) => k !== null && nameKey(k) === key)) {
-      hits.set(idOf(entry), entry);
-    }
-  }
-  if (hits.size === 0) {
-    return { kind: 'NONE' };
-  }
-  if (hits.size > 1) {
-    return { kind: 'MANY' };
-  }
-  return { kind: 'OK', entry: [...hits.values()][0] };
-}
-
-/** A State cell: its 2-digit code ("33", 33, "9" → "09", "33 · Tamil Nadu") or its name. */
+/** A State cell: its 2-digit code or its name (the engine's matchState over the masters' states). */
 function matchState(value: string, masters: CustomerImportMasters): Match<CustomerImportMasters['states'][number]> {
-  const coded = /^(\d{1,2})(?:\s*[·.\-–]\s*.*)?$/.exec(value.trim());
-  if (coded) {
-    const code = coded[1].padStart(2, '0');
-    const state = masters.states.find((entry) => entry.code === code);
-    return state ? { kind: 'OK', entry: state } : { kind: 'NONE' };
-  }
-  return matchOne(value, masters.states, (state) => [state.name], (state) => state.code);
+  return matchStateIn(value, masters.states);
 }
 
 /** Opening points: a number of 0 or more with at most 2 decimals (below numeric(18,4)'s cap). */
@@ -471,7 +387,8 @@ export function checkCustomerRow(row: ImportSheetRow, ctx: RowCheckContext, memo
   }
   const levelCell = lookupCells.get('cusPriceLevelId');
   if (levelCell !== undefined) {
-    const hit = matchOne(levelCell, ctx.masters.priceLevels, (p) => [p.name, p.short], (p) => String(p.id));
+    // The name first (review 12-12): the short name only when no level has that name.
+    const hit = matchNameFirst(levelCell, ctx.masters.priceLevels, (p) => p.name, (p) => [p.short], (p) => String(p.id));
     if (hit.kind === 'OK') {
       data.cusPriceLevelId = hit.entry.id;
       values.cusPriceLevelId = hit.entry.name;
@@ -823,17 +740,7 @@ export function checkCustomerRow(row: ImportSheetRow, ctx: RowCheckContext, memo
   }
 
   // Status: DUPLICATE, ERROR, WARNING, READY. A Duplicate row lists only its duplicate problem.
-  let status: ImportRowStatus = 'READY';
-  if (duplicate) {
-    status = 'DUPLICATE';
-  } else {
-    for (const problem of problems) {
-      const next = SEVERITY_STATUS[problem.severity];
-      if (next && STATUS_RANK[next] > STATUS_RANK[status]) {
-        status = next;
-      }
-    }
-  }
+  const status: ImportRowStatus = rowStatusOf(problems, duplicate);
   // Review (a): a Duplicate row has no red / amber cells — the screen greys the whole row — and,
   // as it lists only its duplicate problem, no marks of the problems it does not list either.
   const finalProblems = duplicate ? [duplicate] : problems;
@@ -949,25 +856,7 @@ export function applyDtoRefusal(
   details: readonly { field?: string | null }[],
   specs: readonly ImportColumnSpec[],
 ): void {
-  for (const detail of details) {
-    const key = detail.field ?? null;
-    const header = specs.find((spec) => spec.key === key)?.header ?? key ?? '';
-    outcome.problems.push(
-      wordedProblem({
-        severity: 'ERROR',
-        code: Code.VALUE_INVALID,
-        field: key,
-        column: header,
-        params: { value: key ? (outcome.values[key] ?? '') : '' },
-      }),
-    );
-    if (key) {
-      outcome.marks[key] = 'ERROR';
-    }
-  }
-  outcome.status = 'ERROR';
-  outcome.ticked = false;
-  outcome.dto = null;
+  applyRefusal(outcome, details, specs, Code.VALUE_INVALID);
 }
 
 /**

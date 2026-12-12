@@ -1,4 +1,4 @@
-import { headerKey, matchHeaders, type ImportColumnSpec } from './import-columns';
+import { gridColumnsOf, headerKey, matchHeaders, type ImportColumnSpec } from './import-columns';
 
 const spec = (key: string, header: string, aliases: string[] = [], hidden = false): ImportColumnSpec => ({
   key,
@@ -66,5 +66,35 @@ describe('import columns (Customer Import plan rev 3 §5.1)', () => {
     ]);
     // "Phone" alone could be either: not guessed.
     expect(matchHeaders(['Customer name', 'Phone'], specs).unknown).toEqual(['Phone']);
+  });
+});
+
+describe('gridColumnsOf (Supplier Import plan rev 1 §5.0)', () => {
+  const col = (key: string, over: Partial<ImportColumnSpec> = {}): ImportColumnSpec => ({
+    key,
+    header: key.toUpperCase(),
+    aliases: [],
+    kind: 'TEXT' as const,
+    always: false,
+    mustType: false,
+    required: false,
+    hidden: false,
+    ...over,
+  });
+
+  it('puts the lead columns first, then the rest in template order; hidden ones left out', () => {
+    const specs = [
+      col('supAddr1'),
+      col('supName', { required: true, mustType: true }),
+      col('supWebsite', { hidden: true }),
+      col('supPhone', { kind: 'DIGITS' }),
+      col('supCity'),
+    ];
+    expect(gridColumnsOf(specs, new Set(['supName', 'supCity']), ['supName', 'supPhone', 'supGstNo'], 'supName')).toEqual([
+      { key: 'supName', header: 'SUPNAME', required: true, inFile: true, frozen: true, kind: 'TEXT' },
+      { key: 'supPhone', header: 'SUPPHONE', required: false, inFile: false, frozen: false, kind: 'DIGITS' },
+      { key: 'supAddr1', header: 'SUPADDR1', required: false, inFile: false, frozen: false, kind: 'TEXT' },
+      { key: 'supCity', header: 'SUPCITY', required: false, inFile: true, frozen: false, kind: 'TEXT' },
+    ]);
   });
 });

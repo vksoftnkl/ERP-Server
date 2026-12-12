@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { wordingFor } from '../error-wording/error-wording';
+import { isUniqueConstraintError, violatedConstraintOf } from '../utils/module-shared.utils';
 
 /**
  * Customer Import plan rev 3 (04-12), decisions 37–55, §4.5 / §5.5 — "the name is already
@@ -23,6 +24,25 @@ export const PARTY_NAME_OFFER_TOO_LONG = 'PARTY_NAME_OFFER_TOO_LONG';
 /** looksSame[] warnings (rev 3): not refusals, not reasons. */
 export const PARTY_NAME_OFFER_SAME_AREA = 'PARTY_NAME_OFFER_SAME_AREA';
 export const PARTY_NAME_OFFER_SAME_MOBILE = 'PARTY_NAME_OFFER_SAME_MOBILE';
+/**
+ * Supplier Import plan rev 1 (08-12) §4.4d / §4.5 — the Supplier card's offer: a reason (no
+ * city to add) and three looksSame warnings of its own (one meaning per code; the customer's
+ * SAME_AREA / SAME_MOBILE say "the same customer").
+ */
+export const PARTY_NAME_OFFER_NO_CITY = 'PARTY_NAME_OFFER_NO_CITY';
+export const PARTY_NAME_OFFER_SAME_CITY = 'PARTY_NAME_OFFER_SAME_CITY';
+export const PARTY_NAME_OFFER_SAME_SUPPLIER_MOBILE = 'PARTY_NAME_OFFER_SAME_SUPPLIER_MOBILE';
+export const PARTY_NAME_OFFER_IS_CUSTOMER = 'PARTY_NAME_OFFER_IS_CUSTOMER';
+/**
+ * User 12-12 (Supplier Import, answer 1): the Supplier card has Phone and City, not a mobile
+ * and an area. The supplier offer words its reasons and warnings with this variant
+ * (`party=SUPPLIER` rows of Error_Messages.json, e.g. PARTY_NAME_OFFER_NO_MOBILE "No phone");
+ * a code with no such row falls back to its plain row. The customer offer passes no variant,
+ * so its words are unchanged.
+ */
+export const PARTY_NAME_OFFER_SUPPLIER_VARIANT: Readonly<Record<string, string>> = Object.freeze({
+  party: 'SUPPLIER',
+});
 
 /** cus_name / led_name are varchar(200); a name is never cut (decision 40). */
 export const PARTY_NAME_MAX_LENGTH = 200;
@@ -40,27 +60,43 @@ export interface NameHolder {
   areaName: string | null;
   phone: string | null;
   createdOn: Date | null;
+  /**
+   * Supplier Import plan rev 1 §5.1: a live supplier row on this ledger, whatever `kind` says (a
+   * party that is both is ranked CUSTOMER). Its sup_city (trimmed), sup_phone as stored and
+   * sup_created_on; all null when there is no live supplier. Optional so a holder built by hand
+   * (the customer specs) needs none of them.
+   */
+  isSupplier?: boolean;
+  supplierCity?: string | null;
+  supplierPhone?: string | null;
+  supplierCreatedOn?: Date | null;
 }
 
-/** The holder as the refusal carries it; areaName / mobile for a CUSTOMER holder only. */
+/**
+ * The holder as the refusal carries it; areaName / mobile for a CUSTOMER holder only. The
+ * Supplier card's offer (supplierOfferHolderOf) gives a SUPPLIER holder city / mobile.
+ */
 export interface NameOfferHolder {
   id: string;
   name: string;
   kind: NameHolderKind;
   areaName?: string | null;
+  /** SUPPLIER holder of the Supplier card's offer only: sup_city, trimmed. */
+  city?: string | null;
   /** Digits only; the last 10 when there are 10 or more. */
   mobile?: string | null;
 }
 
-export type NameSuggestionKind = 'AREA' | 'MOBILE';
+export type NameSuggestionKind = 'AREA' | 'MOBILE' | 'CITY';
 export type NameSuggestionReason =
   | typeof PARTY_NAME_OFFER_TAKEN
   | typeof PARTY_NAME_OFFER_NO_MOBILE
+  | typeof PARTY_NAME_OFFER_NO_CITY
   | typeof PARTY_NAME_OFFER_TOO_LONG;
 
 export interface NameSuggestion {
   kind: NameSuggestionKind;
-  /** null only for MOBILE / NO_MOBILE: there is no 10-digit mobile to form a name with. */
+  /** null only for MOBILE / NO_MOBILE (no 10-digit mobile) and CITY / NO_CITY (no city). */
   name: string | null;
   /** No live ledger in reach has this name (case and spaces ignored). */
   free: boolean;
@@ -71,9 +107,15 @@ export interface NameSuggestion {
 }
 
 export interface NameLooksSame {
-  by: 'AREA' | 'MOBILE';
+  /** AREA / MOBILE: the Customer card; CITY / MOBILE / CUSTOMER: the Supplier card. */
+  by: 'AREA' | 'MOBILE' | 'CITY' | 'CUSTOMER';
   value: string;
-  code: typeof PARTY_NAME_OFFER_SAME_AREA | typeof PARTY_NAME_OFFER_SAME_MOBILE;
+  code:
+    | typeof PARTY_NAME_OFFER_SAME_AREA
+    | typeof PARTY_NAME_OFFER_SAME_MOBILE
+    | typeof PARTY_NAME_OFFER_SAME_CITY
+    | typeof PARTY_NAME_OFFER_SAME_SUPPLIER_MOBILE
+    | typeof PARTY_NAME_OFFER_IS_CUSTOMER;
   text: string;
 }
 
@@ -114,6 +156,18 @@ const FALLBACK_LINE: Record<string, string> = {
     'Looks like the same customer: "{holder}" is in the same area {area}.',
   [PARTY_NAME_OFFER_SAME_MOBILE]:
     'Looks like the same customer: "{holder}" has the same mobile {mobile}.',
+  [PARTY_NAME_OFFER_NO_CITY]: 'There is no city to add to the name.',
+  [PARTY_NAME_OFFER_SAME_CITY]: 'Looks like the same supplier: "{holder}" is in the same city {city}.',
+  [PARTY_NAME_OFFER_SAME_SUPPLIER_MOBILE]:
+    'Looks like the same supplier: "{holder}" has the same phone {mobile}.',
+  // The offer sends a looksSame line only (no todo), so the line carries the "Also a supplier" words.
+  [PARTY_NAME_OFFER_IS_CUSTOMER]:
+    '"{holder}" is a customer. Same party? Cancel and use "Also a supplier" on the Customer card: one account.',
+};
+
+/** FALLBACK_LINE's supplier variant (party=SUPPLIER), for the codes whose words differ. */
+const SUPPLIER_FALLBACK_LINE: Record<string, string> = {
+  [PARTY_NAME_OFFER_NO_MOBILE]: 'There is no 10-digit phone to add to the name.',
 };
 
 /** Trimmed, runs of spaces as one, lower case: how two names are compared. */
@@ -151,6 +205,19 @@ export function nameWithArea(name: string, areaName: string | null | undefined):
     return null;
   }
   return `${base} (${area})`;
+}
+
+/**
+ * Supplier Import plan rev 1 §5.1 — "<name> (<city>)", the city trimmed with runs of spaces as
+ * one, as typed. null when there is no city, or when the name already ends with that bracket.
+ */
+export function nameWithCity(name: string, city: string | null | undefined): string | null {
+  const base = name.trim();
+  const place = (city ?? '').replace(/\s+/g, ' ').trim();
+  if (!base || !place || endsWithBracket(base, place)) {
+    return null;
+  }
+  return `${base} (${place})`;
 }
 
 /**
@@ -197,13 +264,17 @@ export async function loadNameHolders(
       area_name: string | null;
       phone: string | null;
       created_on: Date | null;
+      sup_city?: string | null;
+      sup_phone?: string | null;
+      sup_created_on?: Date | null;
     }[]
   >`
     SELECT l.led_id AS id, l.led_name AS name, l.led_company_id AS company_id,
            l.led_ledger_type AS ledger_type,
            (c.cus_id IS NOT NULL) AS is_customer, (s.sup_id IS NOT NULL) AS is_supplier,
            c.cus_area_id AS area_id, a.arm_name AS area_name, c.cus_phone1 AS phone,
-           c.cus_created_on AS created_on
+           c.cus_created_on AS created_on,
+           s.sup_city AS sup_city, s.sup_phone AS sup_phone, s.sup_created_on AS sup_created_on
       FROM accounts.acc_ledger_master l
       LEFT JOIN sales.customers c ON c.cus_id = l.led_id AND c.cus_is_deleted = false
       LEFT JOIN sales.area_master a ON a.arm_id = c.cus_area_id
@@ -231,6 +302,10 @@ export async function loadNameHolders(
       areaName: customer ? (row.area_name?.trim() ?? null) : null,
       phone: customer ? row.phone : null,
       createdOn: customer ? row.created_on : null,
+      isSupplier: row.is_supplier,
+      supplierCity: row.is_supplier ? (row.sup_city?.trim() || null) : null,
+      supplierPhone: row.is_supplier ? (row.sup_phone ?? null) : null,
+      supplierCreatedOn: row.is_supplier ? (row.sup_created_on ?? null) : null,
     };
   });
 }
@@ -277,13 +352,23 @@ export function nameExistsParams(holder: NameHolder | NameOfferHolder | null, na
     : { holderWord: HOLDER_WORD.LEDGER, holder: name.trim() };
 }
 
-/** The catalogue's line for a note code with its placeholders filled; the fallback until it loads. */
-function lineFor(code: string, params: Record<string, string>): string {
-  const words = wordingFor({ code, params });
+/**
+ * The catalogue's line for a note code with its placeholders filled; the fallback until it loads.
+ * `variant` (PARTY_NAME_OFFER_SUPPLIER_VARIANT) picks a `party=…` row; none = the plain row.
+ */
+function lineFor(
+  code: string,
+  params: Record<string, string>,
+  variant: Readonly<Record<string, string>> = {},
+): string {
+  const words = wordingFor({ code, params, ...variant });
   if (words) {
     return words.line;
   }
-  const template = FALLBACK_LINE[code] ?? '';
+  const template =
+    (variant.party === PARTY_NAME_OFFER_SUPPLIER_VARIANT.party ? SUPPLIER_FALLBACK_LINE[code] : undefined) ??
+    FALLBACK_LINE[code] ??
+    '';
   return template.replace(/\{([A-Za-z]+)\}/g, (whole, key: string) => params[key] ?? whole);
 }
 
@@ -291,6 +376,7 @@ function suggestion(
   kind: NameSuggestionKind,
   name: string,
   holders: readonly NameHolder[],
+  variant: Readonly<Record<string, string>> = {},
 ): NameSuggestion {
   const key = nameKey(name);
   const free = !holders.some((holder) => nameKey(holder.name) === key);
@@ -306,7 +392,7 @@ function suggestion(
     free,
     usable: reason === null,
     reason,
-    reasonText: reason ? lineFor(reason, { name }) : null,
+    reasonText: reason ? lineFor(reason, { name }, variant) : null,
   };
 }
 
@@ -388,4 +474,177 @@ export function offerCandidateNames(
   return [name, nameWithArea(name, areaName), nameWithMobile(name, mobile)].filter(
     (candidate): candidate is string => typeof candidate === 'string' && candidate.trim() !== '',
   );
+}
+
+// ── the Supplier card's offer (Supplier Import plan rev 1, decisions 23 / 28, §4.5) ─────────
+
+/**
+ * The holder as a supplier save sees it: a ledger with a live supplier row is a SUPPLIER
+ * whatever its rank (a party that is both is ranked CUSTOMER by holderOf).
+ */
+function supplierKindOf(holder: NameHolder): NameHolderKind {
+  return holder.isSupplier === true ? 'SUPPLIER' : holder.kind;
+}
+
+/** The holder as a supplier save reports it (`kind` = supplierKindOf). */
+export function asSupplierView(holder: NameHolder): NameHolder {
+  return { ...holder, kind: supplierKindOf(holder) };
+}
+
+/**
+ * Who holds `name` for a supplier save: holderOf's order, except that a ledger with a live
+ * supplier row ranks as a SUPPLIER (and before the others), so "already a supplier" wins.
+ */
+export function supplierHolderOf(name: string, holders: readonly NameHolder[]): NameHolder | null {
+  const key = nameKey(name);
+  const exact = name.trim().toLowerCase();
+  const matches = holders.filter((holder) => nameKey(holder.name) === key).map(asSupplierView);
+  const rank: Record<NameHolderKind, number> = { SUPPLIER: 0, CUSTOMER: 1, PARTY: 2, LEDGER: 3 };
+  matches.sort(
+    (a, b) =>
+      Number(a.name.trim().toLowerCase() !== exact) - Number(b.name.trim().toLowerCase() !== exact) ||
+      rank[a.kind] - rank[b.kind] ||
+      Number(a.companyId === null) - Number(b.companyId === null) ||
+      a.name.localeCompare(b.name),
+  );
+  return matches[0] ?? null;
+}
+
+/**
+ * The holder as the Supplier card's refusal carries it: a SUPPLIER holder with its city and
+ * mobile (the last 10 digits of sup_phone), a CUSTOMER holder as offerHolderOf gives it (area,
+ * mobile), any other with id, name and kind only. offerHolderOf itself is not changed, so the
+ * Customer card's answer stays the same (decision 23).
+ */
+export function supplierOfferHolderOf(holder: NameHolder): NameOfferHolder {
+  const view = asSupplierView(holder);
+  if (view.kind === 'SUPPLIER') {
+    return {
+      id: view.id,
+      name: view.name,
+      kind: 'SUPPLIER',
+      city: view.supplierCity ?? null,
+      mobile: displayMobile(view.supplierPhone),
+    };
+  }
+  return offerHolderOf(view);
+}
+
+/**
+ * The offer for a refused NEW supplier name (§4.5):
+ *   - suggestions: CITY then MOBILE. CITY with no city is NO_CITY (name null), MOBILE with
+ *     fewer than 10 digits NO_MOBILE (name null); either is left out when the name already
+ *     ends with that bracket. A formed name is TAKEN when a ledger in `holders` has it,
+ *     TOO_LONG over 200 characters.
+ *   - looksSame: a SUPPLIER holder in the same city (case and spaces ignored) → SAME_CITY, with
+ *     the same last-10 phone → SAME_SUPPLIER_MOBILE; a CUSTOMER holder → IS_CUSTOMER (the
+ *     Customer card's "Also a supplier" keeps one account). Warnings; they block nothing.
+ * `holders` must hold every ledger read for the name and both suggestions (loadNameHolders with
+ * supplierOfferCandidateNames). Every line is worded with the `party=SUPPLIER` variant (NO_MOBILE
+ * says "phone"); a code with no such row keeps its plain row.
+ */
+export function buildSupplierNameOffer(input: {
+  name: string;
+  city: string | null | undefined;
+  mobile: string | null | undefined;
+  holders: readonly NameHolder[];
+}): NameOffer {
+  const name = input.name.trim();
+  const holder = supplierHolderOf(name, input.holders);
+  const party = PARTY_NAME_OFFER_SUPPLIER_VARIANT;
+  const suggestions: NameSuggestion[] = [];
+  const city = (input.city ?? '').replace(/\s+/g, ' ').trim();
+  if (!city) {
+    suggestions.push({
+      kind: 'CITY',
+      name: null,
+      free: false,
+      usable: false,
+      reason: PARTY_NAME_OFFER_NO_CITY,
+      reasonText: lineFor(PARTY_NAME_OFFER_NO_CITY, {}, party),
+    });
+  } else {
+    const withCity = nameWithCity(name, city);
+    if (withCity) {
+      suggestions.push(suggestion('CITY', withCity, input.holders, party));
+    }
+  }
+  const ten = lastTenDigits(input.mobile);
+  if (!ten) {
+    suggestions.push({
+      kind: 'MOBILE',
+      name: null,
+      free: false,
+      usable: false,
+      reason: PARTY_NAME_OFFER_NO_MOBILE,
+      reasonText: lineFor(PARTY_NAME_OFFER_NO_MOBILE, {}, party),
+    });
+  } else {
+    const withMobile = nameWithMobile(name, ten);
+    if (withMobile) {
+      suggestions.push(suggestion('MOBILE', withMobile, input.holders, party));
+    }
+  }
+  const looksSame: NameLooksSame[] = [];
+  if (holder?.kind === 'SUPPLIER') {
+    const holderCity = holder.supplierCity ?? null;
+    if (city && holderCity && nameKey(city) === nameKey(holderCity)) {
+      looksSame.push({
+        by: 'CITY',
+        value: holderCity,
+        code: PARTY_NAME_OFFER_SAME_CITY,
+        text: lineFor(PARTY_NAME_OFFER_SAME_CITY, { holder: holder.name, city: holderCity }, party),
+      });
+    }
+    const holderTen = lastTenDigits(holder.supplierPhone);
+    if (ten && holderTen && ten === holderTen) {
+      looksSame.push({
+        by: 'MOBILE',
+        value: ten,
+        code: PARTY_NAME_OFFER_SAME_SUPPLIER_MOBILE,
+        text: lineFor(PARTY_NAME_OFFER_SAME_SUPPLIER_MOBILE, { holder: holder.name, mobile: ten }, party),
+      });
+    }
+  } else if (holder?.kind === 'CUSTOMER') {
+    looksSame.push({
+      by: 'CUSTOMER',
+      value: holder.name,
+      code: PARTY_NAME_OFFER_IS_CUSTOMER,
+      text: lineFor(PARTY_NAME_OFFER_IS_CUSTOMER, { holder: holder.name }, party),
+    });
+  }
+  return {
+    holder: holder ? supplierOfferHolderOf(holder) : null,
+    suggestions,
+    looksSame,
+    offer: suggestions.some((item) => item.usable) ? 'yes' : 'no',
+  };
+}
+
+/** The supplier offer's candidate names (the name, then each formable suggestion). */
+export function supplierOfferCandidateNames(
+  name: string,
+  city: string | null | undefined,
+  mobile: string | null | undefined,
+): string[] {
+  return [name, nameWithCity(name, city), nameWithMobile(name, mobile)].filter(
+    (candidate): candidate is string => typeof candidate === 'string' && candidate.trim() !== '',
+  );
+}
+
+/**
+ * R4 (Customer card) / N2 (Supplier card): the ledger-name unique indexes
+ * (uq_led_name_company / uq_led_name_shared, on lower(led_name)). Two saves of one new name can
+ * both pass the ledger's pre-check; the loser's P2002 / P2010-23505 names the ledger name. The
+ * same test as customer.service.ts's own copy (left there untouched).
+ */
+export function isLedgerNameUniqueViolation(error: unknown): boolean {
+  if (!isUniqueConstraintError(error)) {
+    return false;
+  }
+  const rawMessage = (error as { meta?: { message?: unknown } }).meta?.message;
+  const target = [violatedConstraintOf(error), typeof rawMessage === 'string' ? rawMessage : '']
+    .filter(Boolean)
+    .join(' ');
+  return /uq_led_name|led_name/i.test(target);
 }

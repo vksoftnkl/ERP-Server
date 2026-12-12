@@ -70,3 +70,58 @@ export interface ImportUpload {
   originalname?: string;
   size?: number;
 }
+
+/**
+ * Supplier Import plan rev 1 §5.0 — the answer shapes every master import shares (Customer
+ * Import's §4.2 keys, so the Qt dialog reads one shape).
+ */
+
+/** Where a default comes from: the branch's or the company's template, or the card's own. */
+export type ImportDefaultSource = 'BRANCH' | 'COMPANY' | 'CARD';
+
+/** One template column of this client, in grid order (§4.2 `columns[]`). */
+export interface ImportCheckColumn {
+  key: string;
+  header: string;
+  required: boolean;
+  inFile: boolean;
+  frozen: boolean;
+  kind: ImportColumnKind;
+}
+
+/** What a blank cell takes (§4.2 `defaults[]`): every template column plus the hidden fields. */
+export interface ImportDefaultEntry {
+  key: string;
+  header: string;
+  value: string | number | boolean | null;
+  display: string;
+  source: ImportDefaultSource | null;
+}
+
+/** §4.2 `counts`. */
+export interface ImportCounts {
+  all: number;
+  ready: number;
+  warning: number;
+  duplicate: number;
+  error: number;
+  /** READY / WARNING rows saved under a new name. */
+  renamed: number;
+  /** Rows with a "looks like the same party" warning. */
+  looksSame: number;
+}
+
+/** One checked row (§4.2 `rows[]`). */
+export interface ImportCheckRow {
+  rowNo: number;
+  status: ImportRowStatus;
+  /** The server's default tick: READY / WARNING, except a "looks like the same party" row. */
+  ticked: boolean;
+  /** Display text of each non-blank cell, the filled ones included. */
+  values: Record<string, string>;
+  filled: Record<string, ImportFilled>;
+  marks: Record<string, 'ERROR' | 'WARNING'>;
+  problems: ImportProblem[];
+  /** A renamed row: the name as typed in the file (values[nameKey] is the new name). */
+  nameInFile?: string;
+}

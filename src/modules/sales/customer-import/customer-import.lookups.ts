@@ -1,6 +1,15 @@
 import type { Prisma } from '@prisma/client';
+import {
+  loadGstinHolders,
+  loadStates,
+  type GstinHolderEntry,
+  type ImportStateEntry,
+} from 'src/common/master-import/import-lookups';
+import { isLiveBranchOf } from 'src/common/master-import/import-scope';
 import { lastTenDigits, loadNameHolders, type NameHolder } from 'src/common/party/party-name-offer';
-import type { GstinHolderKind } from 'src/common/party/party-gstin-duplicate';
+
+// Supplier Import plan rev 1 §5.0: these three live in the engine now.
+export { isLiveBranchOf, loadGstinHolders, type GstinHolderEntry };
 
 /**
  * Customer Import plan rev 3 §5.1 — the bulk reads, once per request (no query per row): the
@@ -23,11 +32,7 @@ export interface PriceLevelEntry {
   name: string;
   short: string | null;
 }
-export interface StateEntry {
-  code: string;
-  name: string;
-  active: boolean;
-}
+export type StateEntry = ImportStateEntry;
 
 /** The lists the card's dropdowns show (13 areas, 33 customer types, price levels, 21 states). */
 export interface CustomerImportMasters {
@@ -36,13 +41,6 @@ export interface CustomerImportMasters {
   priceLevels: PriceLevelEntry[];
   /** Every live state; `active` ones go in the template's list. */
   states: StateEntry[];
-}
-
-export interface GstinHolderEntry {
-  gstin: string;
-  id: string;
-  name: string;
-  kind: GstinHolderKind;
 }
 
 export interface MobileHolderEntry {
@@ -78,11 +76,7 @@ export async function loadImportMasters(client: RawClient, companyId: string): P
         FROM inventory.item_price_levels
        WHERE ipl_is_deleted = false AND ipl_status = true
        ORDER BY ipl_id`,
-    client.$queryRaw<{ code: string; name: string; active: boolean }[]>`
-      SELECT btrim(state_code) AS code, btrim(state_name) AS name, coalesce(is_active, true) AS active
-        FROM fixed.state_codes
-       WHERE is_deleted = false
-       ORDER BY state_code`,
+    loadStates(client),
   ]);
   return {
     areas,
@@ -90,61 +84,6 @@ export async function loadImportMasters(client: RawClient, companyId: string): P
     priceLevels: priceLevels.map((row) => ({ ...row, id: Number(row.id) })),
     states,
   };
-}
-
-/** A live branch of the company (decision 25). */
-export async function isLiveBranchOf(client: RawClient, companyId: string, branchId: string): Promise<boolean> {
-  const [row] = await client.$queryRaw<{ ok: boolean }[]>`
-    SELECT EXISTS (
-             SELECT 1 FROM public.branch_master
-              WHERE br_id = ${branchId}::uuid AND br_comp_id = ${companyId}::uuid
-                AND br_is_deleted = false
-           ) AS "ok"`;
-  return row?.ok === true;
-}
-
-/** The live parties of the company (or shared) holding any of `gstins` (findGstinHolders, in bulk). */
-export async function loadGstinHolders(
-  client: RawClient,
-  companyId: string,
-  gstins: readonly string[],
-): Promise<Map<string, GstinHolderEntry[]>> {
-  const keys = [...new Set(gstins.map((g) => g.trim().toUpperCase()).filter(Boolean))];
-  const out = new Map<string, GstinHolderEntry[]>();
-  if (keys.length === 0) {
-    return out;
-  }
-  const rows = await client.$queryRaw<{ gstin: string; id: string; name: string | null; kind: GstinHolderKind }[]>`
-    SELECT x.gstin, x.id, x.name, x.kind
-      FROM (
-        SELECT upper(btrim(s.sup_gst_no)) AS gstin, s.sup_id AS id, s.sup_name AS name,
-               'SUPPLIER' AS kind, s.sup_company_id AS company_id, 1 AS pref
-          FROM purchase.suppliers s
-         WHERE s.sup_is_deleted = false AND upper(btrim(s.sup_gst_no)) = ANY(${keys}::text[])
-        UNION ALL
-        SELECT upper(btrim(c.cus_gst_no)), c.cus_id, c.cus_name, 'CUSTOMER', c.cus_company_id, 2
-          FROM sales.customers c
-         WHERE c.cus_is_deleted = false AND upper(btrim(c.cus_gst_no)) = ANY(${keys}::text[])
-        UNION ALL
-        SELECT upper(btrim(l.led_gstin_no)), l.led_id, l.led_name, 'LEDGER', l.led_company_id, 3
-          FROM accounts.acc_ledger_master l
-         WHERE l.led_is_deleted = false AND upper(btrim(l.led_gstin_no)) = ANY(${keys}::text[])
-      ) x
-     WHERE x.company_id IS NULL OR x.company_id = ${companyId}::uuid
-     ORDER BY x.gstin, x.pref, x.name`;
-  const seen = new Set<string>();
-  for (const row of rows) {
-    // One entry per id: a supplier or customer is named as such, not again as its ledger.
-    const key = `${row.gstin}|${row.id}`;
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    const list = out.get(row.gstin) ?? [];
-    list.push({ gstin: row.gstin, id: row.id, name: row.name ?? '', kind: row.kind });
-    out.set(row.gstin, list);
-  }
-  return out;
 }
 
 /** The live customers of the company (or shared) whose Mobile ends with one of these 10 digits. */

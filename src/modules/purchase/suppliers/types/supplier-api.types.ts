@@ -2,10 +2,29 @@ import type { LedgerBankAccountPayload } from '../../../accountsModule/accountLe
 import type { PurchaseErrorDetail, PurchaseErrorResponse } from 'src/common/types/module-api.types';
 import type { SupplierErrorCode } from './supplier-error-codes';
 import type { PartySyncResult } from 'src/common/party/party-sync.service';
+import type {
+  NameExistsParams,
+  NameLooksSame,
+  NameOfferHolder,
+  NameSuggestion,
+} from 'src/common/party/party-name-offer';
 
 /** Notes 119: every refusal names its code — see supplier-error-codes.ts. */
 export interface SupplierErrorDetail extends PurchaseErrorDetail {
   code: SupplierErrorCode;
+  /**
+   * Supplier Import plan rev 1 §4.5 — on PURCHASE_SUPPLIER_NAME_EXISTS only. A NEW supplier
+   * gets all five keys; a rename gets `offer: "no"`, `params` and `holder` only. `offer` picks
+   * the wording variant (offer=yes|no).
+   */
+  offer?: 'yes' | 'no';
+  params?: NameExistsParams;
+  /** Who holds the name (a SUPPLIER with city / mobile, a CUSTOMER with areaName / mobile); null when not read. */
+  holder?: NameOfferHolder | null;
+  /** CITY then MOBILE, 0–2 items (new supplier only). */
+  suggestions?: NameSuggestion[];
+  /** SAME_CITY / SAME_SUPPLIER_MOBILE (a supplier holder), IS_CUSTOMER (a customer holder); new supplier only. */
+  looksSame?: NameLooksSame[];
 }
 export type SupplierErrorResponse = PurchaseErrorResponse<SupplierErrorDetail>;
 export type { PurchaseSuccessResponse as SupplierSuccessResponse } from 'src/common/types/module-api.types';

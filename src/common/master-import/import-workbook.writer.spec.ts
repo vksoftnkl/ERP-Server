@@ -1,5 +1,6 @@
 import * as ExcelJS from 'exceljs';
-import { writeImportWorkbook } from './import-workbook.writer';
+import { PROBLEM_FILE_LEAD, problemFileRows, writeImportWorkbook } from './import-workbook.writer';
+import type { ImportColumnSpec } from './import-columns';
 
 async function load(buffer: Buffer): Promise<ExcelJS.Workbook> {
   const wb = new ExcelJS.Workbook();
@@ -47,5 +48,48 @@ describe('import workbook writer (Customer Import plan rev 3 §5.4)', () => {
     const data = (await load(bytes)).getWorksheet('Customers')!;
     expect(data.getRow(1).values).toEqual([undefined, 'Problem', 'Row', 'Customer name', 'Mobile']);
     expect(data.getRow(2).values).toEqual([undefined, 'Area "X" is not in Areas.', 5, 'Lakshmi Traders', '9843011223']);
+  });
+});
+
+describe('problemFileRows (Supplier Import plan rev 1 §5.0)', () => {
+  const col = (key: string, kind: ImportColumnSpec['kind'] = 'TEXT') =>
+    ({ key, header: key, aliases: [], kind, always: false, mustType: false, required: false, hidden: false }) as ImportColumnSpec;
+
+  it('lists each problem row: text, row number, then the cells under the visible columns as typed', () => {
+    const name = col('supName');
+    const phone = col('supPhone', 'DIGITS');
+    const since = col('supMsmeRegDate', 'DATE');
+    const city = col('supCity');
+    const date = new Date('2026-04-01T00:00:00Z');
+    const sheet = {
+      fileType: 'XLSX' as const,
+      sheets: ['Suppliers'],
+      sheet: 'Suppliers',
+      headers: ['Supplier name', 'Mobile', 'MSME date'],
+      rows: [
+        { rowNo: 2, cells: new Map<number, string | number | Date>([[0, 'Velan'], [1, 9842261145], [2, date]]) },
+        { rowNo: 3, cells: new Map<number, string | number | Date>([[0, 'Ganesh']]) },
+      ],
+    };
+    const byIndex = new Map([
+      [0, name],
+      [1, phone],
+      [2, since],
+    ]);
+    expect(PROBLEM_FILE_LEAD).toEqual(['Problem', 'Row']);
+    expect(
+      problemFileRows(
+        [
+          { rowNo: 3, text: 'Name taken' },
+          { rowNo: 2, text: 'GSTIN wrong' },
+        ],
+        sheet,
+        byIndex,
+        [name, phone, since, city],
+      ),
+    ).toEqual([
+      ['GSTIN wrong', 2, 'Velan', '9842261145', date, null],
+      ['Name taken', 3, 'Ganesh', null, null, null],
+    ]);
   });
 });

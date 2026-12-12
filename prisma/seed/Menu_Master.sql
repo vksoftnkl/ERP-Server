@@ -1,4 +1,4 @@
--- Seed: fixed.menu_master -- the full application menu tree (150 rows).
+-- Seed: fixed.menu_master -- the full application menu tree (151 rows).
 --
 -- Exported from the reference database, so a fresh environment comes up with the
 -- same menu ids every other table points at.
@@ -124,9 +124,12 @@ VALUES
     ,( 285,  283, 'Approval Authority'                   , NULL                  , true ,  60.00, NULL, NULL, NULL, true , false)
     ,( 277,    5, 'Expense Voucher'                      , NULL                  , true ,  30.00, NULL, NULL, NULL, true , true)
     ,( 278,    5, 'Card / UPI Settlement'                , NULL                  , true , 150.00, NULL, NULL, NULL, true , true)
-    -- ============ &2 Purchase (menu 2, 13 rows) ============
+    -- ============ &2 Purchase (menu 2, 14 rows) ============
     ,(   2, NULL, '&2 Purchase'                          , NULL                  , true ,  20.00, '0', NULL, NULL, true , false)
     ,(  22,    2, 'Suppliers'                            , NULL                  , true ,  10.00, NULL, NULL, NULL, true , true)
+    -- 314 Supplier Import (20261209130000_supplier_import, plan-supplier-import-2026-12-08 rev 1 Q1 / Q2):
+    -- the Excel / CSV import of new suppliers, its own right, right after 22 Suppliers. Verbs below.
+    ,( 314,    2, 'Supplier Import'                      , NULL                  , true ,  11.00, NULL, NULL, NULL, true , false)
     ,(  23,    2, 'Purchase Order'                       , 'CTRL+SHIFT+P'        , false,   2.00, NULL, NULL, NULL, true , false)
     ,(  24,    2, 'Purchase Entry'                       , 'CTRL+P'              , false,   3.00, NULL, NULL, NULL, true , false)
     ,(  25,    2, 'Purchase Return'                      , 'CTRL+SHIFT+R'        , false,   4.00, NULL, NULL, NULL, true , true)
@@ -588,6 +591,16 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE}'
  WHERE menu_id = 313
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Supplier Import (314, 20261209130000_supplier_import, plan-supplier-import-2026-12-08 rev 1 Q2): its own right,
+-- ticked per user (Create on Suppliers 22 does not imply it). VIEW opens the screen, downloads the template, checks a
+-- file and saves the problem rows; CREATE imports. No user_menus rows here: the admin ticks each right (rule 11-20);
+-- the migration grants VIEW + CREATE to VKPOS only, for the tests. The migration sets the same list; this catches a
+-- fresh database. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE}'
+ WHERE menu_id = 314
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

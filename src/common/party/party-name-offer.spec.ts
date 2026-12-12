@@ -1,7 +1,20 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Prisma } from '@prisma/client';
-import { setErrorWording } from '../error-wording/error-wording';
+import { setErrorWording, wordingFor, type ErrorWordingRow } from '../error-wording/error-wording';
 import {
   buildNameOffer,
+  buildSupplierNameOffer,
+  isLedgerNameUniqueViolation,
+  nameWithCity,
+  supplierHolderOf,
+  supplierOfferCandidateNames,
+  supplierOfferHolderOf,
+  PARTY_NAME_OFFER_IS_CUSTOMER,
+  PARTY_NAME_OFFER_NO_CITY,
+  PARTY_NAME_OFFER_SAME_CITY,
+  PARTY_NAME_OFFER_SAME_SUPPLIER_MOBILE,
+  PARTY_NAME_OFFER_SUPPLIER_VARIANT,
   holderOf,
   lastTenDigits,
   loadNameHolders,
@@ -382,5 +395,334 @@ describe('party-name-offer (Customer Import plan rev 3, §4.5)', () => {
       expect(offerHolderOf(holder({ phone: null }))).toMatchObject({ mobile: null });
       expect(offerHolderOf(holder({ kind: 'SUPPLIER' }))).not.toHaveProperty('areaName');
     });
+  });
+});
+
+describe('party-name-offer, the Supplier card (Supplier Import plan rev 1, §4.5)', () => {
+  afterEach(() => setErrorWording([], null));
+
+  const supplier = (overrides: Partial<NameHolder> = {}): NameHolder => ({
+    id: 's1',
+    name: 'Velan Agencies',
+    kind: 'SUPPLIER',
+    companyId: 'c1',
+    areaId: null,
+    areaName: null,
+    phone: null,
+    createdOn: null,
+    isSupplier: true,
+    supplierCity: 'Erode',
+    supplierPhone: '+91 98422 61145',
+    supplierCreatedOn: null,
+    ...overrides,
+  });
+
+  it('forms "<name> (<city>)" with the city trimmed, spaces collapsed, as typed', () => {
+    expect(nameWithCity('  Velan Agencies ', '  Salem   Town ')).toBe('Velan Agencies (Salem Town)');
+    expect(nameWithCity('Velan Agencies', '  ')).toBeNull();
+    expect(nameWithCity('Velan Agencies (Salem)', 'salem')).toBeNull();
+  });
+
+  it('lists the name and both formable suggestions as candidates', () => {
+    expect(supplierOfferCandidateNames('Velan Agencies', 'Salem', '9443300112')).toEqual([
+      'Velan Agencies',
+      'Velan Agencies (Salem)',
+      'Velan Agencies (9443300112)',
+    ]);
+    expect(supplierOfferCandidateNames('Velan Agencies', null, '12')).toEqual(['Velan Agencies']);
+  });
+
+  it('reads the supplier row of a holder, whatever its rank', async () => {
+    const client = clientOf([
+      {
+        id: 'both',
+        name: 'Velan Agencies',
+        company_id: 'c1',
+        ledger_type: 'PARTY',
+        is_customer: true,
+        is_supplier: true,
+        area_id: AREA_A,
+        area_name: 'MUSIRI',
+        phone: '9843011223',
+        created_on: null,
+        sup_city: ' Erode ',
+        sup_phone: '9842261145',
+        sup_created_on: null,
+      },
+      {
+        id: 'cus',
+        name: 'Other',
+        company_id: 'c1',
+        ledger_type: 'PARTY',
+        is_customer: true,
+        is_supplier: false,
+        area_id: null,
+        area_name: null,
+        phone: null,
+        created_on: null,
+        sup_city: null,
+        sup_phone: null,
+        sup_created_on: null,
+      },
+    ]);
+    const holders = await loadNameHolders(client, { names: ['Velan Agencies'], companyId: 'c1' });
+    // The customer side is as before: a party that is both is ranked CUSTOMER.
+    expect(holders[0]).toMatchObject({ kind: 'CUSTOMER', isSupplier: true, supplierCity: 'Erode', supplierPhone: '9842261145' });
+    expect(holders[1]).toMatchObject({ isSupplier: false, supplierCity: null, supplierPhone: null });
+    // The supplier side sees it as a supplier.
+    expect(supplierHolderOf('velan agencies', holders)).toMatchObject({ id: 'both', kind: 'SUPPLIER' });
+    expect(supplierOfferHolderOf(holders[0])).toEqual({
+      id: 'both',
+      name: 'Velan Agencies',
+      kind: 'SUPPLIER',
+      city: 'Erode',
+      mobile: '9842261145',
+    });
+    // offerHolderOf (the Customer card's) is unchanged.
+    expect(offerHolderOf(holders[0])).toEqual({
+      id: 'both',
+      name: 'Velan Agencies',
+      kind: 'CUSTOMER',
+      areaName: 'MUSIRI',
+      mobile: '9843011223',
+    });
+  });
+
+  it('prefers a supplier among holders of one name, then the exact name', () => {
+    const shared = supplier({ id: 'shared', companyId: null, kind: 'LEDGER', isSupplier: false });
+    const customer = supplier({ id: 'cus', kind: 'CUSTOMER', isSupplier: false });
+    const sup = supplier({ id: 'sup' });
+    expect(supplierHolderOf('Velan Agencies', [shared, customer, sup])?.id).toBe('sup');
+    expect(supplierHolderOf('Velan Agencies', [shared, customer])?.id).toBe('cus');
+    expect(supplierHolderOf('Other', [sup])).toBeNull();
+  });
+
+  it('offers CITY then MOBILE, usable when free', () => {
+    const offer = buildSupplierNameOffer({
+      name: ' Velan Agencies ',
+      city: 'Salem',
+      mobile: '94433 00112',
+      holders: [supplier()],
+    });
+    expect(offer).toEqual({
+      holder: { id: 's1', name: 'Velan Agencies', kind: 'SUPPLIER', city: 'Erode', mobile: '9842261145' },
+      suggestions: [
+        { kind: 'CITY', name: 'Velan Agencies (Salem)', free: true, usable: true, reason: null, reasonText: null },
+        { kind: 'MOBILE', name: 'Velan Agencies (9443300112)', free: true, usable: true, reason: null, reasonText: null },
+      ],
+      looksSame: [],
+      offer: 'yes',
+    });
+  });
+
+  it('says NO_CITY / NO_MOBILE, TAKEN and TOO_LONG, and offer "no" when nothing is usable', () => {
+    const none = buildSupplierNameOffer({ name: 'Velan Agencies', city: ' ', mobile: '123', holders: [supplier()] });
+    expect(none.suggestions.map((s) => [s.kind, s.name, s.reason])).toEqual([
+      ['CITY', null, PARTY_NAME_OFFER_NO_CITY],
+      ['MOBILE', null, PARTY_NAME_OFFER_NO_MOBILE],
+    ]);
+    expect(none.suggestions[0].reasonText).toBe('There is no city to add to the name.');
+    expect(none.offer).toBe('no');
+
+    const taken = buildSupplierNameOffer({
+      name: 'Velan Agencies',
+      city: 'Salem',
+      mobile: null,
+      holders: [supplier(), supplier({ id: 'x', name: 'velan  agencies (SALEM)' })],
+    });
+    expect(taken.suggestions[0]).toMatchObject({ kind: 'CITY', free: false, usable: false, reason: PARTY_NAME_OFFER_TAKEN });
+
+    const long = 'V'.repeat(195);
+    const tooLong = buildSupplierNameOffer({ name: long, city: 'Salem', mobile: '9443300112', holders: [supplier({ name: long })] });
+    expect(tooLong.suggestions.map((s) => s.reason)).toEqual([PARTY_NAME_OFFER_TOO_LONG, PARTY_NAME_OFFER_TOO_LONG]);
+    expect(tooLong.offer).toBe('no');
+  });
+
+  it('leaves a suggestion out when the name already ends with that bracket', () => {
+    const offer = buildSupplierNameOffer({
+      name: 'Velan Agencies (Salem)',
+      city: 'salem',
+      mobile: '9443300112',
+      holders: [supplier({ name: 'Velan Agencies (Salem)' })],
+    });
+    expect(offer.suggestions.map((s) => s.kind)).toEqual(['MOBILE']);
+  });
+
+  it('warns the same city (case and spaces ignored) and the same phone for a supplier holder', () => {
+    const offer = buildSupplierNameOffer({
+      name: 'Velan Agencies',
+      city: '  ERODE ',
+      mobile: '98422-61145',
+      holders: [supplier()],
+    });
+    expect(offer.looksSame).toEqual([
+      {
+        by: 'CITY',
+        value: 'Erode',
+        code: PARTY_NAME_OFFER_SAME_CITY,
+        text: 'Looks like the same supplier: "Velan Agencies" is in the same city Erode.',
+      },
+      {
+        by: 'MOBILE',
+        value: '9842261145',
+        code: PARTY_NAME_OFFER_SAME_SUPPLIER_MOBILE,
+        text: 'Looks like the same supplier: "Velan Agencies" has the same phone 9842261145.',
+      },
+    ]);
+    // Warnings block nothing.
+    expect(offer.offer).toBe('yes');
+  });
+
+  it('adds the IS_CUSTOMER line for a customer holder, and nothing for an account', () => {
+    const customer = supplier({ kind: 'CUSTOMER', isSupplier: false, areaName: 'MUSIRI', phone: '9843011223' });
+    const offer = buildSupplierNameOffer({ name: 'Velan Agencies', city: 'Erode', mobile: '9843011223', holders: [customer] });
+    expect(offer.holder).toEqual({ id: 's1', name: 'Velan Agencies', kind: 'CUSTOMER', areaName: 'MUSIRI', mobile: '9843011223' });
+    expect(offer.looksSame).toEqual([
+      {
+        by: 'CUSTOMER',
+        value: 'Velan Agencies',
+        code: PARTY_NAME_OFFER_IS_CUSTOMER,
+        // User 12-12 (Qt P2-S): the line itself carries the "Also a supplier" words.
+        text: '"Velan Agencies" is a customer. Same party? Cancel and use "Also a supplier" on the Customer card: one account.',
+      },
+    ]);
+
+    const account = supplier({ kind: 'LEDGER', isSupplier: false });
+    const plain = buildSupplierNameOffer({ name: 'Velan Agencies', city: 'Erode', mobile: null, holders: [account] });
+    expect(plain.holder).toEqual({ id: 's1', name: 'Velan Agencies', kind: 'LEDGER' });
+    expect(plain.looksSame).toEqual([]);
+    expect(nameExistsParams(plain.holder, 'Velan Agencies')).toEqual({ holderWord: 'account', holder: 'Velan Agencies' });
+  });
+
+  it('words the lines from the catalogue once it is loaded', () => {
+    setErrorWording(
+      [
+        {
+          code: PARTY_NAME_OFFER_SAME_CITY,
+          lang: 'en',
+          variant: '',
+          title: 't',
+          line: 'Same city as {holder}: {city}.',
+          todo: 'd',
+        },
+      ] as never,
+      null,
+    );
+    const offer = buildSupplierNameOffer({ name: 'Velan Agencies', city: 'Erode', mobile: null, holders: [supplier()] });
+    expect(offer.looksSame[0].text).toBe('Same city as Velan Agencies: Erode.');
+  });
+
+  it('says "phone" for NO_MOBILE on the Supplier card (party=SUPPLIER), the customer words unchanged', () => {
+    expect(PARTY_NAME_OFFER_SUPPLIER_VARIANT).toEqual({ party: 'SUPPLIER' });
+    // Before the catalogue loads: the supplier fallback line.
+    const early = buildSupplierNameOffer({ name: 'Velan Agencies', city: 'Salem', mobile: '123', holders: [supplier()] });
+    expect(early.suggestions[1]).toEqual({
+      kind: 'MOBILE',
+      name: null,
+      free: false,
+      usable: false,
+      reason: PARTY_NAME_OFFER_NO_MOBILE,
+      reasonText: 'There is no 10-digit phone to add to the name.',
+    });
+
+    // With the catalogue: the supplier offer takes the party=SUPPLIER row, the customer offer
+    // the plain row; a code with no supplier row (NO_CITY) keeps its plain row on the supplier.
+    setErrorWording(
+      [
+        {
+          code: PARTY_NAME_OFFER_NO_MOBILE,
+          variant: '',
+          lang: 'en',
+          title: 'No mobile',
+          line: 'There is no 10-digit mobile to add to the name.',
+          todo: 'Type the mobile, or use the area.',
+        },
+        {
+          code: PARTY_NAME_OFFER_NO_MOBILE,
+          variant: 'party=SUPPLIER',
+          lang: 'en',
+          title: 'No phone',
+          line: 'There is no 10-digit phone to add to the name.',
+          todo: 'Type the Phone, or use the city.',
+        },
+        {
+          code: PARTY_NAME_OFFER_NO_CITY,
+          variant: '',
+          lang: 'en',
+          title: 'No city',
+          line: 'Plain no-city line.',
+          todo: 'd',
+        },
+      ],
+      'test',
+    );
+    const supplierOffer = buildSupplierNameOffer({ name: 'Velan Agencies', city: ' ', mobile: null, holders: [supplier()] });
+    expect(supplierOffer.suggestions.map((s) => s.reasonText)).toEqual([
+      'Plain no-city line.',
+      'There is no 10-digit phone to add to the name.',
+    ]);
+    const customerOffer = buildNameOffer({
+      name: 'Sri Murugan Stores',
+      areaId: null,
+      areaName: 'THOTTIYAM',
+      mobile: null,
+      holders: [],
+    });
+    expect(customerOffer.suggestions[1].reasonText).toBe('There is no 10-digit mobile to add to the name.');
+  });
+
+  it('the seed catalogue (2026-12-12.2): the Supplier card says phone and "Also a supplier", the Customer card is unchanged', () => {
+    const file = JSON.parse(
+      readFileSync(resolve(__dirname, '../../../prisma/seed/Error_Messages.json'), 'utf8'),
+    ) as { version: string; rows: (Omit<ErrorWordingRow, 'variant' | 'lang'> & { variant?: string; lang?: string })[] };
+    expect(file.version >= '2026-12-12.2').toBe(true);
+    setErrorWording(
+      file.rows.map((r) => ({ ...r, variant: r.variant ?? '', lang: r.lang ?? 'en' })),
+      file.version,
+    );
+    const customerHolder = supplier({ kind: 'CUSTOMER', isSupplier: false, areaName: 'MUSIRI', phone: '9843011223' });
+    const onSupplierCard = buildSupplierNameOffer({ name: 'Velan Agencies', city: ' ', mobile: null, holders: [customerHolder] });
+    expect(onSupplierCard.suggestions.map((s) => s.reasonText)).toEqual([
+      'There is no city to add to the name.',
+      'There is no 10-digit phone to add to the name.',
+    ]);
+    expect(onSupplierCard.looksSame.map((l) => l.text)).toEqual([
+      '"Velan Agencies" is a customer. Same party? Cancel and use "Also a supplier" on the Customer card: one account.',
+    ]);
+    expect(wordingFor({ code: PARTY_NAME_OFFER_NO_MOBILE, ...PARTY_NAME_OFFER_SUPPLIER_VARIANT })).toEqual({
+      title: 'No phone',
+      line: 'There is no 10-digit phone to add to the name.',
+      todo: 'Type the Phone, or use the city.',
+    });
+
+    const onCustomerCard = buildNameOffer({
+      name: 'Sri Murugan Stores',
+      areaId: null,
+      areaName: null,
+      mobile: '123',
+      holders: [],
+    });
+    expect(onCustomerCard.suggestions.map((s) => s.reasonText)).toEqual([
+      'There is no 10-digit mobile to add to the name.',
+    ]);
+    expect(wordingFor({ code: PARTY_NAME_OFFER_NO_MOBILE })).toEqual({
+      title: 'No mobile',
+      line: 'There is no 10-digit mobile to add to the name.',
+      todo: 'Type the mobile, or use the area.',
+    });
+  });
+
+  it('knows the ledger-name unique violation (both Prisma shapes), not others', () => {
+    expect(isLedgerNameUniqueViolation(Object.assign(new Error('x'), { code: 'P2002', meta: { target: 'uq_led_name_shared' } }))).toBe(true);
+    expect(
+      isLedgerNameUniqueViolation(
+        Object.assign(new Error('x'), {
+          code: 'P2010',
+          meta: { code: '23505', message: 'Key (led_company_id, lower((led_name)::text))=(…) already exists.' },
+        }),
+      ),
+    ).toBe(true);
+    expect(isLedgerNameUniqueViolation(Object.assign(new Error('x'), { code: 'P2002', meta: { target: ['sup_id'] } }))).toBe(false);
+    expect(isLedgerNameUniqueViolation(new Error('x'))).toBe(false);
   });
 });
