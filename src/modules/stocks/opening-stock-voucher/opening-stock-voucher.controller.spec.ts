@@ -48,9 +48,18 @@ describe('OpeningStockVoucherController', () => {
     cancel: jest.Mock;
     importLines: jest.Mock;
     reconcile: jest.Mock;
+    validateDates: jest.Mock;
   };
   let lookup: { lookupItem: jest.Mock };
   let controller: OpeningStockVoucherController;
+  /** menu 44 rights of the caller (P2-2 Q5): all granted unless a test takes one away. */
+  let rights: Record<string, boolean>;
+  const prisma = {
+    $queryRaw: jest.fn(async () => [{
+      um_can_view: rights.view, um_can_create: rights.create, um_can_edit: rights.edit, um_can_delete: false, um_can_print: false, um_can_export: false,
+      um_can_post: rights.post, um_can_cancel: rights.cancel, um_can_amend: false, um_can_override: false, um_can_retender: false,
+    }]),
+  };
 
   beforeEach(() => {
     service = {
@@ -61,12 +70,37 @@ describe('OpeningStockVoucherController', () => {
       cancel: jest.fn(),
       importLines: jest.fn(),
       reconcile: jest.fn().mockResolvedValue({ items: [], meta: { limit: 200, offset: 0 } }),
+      validateDates: jest.fn().mockResolvedValue([]),
     };
     lookup = { lookupItem: jest.fn() };
+    rights = { view: true, create: true, edit: true, post: true, cancel: true };
     controller = new OpeningStockVoucherController(
       service as unknown as StockVoucherService,
       lookup as unknown as OpeningStockLookupService,
+      prisma as never,
+      { getUserId: () => USER_ID } as never,
     );
+  });
+
+  // ── menu 44 rights (txn date rule P2-2, owner Q5) ───────────────────────────
+  describe('rights on menu 44', () => {
+    it('a save of a new opening needs Create; with status POSTED also Post (403 OPS_RIGHT_POST)', async () => {
+      service.save.mockResolvedValue({ header: {}, lines: [], rowsPosted: null });
+      rights.post = false;
+      await controller.save({ header: {}, lines: [] } as unknown as SaveOpeningStockVoucherDto);
+      const refusal = await refusalOf(controller.save({ header: { status: 'POSTED' }, lines: [] } as unknown as SaveOpeningStockVoucherDto));
+      expect(refusal.status).toBe(403);
+      expect((refusal.body as { errors: { code: string }[] }).errors[0].code).toBe('OPS_RIGHT_POST');
+    });
+    it('an edit (svhId sent) needs Edit; cancel needs Cancel; the reads need View', async () => {
+      rights.edit = false;
+      expect((await refusalOf(controller.save({ header: { svhId: SVH_ID }, lines: [] } as unknown as SaveOpeningStockVoucherDto))).status).toBe(403);
+      rights.cancel = false;
+      expect(((await refusalOf(controller.cancel({ ...REF, reason: 'x' } as never))).body as { errors: { code: string }[] }).errors[0].code).toBe('OPS_RIGHT_CANCEL');
+      rights.view = false;
+      expect(((await refusalOf(controller.load(REF as never))).body as { errors: { code: string }[] }).errors[0].code).toBe('OPS_RIGHT_VIEW');
+      expect(service.save).not.toHaveBeenCalled();
+    });
   });
 
   /** The rule record handed to the service on its first call of `method`. */
@@ -135,6 +169,15 @@ describe('OpeningStockVoucherController', () => {
       expect(lookup.lookupItem).toHaveBeenCalledWith(query);
     });
 
+    it('answers without any menu-44 right: the picker is shared by the purchase / stock screens (review 12-12 B1)', async () => {
+      rights.view = false;
+      rights.create = false;
+      rights.edit = false;
+      lookup.lookupItem.mockResolvedValue({ itemId: ITEM_ID, itemName: 'Milk 500ml', alreadyOpened: false } as unknown as OpeningStockItemLookup);
+      await expect(controller.lookupItem(query)).resolves.toMatchObject({ success: true });
+      expect(lookup.lookupItem).toHaveBeenCalledWith(query);
+    });
+
     it('puts the already-opened warning in the message as well as the flag', async () => {
       lookup.lookupItem.mockResolvedValue({
         itemId: ITEM_ID,
@@ -197,10 +240,11 @@ describe('OpeningStockVoucherController', () => {
       const rows = [problem(1, null), problem(2, 'lot is held'), problem(3, 'no cost')];
       service.validate.mockResolvedValue(rows);
 
-      await expect(controller.validate(REF)).resolves.toEqual({
+      await expect(controller.validate(REF, {})).resolves.toEqual({
         success: true,
         message: '2 of 3 lines have problems',
         data: rows,
+        dateRefusals: [],
       });
       expect(service.validate).toHaveBeenCalledWith(
         expect.objectContaining({ voucherType: 'OPENING' }),
@@ -214,9 +258,18 @@ describe('OpeningStockVoucherController', () => {
     it('says every line is clean when none has a problem', async () => {
       service.validate.mockResolvedValue([problem(1, null), problem(2, null)]);
 
-      await expect(controller.validate(REF)).resolves.toMatchObject({
+      await expect(controller.validate(REF, {})).resolves.toMatchObject({
         message: 'All 2 lines are clean',
       });
+    });
+
+    it('P2-2: lists the date refusals beside the lines, and says so first in the message', async () => {
+      service.validate.mockResolvedValue([problem(1, null)]);
+      const refusal = { field: 'docDate', code: 'TXN_DATE_BOOKS_LOCKED', message: 'locked', params: { date: '01/04/2026', lockDate: '01/04/2026', firstDate: '02/04/2026' } };
+      service.validateDates.mockResolvedValue([refusal]);
+      const out = await controller.validate(REF, {});
+      expect(out.message).toBe('1 date problem(s); All 1 lines are clean');
+      expect(out.dateRefusals).toEqual([expect.objectContaining(refusal)]);
     });
   });
 

@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { looseSearchSql } from 'src/common/search/loose-search';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
-import type { TxnDateMode } from 'src/modules/txn-date/txn-date.types';
+import type { TxnDateMode, TxnDateRefusal } from 'src/modules/txn-date/txn-date.types';
+import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { AuditLogService } from 'src/modules/audit-log/audit-log.service';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
@@ -500,7 +501,8 @@ export class StockVoucherService {
         this.assertDraft(rules, existing);
       }
       // Txn date rule (P2-2 Opening Stock): a draft is judged NEW at every
-      // save, under the row lock and before any write (plan §5.9 case 1).
+      // save, under the row lock and before any write (plan §5.9 case 1); the
+      // lines' mfg dates ≤ the document date (Q9) in the same 422.
       await this.assertTxnDate(tx, rules, {
         companyId: header.companyId,
         branchId: header.branchId,
@@ -508,6 +510,7 @@ export class StockVoucherService {
         docDate: header.docDate,
         userId: actor,
         mode: 'NEW',
+        lines: dto.lines,
       });
       // Notes 150 #2 — ONE FREEZE PER GODOWN AT A TIME, refused at save. The
       // preflight and the posting guard each exclude only the document being
@@ -910,8 +913,11 @@ export class StockVoucherService {
     // "Already opened" keys on the YEAR, so an opening filed under 2027-2028 but
     // dated 2026-04-01 passed beside an opening of the same holding in
     // 2026-2027, and the holding was opened twice for one date.
+    // Txn date rule P2-2 (Addendum 12-12): a type with a txnDateKind (Opening Stock) is judged by the shared guard in the
+    // transaction (TXN_DATE_OUTSIDE_YEAR on the fiscal_years row, field docDate) — this April–March check is retired for it,
+    // so it no longer shadows the guard's coded refusal. The unwired types keep it until P2-3.
     const dateYear = accYearOfDate(header.docDate);
-    if (dateYear !== header.accYear.trim()) {
+    if (!rules.txnDateKind && dateYear !== header.accYear.trim()) {
       errors.push({
         field: 'docDate',
         code: StockErrorCode.DOC_DATE_OUTSIDE_YEAR,
@@ -3197,7 +3203,8 @@ export class StockVoucherService {
       const locked = await this.loadForWrite(tx, rules, svhId, accYear, companyId, branchId);
       this.assertDraft(rules, locked);
       this.assertDocDateInYear(rules, locked.docDate, accYear);
-      // Txn date rule: the draft's own date, judged NEW at the post too.
+      // Txn date rule: the draft's own date, judged NEW at the post too, with
+      // its stored lines' mfg dates (P2-2 Q9).
       await this.assertTxnDate(tx, rules, {
         companyId,
         branchId,
@@ -3205,6 +3212,7 @@ export class StockVoucherService {
         docDate: locked.docDate,
         userId: actor,
         mode: 'NEW',
+        lines: rules.txnDateKind ? await this.storedLineMfgDates(tx, svhId, accYear) : undefined,
       });
       await this.lockForPreflight(tx, rules, svhId, accYear);
       // Notes 151 #5 — the type's own rules first, over the LOCKED rows.
@@ -3388,8 +3396,9 @@ export class StockVoucherService {
     const cancelledOn = new Date();
     const rowsReversed = await this.prisma.$transaction(async (tx) => {
       // Txn date rule: a cancel is judged on the STORED date (not in locked
-      // books, not in a closed year) before anything is reversed.
-      if (rules.txnDateKind) {
+      // books, not in a closed year) before anything is reversed. P2-2
+      // (Addendum 12-12): only a POSTED document — a DRAFT moved no stock.
+      if (rules.txnDateKind && !isDraft) {
         await this.assertTxnDate(tx, rules, {
           companyId,
           branchId,
@@ -4263,21 +4272,105 @@ export class StockVoucherService {
       docDate: string;
       userId: string;
       mode: Extract<TxnDateMode, 'NEW' | 'CANCEL'>;
+      /** P2-2 Q9: the lines whose mfg dates must not be after the document date (field lines.{i}.mfgDate). */
+      lines?: readonly { mfgDate?: string | null }[];
     },
   ): Promise<void> {
-    if (!rules.txnDateKind) {
-      return;
+    const refusals = await this.txnDateRefusals(client, rules, c);
+    if (refusals.length > 0) {
+      throwTxnDate(refusals);
     }
-    await this.txnDate.assertDocDate(client, {
-      companyId: c.companyId,
-      branchId: c.branchId,
-      accYear: c.accYear.trim(),
-      docDate: c.docDate,
-      field: 'docDate',
-      userId: c.userId,
-      kind: rules.txnDateKind,
-      mode: c.mode,
-      storedDate: c.mode === 'CANCEL' ? c.docDate : null,
+  }
+  /**
+   * Every date refusal a type with a txnDateKind would meet (never throws; warnings dropped): the document date, and on a
+   * NEW judgement the lines' mfg dates ≤ it (P2-2 Q9, TXN_PARTY_DATE_AFTER_DOC label "mfg date", strict: a SETUP document
+   * is not a live one, so no night rule). No new expiry rule: expired opening stock is real stock.
+   */
+  private async txnDateRefusals(
+    client: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    rules: StockVoucherTypeRules,
+    c: {
+      companyId: string;
+      branchId: string;
+      accYear: string;
+      docDate: string;
+      userId: string;
+      mode: Extract<TxnDateMode, 'NEW' | 'CANCEL'>;
+      lines?: readonly { mfgDate?: string | null }[];
+    },
+  ): Promise<TxnDateRefusal[]> {
+    if (!rules.txnDateKind) {
+      return [];
+    }
+    const docDate = c.docDate.slice(0, 10);
+    const out = (
+      await this.txnDate.checkDocDate(client, {
+        companyId: c.companyId,
+        branchId: c.branchId,
+        accYear: c.accYear.trim(),
+        docDate,
+        field: 'docDate',
+        userId: c.userId,
+        kind: rules.txnDateKind,
+        mode: c.mode,
+        storedDate: c.mode === 'CANCEL' ? docDate : null,
+      })
+    ).filter((r) => !r.warning);
+    if (c.mode !== 'CANCEL') {
+      (c.lines ?? []).forEach((line, index) => {
+        out.push(
+          ...this.txnDate.checkPartyDate({ docDate, partyDate: line.mfgDate?.slice(0, 10) ?? null, field: `lines.${index}.mfgDate`, label: 'mfg date' }),
+        );
+      });
+    }
+    return out;
+  }
+  /** A stored document's lines in the screen's order (line, split), with their mfg dates — for the post / validate judgement. */
+  private async storedLineMfgDates(
+    client: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    svhId: string,
+    accYear: string,
+  ): Promise<{ sviId: string; lineNo: number; mfgDate: string | null }[]> {
+    const rows = await client.$queryRaw<{ svi_id: string; line_no: number; mfg: string | null }[]>`
+      SELECT svi_id, svi_line_no AS line_no, to_char(svi_mfg_date, 'YYYY-MM-DD') AS mfg
+        FROM stock.stock_voucher_item
+       WHERE svi_voucher_id = ${svhId}::uuid AND svi_acc_year = ${accYear}::bpchar AND svi_is_deleted = false
+       ORDER BY svi_line_no, svi_split_no`;
+    return rows.map((r) => ({ sviId: r.svi_id, lineNo: Number(r.line_no), mfgDate: r.mfg }));
+  }
+  /**
+   * Txn date rule P2-2 (Addendum 12-12): GET /validate of a type with a txnDateKind also answers the date refusals its POST
+   * would meet — a DRAFT's stored date judged NEW, its stored lines' mfg dates (Q9). A POSTED / CANCELLED document: none.
+   * Each item: { field, code, message, params, rule?, lineNo?, sviId? } (lineNo / sviId on a line's mfg refusal).
+   */
+  async validateDates(
+    rules: StockVoucherTypeRules,
+    svhId: string,
+    accYear: string,
+    companyId: string,
+    branchId: string,
+  ): Promise<(TxnDateRefusal & { lineNo?: number; sviId?: string })[]> {
+    if (!rules.txnDateKind) {
+      return [];
+    }
+    const head = await this.loadHeaderOrThrow(rules, svhId, accYear, companyId, branchId);
+    if (head.svhStatus !== 'DRAFT') {
+      return [];
+    }
+    const lines = await this.storedLineMfgDates(this.prisma, svhId, accYear);
+    const refusals = await this.txnDateRefusals(this.prisma, rules, {
+      companyId,
+      branchId,
+      accYear,
+      docDate: head.svhDocDate.toISOString().slice(0, 10),
+      userId: this.actorOf(undefined),
+      mode: 'NEW',
+      lines,
+    });
+    return refusals.map((r) => {
+      const m = /^lines\.(\d+)\./.exec(r.field);
+      const line = m ? lines[Number(m[1])] : undefined;
+      return line ? { ...r, lineNo: line.lineNo, sviId: line.sviId } : r;
     });
   }
   /**
@@ -4289,6 +4382,10 @@ export class StockVoucherService {
     docDate: string,
     accYear: string,
   ): void {
+    // Txn date rule P2-2: retired for a type with a txnDateKind — the guard right after it judges the year (TXN_DATE_OUTSIDE_YEAR).
+    if (rules.txnDateKind) {
+      return;
+    }
     const dateYear = accYearOfDate(docDate);
     if (dateYear !== accYear.trim()) {
       throwStockUnprocessable<StockErrorDetail, StockErrorResponse>(

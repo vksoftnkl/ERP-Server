@@ -42,7 +42,7 @@ describe('PO save — another company\'s supplier (D5)', () => {
     });
     const tx = { $queryRaw: queryRaw, $executeRaw: jest.fn(), purOrder: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() } };
     const prisma = { $queryRaw: queryRaw, $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)) };
-    const service = new PurchaseOrderService(prisma as unknown as PrismaService, { getUserId: () => 'u1' } as unknown as RequestContextService, {} as AuditLogService);
+    const service = new PurchaseOrderService(prisma as unknown as PrismaService, { getUserId: () => 'u1' } as unknown as RequestContextService, {} as AuditLogService, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-12', calendarToday: '2026-12-12' }), businessToday: async () => '2026-12-12', yearHolding: async () => null } as never);
     return { tx, service };
   }
 
@@ -72,7 +72,7 @@ describe('PO approve — another company\'s supplier (review NIT 7)', () => {
     const cur = { poId: 'p1', poAccYear: '2026-2027', poRefno: 'PO/1', poStatus: 'POSTED', poApprovalStatus: 'AWAITING', poSupplierId: 's', poCompanyId: AMAZON, poBranchId: 'b', poNetAmt: D(100) };
     const tx = { $queryRaw: queryRaw, purOrder: { findFirst: jest.fn().mockResolvedValue(cur), update: jest.fn().mockRejectedValue(new Error('WRITE_REACHED')) } };
     const prisma = { $queryRaw: queryRaw, $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)) };
-    const service = new PurchaseOrderService(prisma as unknown as PrismaService, { getUserId: () => 'u1' } as unknown as RequestContextService, {} as AuditLogService);
+    const service = new PurchaseOrderService(prisma as unknown as PrismaService, { getUserId: () => 'u1' } as unknown as RequestContextService, {} as AuditLogService, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-12', calendarToday: '2026-12-12' }), businessToday: async () => '2026-12-12', yearHolding: async () => null } as never);
     return { tx, service };
   }
   it('approve: 422 PUR_SUPPLIER_OTHER_COMPANY before any write', async () => {

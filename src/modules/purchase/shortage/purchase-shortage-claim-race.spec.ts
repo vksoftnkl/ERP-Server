@@ -92,11 +92,11 @@ const ctx = { getUserId: () => 'u1' };
 
 function shortageSvc(db: FakeDb, owner: Owner) {
   const prisma = { $transaction: (fn: (tx: any) => Promise<unknown>) => db.transaction(owner, fn) };
-  return new PurchaseShortageService(prisma as never, ctx as never, vouchers as never, {} as never);
+  return new PurchaseShortageService(prisma as never, ctx as never, vouchers as never, {} as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-12', calendarToday: '2026-12-12' }), businessToday: async () => '2026-12-12', yearHolding: async () => null } as never);
 }
 function returnSvc(db: FakeDb, owner: Owner) {
   const prisma = { $transaction: (fn: (tx: any) => Promise<unknown>) => db.transaction(owner, fn) };
-  return new PurchaseReturnService(prisma as never, ctx as never, vouchers as never, {} as never, {} as never, {} as never);
+  return new PurchaseReturnService(prisma as never, ctx as never, vouchers as never, {} as never, {} as never, {} as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-12', calendarToday: '2026-12-12' }), businessToday: async () => '2026-12-12', yearHolding: async () => null } as never);
 }
 
 async function race(db: FakeDb, a: () => Promise<unknown>, b: () => Promise<unknown>) {

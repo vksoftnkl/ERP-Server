@@ -9,6 +9,7 @@ import {
   assertAccYearWritable,
   isBalanceSheetNature,
   loadVisibleLedgers,
+  openingDateRefusals,
   type OpeningWriteClient,
   type VisibleLedger,
 } from './opening-balance.guards';
@@ -23,6 +24,8 @@ import {
   ZERO,
 } from './opening-balance.utils';
 import { CarryForwardDto } from './dto/carry-forward.dto';
+import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
+import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
 import {
   OPENING_BILL_TYPE,
   OPENING_SRC_DOC_TYPE,
@@ -48,6 +51,7 @@ export class CarryForwardService {
     private readonly prisma: PrismaService,
     private readonly openingBalanceService: OpeningBalanceService,
     private readonly requestContextService: RequestContextService,
+    private readonly txnDate: TxnDateService,
   ) {}
 
   async run(dto: CarryForwardDto): Promise<CarryForwardPayload> {
@@ -72,6 +76,14 @@ export class CarryForwardService {
         // Only the year being WRITTEN to must be open. The year being read from
         // is normally closed — that is what makes it ready to carry.
         await assertAccYearWritable(tx, dto.companyId, toAccYear, 'toAccYear');
+        // txn date rule P2-2: the year being written is judged as a SETUP document on ITS books-begin date (set up, OPEN, not
+        // in the books lock, the tick when that date is before today). Carried bills keep their own (earlier) dates.
+        const { refusals } = await openingDateRefusals(this.txnDate, tx, {
+          companyId: dto.companyId, branchId, accYear: toAccYear, field: 'toAccYear', userId: this.requestContextService.getUserId() ?? '',
+        });
+        if (refusals.length > 0) {
+          throwTxnDate(refusals);
+        }
 
         const ledgers = await loadVisibleLedgers(tx, dto.companyId);
 

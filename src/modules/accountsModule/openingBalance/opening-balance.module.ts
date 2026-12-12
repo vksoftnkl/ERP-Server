@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AppSettingsModule } from '../../settings/appSettings/app-settings.module';
+import { TxnDateModule } from '../../txn-date/txn-date.module';
 import { OpeningBalanceController } from './opening-balance.controller';
 import { OpeningBalanceExceptionFilter } from './opening-balance-exception.filter';
 import { OpeningBalanceService } from './opening-balance.service';
@@ -7,7 +8,7 @@ import { BillWiseService } from './bill-wise.service';
 import { CarryForwardService } from './carry-forward.service';
 
 @Module({
-  imports: [AppSettingsModule],
+  imports: [AppSettingsModule, TxnDateModule],
   controllers: [OpeningBalanceController],
   providers: [
     OpeningBalanceService,

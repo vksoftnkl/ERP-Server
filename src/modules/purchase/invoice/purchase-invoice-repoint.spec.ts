@@ -140,7 +140,9 @@ describe('repointPlaceholderGrns (PH-05)', () => {
 describe('PurchaseInvoiceService — the placeholder as the bill\'s supplier (N4)', () => {
   function svc(queryRaw: jest.Mock, tx: Record<string, unknown>) {
     const prisma = { $queryRaw: queryRaw, $transaction: jest.fn((fn: (t: unknown) => unknown) => fn({ $queryRaw: queryRaw, ...tx })) };
-    return new PurchaseInvoiceService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+    // txn date rule P2-2: a date judge that passes everything (purchase-invoice-dates.spec.ts judges the dates)
+    const txnDate = { checkDocDate: jest.fn(async () => []), checkPartyDate: jest.fn(() => []), partyDateDays: jest.fn(async () => ({ today: '2026-12-02', calendarToday: '2026-12-02' })) };
+    return new PurchaseInvoiceService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, {} as never, {} as never, txnDate as never);
   }
   const placeholderHit = (a: unknown) => sqlText(a).includes('FROM public.app_setting_value') ? Promise.resolve([{ id: PH }]) : null;
 

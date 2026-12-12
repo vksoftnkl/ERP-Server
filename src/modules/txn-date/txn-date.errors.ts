@@ -21,6 +21,9 @@ export const TXN_DATE_ERR = {
   PARTY_DATE_FUTURE: 'TXN_PARTY_DATE_FUTURE',
   PLAN_DATE_BEFORE_DOC: 'TXN_PLAN_DATE_BEFORE_DOC',
   CLOCK_BEHIND: 'TXN_CLOCK_BEHIND_LAST_ENTRY',
+  /** P2-2 (owner Q8, 12-12): a document dated before the document it comes from (PE before its GRN, a return before its
+   *  bill / GRN, a Shortage Receipt before the GRN / bill whose short it receives). Not a PE made from a PO only. */
+  BEFORE_SOURCE: 'TXN_DATE_BEFORE_SOURCE',
   /** P2-4 adds the catalogue rows of these two (§3.2); the guard already knows them. */
   MOBILE_DATE_TOO_OLD: 'TXN_MOBILE_DATE_TOO_OLD',
   EINV_DATE_TOO_OLD: 'SALES_EINV_DATE_TOO_OLD',

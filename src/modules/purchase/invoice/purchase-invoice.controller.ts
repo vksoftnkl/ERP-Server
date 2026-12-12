@@ -22,7 +22,8 @@ export class PurchaseInvoiceController {
 
   @Post('save')
   @Version(API_VERSION)
-  @ApiOperation({ summary: 'Save a purchase invoice draft; header.post = true saves and posts in one transaction (stock in, books, bill-wise, shortage).' })
+  @ApiOperation({ summary: 'Save a purchase invoice draft; header.post = true saves and posts in one transaction (stock in, books, bill-wise, shortage).',
+    description: 'Txn date rule (P2-2): 422 with every date refusal in errors[] { field, code, message, params, rule? } on EVERY save, the draft included (owner PE-A12), before anything else — field header.docDate: TXN_YEAR_NOT_SET_UP, VCH_YEAR_CLOSED, TXN_DATE_OUTSIDE_YEAR (rule BOOKS_BEGIN), TXN_DATE_FUTURE, TXN_DATE_BOOKS_LOCKED, TXN_DATE_NO_RIGHT, TXN_DATE_BEYOND_USER_DAYS, TXN_CLOCK_BEHIND_LAST_ENTRY, TXN_DATE_BEFORE_SOURCE (params date, sourceLabel GRN, sourceRef, sourceDate: dated before the latest GRN its lines bill; a bill from a PO only is not judged); TXN_PARTY_DATE_AFTER_DOC on header.supplierInvDate / header.goodsReceivedOn / header.ewbDate / header.transport.lrDate / lines.{i}.allocs.{k}.mfgDate (direct lines; header.transport omitted on a re-save = the stored LR date). A party date may be the IST calendar day between midnight and the cut-off on a bill dated the business day. A re-saved draft is locked and judged under its stored company / branch.' })
   async save(@Body() dto: SavePurchaseInvoiceDto) {
     await this.right(dto.header.piId ? 'edit' : 'create', 'save a purchase invoice');
     if (dto.header.post) await this.right('post', 'post a purchase invoice');
@@ -34,7 +35,8 @@ export class PurchaseInvoiceController {
 
   @Post('validate')
   @Version(API_VERSION)
-  @ApiOperation({ summary: 'The server calculation of a bill (lines, charges, ITC, short, landed cost, net payable) — nothing is written. Also the WARN / REFUSE strip (warnings[], refusals[]: code, level, lineNo, field, message, needsRight), the per-line check{} and the derived header (bill from, place of supply, reverse charge, agent, due dates).' })
+  @ApiOperation({ summary: 'The server calculation of a bill (lines, charges, ITC, short, landed cost, net payable) — nothing is written. Also the WARN / REFUSE strip (warnings[], refusals[]: code, level, lineNo, field, message, needsRight), the per-line check{} and the derived header (bill from, place of supply, reverse charge, agent, due dates).',
+    description: 'Txn date rule (P2-2): the date refusals of a save are listed FIRST in refusals[] (level REFUSE, field, params, rule?), never thrown — the codes and fields of /save.' })
   async validate(@Body() dto: SavePurchaseInvoiceDto) {
     await this.right('view', 'calculate a purchase invoice');
     return { success: true, message: 'Purchase invoice calculated', data: await this.service.preview(dto) };
@@ -42,7 +44,8 @@ export class PurchaseInvoiceController {
 
   @Post('post')
   @Version(API_VERSION)
-  @ApiOperation({ summary: 'Post a saved draft. overrideWarnings (Override right on menu 24) posts past the WARN items that need it — PUR_RATE_ABOVE_PO: no payment hold — and logs it (WARN_OVERRIDE).' })
+  @ApiOperation({ summary: 'Post a saved draft. overrideWarnings (Override right on menu 24) posts past the WARN items that need it — PUR_RATE_ABOVE_PO: no payment hold — and logs it (WARN_OVERRIDE).',
+    description: 'Txn date rule (P2-2): the STORED draft is locked (FOR UPDATE) and judged as a new document — its doc date (header.docDate codes of /save), its GRNs (TXN_DATE_BEFORE_SOURCE) and its stored supplier invoice / goods received / e-way bill / LR / mfg dates (TXN_PARTY_DATE_AFTER_DOC) — one 422 before anything.' })
   async post(@Body() dto: PostPurchaseInvoiceDto) {
     await this.right('post', 'post a purchase invoice');
     if (dto.overrideWarnings) await this.right('override', 'post a purchase invoice past its warnings');
@@ -95,7 +98,8 @@ export class PurchaseInvoiceController {
 
   @Post('cancel')
   @Version(API_VERSION)
-  @ApiOperation({ summary: 'Cancel a posted bill nothing has paid or adjusted: stock out, voucher reversed, bill-wise and shortage rows withdrawn.' })
+  @ApiOperation({ summary: 'Cancel a posted bill nothing has paid or adjusted: stock out, voucher reversed, bill-wise and shortage rows withdrawn.',
+    description: 'Txn date rule (P2-2): reversed on its own date — 422 field header.docDate TXN_DATE_BOOKS_LOCKED rule CHANGE when that day is in locked books, VCH_YEAR_CLOSED when its year is not OPEN. No Change date right needed.' })
   async cancel(@Body() dto: CancelPurchaseInvoiceDto) {
     await this.right('cancel', 'cancel a purchase invoice');
     const data = await this.service.cancel(dto);

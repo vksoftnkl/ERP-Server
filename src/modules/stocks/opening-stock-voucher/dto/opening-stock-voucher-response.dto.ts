@@ -674,6 +674,14 @@ export class OpeningStockValidateSuccessDto {
 
   @ApiProperty({ type: OpeningStockLineProblemDto, isArray: true })
   data!: OpeningStockLineProblemDto[];
+
+  @ApiProperty({
+    description:
+      'Txn date rule P2-2: the date refusals the POST of this DRAFT would meet — { field (docDate | lines.{i}.mfgDate), code, message, params, rule?, lineNo?, sviId?, user { title, line, todo } }. Empty for a posted / cancelled document.',
+    type: 'array',
+    items: { type: 'object' },
+  })
+  dateRefusals!: Record<string, unknown>[];
 }
 
 export class OpeningStockPostSuccessDto {

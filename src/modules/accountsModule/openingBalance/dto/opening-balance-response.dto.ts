@@ -178,7 +178,10 @@ export class OpeningBalanceSavePayloadDto {
   @ApiProperty({ example: 42 })
   created!: number;
 
-  @ApiProperty({ example: 3 })
+  @ApiProperty({
+    example: 3,
+    description: 'Saved rows this save changed. A saved row sent back unchanged is not written and not counted (12-12).',
+  })
   updated!: number;
 
   @ApiProperty({ example: 2, description: 'Zero-amount rows — no row is written for them.' })
@@ -302,7 +305,9 @@ export class OpeningBillsSavePayloadDto extends OpeningBillsPayloadDto {
   @ApiProperty()
   created!: number;
 
-  @ApiProperty()
+  @ApiProperty({
+    description: 'Saved open bills this save changed. A bill sent back unchanged is not written and not counted (12-12).',
+  })
   updated!: number;
 
   @ApiProperty()

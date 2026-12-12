@@ -10,7 +10,8 @@ export type TxnDateMode = 'NEW' | 'AMEND' | 'CANCEL';
 
 export interface DocDateCheck {
   companyId: string;
-  branchId: string;
+  /** null = a company-wide document (an Opening Balance for the whole company, P2-2); only rule 9 needs a branch. */
+  branchId: string | null;
   /** The document's own year: the STORED one on amend / cancel. */
   accYear: string;
   /** 'YYYY-MM-DD' — the new date on amend. */

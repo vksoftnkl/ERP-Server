@@ -23,7 +23,7 @@ describe('PO save (also confirm / amend / clone / merge — they save through sa
     const prisma = { $queryRaw: queryRaw, $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)) };
     const dto: SavePurchaseOrderDto = { header: { companyId: 'c', branchId: 'b', accYear: '2026-2027', deviceId: 'd', supplierId: PH, docDate: '2026-12-02' },
                                         lines: [{ lineNo: 1, itemId: 'i', uomId: 'u', qty: 6, rate: 50 }] };
-    const e = await errOf(new PurchaseOrderService(prisma as never, { getUserId: () => 'u1' } as never, {} as never).save(dto));
+    const e = await errOf(new PurchaseOrderService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-12', calendarToday: '2026-12-12' }), businessToday: async () => '2026-12-12', yearHolding: async () => null } as never).save(dto));
     expect(e.getStatus()).toBe(422);
     expect(codeOf(e)).toMatchObject({ code: 'PUR_UNKNOWN_SUPPLIER_NOT_HERE', field: 'header.supplierId' });
     expect(tx.purOrder.create).not.toHaveBeenCalled();
@@ -34,7 +34,7 @@ describe('Shortage Receipt / close', () => {
   const hit = jest.fn((a: unknown) => Promise.resolve(sqlText(a).includes('FROM public.app_setting_value') ? [{ id: PH }] : []));
   function svc(tx: Record<string, unknown>) {
     const prisma = { $queryRaw: hit, $transaction: jest.fn((fn: (t: unknown) => unknown) => fn({ $queryRaw: hit, ...tx })) };
-    return new PurchaseShortageService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never);
+    return new PurchaseShortageService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-12', calendarToday: '2026-12-12' }), businessToday: async () => '2026-12-12', yearHolding: async () => null } as never);
   }
   it('receipt save for the placeholder → 422 on header.supplierId, before the shortages are read', async () => {
     const e = await errOf(svc({}).save({ header: { companyId: 'c', branchId: 'b', accYear: '2026-2027', deviceId: 'd', supplierId: PH, godownId: 'g', docDate: '2026-12-02' },

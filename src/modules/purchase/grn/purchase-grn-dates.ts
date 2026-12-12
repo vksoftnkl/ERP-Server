@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { readDayCutoff } from 'src/modules/txn-date/business-day';
+import { dayOf } from '../common/purchase-doc-dates';
 import type { TxnDateService } from 'src/modules/txn-date/txn-date.service';
 import type { TxnDateMode, TxnDateRefusal } from 'src/modules/txn-date/txn-date.types';
 
@@ -32,6 +32,8 @@ import type { TxnDateMode, TxnDateRefusal } from 'src/modules/txn-date/txn-date.
  */
 
 type Db = Pick<Prisma.TransactionClient, '$queryRaw'>;
+// P2-2: the time helpers live in common/purchase-doc-dates.ts (the Shortage Receipt composes receivedAt the same way)
+export { businessDayOf, dayOf, receivedAtClock, receivedAtOnDocDate } from '../common/purchase-doc-dates';
 export type GrnDateGuard = Pick<TxnDateService, 'checkDocDate' | 'checkPartyDate' | 'partyDateDays'>;
 
 export const GRN_DATE_FIELD = {
@@ -43,9 +45,6 @@ export const GRN_DATE_FIELD = {
 
 /** `lines.{i}.allocs.{k}.mfgDate` — i, k 0-based (the line's / batch row's place in the request). */
 export const grnMfgField = (line: number, row: number) => `lines.${line}.allocs.${row}.mfgDate`;
-
-/** 'YYYY-MM-DD' of a date / date-time text; null for blank. */
-export const dayOf = (v: string | null | undefined): string | null => (v && v.trim() ? v.trim().slice(0, 10) : null);
 
 export interface GrnMfgDate {
   /** 0-based line index. */
@@ -108,46 +107,6 @@ export function mfgDatesOf(lines: { allocs?: { mfgDate?: string | null }[] | nul
     if (date) out.push({ line: i, row: k, date });
   }));
   return out;
-}
-
-/** Asia/Kolkata is UTC+05:30 all year. */
-const IST_MS = 330 * 60_000;
-
-/** 'HH:MM' → minutes (the till cut-off, already normalized by readDayCutoff); anything else → 0. */
-const cutoffMinutes = (cutoff: string): number => {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(cutoff.trim());
-  return m ? Number(m[1]) * 60 + Number(m[2]) : 0;
-};
-
-/** The business day an instant belongs to: (IST) − till.day_cutoff, as businessDateAt computes it in SQL. */
-export function businessDayOf(at: Date, cutoff: string): string {
-  return new Date(at.getTime() + IST_MS - cutoffMinutes(cutoff) * 60_000).toISOString().slice(0, 10);
-}
-
-/**
- * header.receivedAt follows docDate (§5.8: one date-time widget on the screen), composed by BUSINESS day (review 04-12):
- * the received moment is the one whose business day (IST − till.day_cutoff) is docDate, at the sent IST time of day —
- * a time before the cut-off lands on docDate + 1, any other on docDate. The screen sends docDate + the time of day, so
- * 04/12 02:00 on a 04/12 GRN is 05/12 02:00; a value already on that business day is kept as sent. Never after `now`
- * (NIT 9: a draft received 03/12 18:00, re-dated 04/12 and saved at 10:00 stores 04/12 10:00).
- */
-export function receivedAtOnDocDate(docDate: string, at: Date, cutoff: string, now: Date): Date {
-  const doc = dayOf(docDate);
-  if (!doc || Number.isNaN(at.getTime())) return at;
-  const ist = new Date(at.getTime() + IST_MS);
-  const beforeCutoff = ist.getUTCHours() * 60 + ist.getUTCMinutes() < cutoffMinutes(cutoff);
-  const [y, m, d] = doc.split('-').map(Number);
-  const composed = new Date(Date.UTC(y, m - 1, d + (beforeCutoff ? 1 : 0), ist.getUTCHours(), ist.getUTCMinutes(), ist.getUTCSeconds(),
-                                     ist.getUTCMilliseconds()) - IST_MS);
-  const out = composed.getTime() === at.getTime() ? at : composed;
-  return out.getTime() > now.getTime() ? now : out;
-}
-
-/** What receivedAtOnDocDate needs from the shop: its cut-off and the DB's now (the guard's clock). */
-export async function receivedAtClock(db: Db, scope: { companyId: string; branchId: string }): Promise<{ cutoff: string; now: Date }> {
-  const cutoff = await readDayCutoff(db, scope);
-  const [row] = await db.$queryRaw<{ now: Date }[]>`SELECT now() AS now`;
-  return { cutoff, now: row?.now ? new Date(row.now) : new Date() };
 }
 
 /** The dated facts of a stored GRN header (null = no live row): the amend's stored date, a draft's /grns/post. */

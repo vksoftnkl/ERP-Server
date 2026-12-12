@@ -13,6 +13,10 @@ import {
 } from './types/opening-balance-enum';
 import { OpeningBalanceErrorCode } from './types/opening-balance-error-codes';
 import { isAccYearAfter, isValidAccYear } from './opening-balance.utils';
+import type { TxnDateService } from 'src/modules/txn-date/txn-date.service';
+import { booksBeginOf } from 'src/modules/txn-date/business-day';
+import type { TxnDateRefusal } from 'src/modules/txn-date/txn-date.types';
+import { TXN_DATE_ERR, throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
 
 /**
  * The checks that are not any one endpoint's, shared by the three services so
@@ -33,22 +37,18 @@ export interface VisibleLedger {
   groupNature: string | null;
 }
 
-// ─── §7.4 — a closed or locked year is not writable ──────────────────────────
+// ─── §7.4 — the year's format; its state is the txn date guard's (P2-2) ──────
 
 /**
- * `fy_status` is on fiscal_years and, before this module, nothing consulted
- * it. (Txn date rule P0: the year's `fy_lock_date` is no longer read — the one
- * lock is the company's books lock date, judged on a document's DATE.) A write into a year the accountant has
- * closed is exactly the kind of thing an opening-balance screen does by
- * accident, because the screen's whole job is to edit the past.
- *
- * A year with no fiscal_years row at all is allowed: plenty of companies are
- * opened before their years are set up, and refusing here would make this
- * module depend on a master screen nobody has run yet.
+ * Only the FORMAT of the year now. Txn date rule P2-2 (plan §5.8 row 2, Addendum 12-12 Q4) moved the rest to the shared
+ * date guard (`openingDateRefusals` below): a year with no fiscal_years row is refused TXN_YEAR_NOT_SET_UP (the old "a year
+ * with no row is allowed" is gone), a year that is not OPEN is VCH_YEAR_CLOSED (422; OPENING_YEAR_NOT_OPEN, a 400, is
+ * retired), and the books lock freezes the openings. The delete route (Q10) keeps this format check plus
+ * `assertYearOpenForDelete` (owner 12-12: no delete in a closed year).
  */
 export async function assertAccYearWritable(
-  client: OpeningWriteClient,
-  companyId: string,
+  _client: OpeningWriteClient,
+  _companyId: string,
   accYear: string,
   field: string,
 ): Promise<void> {
@@ -61,25 +61,55 @@ export async function assertAccYearWritable(
       },
     ]);
   }
+}
 
+/**
+ * Owner 12-12 (follow-up to Q10): a delete gets no DATE check (no working date, tick or books lock), but an opening row of a
+ * year that is not OPEN still may not be deleted, as before P2-2. 422 VCH_YEAR_CLOSED, the date guard's answer and wording
+ * (field accYear). A year with no fiscal_years row is left alone, as the delete always did.
+ */
+export async function assertYearOpenForDelete(
+  client: OpeningWriteClient,
+  companyId: string,
+  accYear: string,
+): Promise<void> {
   const year = await client.fiscalYear.findFirst({
     where: { compId: companyId, fyYearName: accYear, isDeleted: false },
     select: { fyStatus: true, fyYearName: true },
   });
-
-  if (!year) {
-    return;
-  }
-
-  if (year.fyStatus !== (FiscalYearStatus.OPEN as string)) {
-    throwAccountsBadRequest<OpeningBalanceErrorDetail>('Validation failed', [
+  if (year && year.fyStatus !== (FiscalYearStatus.OPEN as string)) {
+    throwTxnDate([
       {
-        field,
-        message: `Accounting year ${year.fyYearName} is ${year.fyStatus} and cannot be written to`,
-        code: OpeningBalanceErrorCode.YEAR_NOT_OPEN,
+        code: TXN_DATE_ERR.YEAR_CLOSED,
+        field: 'accYear',
+        message: `Accounting year ${year.fyYearName} is ${year.fyStatus}`,
+        params: { accYear: year.fyYearName },
       },
     ]);
   }
+}
+
+/** The variant key of an opening bill's date refusal (catalogue TXN_PARTY_DATE_AFTER_DOC `source=OPENING_BILL`). */
+export const OPENING_BILL_SOURCE = 'OPENING_BILL';
+
+/**
+ * Txn date rule P2-2 (plan §5.8 row 2, decision 57; Addendum 12-12 Q3 / Q4): there is no date on the screen — an opening is
+ * judged as a SETUP document dated the year's BOOKS-BEGIN date (max(fy_books_begin_date, fy_begin_date); a year with no row:
+ * its nominal 01/04, which the guard answers TXN_YEAR_NOT_SET_UP). Rules: the year set up and OPEN, the books-begin date not
+ * after today (Q3: EQUAL passes even when it is after today — SETUP), not in the books lock, the tick when it is before
+ * today. Warnings are dropped. Never throws.
+ */
+export async function openingDateRefusals(
+  txnDate: Pick<TxnDateService, 'checkDocDate'>,
+  client: OpeningWriteClient,
+  p: { companyId: string; branchId: string | null; accYear: string; field: string; userId: string },
+): Promise<{ booksBegin: string; refusals: TxnDateRefusal[] }> {
+  const booksBegin = (await booksBeginOf(client, p.companyId, p.accYear)) ?? `${p.accYear.slice(0, 4)}-04-01`;
+  const all = await txnDate.checkDocDate(client, {
+    companyId: p.companyId, branchId: p.branchId, accYear: p.accYear, docDate: booksBegin, field: p.field, userId: p.userId,
+    kind: 'SETUP', mode: 'NEW',
+  });
+  return { booksBegin, refusals: all.filter((r) => !r.warning) };
 }
 
 // ─── §4.1 / §5.1 rule 2 — which ledgers this company may open ────────────────

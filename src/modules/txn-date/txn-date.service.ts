@@ -7,6 +7,7 @@ import { ClockService } from '../clock/clock.service';
 import { loadDayClosed } from '../sales/posting/sales.guards';
 import {
   addDaysIso,
+  booksBeginOfYear,
   businessDateAtFromCutoff,
   businessDateNowFromCutoff,
   ddmmyyyy,
@@ -15,6 +16,7 @@ import {
   istIso,
   loadFiscalYear,
   readDayCutoff,
+  yearHoldingDate,
   type FiscalYearFacts,
 } from './business-day';
 import { TXN_DATE_ERR, TXN_DATE_RULE, throwTxnDate, throwYearNotSetUp } from './txn-date.errors';
@@ -84,6 +86,14 @@ export class TxnDateService {
     s: { companyId: string; branchId?: string | null },
   ): Promise<string> {
     return businessDateNowFromCutoff(client, await readDayCutoff(client, s));
+  }
+
+  /**
+   * P2-2 (owner Q2, 12-12): the year a dated event belongs to when the request names none — the year whose range holds
+   * the event's date (`yearHoldingDate`, decision 63); null when the company has no such year (the caller falls back).
+   */
+  async yearHolding(client: SqlClient, companyId: string, onDate: string): Promise<string | null> {
+    return (await yearHoldingDate(client, companyId, onDate))?.fyYearName ?? null;
   }
 
   /** GET /txn/date-window — the range the screens may offer, with why it ends where it does. */
@@ -304,6 +314,11 @@ export class TxnDateService {
     return [];
   }
 
+  /** P2-2 (owner Q8): a document never dated before the document it comes from (`checkSourceDate`, the pure rule). */
+  checkSourceDate(p: SourceDateCheck): TxnDateRefusal[] {
+    return checkSourceDate(p);
+  }
+
   /** C: a plan date (due, delivery by) — never before the document. */
   checkPlanDate(p: {
     docDate: string;
@@ -402,8 +417,9 @@ export class TxnDateService {
         params: { date: ddmmyyyy(date), booksBegin: ddmmyyyy(booksBegin) },
       });
     }
-    // 5
-    if (date > today) {
+    // 5 (owner Q3, 12-12: SETUP dated exactly the books-begin date passes even when that day is still to come — a company
+    //    set up ahead of its books enters its openings now; any later SETUP date stays "not after today")
+    if (date > today && !(kind === 'SETUP' && date === booksBegin)) {
       out.push({
         code: TXN_DATE_ERR.FUTURE,
         field: c.field,
@@ -514,7 +530,7 @@ export class TxnDateService {
     out: TxnDateRefusal[],
     change: boolean,
   ): Promise<void> {
-    if (kind !== 'TILL' && kind !== 'MOBILE') {
+    if ((kind !== 'TILL' && kind !== 'MOBILE') || !c.branchId) {
       return;
     }
     if (!(await loadDayClosed(client as Prisma.TransactionClient, c.companyId, c.branchId, date))) {
@@ -587,11 +603,7 @@ export class TxnDateService {
     const year = await loadFiscalYear(client, s.companyId, s.accYear);
     const company = await this.loadLock(client, s.companyId);
     const user = await this.loadUser(client, s.userId);
-    const booksBegin = year
-      ? year.fyBooksBeginDate && year.fyBooksBeginDate > year.fyBeginDate
-        ? year.fyBooksBeginDate
-        : year.fyBeginDate
-      : null;
+    const booksBegin = year ? booksBeginOfYear(year) : null;
     return {
       year,
       booksBegin,
@@ -649,6 +661,44 @@ export class TxnDateService {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** What `checkSourceDate` judges: the document's date and the date of the one source it may not come before. */
+export interface SourceDateCheck {
+  /** The document's (new) date, 'YYYY-MM-DD'. */
+  docDate: string;
+  /** The source's date, 'YYYY-MM-DD' (the LATEST source when the document has several); null = no source. */
+  sourceDate?: string | null;
+  /** The field the refusal names (the document date's: header.docDate). */
+  field: string;
+  /** What the source is, in words: 'GRN', 'purchase bill' … (params.sourceLabel). */
+  sourceLabel: string;
+  /** The source's number (params.sourceRef). */
+  sourceRef: string;
+}
+
+/**
+ * P2-2 (owner Q8, 12-12) — TXN_DATE_BEFORE_SOURCE: a document is never dated before the document it comes from (a
+ * Purchase Entry before its GRN, a Purchase Return before the bill / GRN it returns from, a Shortage Receipt before the
+ * GRN / bill whose short it receives). The same day is fine. Pure; never throws.
+ */
+export function checkSourceDate(p: SourceDateCheck): TxnDateRefusal[] {
+  if (!p.sourceDate || !p.docDate || p.docDate >= p.sourceDate) {
+    return [];
+  }
+  return [
+    {
+      code: TXN_DATE_ERR.BEFORE_SOURCE,
+      field: p.field,
+      message: `${p.docDate} is before the ${p.sourceLabel} ${p.sourceRef} it comes from (dated ${p.sourceDate})`,
+      params: {
+        date: ddmmyyyy(p.docDate),
+        sourceLabel: p.sourceLabel,
+        sourceRef: p.sourceRef,
+        sourceDate: ddmmyyyy(p.sourceDate),
+      },
+    },
+  ];
+}
 
 function toYearStatus(status: string): TxnDateWindow['yearStatus'] {
   return status === 'CLOSED' || status === 'LOCKED' ? status : 'OPEN';

@@ -27,7 +27,7 @@ describe('assertReturnSupplierKnown', () => {
 describe('PurchaseReturnService — save / post against a placeholder GRN', () => {
   function svc(queryRaw: jest.Mock, tx: Record<string, unknown>) {
     const prisma = { $queryRaw: queryRaw, purGrn: tx.purGrn, $transaction: jest.fn((fn: (t: unknown) => unknown) => fn({ $queryRaw: queryRaw, ...tx })) };
-    return new PurchaseReturnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, {} as never);
+    return new PurchaseReturnService(prisma as never, { getUserId: () => 'u1' } as never, {} as never, {} as never, {} as never, {} as never, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-12', calendarToday: '2026-12-12' }), businessToday: async () => '2026-12-12', yearHolding: async () => null } as never);
   }
   const grn = { grnId: 'g1', grnAccYear: '2026-2027', grnRefno: 'GRN/2026-2027/D14/00012', grnSupplierId: PH, grnStatus: 'POSTED', grnChallanNo: null, grnBranchId: 'b', grnCompanyId: 'c',
                 grnDocDate: new Date('2026-12-01T00:00:00Z'), grnProvisionalValue: 100 };

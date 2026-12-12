@@ -129,6 +129,7 @@ describe('PurchaseOrderService (Prisma mocked)', () => {
       { $queryRaw: queryRaw, $transaction: transaction } as unknown as PrismaService,
       { getUserId: () => 'user-1' } as unknown as RequestContextService,
       {} as AuditLogService,
+      { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-12', calendarToday: '2026-12-12' }), businessToday: async () => '2026-12-12', yearHolding: async () => null } as never,
     );
   });
 
@@ -200,7 +201,7 @@ describe('PurchaseOrderService (Prisma mocked)', () => {
       purOrder: { findFirst: jest.fn().mockResolvedValue(hdr) },
       purOrderItem: { findMany: jest.fn().mockResolvedValue([ln]) },
     };
-    const svc = new PurchaseOrderService(prisma as unknown as PrismaService, { getUserId: () => 'u' } as unknown as RequestContextService, {} as AuditLogService);
+    const svc = new PurchaseOrderService(prisma as unknown as PrismaService, { getUserId: () => 'u' } as unknown as RequestContextService, {} as AuditLogService, { checkDocDate: async () => [], checkPartyDate: () => [], partyDateDays: async () => ({ today: '2026-12-12', calendarToday: '2026-12-12' }), businessToday: async () => '2026-12-12', yearHolding: async () => null } as never);
     const out = await svc.get('p', '2026-2027') as unknown as { header: Record<string, unknown>; totals: Record<string, unknown> };
     // a PO saved with GST keeps it (Q15): the split is what is stored, taxMode is what a save would now apply
     expect(out.header.taxMode).toBe('COMPOSITION');

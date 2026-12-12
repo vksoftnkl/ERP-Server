@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsIn, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsDateString, IsIn, IsString, MaxLength, ValidateNested } from 'class-validator';
 import {
   NullableDateString,
   NullableString,
@@ -35,9 +35,14 @@ export class SaveOpeningBillRowDto {
 
   @ApiProperty({
     example: '2026-01-12',
-    description: 'The ORIGINAL invoice date — what ageing measures from.',
+    format: 'date',
+    description:
+      'The ORIGINAL invoice date (YYYY-MM-DD) — what ageing measures from. Txn date rule P2-2: not after the year\'s ' +
+      'books-begin date (422 TXN_PARTY_DATE_AFTER_DOC, field bills.{i}.ablDocDate, source OPENING_BILL).',
   })
-  @UpperMaxString(10)
+  @IsString()
+  @MaxLength(10)
+  @IsDateString({ strict: true })
   ablDocDate!: string;
 
   @ApiPropertyOptional({

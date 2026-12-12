@@ -8,7 +8,10 @@ export const OpeningBalanceErrorCode = {
   // ─── The accounting year ───────────────────────────────────────────────────
   /** accYear / fromAccYear / toAccYear is not YYYY-YYYY with the second half one greater. */
   ACC_YEAR_INVALID: 'OPENING_ACC_YEAR_INVALID',
-  /** The fiscal year's fy_status is not OPEN (closed / locked by the accountant). */
+  /**
+   * The fiscal year's fy_status was not OPEN. Txn date rule P2-2 (Addendum 12-12 Q4): retired — no longer raised; the shared
+   * date guard answers VCH_YEAR_CLOSED (422). Kept so the code is never reused.
+   */
   YEAR_NOT_OPEN: 'OPENING_YEAR_NOT_OPEN',
   /**
    * The fiscal year's fy_lock_date had passed. Txn date rule P0: no longer raised (fy_lock_date

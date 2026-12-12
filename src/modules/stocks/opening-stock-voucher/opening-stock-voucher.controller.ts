@@ -5,6 +5,7 @@ import {
   Get,
   Post,
   Query,
+  Req,
   UploadedFile,
   UseFilters,
   UseInterceptors,
@@ -28,6 +29,10 @@ import {
 } from '@nestjs/swagger';
 import { API_VERSION } from 'src/common/constants/api-version';
 import { HttpErrorResponseDto } from 'src/common/dto/http-error-response.dto';
+import { assertMenuRight, type MenuRight } from 'src/common/posting/rights';
+import { RequestContextService } from 'src/common/request-context/request-context.service';
+import { withUserWording, wordingLangOf } from 'src/common/error-wording/error-wording';
+import { PrismaService } from 'src/database/prisma/prisma.service';
 import { StockVoucherExceptionFilter } from '../stock-voucher/stock-voucher-exception.filter';
 import { StockErrorCode } from '../types/stock-error-codes';
 import { StockVoucherService } from '../stock-voucher/stock-voucher.service';
@@ -90,6 +95,9 @@ import {
  */
 const OPENING_VCHR_TYPE_ID = 1;
 
+/** Opening Stock — fixed.menu_master 44 (the rights below, txn date rule P2-2 Addendum 12-12 Q5). */
+export const OPENING_STOCK_MENU_ID = 44;
+
 const OPENING_RULES: StockVoucherTypeRules = {
   voucherType: 'OPENING',
   typeCode: 'OPN',
@@ -147,7 +155,18 @@ export class OpeningStockVoucherController {
   constructor(
     private readonly stockVoucherService: StockVoucherService,
     private readonly lookupService: OpeningStockLookupService,
+    private readonly prisma: PrismaService,
+    private readonly ctx: RequestContextService,
   ) {}
+
+  /**
+   * Rights on menu 44 (txn date rule P2-2, owner Q5, 12-12), 403 OPS_RIGHT_<RIGHT> (field userId): reads need View; a
+   * save needs Create (new) / Edit (svhId sent), plus Post when it also posts; import needs Edit (it replaces a draft's
+   * lines); post needs Post; cancel needs Cancel.
+   */
+  private async right(right: MenuRight, action: string): Promise<void> {
+    await assertMenuRight(this.prisma, { userId: this.ctx.getUserId(), menuId: OPENING_STOCK_MENU_ID, right, codePrefix: 'OPS', action });
+  }
 
   /**
    * 19q Q6. Runs ONCE per item picked on the line grid and fills the whole
@@ -171,6 +190,10 @@ export class OpeningStockVoucherController {
   async lookupItem(
     @Query() query: OpeningStockItemLookupQueryDto,
   ): Promise<StockVoucherSuccessResponse<OpeningStockItemLookup>> {
+    // Review 12-12 (B1): NO menu-44 right here. This item picker is shared by Purchase Order, Purchase Entry, GRN,
+    // Shortage Receipt, Stock Adjustment, Textile Tag and the purchase unit cycling (ApiEndpoints::OpeningStock::itemLookup);
+    // a clerk with rights on those menus but none on Opening Stock must still pick items. The Opening Stock screen's own reads
+    // (get / validate / reconcile) keep View.
     const data = await this.lookupService.lookupItem(query);
     return {
       success: true,
@@ -198,6 +221,10 @@ export class OpeningStockVoucherController {
   async save(
     @Body() dto: SaveOpeningStockVoucherDto,
   ): Promise<StockVoucherSuccessResponse<StockVoucherSaveResult>> {
+    await this.right(dto.header.svhId ? 'edit' : 'create', 'save an opening stock');
+    if (dto.header.status === 'POSTED' || dto.header.post === true) {
+      await this.right('post', 'post an opening stock');
+    }
     const data = await this.stockVoucherService.save(OPENING_RULES, dto);
     // The message says which of the two things actually happened, because a
     // save that also posted moved stock and the user is entitled to see that
@@ -235,6 +262,7 @@ export class OpeningStockVoucherController {
   async load(
     @Query() query: GetOpeningStockVoucherQueryDto,
   ): Promise<StockVoucherSuccessResponse<StockVoucherPayload>> {
+    await this.right('view', 'open an opening stock');
     const data = await this.stockVoucherService.getById(
       OPENING_RULES,
       query.svhId,
@@ -250,14 +278,24 @@ export class OpeningStockVoucherController {
   @ApiOperation({
     summary: 'Preflight one opening stock document, line by line',
     description:
-      'Resolves the lot the way the engine would — without creating anything — and reports every line, problem null on the clean ones. Advisory: another till can post the same holding between this call and the post.',
+      'Resolves the lot the way the engine would — without creating anything — and reports every line, problem null on the clean ones. Advisory: another till can post the same holding between this call and the post. ' +
+      'Txn date rule (P2-2): dateRefusals[] (beside data) lists the date refusals the POST of this DRAFT would meet — field docDate (TXN_YEAR_NOT_SET_UP, VCH_YEAR_CLOSED, TXN_DATE_OUTSIDE_YEAR, TXN_DATE_FUTURE, TXN_DATE_BOOKS_LOCKED, TXN_DATE_NO_RIGHT …) and lines.{i}.mfgDate (TXN_PARTY_DATE_AFTER_DOC, with lineNo and sviId), each { field, code, message, params, rule?, lineNo?, sviId?, user }; empty for a posted / cancelled document.',
   })
   @ApiOkResponse({ type: OpeningStockValidateSuccessDto })
   @ApiNotFoundResponse({ type: OpeningStockErrorResponseDto })
   async validate(
     @Query() query: OpeningStockVoucherRefQueryDto,
-  ): Promise<StockVoucherSuccessResponse<StockVoucherLineProblem[]>> {
+    @Req() req: { query?: unknown; headers?: Record<string, unknown> },
+  ): Promise<StockVoucherSuccessResponse<StockVoucherLineProblem[]> & { dateRefusals: unknown[] }> {
+    await this.right('view', 'check an opening stock');
     const data = await this.stockVoucherService.validate(
+      OPENING_RULES,
+      query.svhId,
+      query.accYear,
+      query.companyId,
+      query.branchId,
+    );
+    const dates = await this.stockVoucherService.validateDates(
       OPENING_RULES,
       query.svhId,
       query.accYear,
@@ -267,10 +305,12 @@ export class OpeningStockVoucherController {
     const failing = data.filter((row) => row.problem !== null).length;
     return {
       success: true,
-      message: failing
-        ? `${failing} of ${data.length} lines have problems`
-        : `All ${data.length} lines are clean`,
+      message:
+        (dates.length ? `${dates.length} date problem(s); ` : '') +
+        (failing ? `${failing} of ${data.length} lines have problems` : `All ${data.length} lines are clean`),
       data,
+      // worded here: the house wording covers errors[] and data.refusals[], and this route's data is the line array
+      dateRefusals: withUserWording({ errors: dates }, wordingLangOf(req)).errors,
     };
   }
 
@@ -288,6 +328,7 @@ export class OpeningStockVoucherController {
   async post(
     @Body() dto: PostOpeningStockVoucherDto,
   ): Promise<StockVoucherSuccessResponse<StockVoucherPostResult>> {
+    await this.right('post', 'post an opening stock');
     const data = await this.stockVoucherService.post(
       OPENING_RULES,
       dto.svhId,
@@ -319,6 +360,7 @@ export class OpeningStockVoucherController {
   async cancel(
     @Body() dto: CancelOpeningStockVoucherDto,
   ): Promise<StockVoucherSuccessResponse<StockVoucherCancelResult>> {
+    await this.right('cancel', 'cancel an opening stock');
     const data = await this.stockVoucherService.cancel(
       OPENING_RULES,
       dto.svhId,
@@ -356,6 +398,7 @@ export class OpeningStockVoucherController {
     @Body() dto: ImportOpeningStockVoucherDto,
     @UploadedFile() file?: UploadedCsvFile,
   ): Promise<StockVoucherSuccessResponse<StockVoucherImportResult>> {
+    await this.right('edit', 'import opening stock lines');
     const csvText = this.readCsv(file);
     const data = await this.stockVoucherService.importLines(
       OPENING_RULES,
@@ -387,6 +430,7 @@ export class OpeningStockVoucherController {
   async reconcile(
     @Query() query: OpeningStockReportQueryDto,
   ): Promise<StockVoucherSuccessResponse<PagedResult<OpeningReconcileRow>>> {
+    await this.right('view', 'see the opening reconciliation');
     const data = await this.stockVoucherService.reconcile(
       OPENING_RULES,
       query.companyId,

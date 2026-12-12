@@ -43,6 +43,11 @@ import { TransportBandService, type TransportBandInput } from 'src/modules/sales
 import { isPresentField } from 'src/common/utils/module-shared.utils';
 import { assertNotUnknownSupplier, sameId, unknownSupplier } from '../common/purchase-unknown-supplier';
 import { grnTakeable, lockGrnsOfLines, repointGrnsOf, repointPlaceholderGrns } from './purchase-invoice-repoint';
+import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
+import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
+import { businessTodayFor } from 'src/modules/txn-date/business-day';
+import type { TxnDateRefusal } from 'src/modules/txn-date/txn-date.types';
+import { docDateRefusals, lineIndexOf, mfgPartyDates, storedLrDate, storedMfgDates, type PartyDateFact, type SourceDateFact } from '../common/purchase-doc-dates';
 
 /**
  * Purchase Invoice — save (draft), save + post, get, preview, cancel.
@@ -96,6 +101,12 @@ import { grnTakeable, lockGrnsOfLines, repointGrnsOf, repointPlaceholderGrns } f
  *    goods — they share the bill's cost (D2) and GRNI clears whole (a warning).
  * Still refused, by plan (addendum 2 R4): off-bill charges on a bill from a GRN
  * — our own labour / freight stays on the GRN.
+ *
+ * Txn date rule P2-2 (2026-12-12, plan §5.8 row 6 + Addendum 12-12; p2-2-route-inventory.md §5): save (the draft too,
+ * owner PE-A12) / validate / post judge header.docDate NEW (kind OTHER), not before its latest GRN (TXN_DATE_BEFORE_SOURCE,
+ * Q8; a bill from a PO only is not judged), supplier invoice / goods received / e-way bill / LR dates and the direct lines'
+ * batch mfg dates ≤ it (TXN_PARTY_DATE_AFTER_DOC, night rule). Save / post throw ONE 422 before anything else; validate
+ * lists them in refusals[]. Cancel: CANCEL on the stored date (locked books / closed year). common/purchase-doc-dates.ts.
  */
 
 const D = (v: Prisma.Decimal.Value | null | undefined) => new Prisma.Decimal(v ?? 0);
@@ -104,6 +115,15 @@ const num = (v: Prisma.Decimal) => Number(v.toFixed(2));
 const DOC_TYPE = 'PURCHASE_BILL';
 const SRC_MODULE = 'PURCHASE';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Txn date rule P2-2 — the fields the date refusals name (the screen focuses them; mfg: lines.{i}.allocs.{k}.mfgDate). */
+export const PE_DATE_FIELD = {
+  DOC: 'header.docDate',
+  SUPPLIER_INV: 'header.supplierInvDate',
+  GOODS_RECEIVED: 'header.goodsReceivedOn',
+  EWB: 'header.ewbDate',
+  LR: 'header.transport.lrDate',
+} as const;
 
 type Tx = Prisma.TransactionClient;
 /** A note the post / cancel answers in warnings[]: the old {code, message, field}, plus (P2 price notes) the bill line and the wording's placeholders / variant. */
@@ -231,17 +251,110 @@ export class PurchaseInvoiceService {
     private readonly transportBand: TransportBandService,
     /** Change Selling Price P2 — "After a purchase": the post's price step, Cancel's put-back, afterPurchase. */
     private readonly priceStep: PurchasePriceStepService,
+    /** Txn date rule P2-2 — the one date judge. */
+    private readonly txnDate: TxnDateService,
   ) {}
+
+  /**
+   * Txn date rule P2-2 — every date refusal of a bill being saved or checked (never throws): header.docDate NEW under the
+   * stored row's company / branch on a re-save; not before the latest GRN its lines bill (Q8); supplier invoice / goods
+   * received (as sent) / e-way bill / LR (header.transport omitted on a re-save = the stored band's) / the direct lines'
+   * mfg dates ≤ it. Run BEFORE prepare (prepare drops a GRN line's allocs).
+   */
+  private async saveDateRefusals(db: Tx, dto: SavePurchaseInvoiceDto, stored: { piCompanyId: string; piBranchId: string } | null,
+                                 userId: string): Promise<TxnDateRefusal[]> {
+    const h = dto.header;
+    const lrDate = h.transport !== undefined ? (h.transport?.lrDate ?? null) : stored && h.piId ? await storedLrDate(db, DOC_TYPE, h.piId, h.accYear) : null;
+    const griIds = [...new Set(dto.lines.map((l) => l.grnItemId).filter((x): x is string => !!x && UUID.test(x)))];
+    return docDateRefusals(this.txnDate, db, {
+      companyId: stored?.piCompanyId ?? h.companyId, branchId: stored?.piBranchId ?? h.branchId, accYear: h.accYear, userId,
+      docDate: h.docDate.slice(0, 10), docField: PE_DATE_FIELD.DOC, mode: 'NEW',
+      sources: await this.grnSources(db, Prisma.sql`gri.gri_id = ANY(${griIds}::uuid[])`, griIds.length > 0),
+      party: [
+        ...this.headerPartyDates({ supplierInvDate: h.supplierInvDate, goodsReceivedOn: h.goodsReceivedOn ?? null, ewbDate: h.ewbDate ?? null, lrDate }),
+        ...mfgPartyDates(dto.lines, (l) => !!l.grnItemId),
+      ],
+    });
+  }
+
+  /** B: the header's party dates, in the order the refusals list them. */
+  private headerPartyDates(d: { supplierInvDate: string | null; goodsReceivedOn: string | null; ewbDate: string | null; lrDate: string | null }): PartyDateFact[] {
+    return [
+      { date: d.supplierInvDate, field: PE_DATE_FIELD.SUPPLIER_INV, label: 'supplier invoice date' },
+      { date: d.goodsReceivedOn, field: PE_DATE_FIELD.GOODS_RECEIVED, label: 'goods received date' },
+      { date: d.ewbDate, field: PE_DATE_FIELD.EWB, label: 'e-way bill date' },
+      { date: d.lrDate, field: PE_DATE_FIELD.LR, label: 'LR date' },
+    ];
+  }
+
+  /** Q8: the GRNs a bill's lines come from (number + date); `where` picks the GRN lines. */
+  private async grnSources(db: Tx, where: Prisma.Sql, any: boolean): Promise<SourceDateFact[]> {
+    if (!any) return [];
+    const rows = await db.$queryRaw<{ ref: string; d: string }[]>`
+      SELECT DISTINCT g.grn_refno AS ref, to_char(g.grn_doc_date, 'YYYY-MM-DD') AS d
+        FROM purchase.pur_grn_item gri
+        JOIN purchase.pur_grn g ON g.grn_id = gri.gri_grn_id AND g.grn_acc_year = gri.gri_acc_year
+       WHERE ${where} AND NOT gri.gri_is_deleted AND NOT g.grn_is_deleted`;
+    return rows.map((r) => ({ date: r.d, label: 'GRN', ref: r.ref.trim() }));
+  }
+
+  /** The date refusals as strip entries (validate's refusals[]): level REFUSE, the bill line, params, rule. */
+  private dateIssues(refusals: TxnDateRefusal[], dto: SavePurchaseInvoiceDto): PurIssue[] {
+    return refusals.map((x) => {
+      const i = lineIndexOf(x.field);
+      return { code: x.code, level: 'REFUSE' as const, lineNo: i === null ? null : dto.lines[i]?.lineNo ?? i + 1, field: x.field, message: x.message, needsRight: null,
+               params: x.params, ...(x.rule ? { rule: x.rule } : {}) };
+    });
+  }
+
+  /**
+   * Txn date rule P2-2 — /invoices/post of a saved draft: its STORED date judged as a new document (it was saved on another
+   * day, or before the rule), its GRNs (Q8) and its stored supplier invoice / goods received / e-way bill / LR / mfg dates;
+   * one 422 before anything. The draft row is locked (FOR UPDATE) for the guard and the post. A row that is not a live
+   * DRAFT is left to postInTx (404 / 409 as before).
+   */
+  private async assertStoredDraftDates(tx: Tx, piId: string, accYear: string, actor: string) {
+    const [s] = await tx.$queryRaw<{ status: string; company_id: string; branch_id: string; doc: string; inv: string | null; grcv: string | null; ewb: string | null }[]>`
+      SELECT pi_status AS status, pi_company_id AS company_id, pi_branch_id AS branch_id, to_char(pi_doc_date, 'YYYY-MM-DD') AS doc,
+             to_char(pi_supplier_inv_date, 'YYYY-MM-DD') AS inv, to_char(pi_goods_received_on, 'YYYY-MM-DD') AS grcv, to_char(pi_ewb_date, 'YYYY-MM-DD') AS ewb
+        FROM purchase.pur_invoice WHERE pi_id = ${piId}::uuid AND pi_acc_year = ${accYear}::bpchar AND NOT pi_is_deleted FOR UPDATE`;
+    if (!s || s.status !== 'DRAFT') return;
+    const refusals = await docDateRefusals(this.txnDate, tx, {
+      companyId: s.company_id, branchId: s.branch_id, accYear, userId: actor, docDate: s.doc, docField: PE_DATE_FIELD.DOC, mode: 'NEW',
+      sources: await this.grnSources(tx, Prisma.sql`gri.gri_id IN (SELECT pii.pii_src_item_id FROM purchase.pur_invoice_item pii
+                                                     WHERE pii.pii_pi_id = ${piId}::uuid AND pii.pii_acc_year = ${accYear}::bpchar
+                                                       AND pii.pii_src_doc_type = 'GRN' AND NOT pii.pii_is_deleted)`, true),
+      party: [
+        ...this.headerPartyDates({ supplierInvDate: s.inv, goodsReceivedOn: s.grcv, ewbDate: s.ewb, lrDate: await storedLrDate(tx, DOC_TYPE, piId, accYear) }),
+        ...(await storedMfgDates(tx, DOC_TYPE, piId, accYear, 'INVOICE')),
+      ],
+    });
+    if (refusals.length) throwTxnDate(refusals);
+  }
+
+  /** The bill being re-saved, locked (FOR UPDATE) — only a DRAFT is edited. */
+  private async lockedDraft(tx: Tx, piId: string, accYear: string) {
+    await tx.$queryRaw`SELECT pi_id FROM purchase.pur_invoice WHERE pi_id = ${piId}::uuid AND pi_acc_year = ${accYear}::bpchar FOR UPDATE`;
+    const cur = await tx.purInvoice.findFirst({ where: { piId, piAccYear: accYear, piIsDeleted: false } });
+    if (!cur) purNotFound(`Purchase invoice ${piId} not found`);
+    if (cur.piStatus !== 'DRAFT') purConflict(`${cur.piRefno} is ${cur.piStatus} — only a draft can be edited.`, PUR.NOT_DRAFT, 'piId');
+    return cur;
+  }
 
   // ═══════════════════════════════════════════════════════════════════════
   //  preview — the calculation only, nothing written
   // ═══════════════════════════════════════════════════════════════════════
   async preview(dto: SavePurchaseInvoiceDto) {
     const db = this.prisma as unknown as Tx;
+    // txn date rule P2-2: the date refusals of a save are LISTED (never thrown), first in refusals[]; before prepare (it drops GRN lines' allocs)
+    const stored = dto.header.piId
+      ? await db.purInvoice.findFirst({ where: { piId: dto.header.piId, piAccYear: dto.header.accYear, piIsDeleted: false }, select: { piCompanyId: true, piBranchId: true } })
+      : null;
+    const dates = this.dateIssues(await this.saveDateRefusals(db, dto, stored, this.requestContext.getUserId() ?? ''), dto);
     const p = await this.prepare(db, dto);
     p.settings = await loadPurchaseSettings(db, dto.header.companyId, dto.header.branchId);
     const { issues, checks } = await this.collectIssues(db, dto, p, p.settings);
-    return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: issues.filter((x) => x.level === 'REFUSE'),
+    return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: [...dates, ...issues.filter((x) => x.level === 'REFUSE')],
              // Pending GRNs S-D: the GRNs the post will move from SUPPLIER NOT KNOWN to this supplier (the Post confirm names them)
              repointGrns: repointGrnsOf(p.grn.values(), p.placeholder?.id, dto.header.supplierId) };
   }
@@ -291,6 +404,11 @@ export class PurchaseInvoiceService {
     let refusals: PurIssue[] = [];
     const piId = await this.prisma.$transaction(
       async (tx) => {
+        // txn date rule P2-2 (owner PE-A12): the edit's row read first and locked; the date refusals are ONE 422 on every
+        // save, the draft included — before prepare and before the draft-lists-the-rest behaviour below
+        const cur = h.piId ? await this.lockedDraft(tx, h.piId, h.accYear) : null;
+        const dateRefusals = await this.saveDateRefusals(tx, dto, cur, actor);
+        if (dateRefusals.length) throwTxnDate(dateRefusals);
         const p = await this.prepare(tx, dto);
         const settings = await loadPurchaseSettings(tx, h.companyId, h.branchId);
         p.settings = settings;
@@ -307,10 +425,8 @@ export class PurchaseInvoiceService {
 
         let id = h.piId ?? null;
         let slno: bigint, refno: string, fromStatus: string | null = null;
-        if (id) {
-          const cur = await tx.purInvoice.findFirst({ where: { piId: id, piAccYear: h.accYear, piIsDeleted: false } });
-          if (!cur) purNotFound(`Purchase invoice ${id} not found`);
-          if (cur.piStatus !== 'DRAFT') purConflict(`${cur.piRefno} is ${cur.piStatus} — only a draft can be edited.`, PUR.NOT_DRAFT, 'piId');
+        if (id && cur) {
+          // read and locked at the top (lockedDraft: 404 / PUR_NOT_DRAFT)
           slno = cur.piSlno; refno = cur.piRefno; fromStatus = 'DRAFT';
           await tx.purItemAlloc.deleteMany({ where: { piaDocType: DOC_TYPE, piaDocId: id, piaAccYear: h.accYear } });
           await tx.purInvoiceItem.deleteMany({ where: { piiPiId: id, piiAccYear: h.accYear } });
@@ -343,8 +459,10 @@ export class PurchaseInvoiceService {
 
   async post(piId: string, accYear: string, opts: { override?: boolean; reason?: string | null } = {}) {
     const actor = this.actor();
-    const notes = await this.prisma.$transaction((tx) => this.postInTx(tx, piId, accYear, actor, { override: !!opts.override, reason: opts.reason ?? null }),
-                                                 { timeout: 60000, maxWait: 10000 });
+    const notes = await this.prisma.$transaction(async (tx) => {
+      await this.assertStoredDraftDates(tx, piId, accYear, actor);   // txn date rule P2-2
+      return this.postInTx(tx, piId, accYear, actor, { override: !!opts.override, reason: opts.reason ?? null });
+    }, { timeout: 60000, maxWait: 10000 });
     return { ...(await this.get(piId, accYear)), warnings: notes.map((n) => this.issueOf(n, 'WARN', null)), refusals: [] as PurIssue[] };
   }
 
@@ -541,6 +659,14 @@ export class PurchaseInvoiceService {
       const cur = await tx.purInvoice.findFirst({ where: { piId: dto.piId, piAccYear: dto.accYear, piIsDeleted: false } });
       if (!cur) purNotFound(`Purchase invoice ${dto.piId} not found`);
       if (cur.piStatus !== 'POSTED') purConflict(`${cur.piRefno} is ${cur.piStatus} — only a posted bill can be cancelled.`, PUR.NOT_POSTED, 'piId');
+      // txn date rule P2-2: a cancel reverses on the original date — refused when that day is in locked books (rule=CHANGE) or
+      // its year is not OPEN; judged under the stored company / branch / year, before the paid / return checks
+      {
+        const stored = isoDate(cur.piDocDate);
+        const refusals = await docDateRefusals(this.txnDate, tx, { companyId: cur.piCompanyId, branchId: cur.piBranchId, accYear: cur.piAccYear.trim(), userId: actor,
+                                                                   docDate: stored, docField: PE_DATE_FIELD.DOC, mode: 'CANCEL', storedDate: stored });
+        if (refusals.length) throwTxnDate(refusals);
+      }
       // §3.8 — nothing may have settled it: a payment / adjustment allocation on any of its bill rows
       const [paid] = await tx.$queryRaw<{ n: bigint }[]>`
         SELECT count(*) AS n FROM accounts.acc_bill_balance
@@ -1731,7 +1857,8 @@ export class PurchaseInvoiceService {
     //    After stock (the judged stock cost includes this bill), in the bill's transaction; the price rows are locked last.
     {
       const mode = purchasePriceModeOf(pi.piPolicy);
-      const today = isoDate(postedOn) === docDate;
+      // txn date rule P2-2: "today" is the shop's BUSINESS day (IST − till.day_cutoff), not the UTC day
+      const today = (await businessTodayFor(tx, { companyId: pi.piCompanyId, branchId: pi.piBranchId })) === docDate;
       // business time (D16): the bill's own moment — now for today's bill, the end of its day for a late entry
       const businessTime = today ? postedOn : new Date(`${docDate}T23:59:59.999+05:30`);
       // O8 / P2A-Q2: without Edit on Change Selling Price the review waits (a note says so)

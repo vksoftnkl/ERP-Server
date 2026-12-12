@@ -801,3 +801,41 @@ describe('businessToday (the shop clock, not the session zone)', () => {
     expect(day.slice(1)).toEqual(['04:00:00']);
   });
 });
+
+describe('P2-2 additions (owner decisions 12-12)', () => {
+  it('Q3: SETUP dated exactly the books-begin date passes rule 5 even when it is after today; a later SETUP date does not', async () => {
+    const h = harness({ today: '2026-12-04', year: { status: 'OPEN', begin: '2026-04-01', end: '2027-03-31', books: '2026-12-10' } });
+    expect(codes(await h.service.checkDocDate(h.client, check({ kind: 'SETUP', docDate: '2026-12-10' })))).toEqual([]);
+    expect(codes(await h.service.checkDocDate(h.client, check({ kind: 'SETUP', docDate: '2026-12-11' })))).toEqual([
+      'TXN_DATE_FUTURE',
+    ]);
+    // OTHER keeps rule 5 on the books-begin date too
+    expect(codes(await h.service.checkDocDate(h.client, check({ kind: 'OTHER', docDate: '2026-12-10' })))).toEqual([
+      'TXN_DATE_FUTURE',
+    ]);
+  });
+
+  it('a null branch (company-wide SETUP / a TILL document with no branch) skips rule 9 and never casts it', async () => {
+    const h = harness();
+    expect(codes(await h.service.checkDocDate(h.client, check({ branchId: null, kind: 'TILL' })))).toEqual([]);
+    expect(dayClosed).not.toHaveBeenCalled();
+    expect(codes(await h.service.checkDocDate(h.client, check({ branchId: null, kind: 'SETUP', docDate: '2026-12-05' })))).toEqual([
+      'TXN_DATE_FUTURE',
+    ]);
+  });
+
+  it('Q8: checkSourceDate — TXN_DATE_BEFORE_SOURCE only when the document is dated before its source', () => {
+    const h = harness();
+    const p = { field: 'header.docDate', sourceLabel: 'GRN', sourceRef: 'GRN/1' };
+    expect(h.service.checkSourceDate({ ...p, docDate: '2026-12-04', sourceDate: '2026-12-04' })).toEqual([]);
+    expect(h.service.checkSourceDate({ ...p, docDate: '2026-12-04', sourceDate: null })).toEqual([]);
+    expect(h.service.checkSourceDate({ ...p, docDate: '2026-12-03', sourceDate: '2026-12-04' })).toEqual([
+      {
+        code: 'TXN_DATE_BEFORE_SOURCE',
+        field: 'header.docDate',
+        message: '2026-12-03 is before the GRN GRN/1 it comes from (dated 2026-12-04)',
+        params: { date: '03/12/2026', sourceLabel: 'GRN', sourceRef: 'GRN/1', sourceDate: '04/12/2026' },
+      },
+    ]);
+  });
+});

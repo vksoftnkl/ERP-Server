@@ -52,8 +52,8 @@ export class DuesSettleDto {
   @ApiPropertyOptional({ enum: ['CN', 'ADJUST'], description: 'CREDIT: a credit note, or adjust in the next bill. Cash / bank come through a Receipt.' }) @IsOptional() @IsIn(['CN', 'ADJUST']) receivedAs?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(60) cnNo?: string;
   @ApiPropertyOptional() @IsOptional() @IsDateString() cnDate?: string;
-  @ApiPropertyOptional({ description: 'The settlement date (default today).' }) @IsOptional() @IsDateString() docDate?: string;
-  @ApiPropertyOptional({ description: 'The settlement\'s own year (default the row\'s).' }) @IsOptional() @IsString() @MaxLength(9) settleAccYear?: string;
+  @ApiPropertyOptional({ description: 'The settlement date (default the shop\'s business day; txn date rule P2-2).' }) @IsOptional() @IsDateString() docDate?: string;
+  @ApiPropertyOptional({ description: 'The settlement\'s own year (default the year holding docDate; P2-2 Q2).' }) @IsOptional() @IsString() @MaxLength(9) settleAccYear?: string;
   @ApiPropertyOptional({ description: 'CREDIT: write off what the credit leaves open on each row (a SHORT_SETTLED row, same call).' }) @IsOptional() @IsBoolean() writeOffRest?: boolean;
   @ApiPropertyOptional({ description: 'Why the rest is written off (default "short-settled").' }) @IsOptional() @IsString() @MaxLength(250) writeOffReason?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(250) reason?: string;
@@ -208,7 +208,8 @@ export class PurchaseSupplierDuesController {
   }
 
   @Post('settle') @Version(API_VERSION)
-  @ApiOperation({ summary: 'Settle one or several claim rows in one call — return claims (rows[].returnItemId) and shortage claims on a transporter / insurer (rows[].shortageCloseId): CREDIT (CN / ADJUST, + writeOffRest), SHORT_SETTLED or REJECTED. Cash comes through a Receipt. dryRun = "What Settle writes" (voucher legs), nothing written. Post on menu 297 (View for dryRun).' })
+  @ApiOperation({ summary: 'Settle one or several claim rows in one call — return claims (rows[].returnItemId) and shortage claims on a transporter / insurer (rows[].shortageCloseId): CREDIT (CN / ADJUST, + writeOffRest), SHORT_SETTLED or REJECTED. Cash comes through a Receipt. dryRun = "What Settle writes" (voucher legs), nothing written. Post on menu 297 (View for dryRun).',
+    description: 'Txn date rule (P2-2): every row is judged as the claim settle routes judge it, dryRun too — docDate default the business day, settleAccYear default the year holding it; 422 field docDate (TXN_DATE_* / VCH_YEAR_CLOSED), cnDate after today → TXN_PARTY_DATE_FUTURE (field cnDate).' })
   async settle(@Body() dto: DuesSettleDto) {
     if (dto.dryRun) await this.right('view', 'preview a claim settlement');
     else await this.right('post', 'settle a claim');
@@ -217,7 +218,8 @@ export class PurchaseSupplierDuesController {
   }
 
   @Post('settle-undo') @Version(API_VERSION)
-  @ApiOperation({ summary: 'Undo one settlement (claims[].lastAction.settlementId) of a return claim or a shortage claim: a reversal row, a reversing voucher, the bill-wise credit withdrawn, the claim open again. Cancel on menu 297.' })
+  @ApiOperation({ summary: 'Undo one settlement (claims[].lastAction.settlementId) of a return claim or a shortage claim: a reversal row, a reversing voucher, the bill-wise credit withdrawn, the claim open again. Cancel on menu 297.',
+    description: 'Txn date rule (P2-2, owner Q1): judged as a CANCEL on the ORIGINAL settlement date — 422 field docDate TXN_DATE_BOOKS_LOCKED rule CHANGE / VCH_YEAR_CLOSED; the undo row is dated the business day.' })
   async settleUndo(@Body() dto: DuesSettleUndoDto) {
     await this.right('cancel', 'undo a claim settlement');
     return { success: true, message: 'Settlement undone', data: await this.service.settleUndo(dto) };

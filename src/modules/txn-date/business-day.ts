@@ -151,6 +151,25 @@ export async function loadFiscalYear(
   return rows[0] ? toFacts(rows[0]) : null;
 }
 
+/** The year's books-begin date: max(fy_begin_date, fy_books_begin_date) — the one rule (the guard's frame, P2-2's SETUP). */
+export function booksBeginOfYear(year: Pick<FiscalYearFacts, 'fyBeginDate' | 'fyBooksBeginDate'>): string {
+  return year.fyBooksBeginDate && year.fyBooksBeginDate > year.fyBeginDate ? year.fyBooksBeginDate : year.fyBeginDate;
+}
+
+/**
+ * P2-2 (Opening Balances, plan §5.8 row 2 / decision 57): the date a screen with no date box is judged on — the year's
+ * books-begin date. No year row → the year's nominal first day ('YYYY-04-01' of an 'YYYY-YYYY' name), so the guard's rule 2
+ * answers TXN_YEAR_NOT_SET_UP; a name that is not 'YYYY-YYYY' → null (the caller's own format check refuses it).
+ */
+export async function booksBeginOf(client: SqlClient, companyId: string, accYear: string): Promise<string | null> {
+  const year = await loadFiscalYear(client, companyId, accYear);
+  if (year) {
+    return booksBeginOfYear(year);
+  }
+  const m = /^(\d{4})-\d{4}$/.exec(accYear.trim());
+  return m ? `${m[1]}-04-01` : null;
+}
+
 /**
  * Decision 63 (TD-39): "the current year" is the year whose range holds `onDate` (the
  * business day), with `fy_is_current` only as the fallback when no year holds it. Start New

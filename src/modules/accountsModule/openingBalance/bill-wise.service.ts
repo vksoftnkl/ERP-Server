@@ -13,6 +13,8 @@ import {
 import {
   assertAccYearWritable,
   loadVisibleLedgers,
+  OPENING_BILL_SOURCE,
+  openingDateRefusals,
   staleLaterYears,
   type OpeningWriteClient,
 } from './opening-balance.guards';
@@ -49,6 +51,9 @@ import {
 } from './types/opening-balance-api.types';
 import { OpeningBalanceErrorCode } from './types/opening-balance-error-codes';
 import { assertNotUnknownSupplier } from 'src/modules/purchase/common/purchase-unknown-supplier';
+import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
+import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
+import { assertOpeningSaveRights, openingBillEffect, tallyEffect } from './opening-balance.rights';
 
 /**
  * §4.6 / §5.3 — the bill-by-bill breakup.
@@ -88,6 +93,7 @@ export class BillWiseService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly requestContextService: RequestContextService,
+    private readonly txnDate: TxnDateService,
   ) {}
 
   // ─── §4.6 GET ──────────────────────────────────────────────────────────────
@@ -125,6 +131,53 @@ export class BillWiseService {
     return this.prisma.$transaction(async (tx) => {
       await assertAccYearWritable(tx, dto.companyId, accYear, 'accYear');
 
+      // Owner 12-12: the rights follow what the save DOES to the party's stored breakup — Create to add a bill (a party's
+      // first breakup is all adds), Edit to change a saved one, Delete to remove one (absent under replace:true); an
+      // unchanged echo and replace:true on their own need nothing; a save that does nothing needs Create or Edit.
+      // Read only here (resolveOpening below creates the opening row): 403 OPB_RIGHT_* before any date check or write.
+      const current = await this.peekOpening(tx, dto, accYear);
+      const storedBefore = current
+        ? await tx.accBillBalance.findMany({ where: this.billScope(current.opId, accYear), select: BILL_SELECT })
+        : [];
+      const storedBeforeById = new Map(storedBefore.map((bill) => [bill.ablId, bill]));
+      const sentIdSet = new Set(dto.bills.map((row) => row.ablId).filter((id): id is string => !!id));
+      await assertOpeningSaveRights(
+        tx,
+        this.requestContextService.getUserId(),
+        tallyEffect(
+          dto.bills.map((row) => openingBillEffect(row, row.ablId ? storedBeforeById.get(row.ablId) : null)),
+          replace ? storedBefore.filter((bill) => !sentIdSet.has(bill.ablId)).length : 0,
+        ),
+        'opening bills',
+      );
+
+      // txn date rule P2-2: the year judged as a SETUP document on its books-begin date, then (B) each bill's own date
+      // ≤ that date (strict: no night rule — an opening is not a live document; variant source=OPENING_BILL). A receipted
+      // (frozen) bill whose date is not being changed is left alone. ONE 422 before the row checks (400).
+      const { booksBegin, refusals } = await openingDateRefusals(this.txnDate, tx, {
+        companyId: dto.companyId, branchId: dto.branchId, accYear, field: 'accYear', userId: this.requestContextService.getUserId() ?? '',
+      });
+      const sentIds = dto.bills.map((row) => row.ablId).filter((id): id is string => !!id);
+      const frozenAsStored = new Set(
+        (sentIds.length > 0
+          ? await tx.accBillBalance.findMany({ where: { ablId: { in: sentIds }, ablAccYear: accYear }, select: BILL_SELECT })
+          : []
+        )
+          .filter((bill) => isBillFrozen(bill))
+          .map((bill) => `${bill.ablId}|${toDateString(bill.ablDocDate)}`),
+      );
+      dto.bills.forEach((row, index) => {
+        if (row.ablId && frozenAsStored.has(`${row.ablId}|${row.ablDocDate}`)) {
+          return;
+        }
+        for (const r of this.txnDate.checkPartyDate({ docDate: booksBegin, partyDate: row.ablDocDate, field: `bills.${index}.ablDocDate`, label: 'bill date' })) {
+          refusals.push({ ...r, source: OPENING_BILL_SOURCE });
+        }
+      });
+      if (refusals.length > 0) {
+        throwTxnDate(refusals);
+      }
+
       // Pending GRNs S-F (N4): no opening bills for the placeholder supplier (SUPPLIER NOT KNOWN)
       await assertNotUnknownSupplier(tx, [{ id: dto.partyId, field: 'partyId' }]);
       const party = await this.requireParty(tx, dto.companyId, dto.partyId);
@@ -143,10 +196,14 @@ export class BillWiseService {
       // party is opened at all, so it cannot require the row to exist already.
       const opening = await this.resolveOpening(tx, dto, accYear, actor);
 
-      const stored = await tx.accBillBalance.findMany({
-        where: this.billScope(opening.opId, accYear),
-        select: BILL_SELECT,
-      });
+      // The breakup read above, unless the opening resolved to another row (a race only).
+      const stored =
+        current?.opId === opening.opId
+          ? storedBefore
+          : await tx.accBillBalance.findMany({
+              where: this.billScope(opening.opId, accYear),
+              select: BILL_SELECT,
+            });
       const storedById = new Map(stored.map((bill) => [bill.ablId, bill]));
 
       this.assertBillsAreWritable(dto.bills, storedById);
@@ -156,28 +213,40 @@ export class BillWiseService {
       let created = 0;
       let updated = 0;
       let frozenUnchanged = 0;
+      // a frozen bill whose due date / days / narration this save moved (counted under frozenUnchanged, as before)
+      let frozenWritten = 0;
 
       for (const [index, row] of dto.bills.entries()) {
         const existing = row.ablId ? (storedById.get(row.ablId) ?? null) : null;
+        // Echoed back unchanged (owner 12-12): not written — it needs no Edit right, so it may not stamp ablModifiedBy.
+        const unchanged = existing !== null && openingBillEffect(row, existing) === 'SAME';
 
         if (existing && isBillFrozen(existing)) {
           // §5.5 rule 3 — settled against, so only the dates, the day counts
           // and the narration may move. Everything else would either fail
           // ck_abl_settled or invert a settlement that has already happened.
-          await tx.accBillBalance.update({
-            where: { ablId_ablAccYear: { ablId: existing.ablId, ablAccYear: accYear } },
-            data: {
-              ablDueDate:
-                row.ablDueDate === undefined ? undefined : this.toNullableDate(row.ablDueDate),
-              ablCreditDays: row.ablCreditDays ?? undefined,
-              ablGraceDays: row.ablGraceDays ?? undefined,
-              ablNarration: normalizeNullableString(row.ablNarration),
-              ablModifiedOn: now,
-              ablModifiedBy: actor,
-            },
-          });
+          if (!unchanged) {
+            await tx.accBillBalance.update({
+              where: { ablId_ablAccYear: { ablId: existing.ablId, ablAccYear: accYear } },
+              data: {
+                ablDueDate:
+                  row.ablDueDate === undefined ? undefined : this.toNullableDate(row.ablDueDate),
+                ablCreditDays: row.ablCreditDays ?? undefined,
+                ablGraceDays: row.ablGraceDays ?? undefined,
+                ablNarration: normalizeNullableString(row.ablNarration),
+                ablModifiedOn: now,
+                ablModifiedBy: actor,
+              },
+            });
+            frozenWritten += 1;
+          }
           seen.add(existing.ablId);
           frozenUnchanged += 1;
+          continue;
+        }
+
+        if (existing && unchanged) {
+          seen.add(existing.ablId);
           continue;
         }
 
@@ -254,15 +323,23 @@ export class BillWiseService {
         select: BILL_SELECT,
         orderBy: [{ ablDocDate: 'asc' }, { ablDocRefno: 'asc' }],
       });
-      await this.syncOpeningFromBills(tx, opening.opId, accYear, after, actor, now);
 
-      const staledAccYears = await staleLaterYears(tx, {
-        companyId: dto.companyId,
-        branchId: dto.branchId,
-        accYear,
-        reason: OpeningStaleReason.SOURCE_OPENING_EDITED,
-        refId: opening.opId,
-      });
+      // Owner 12-12: a breakup echoed back unchanged writes nothing — not the opening figure, not the later years' stale
+      // flag. The figure is still rewritten when it did not tie to the bills (or they net to zero), as before.
+      const wroteBills = created > 0 || updated > 0 || deleted > 0 || frozenWritten > 0 || opening.created;
+      const tiedBefore = current !== null && current.opId === opening.opId && this.tiesToBills(current, storedBefore);
+      let staledAccYears: string[] = [];
+      if (wroteBills || !tiedBefore) {
+        await this.syncOpeningFromBills(tx, opening.opId, accYear, after, actor, now);
+
+        staledAccYears = await staleLaterYears(tx, {
+          companyId: dto.companyId,
+          branchId: dto.branchId,
+          accYear,
+          reason: OpeningStaleReason.SOURCE_OPENING_EDITED,
+          refId: opening.opId,
+        });
+      }
 
       // The trial check (notes 47), after every write: the party's opening
       // must still net its opening bills (and everything else it holds).
@@ -349,7 +426,7 @@ export class BillWiseService {
     dto: SaveOpeningBillsDto,
     accYear: string,
     actor: string,
-  ): Promise<{ opId: string }> {
+  ): Promise<{ opId: string; created: boolean }> {
     if (dto.opId) {
       const named = await client.accOpeningBalance.findFirst({
         where: { opId: dto.opId, opAccYear: accYear, opIsDeleted: false },
@@ -370,7 +447,7 @@ export class BillWiseService {
           },
         ]);
       }
-      return { opId: named.opId };
+      return { opId: named.opId, created: false };
     }
 
     const existing = await this.findOpening(
@@ -381,7 +458,7 @@ export class BillWiseService {
       dto.partyId,
     );
     if (existing) {
-      return { opId: existing.opId };
+      return { opId: existing.opId, created: false };
     }
 
     // First save for this party. The figure is written by syncOpeningFromBills
@@ -402,7 +479,48 @@ export class BillWiseService {
       },
       select: { opId: true },
     });
-    return { opId: created.opId };
+    return { opId: created.opId, created: true };
+  }
+
+  /**
+   * resolveOpening's read half, for the rights check (owner 12-12): the party's live opening at this branch, or null
+   * when there is none yet — and null when `opId` names another row (resolveOpening refuses that with
+   * OPENING_MISMATCH once the rights and the dates have been judged). Writes nothing.
+   */
+  private async peekOpening(
+    client: OpeningWriteClient,
+    dto: SaveOpeningBillsDto,
+    accYear: string,
+  ): Promise<{ opId: string; opAmount: Prisma.Decimal; opDrCr: string } | null> {
+    if (!dto.opId) {
+      return this.findOpening(client, dto.companyId, dto.branchId, accYear, dto.partyId);
+    }
+    const named = await client.accOpeningBalance.findFirst({
+      where: { opId: dto.opId, opAccYear: accYear, opIsDeleted: false },
+      select: { opId: true, opCompanyId: true, opBranchId: true, opLedgerId: true, opAmount: true, opDrCr: true },
+    });
+    if (
+      !named ||
+      named.opCompanyId !== dto.companyId ||
+      named.opLedgerId !== dto.partyId ||
+      named.opBranchId !== dto.branchId
+    ) {
+      return null;
+    }
+    return { opId: named.opId, opAmount: named.opAmount, opDrCr: named.opDrCr };
+  }
+
+  /** The §7.2 tie on what is stored: the opening's figure equals its bills' net, and that net is not zero. */
+  private tiesToBills(
+    opening: { opAmount: Prisma.Decimal; opDrCr: string },
+    bills: readonly StoredBill[],
+  ): boolean {
+    let signed = ZERO;
+    for (const bill of bills) {
+      signed = signed.plus(signedBill(bill.ablBillAmount, bill.ablDrCr));
+    }
+    const total = money(signed);
+    return !total.isZero() && total.equals(money(signedOpening(opening.opAmount, opening.opDrCr)));
   }
 
   private findOpening(

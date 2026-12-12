@@ -6,6 +6,7 @@ import { AuditLogService } from '../../audit-log/audit-log.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { StockVoucherService } from './stock-voucher.service';
 import { StockPostingService } from '../posting/stock-posting.service';
+import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
 import { StockVoucherExceptionFilter } from './stock-voucher-exception.filter';
 import { SaveStockVoucherDto } from './dto/save-stock-voucher.dto';
 import type { StockVoucherTypeRules } from './types/stock-voucher.types';
@@ -3351,6 +3352,52 @@ describe('StockVoucherService', () => {
     svhDeviceId: DEVICE_ID,
     svhSessionId: null,
     ...over,
+  });
+
+  // ── Txn date rule P2-2 (Addendum 12-12) — a type with a txnDateKind (Opening Stock) ──
+  describe('txn date rule P2-2 — a type with a txnDateKind', () => {
+    const SETUP_RULES: StockVoucherTypeRules = { ...OPENING_RULES, txnDateKind: 'SETUP' };
+    let guard: { checkDocDate: jest.Mock; checkPartyDate: TxnDateService['checkPartyDate'] };
+    let dated: StockVoucherService;
+    beforeEach(() => {
+      const real = new TxnDateService({} as never);
+      guard = { checkDocDate: jest.fn().mockResolvedValue([]), checkPartyDate: (p) => real.checkPartyDate(p) };
+      dated = new StockVoucherService(
+        client as unknown as PrismaService,
+        auditLogService as unknown as AuditLogService,
+        { getUserId: () => USER_ID } as unknown as RequestContextService,
+        new StockPostingService(client as unknown as PrismaService, { postForVoucher: jest.fn().mockResolvedValue(null), reverseForVoucher: jest.fn().mockResolvedValue(null) } as never),
+        guard as never,
+      );
+      jest.spyOn(dated, 'getById').mockResolvedValue({ header: { svhId: SVH_ID } as never, lines: [] });
+    });
+
+    it('the April–March year check is retired for it: a date of another year reaches the guard (no STOCK_DOC_DATE_OUTSIDE_YEAR)', async () => {
+      await dated.save(SETUP_RULES, payload({ header: { ...payload().header, docDate: '2027-04-02' } }));
+      expect(guard.checkDocDate).toHaveBeenCalledWith(client, expect.objectContaining({ docDate: '2027-04-02', kind: 'SETUP', mode: 'NEW', field: 'docDate' }));
+    });
+
+    it('Q9: a line mfg date after the document date → 422 lines.0.mfgDate TXN_PARTY_DATE_AFTER_DOC before any write', async () => {
+      const refusal = await refusalOf(dated.save(SETUP_RULES, payload({ lines: [{ ...payload().lines[0], mfgDate: '2026-04-02' }] })));
+      expect(refusal).toMatchObject({ status: 422, errors: [{ field: 'lines.0.mfgDate', code: 'TXN_PARTY_DATE_AFTER_DOC' }] });
+      expect(client.stockVoucher.create).not.toHaveBeenCalled();
+    });
+
+    it('a DRAFT cancel takes no date check (it moved no stock)', async () => {
+      client.stockVoucher.findUnique.mockResolvedValue(storedHeader({ svhDocDate: new Date('2026-04-01T00:00:00Z') }));
+      client.$queryRaw.mockResolvedValue([{ status: 'DRAFT', refno: 'OPN/x' }]);
+      jest.spyOn(dated, 'getById').mockResolvedValue({ header: { svhId: SVH_ID, status: 'CANCELLED' } as never, lines: [] });
+      await dated.cancel(SETUP_RULES, SVH_ID, ACC_YEAR, 'raised by mistake', COMPANY_ID, BRANCH_ID, USER_ID);
+      expect(guard.checkDocDate).not.toHaveBeenCalled();
+    });
+
+    it('a POSTED cancel is judged CANCEL on its stored date', async () => {
+      client.stockVoucher.findUnique.mockResolvedValue(storedHeader({ svhStatus: 'POSTED', svhDocDate: new Date('2026-04-01T00:00:00Z') }));
+      guard.checkDocDate.mockResolvedValue([{ code: 'TXN_DATE_BOOKS_LOCKED', field: 'docDate', message: 'locked', params: {}, rule: 'CHANGE' }]);
+      const refusal = await refusalOf(dated.cancel(SETUP_RULES, SVH_ID, ACC_YEAR, 'wrong', COMPANY_ID, BRANCH_ID, USER_ID));
+      expect(refusal).toMatchObject({ status: 422, errors: [{ field: 'docDate', code: 'TXN_DATE_BOOKS_LOCKED' }] });
+      expect(guard.checkDocDate).toHaveBeenCalledWith(client, expect.objectContaining({ docDate: '2026-04-01', mode: 'CANCEL', storedDate: '2026-04-01' }));
+    });
   });
 
   describe('save — the payload rules the first cut did not pin', () => {

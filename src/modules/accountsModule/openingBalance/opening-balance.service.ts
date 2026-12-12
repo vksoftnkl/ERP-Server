@@ -18,6 +18,8 @@ import {
   countBillsByOpening,
   isBalanceSheetNature,
   loadVisibleLedgers,
+  openingDateRefusals,
+  assertYearOpenForDelete,
   staleLaterYears,
   type OpeningWriteClient,
   type VisibleLedger,
@@ -50,6 +52,9 @@ import {
 } from './types/opening-balance-api.types';
 import { OpeningBalanceErrorCode } from './types/opening-balance-error-codes';
 import { assertNotUnknownSupplier } from 'src/modules/purchase/common/purchase-unknown-supplier';
+import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
+import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
+import { assertOpeningSaveRights, openingRowEffect, tallyEffect } from './opening-balance.rights';
 
 /**
  * §5.1 — the CRUD half of the module: list, save, trial balance, delete.
@@ -69,6 +74,8 @@ const OPENING_ROW_SELECT = {
   opStaleSince: true,
   opStaleReason: true,
   opRemarks: true,
+  // what the save compares to decide whether a row CHANGES (owner 12-12 save rights) — not on the list payload
+  opTenantId: true,
 } satisfies Prisma.AccOpeningBalanceSelect;
 
 type StoredOpening = Prisma.AccOpeningBalanceGetPayload<{ select: typeof OPENING_ROW_SELECT }>;
@@ -79,6 +86,7 @@ export class OpeningBalanceService {
     private readonly prisma: PrismaService,
     private readonly requestContextService: RequestContextService,
     private readonly appSettings: AppSettingValueService,
+    private readonly txnDate: TxnDateService,
   ) {}
 
   // ─── §4.1 list ─────────────────────────────────────────────────────────────
@@ -197,6 +205,36 @@ export class OpeningBalanceService {
     return this.prisma.$transaction(async (tx) => {
       await assertAccYearWritable(tx, dto.opCompanyId, accYear, 'opAccYear');
 
+      const stored = await tx.accOpeningBalance.findMany({
+        where: this.scopeWhere(dto.opCompanyId, branchId, accYear),
+        select: OPENING_ROW_SELECT,
+      });
+      const storedByLedger = new Map(stored.map((row) => [row.opLedgerId, row]));
+      // The ledgers this save keeps (a non-zero row) — what replace:true spares.
+      const seen = new Set(dto.rows.filter((row) => !money(row.opAmount).isZero()).map((row) => row.opLedgerId));
+      const absent = replace ? await this.planAbsentRows(tx, stored, seen, accYear) : { deletable: [], retained: [] };
+
+      // Owner 12-12: the rights follow what the save DOES to the stored set — Create to add a row, Edit to change a saved
+      // one, Delete to remove one (absent under replace:true, or sent with 0); an unchanged echo and replace:true on its
+      // own need nothing; a save that does nothing needs Create or Edit. 403 OPB_RIGHT_* before any date check or write.
+      await assertOpeningSaveRights(
+        tx,
+        this.requestContextService.getUserId(),
+        tallyEffect(
+          dto.rows.map((row) => openingRowEffect(row, storedByLedger.get(row.opLedgerId) ?? null, dto.opTenantId)),
+          absent.deletable.length,
+        ),
+        'opening balances',
+      );
+
+      // txn date rule P2-2: the set is judged as a SETUP document on the year's books-begin date — one 422 before anything
+      const { refusals } = await openingDateRefusals(this.txnDate, tx, {
+        companyId: dto.opCompanyId, branchId, accYear, field: 'opAccYear', userId: this.requestContextService.getUserId() ?? '',
+      });
+      if (refusals.length > 0) {
+        throwTxnDate(refusals);
+      }
+
       const ledgers = await loadVisibleLedgers(tx, dto.opCompanyId);
       this.assertRowsAreWritable(dto.rows, ledgers);
       // Pending GRNs S-F (N4): no opening figure on the placeholder supplier (SUPPLIER NOT KNOWN) — its ledger stays at zero
@@ -208,19 +246,12 @@ export class OpeningBalanceService {
       );
       await this.assertInventoryNotOpenedHere(tx, dto.opCompanyId, branchId, dto.rows);
 
-      const stored = await tx.accOpeningBalance.findMany({
-        where: this.scopeWhere(dto.opCompanyId, branchId, accYear),
-        select: OPENING_ROW_SELECT,
-      });
-      const storedByLedger = new Map(stored.map((row) => [row.opLedgerId, row]));
-
       // A bill-wise party's figure is owned by its bills, so `create` may only
       // echo it back. Checked against what is stored, before anything is
       // written (§5.5 rule 2).
       await this.assertBillWiseRowsOnlyEcho(tx, dto.rows, ledgers, storedByLedger, accYear);
 
       const now = new Date();
-      const seen = new Set<string>();
       const flippedToManual: string[] = [];
       // The ledgers whose figure this save actually moved — what the trial
       // check looks at. A row echoed back unchanged is not this save's doing.
@@ -228,6 +259,8 @@ export class OpeningBalanceService {
       let created = 0;
       let updated = 0;
       let skippedZero = 0;
+      // saved rows removed by a 0 (counted under skippedZero, as before) — a write that moves the closing like any other
+      let zeroedSaved = 0;
 
       for (const row of dto.rows) {
         const existing = storedByLedger.get(row.opLedgerId) ?? null;
@@ -249,11 +282,17 @@ export class OpeningBalanceService {
               where: { opId_opAccYear: { opId: existing.opId, opAccYear: accYear } },
               data: { opIsDeleted: true, opModifiedAt: now, opModifiedBy: actor },
             });
+            zeroedSaved += 1;
           }
           continue;
         }
 
-        seen.add(row.opLedgerId);
+        if (existing && openingRowEffect(row, existing, dto.opTenantId) === 'SAME') {
+          // Echoed back unchanged: not written, not counted, not this save's doing (owner 12-12 — it needs no Edit right,
+          // so it may not stamp opModifiedBy either; and staling later years over it would cry wolf, §5.5 rule 4).
+          continue;
+        }
+
         const source = this.resolveSource(existing, row, amount, flippedToManual);
 
         if (existing) {
@@ -292,17 +331,30 @@ export class OpeningBalanceService {
         created += 1;
       }
 
-      const { deleted, retainedWithBills } = replace
-        ? await this.deleteAbsentRows(tx, stored, seen, ledgers, accYear, actor, now)
-        : { deleted: 0, retainedWithBills: [] as RetainedRow[] };
+      // §5.1 rule 6 — replace:true soft deletes what the array left out (planned above, before the rights check), except a
+      // party that still has OPENING bills, which is reported instead.
+      if (absent.deletable.length > 0) {
+        await tx.accOpeningBalance.updateMany({
+          where: { opId: { in: absent.deletable }, opAccYear: accYear },
+          data: { opIsDeleted: true, opModifiedAt: now, opModifiedBy: actor },
+        });
+      }
+      const deleted = absent.deletable.length;
+      const retainedWithBills: RetainedRow[] = absent.retained.map((row) => ({
+        opId: row.opId,
+        ledId: row.opLedgerId,
+        ledName: ledgers.get(row.opLedgerId)?.ledName ?? row.opLedgerId,
+        billCount: row.billCount,
+      }));
 
       // §5.5 rule 4 — this write moved this year's closing, so every later
       // year's generated openings are now derived from a figure that is gone.
       //
       // Only when something actually changed: a screen that loads the set and
       // saves it back untouched has moved nothing, and staling a later year
-      // over it would cry wolf on every visit.
-      const wroteSomething = created > 0 || updated > 0 || deleted > 0;
+      // over it would cry wolf on every visit. (Since 12-12 an unchanged echo
+      // is not written at all, so `updated` no longer counts it.)
+      const wroteSomething = created > 0 || updated > 0 || deleted > 0 || zeroedSaved > 0;
       const staledAccYears = wroteSomething
         ? await staleLaterYears(tx, {
             companyId: dto.opCompanyId,
@@ -426,7 +478,10 @@ export class OpeningBalanceService {
         );
       }
 
+      // txn date rule P2-2 (owner Q10, 12-12): NO date check on a delete (working date, tick, books lock) — the delete right
+      // (menu 55) decides; but not in a year that is not OPEN (owner 12-12 follow-up), as before.
       await assertAccYearWritable(tx, existing.opCompanyId, year, 'accYear');
+      await assertYearOpenForDelete(tx, existing.opCompanyId, year);
 
       // Refused while OPENING bills still point at it: deleting the opening
       // would leave the bills orphaned against an abl_src_doc_id that is
@@ -841,22 +896,21 @@ export class OpeningBalanceService {
   }
 
   /**
-   * §5.1 rule 6. `replace: true` soft deletes what the array left out — except
-   * a bill-wise party that still has OPENING bills, which is reported instead.
-   * Deleting it would orphan the bills against an un-FK'd source id.
+   * §5.1 rule 6, the read half. `replace: true` soft deletes what the array
+   * left out — except a bill-wise party that still has OPENING bills, which is
+   * reported instead. Deleting it would orphan the bills against an un-FK'd
+   * source id. Planned before any write because the deletable rows are what
+   * needs the Delete right (owner 12-12); save() writes them.
    */
-  private async deleteAbsentRows(
+  private async planAbsentRows(
     client: OpeningWriteClient,
     stored: readonly StoredOpening[],
     seen: ReadonlySet<string>,
-    ledgers: ReadonlyMap<string, VisibleLedger>,
     accYear: string,
-    actor: string,
-    now: Date,
-  ): Promise<{ deleted: number; retainedWithBills: RetainedRow[] }> {
+  ): Promise<{ deletable: string[]; retained: Array<{ opId: string; opLedgerId: string; billCount: number }> }> {
     const absent = stored.filter((row) => !seen.has(row.opLedgerId));
     if (absent.length === 0) {
-      return { deleted: 0, retainedWithBills: [] };
+      return { deletable: [], retained: [] };
     }
 
     const billCounts = await countBillsByOpening(
@@ -865,31 +919,19 @@ export class OpeningBalanceService {
       absent.map((row) => row.opId),
     );
 
-    const retainedWithBills: RetainedRow[] = [];
+    const retained: Array<{ opId: string; opLedgerId: string; billCount: number }> = [];
     const deletable: string[] = [];
 
     for (const row of absent) {
       const billCount = billCounts.get(row.opId) ?? 0;
       if (billCount > 0) {
-        retainedWithBills.push({
-          opId: row.opId,
-          ledId: row.opLedgerId,
-          ledName: ledgers.get(row.opLedgerId)?.ledName ?? row.opLedgerId,
-          billCount,
-        });
+        retained.push({ opId: row.opId, opLedgerId: row.opLedgerId, billCount });
         continue;
       }
       deletable.push(row.opId);
     }
 
-    if (deletable.length > 0) {
-      await client.accOpeningBalance.updateMany({
-        where: { opId: { in: deletable }, opAccYear: accYear },
-        data: { opIsDeleted: true, opModifiedAt: now, opModifiedBy: actor },
-      });
-    }
-
-    return { deleted: deletable.length, retainedWithBills };
+    return { deletable, retained };
   }
 
   /** One insert, with the constraint failures turned back into messages (§5.1 rule 8). */

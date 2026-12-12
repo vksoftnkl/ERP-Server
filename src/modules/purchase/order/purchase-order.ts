@@ -18,8 +18,11 @@ import { pickableTermsId, termsOf } from '../terms/purchase-terms';
 import { isPresentField } from 'src/common/utils/module-shared.utils';
 import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
-  allocateDocNumber, D, isInterState, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
+  allocateDocNumber, D, isInterState, isoDate, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
 } from '../common/purchase-doc.helpers';
+import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
+import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
+import { dayOf, docDateRefusals } from '../common/purchase-doc-dates';
 import { assertNotUnknownSupplier } from '../common/purchase-unknown-supplier';
 
 /**
@@ -43,8 +46,15 @@ import { assertNotUnknownSupplier } from '../common/purchase-unknown-supplier';
  *    (po_approval_status AWAITING) and feeds no GRN / bill until approved (OVERRIDE on
  *    menu 23); an amendment that raises the value above it asks again.
  *  - purchase.close_po_on_first_bill: closePosOnFirstBill(), called by the bill's post.
+ *  - Txn date rule P2-2 (2026-12-12, plan §5.8 + Addendum 12-12 Q6): every save through saveIn (save / confirm / amend,
+ *    clone, merge) judges header.docDate — NEW for a new PO or a draft, AMEND against the stored date for a confirmed one
+ *    (stored company / branch / year). Cancel of a CONFIRMED PO: CANCEL on its date. A draft cancel, short-close and
+ *    approve take no date check. Clone / merge default docDate to the business day; a clone's year, when toAccYear is not
+ *    sent, is the one holding that date (Q2).
  */
 export const PURCHASE_ORDER_MENU_ID = 23;
+/** Txn date rule P2-2 — the field the date refusals name. */
+export const PO_DATE_FIELD = { DOC: 'header.docDate' } as const;
 
 export class PurchaseOrderLineDto {
   @ApiProperty() @IsInt() @Min(1) lineNo!: number;
@@ -102,8 +112,8 @@ export class PurchaseOrderApproveDto extends PurchaseOrderRefDto {
 }
 export class ClonePurchaseOrderDto extends PurchaseOrderRefDto {
   @ApiProperty() @IsUUID() deviceId!: string;
-  @ApiPropertyOptional({ description: 'The new PO\'s year (default the source\'s).' }) @IsOptional() @IsString() @MaxLength(9) toAccYear?: string;
-  @ApiPropertyOptional({ description: 'Default today.' }) @IsOptional() @IsDateString() docDate?: string;
+  @ApiPropertyOptional({ description: 'The new PO\'s year (default: the year holding docDate; txn date rule P2-2 Q2).' }) @IsOptional() @IsString() @MaxLength(9) toAccYear?: string;
+  @ApiPropertyOptional({ description: 'Default: the shop\'s business day (send the working date).' }) @IsOptional() @IsDateString() docDate?: string;
 }
 export class MergeSourceDto {
   @ApiProperty() @IsUUID() poId!: string;
@@ -307,7 +317,8 @@ export async function closePosOnFirstBill(tx: Prisma.TransactionClient, a: { piI
 
 @Injectable()
 export class PurchaseOrderService {
-  constructor(private readonly prisma: PrismaService, private readonly ctx: RequestContextService, private readonly audit: AuditLogService) {}
+  constructor(private readonly prisma: PrismaService, private readonly ctx: RequestContextService, private readonly audit: AuditLogService,
+              private readonly txnDate: TxnDateService) {}
 
   private actor() {
     const u = this.ctx.getUserId();
@@ -424,11 +435,13 @@ export class PurchaseOrderService {
     let cur: Awaited<ReturnType<typeof tx.purOrder.findFirst>> = null;
     let before: unknown = null;
     if (poId) {
+      // lock the PO row FIRST, then read it: two saves of one PO queue up, and the status / stored date the amend rule and the
+      // txn date check use are the ones after the other save committed (review 12-12 S1 — a draft save queued behind a
+      // confirm must be judged AMEND, not NEW)
+      await tx.$executeRaw`SELECT 1 FROM purchase.pur_order WHERE po_id = ${poId}::uuid AND po_acc_year = ${h.accYear} FOR UPDATE`;
       cur = await tx.purOrder.findFirst({ where: { poId, poAccYear: h.accYear, poIsDeleted: false } });
       if (!cur) purNotFound(`Purchase order ${poId} not found`);
       if (cur.poStatus === 'CANCELLED') purConflict(`${cur.poRefno} is cancelled.`, PUR.NOT_DRAFT, 'poId');
-      // lock the PO row: two saves of one PO queue up
-      await tx.$executeRaw`SELECT 1 FROM purchase.pur_order WHERE po_id = ${poId}::uuid AND po_acc_year = ${h.accYear} FOR UPDATE`;
       before = await this.getDoc(tx, poId, h.accYear);
       slno = cur.poSlno; refno = cur.poRefno;
     } else {
@@ -443,6 +456,16 @@ export class PurchaseOrderService {
       if (used.length)
         purConflict(`${refno} has ${conversionList(used)} against it — it can't be amended. Short-close what is pending, or make a new PO.`,
                     'PUR_PO_CONVERTED', 'poId');
+    }
+    // txn date rule P2-2: header.docDate — NEW (a new PO, a draft re-save, clone, merge) or AMEND against the stored date of a
+    // confirmed PO, under the stored company / branch / year; one 422 before anything is written (a new PO's number rolls back)
+    {
+      const stored = amending ? isoDate(cur!.poDocDate) : null;
+      const refusals = await docDateRefusals(this.txnDate, tx, {
+        companyId: cur?.poCompanyId ?? h.companyId, branchId: cur?.poBranchId ?? h.branchId, accYear: cur ? cur.poAccYear.trim() : h.accYear, userId: actor,
+        docDate: h.docDate.slice(0, 10), docField: PO_DATE_FIELD.DOC, mode: amending ? 'AMEND' : 'NEW', storedDate: stored,
+      });
+      if (refusals.length) throwTxnDate(refusals);
     }
     // po_net_amt = the lines (taxable + GST; a before-tax charge sits inside); po_charges_amt = the rest of the estimate
     // (after-tax charges + their own GST + off-bill) — net + charges = the PO total, nothing counted twice (purchase-order-figures)
@@ -675,8 +698,17 @@ export class PurchaseOrderService {
   async cancel(dto: PurchaseOrderReasonDto) {
     const actor = this.actor();
     await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT po_id FROM purchase.pur_order WHERE po_id = ${dto.poId}::uuid AND po_acc_year = ${dto.accYear}::bpchar FOR UPDATE`;
       const cur = await tx.purOrder.findFirst({ where: { poId: dto.poId, poAccYear: dto.accYear, poIsDeleted: false } });
       if (!cur) purNotFound(`Purchase order ${dto.poId} not found`);
+      // txn date rule P2-2 (owner Q6): only a CONFIRMED PO's cancel is judged — CANCEL on its own date (locked books rule=CHANGE,
+      // a closed year); a draft cancel takes no date check
+      if (cur.poStatus === 'POSTED') {
+        const stored = isoDate(cur.poDocDate);
+        const refusals = await docDateRefusals(this.txnDate, tx, { companyId: cur.poCompanyId, branchId: cur.poBranchId, accYear: cur.poAccYear.trim(), userId: actor,
+                                                                   docDate: stored, docField: PO_DATE_FIELD.DOC, mode: 'CANCEL', storedDate: stored });
+        if (refusals.length) throwTxnDate(refusals);
+      }
       const used = await poUsedQty(tx, dto.poId);
       if ([...used.values()].some((q) => q.greaterThan(0))) purConflict(`${cur.poRefno} has goods received against it — short-close the rest instead.`, PUR.NOT_DRAFT, 'poId');
       await tx.purOrder.update({ where: { poId_poAccYear: { poId: dto.poId, poAccYear: dto.accYear } }, data: { poStatus: 'CANCELLED', poModifiedBy: actor, poModifiedOn: new Date() } });
@@ -725,11 +757,14 @@ export class PurchaseOrderService {
     const actor = this.actor();
     const src = await this.getDoc(this.prisma, dto.poId, dto.accYear) as unknown as { header: Record<string, unknown>; lines: Record<string, unknown>[] };
     const h = src.header;
+    // Txn date rule P0 §4.4 (D): the shop's business day, not the UTC day; P2-2 Q2: the new PO's year, when toAccYear is not
+    // sent, is the one holding that date (was the source's)
+    const docDate = dayOf(dto.docDate) ?? (await businessTodayFor(this.prisma, { companyId: String(h.poCompanyId), branchId: String(h.poBranchId) }));
+    const toAccYear = dto.toAccYear ?? (await this.txnDate.yearHolding(this.prisma, String(h.poCompanyId), docDate)) ?? dto.accYear;
     const save: SavePurchaseOrderDto = {
-      header: { companyId: String(h.poCompanyId), branchId: String(h.poBranchId), accYear: dto.toAccYear ?? dto.accYear, deviceId: dto.deviceId,
+      header: { companyId: String(h.poCompanyId), branchId: String(h.poBranchId), accYear: toAccYear, deviceId: dto.deviceId,
                 supplierId: String(h.poSupplierId),
-                // Txn date rule P0 §4.4 (D): the shop's business day, not the UTC day.
-                docDate: dto.docDate ?? (await businessTodayFor(this.prisma, { companyId: String(h.poCompanyId), branchId: String(h.poBranchId) })),
+                docDate,
                 godownId: (h.poDeliverGodownId as string | null) ?? undefined,
                 creditDays: (h.poCreditDays as number | null) ?? undefined, contact: (h.poContact as string | null) ?? undefined, agentId: (h.poAgentId as string | null) ?? undefined,
                 termsText: (h.poTermsText as string | null) ?? undefined, termsId: (await pickableTermsId(this.prisma, h.poTermsId as string | null, String(h.poCompanyId))) ?? undefined, remarks: `Copy of ${h.poRefno}`.slice(0, 500) },
@@ -865,7 +900,7 @@ export class PurchaseOrderController {
     await assertMenuRight(this.prisma, { userId: this.ctx.getUserId(), menuId: PURCHASE_ORDER_MENU_ID, right, codePrefix: 'PO', action });
   }
 
-  @Post('save') @Version(API_VERSION) @ApiOperation({ summary: 'Save a PO draft; header.post = true confirms it (open for GRNs / bills). A confirmed PO is amended in place (right amend) until a GRN or bill names it (409 PUR_PO_CONVERTED).', description: 'PO rework §5.1: refused 422 with every problem in errors[] (lines first, then the header) — PUR_PO_LINE_NO_QTY (lines.{i}.qty: ordered + free = 0), PUR_PO_DISC_OVER_100 (lines.{i}.discPct / .schPct above 100), PUR_PO_EXPECTED_BEFORE_DATE (header.expectedDate before docDate), PUR_PO_CREDIT_DAYS_MAX (header.creditDays above 3650). B17: a composition / unregistered supplier\'s PO carries no GST (header.taxMode). B18: a charge sent with an amount and no rate is stored with rate 0.' })
+  @Post('save') @Version(API_VERSION) @ApiOperation({ summary: 'Save a PO draft; header.post = true confirms it (open for GRNs / bills). A confirmed PO is amended in place (right amend) until a GRN or bill names it (409 PUR_PO_CONVERTED).', description: 'PO rework §5.1: refused 422 with every problem in errors[] (lines first, then the header) — PUR_PO_LINE_NO_QTY (lines.{i}.qty: ordered + free = 0), PUR_PO_DISC_OVER_100 (lines.{i}.discPct / .schPct above 100), PUR_PO_EXPECTED_BEFORE_DATE (header.expectedDate before docDate), PUR_PO_CREDIT_DAYS_MAX (header.creditDays above 3650). B17: a composition / unregistered supplier\'s PO carries no GST (header.taxMode). B18: a charge sent with an amount and no rate is stored with rate 0. Txn date rule (P2-2): header.docDate after the §5.1 checks, in ONE 422 — TXN_YEAR_NOT_SET_UP, VCH_YEAR_CLOSED, TXN_DATE_OUTSIDE_YEAR (rule BOOKS_BEGIN), TXN_DATE_FUTURE, TXN_DATE_BOOKS_LOCKED, TXN_DATE_NO_RIGHT, TXN_DATE_BEYOND_USER_DAYS, TXN_CLOCK_BEHIND_LAST_ENTRY; amending a confirmed PO is judged against its stored date: TXN_DATE_BOOKS_LOCKED rule CHANGE (out of / into locked books), TXN_DATE_NO_RIGHT rule CHANGE (a changed date without the Change date right), the new date in the stored year.' })
   async save(@Body() dto: SavePurchaseOrderDto) {
     await this.right(dto.header.poId ? 'edit' : 'create', 'save a purchase order');
     if (dto.header.post) await this.right('post', 'confirm a purchase order');
@@ -894,7 +929,8 @@ export class PurchaseOrderController {
     return { success: true, message: 'Pending PO lines', data: await this.service.pendingLines(q) };
   }
 
-  @Post('cancel') @Version(API_VERSION) @ApiOperation({ summary: 'Cancel a PO nothing has been received against.' })
+  @Post('cancel') @Version(API_VERSION) @ApiOperation({ summary: 'Cancel a PO nothing has been received against.',
+    description: 'Txn date rule (P2-2, owner Q6): a CONFIRMED PO is cancelled on its own date — 422 header.docDate TXN_DATE_BOOKS_LOCKED rule CHANGE / VCH_YEAR_CLOSED. A draft takes no date check.' })
   async cancel(@Body() dto: PurchaseOrderReasonDto) {
     await this.right('cancel', 'cancel a purchase order');
     const data = await this.service.cancel(dto);
@@ -915,14 +951,16 @@ export class PurchaseOrderController {
     return { success: true, message: `Purchase order ${data.header.poRefno} ${dto.approve === false ? 'not approved' : 'approved'}`, data };
   }
 
-  @Post('clone') @Version(API_VERSION) @ApiOperation({ summary: 'A new draft PO with the lines of this one (DOC-01).' })
+  @Post('clone') @Version(API_VERSION) @ApiOperation({ summary: 'A new draft PO with the lines of this one (DOC-01).',
+    description: 'Txn date rule (P2-2): docDate default = the shop\'s business day; toAccYear default = the year holding docDate. Judged as a new PO (the /save date codes on header.docDate).' })
   async clone(@Body() dto: ClonePurchaseOrderDto) {
     await this.right('create', 'copy a purchase order');
     const data = await this.service.clone(dto);
     return { success: true, message: `Purchase order ${data.header.poRefno} made from the copy`, data };
   }
 
-  @Post('merge') @Version(API_VERSION) @ApiOperation({ summary: 'The pending of several confirmed POs of one supplier → one new draft; the sources are short-closed (DOC-01).' })
+  @Post('merge') @Version(API_VERSION) @ApiOperation({ summary: 'The pending of several confirmed POs of one supplier → one new draft; the sources are short-closed (DOC-01).',
+    description: 'Txn date rule (P2-2): docDate default = the shop\'s business day; the new PO is judged NEW on it (the /save date codes on header.docDate). The sources\' short-close takes no date check.' })
   async merge(@Body() dto: MergePurchaseOrdersDto) {
     await this.right('create', 'merge purchase orders');
     await this.right('edit', 'short-close the merged purchase orders');
