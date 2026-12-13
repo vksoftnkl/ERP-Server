@@ -92,6 +92,20 @@ describe('ConfiguredGridSqlController', () => {
     expect(service.findUnboundParamTokens).toHaveBeenCalledWith(baseSql);
   });
 
+  it('does not run grid 235 (Bug Log): 404 GRID_RUN_GRID_NOT_FOUND before its SQL is read (review F11)', async () => {
+    const failure = controller.run({ grid_id: '235', page: 1, limit: 15, grid_param: '{"icompany_id":"x"}' });
+    await expect(failure).rejects.toMatchObject({
+      status: 404,
+      response: {
+        success: false,
+        message: 'Grid with id 235 not found',
+        errors: [{ field: 'grid_id', code: 'GRID_RUN_GRID_NOT_FOUND', message: expect.stringContaining('/bug-log') }],
+      },
+    });
+    expect(service.loadCandidates).not.toHaveBeenCalled();
+    expect(service.runPagedQuery).not.toHaveBeenCalled();
+  });
+
   it('rethrows a failure that is neither a data nor an access-rule error', async () => {
     const baseSql = 'SELECT sq_id FROM sales.sale_quotation';
     service.loadCandidates.mockResolvedValue([{ gridId: 84n, gridSql: baseSql }]);

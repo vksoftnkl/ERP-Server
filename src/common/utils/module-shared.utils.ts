@@ -15,6 +15,7 @@ import { Request, Response } from 'express';
 import { PrismaService } from '../../database/prisma/prisma.service';
 import { frameworkValidationCode } from '../validation/house-validation';
 import { wordedResponse } from '../error-wording/error-wording';
+import { houseErrorCodeOf, reportServerError } from '../bug-capture/server-error-sink';
 export const DEFAULT_ACTOR = '00000000-0000-0000-0000-000000000000';
 export const DEFAULT_PAGE = 1;
 export const DEFAULT_LIMIT = 20;
@@ -343,6 +344,15 @@ export abstract class ModuleExceptionFilter<
     if (exception instanceof HttpException) {
       const statusCode = exception.getStatus();
       const rawResponse = exception.getResponse();
+      if (statusCode >= 500) {
+        // Bug capture P2: a thrown 5xx goes to audit.bug_log too (queued, never in the way).
+        reportServerError({
+          exception,
+          request: httpContext.getRequest<Request>(),
+          statusCode,
+          code: houseErrorCodeOf(rawResponse) ?? `HTTP_${statusCode}`,
+        });
+      }
       if (this.isErrorResponse(rawResponse)) {
         response.status(statusCode).json(rawResponse);
         return;
@@ -387,6 +397,13 @@ export abstract class ModuleExceptionFilter<
         );
       return;
     }
+    // Bug capture P2: the unexpected failure goes to audit.bug_log too (queued, never in the way).
+    reportServerError({
+      exception,
+      request,
+      statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+      code: 'INTERNAL_ERROR',
+    });
     response.status(HttpStatus.INTERNAL_SERVER_ERROR).json(
       buildErrorResponse<TErrorDetail, TErrorResponse>('Internal server error', [
         {

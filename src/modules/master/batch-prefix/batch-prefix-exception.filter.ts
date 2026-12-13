@@ -2,6 +2,7 @@ import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus } from
 import { Response } from 'express';
 import { BatchPrefixErrorDetail, BatchPrefixErrorResponse } from './types/batch-prefix-api.types';
 import { wordedResponse } from '../../../common/error-wording/error-wording';
+import { houseErrorCodeOf, reportServerError } from '../../../common/bug-capture/server-error-sink';
 import { frameworkValidationCode } from '../../../common/validation/house-validation';
 
 type ValidationExceptionPayload = {
@@ -14,14 +15,21 @@ const KNOWN_FIELDS = ['id', 'prefixUsed', 'syncDate', 'search', 'page', 'limit']
 export class BatchPrefixExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     // Notes 120: every coded error goes out with its plain words (`user`).
-    const response = wordedResponse(
-      host.switchToHttp().getResponse<Response>(),
-      host.switchToHttp().getRequest<unknown>(),
-    );
+    const request = host.switchToHttp().getRequest<unknown>();
+    const response = wordedResponse(host.switchToHttp().getResponse<Response>(), request);
 
     if (exception instanceof HttpException) {
       const statusCode = exception.getStatus();
       const rawResponse = exception.getResponse();
+      if (statusCode >= 500) {
+        // Bug capture P2: a thrown 5xx goes to audit.bug_log too (queued, never in the way).
+        reportServerError({
+          exception,
+          request,
+          statusCode,
+          code: houseErrorCodeOf(rawResponse) ?? `HTTP_${statusCode}`,
+        });
+      }
 
       if (this.isBatchPrefixErrorResponse(rawResponse)) {
         response.status(statusCode).json(rawResponse);
@@ -43,6 +51,13 @@ export class BatchPrefixExceptionFilter implements ExceptionFilter {
       return;
     }
 
+    // Bug capture P2: the unexpected failure goes to audit.bug_log too (queued, never in the way).
+    reportServerError({
+      exception,
+      request,
+      statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+      code: 'INTERNAL_ERROR',
+    });
     response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
       success: false,
       message: 'Internal server error',

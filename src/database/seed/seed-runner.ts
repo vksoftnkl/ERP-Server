@@ -170,6 +170,16 @@ const recordHistory = async (
 };
 
 /**
+ * A seed tied to a server role (manifest `serverRole`) runs only where SERVER_ROLE is written as
+ * that role — not the txn date rule's reading, where a missing value means SITE.
+ */
+export const seedAllowedOnThisServer = (
+  entry: Pick<SeedManifestEntry, 'serverRole'>,
+  env: Record<string, string | undefined> = process.env,
+): boolean =>
+  !entry.serverRole || (env.SERVER_ROLE ?? '').trim().toUpperCase() === entry.serverRole;
+
+/**
  * A `once` seed is skipped when it has already succeeded with the same checksum.
  * `always` seeds (the default) are never skipped.
  */
@@ -258,6 +268,12 @@ export const runDatabaseSeeds = async (options: SeedRunOptions = {}): Promise<Se
     );
 
     for (const entry of sqlEntries) {
+      if (!seedAllowedOnThisServer(entry)) {
+        results.push({ name: entry.file, kind: 'sql', status: 'skipped', durationMs: 0 });
+        summary.skipped += 1;
+        logger.log(`- ${entry.file} skipped: it runs only where SERVER_ROLE=${entry.serverRole}`);
+        continue;
+      }
       const filePath = join(seedDir, entry.file);
       const sql = readFileSync(filePath, 'utf8');
       const checksum = checksumOf(sql);

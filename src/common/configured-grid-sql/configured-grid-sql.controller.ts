@@ -18,7 +18,7 @@ import { ConfiguredGridSqlService } from './configured-grid-sql.service';
 import { ConfiguredGridCacheInterceptor } from './utils/configured-sql-cache-interceptor';
 import { API_VERSION } from '../constants/api-version';
 import { throwBadRequest, throwNotFound } from '../utils/module-shared.utils';
-import { GridRunErrorCode, type GridRunErrorDetail } from './types/grid-run-error-codes';
+import { GRIDS_SERVED_ELSEWHERE, GridRunErrorCode, type GridRunErrorDetail } from './types/grid-run-error-codes';
 @UseInterceptors(ConfiguredGridCacheInterceptor)
 @ApiTags('Configured Grid SQL')
 @ApiBearerAuth('access-token')
@@ -51,6 +51,15 @@ export class ConfiguredGridSqlController {
   @ApiNotFoundResponse({ type: HttpErrorResponseDto })
   async run(@Query() query: RunConfiguredGridQueryDto): Promise<ConfiguredGridRunResponseDto> {
     const gridId = BigInt(query.grid_id);
+    const servedElsewhere = GRIDS_SERVED_ELSEWHERE.get(gridId);
+    if (servedElsewhere) {
+      throwNotFound<GridRunErrorDetail>(
+        `Grid with id ${query.grid_id} not found`,
+        'grid_id',
+        servedElsewhere,
+        GridRunErrorCode.GRID_NOT_FOUND,
+      );
+    }
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;

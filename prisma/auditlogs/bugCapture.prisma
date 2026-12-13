@@ -1,0 +1,122 @@
+/* =========================================================
+   Bug capture during the trial (menu 311 Bug Log)
+   Migration 20261213200000_bug_capture; plan
+   Shared/Prathap/admin/bug-capture/plan-bug-capture-2026-12-03.md (P1).
+
+   DB-only, not expressible here:
+     CHECK ck_bl_kind      (bl_kind IN ('ERROR','CHECK','CHECK_BROKEN'))
+     CHECK ck_bl_severity  (bl_severity IN ('BUG','WARN'))
+     CHECK ck_bc_area      (bc_area IN ('TXN','MASTER'))
+     CHECK ck_bc_severity  (bc_severity IN ('BUG','WARN'))
+     CHECK ck_bcr_trigger  (bcr_trigger IN ('NIGHTLY','STARTUP','MANUAL'))
+     CHECK ck_bcr_status   (bcr_status IN ('RUNNING','DONE','FAILED'))
+     partial index ix_sync_pending_bug_log (bl_id) WHERE bl_sync_date IS NULL
+     triggers zz_sync_mark_dirty / zz_sync_log_delete on audit.bug_log
+       (the cloud-sync functions; absent where cloud sync is not installed)
+   ========================================================= */
+
+
+/// One row per problem: a server ERROR (status >= 500), a CHECK hit of a
+/// bug_check rule, or a CHECK_BROKEN rule. NO unique key on purpose: the app
+/// finds the open row by (blSource, blKey) with blClosedOn null and adds to
+/// blTimesSeen (two sites may both hold an open row with the same key).
+model BugLog {
+  blId           String    @id(map: "pk_bug_log") @default(dbgenerated("uuidv7()")) @db.Uuid @map("bl_id")
+  /// Which server wrote the row; part of the de-dup key.
+  blSource       String    @db.VarChar(100) @map("bl_source")
+  blCompanyId    String?   @db.Uuid @map("bl_company_id")
+  blBranchId     String?   @db.Uuid @map("bl_branch_id")
+  /// ERROR | CHECK | CHECK_BROKEN (ck_bl_kind)
+  blKind         String    @db.VarChar(12) @map("bl_kind")
+  /// BUG | WARN (ck_bl_severity)
+  blSeverity     String    @default("BUG") @db.VarChar(4) @map("bl_severity")
+  /// CHECK / CHECK_BROKEN: the rule code (G1, D3, M9 ...). ERROR: the error code.
+  blCode         String    @db.VarChar(60) @map("bl_code")
+  /// De-dup key. CHECK: code|company|doc type|doc id. ERROR: route|code|masked message.
+  blKey          String    @db.Text @map("bl_key")
+  blMessage      String    @db.Text @map("bl_message")
+  blMenuId       Int?      @map("bl_menu_id")
+  blRoute        String?   @db.VarChar(300) @map("bl_route")
+  blDocType      String?   @db.VarChar(40) @map("bl_doc_type")
+  /// Text: a document / master uuid, a ledger role code (M13) or a voucher type id (M15).
+  blDocId        String?   @db.VarChar(64) @map("bl_doc_id")
+  /// YYYY-YYYY, so Open document finds a partitioned document / voucher.
+  blDocAccYear   String?   @db.VarChar(9) @map("bl_doc_acc_year")
+  /// A document number, or a master's code (its name when it has no code).
+  blDocNo        String?   @db.VarChar(200) @map("bl_doc_no")
+  blUserId       String?   @db.Uuid @map("bl_user_id")
+  blDeviceId     String?   @db.Uuid @map("bl_device_id")
+  blAppVersion   String?   @db.VarChar(40) @map("bl_app_version")
+  /// ERROR: request (secrets stripped) + stack. CHECK: the rule's detail column.
+  blDetails      Json?     @db.JsonB @map("bl_details")
+  blFirstSeenOn  DateTime  @default(now()) @db.Timestamptz(6) @map("bl_first_seen_on")
+  blLastSeenOn   DateTime  @default(now()) @db.Timestamptz(6) @map("bl_last_seen_on")
+  blTimesSeen    Int       @default(1) @map("bl_times_seen")
+  blClosedOn     DateTime? @db.Timestamptz(6) @map("bl_closed_on")
+  blClosedBy     String?   @db.Uuid @map("bl_closed_by")
+  blCloseNote    String?   @db.VarChar(500) @map("bl_close_note")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  blSyncDate     DateTime? @db.Timestamptz(6) @map("bl_sync_date")
+  blCreatedOn    DateTime  @default(now()) @db.Timestamptz(6) @map("bl_created_on")
+  blModifiedOn   DateTime? @db.Timestamptz(6) @map("bl_modified_on")
+
+  @@index([blSource, blKey, blClosedOn], map: "ix_bug_log_key")
+  @@index([blLastSeenOn(sort: Desc)], map: "ix_bug_log_last_seen")
+  @@index([blKind, blClosedOn], map: "ix_bug_log_kind_closed")
+  @@map("bug_log")
+  @@schema("audit")
+}
+
+
+/// The rules, filled only by prisma/seed/Bug_Checks.sql (never bcActive).
+/// bcSql takes $1 = since (timestamptz), $2 = skip test data (boolean) and returns
+/// company_id, branch_id, doc_type, doc_id, doc_acc_year, doc_no, user_id, message, detail.
+/// Site-local: no sync column.
+model BugCheck {
+  bcCode        String    @id(map: "pk_bug_check") @db.VarChar(10) @map("bc_code")
+  bcTitle       String    @db.VarChar(200) @map("bc_title")
+  /// TXN | MASTER (ck_bc_area)
+  bcArea        String    @db.VarChar(6) @map("bc_area")
+  /// BUG | WARN (ck_bc_severity)
+  bcSeverity    String    @default("BUG") @db.VarChar(4) @map("bc_severity")
+  bcSql         String    @db.Text @map("bc_sql")
+  bcDocType     String?   @db.VarChar(40) @map("bc_doc_type")
+  bcSort        Int       @default(0) @db.SmallInt @map("bc_sort")
+  /// The site's own switch; the seed never changes it.
+  bcActive      Boolean   @default(true) @map("bc_active")
+  bcLastRunOn   DateTime? @db.Timestamptz(6) @map("bc_last_run_on")
+  bcLastHits    Int?      @map("bc_last_hits")
+  bcLastMs      Int?      @map("bc_last_ms")
+  bcLastError   String?   @db.Text @map("bc_last_error")
+  bcCreatedOn   DateTime  @default(now()) @db.Timestamptz(6) @map("bc_created_on")
+  bcModifiedOn  DateTime? @db.Timestamptz(6) @map("bc_modified_on")
+
+  @@map("bug_check")
+  @@schema("audit")
+}
+
+
+/// One row per check run (NIGHTLY 02:00, STARTUP catch-up, MANUAL = Run checks now).
+/// Site-local: no sync column.
+model BugCheckRun {
+  bcrId           String    @id(map: "pk_bug_check_run") @default(dbgenerated("uuidv7()")) @db.Uuid @map("bcr_id")
+  /// NIGHTLY | STARTUP | MANUAL (ck_bcr_trigger)
+  bcrTrigger      String    @db.VarChar(10) @map("bcr_trigger")
+  bcrUserId       String?   @db.Uuid @map("bcr_user_id")
+  /// The $1 the rules ran with (01/04 of the current year, IST).
+  bcrSince        DateTime? @db.Timestamptz(6) @map("bcr_since")
+  bcrStartedOn    DateTime  @default(now()) @db.Timestamptz(6) @map("bcr_started_on")
+  bcrEndedOn      DateTime? @db.Timestamptz(6) @map("bcr_ended_on")
+  /// RUNNING | DONE | FAILED (ck_bcr_status)
+  bcrStatus       String    @default("RUNNING") @db.VarChar(10) @map("bcr_status")
+  bcrRulesTotal   Int       @default(0) @map("bcr_rules_total")
+  bcrRulesDone    Int       @default(0) @map("bcr_rules_done")
+  bcrRulesBroken  Int       @default(0) @map("bcr_rules_broken")
+  bcrHitsNew      Int       @default(0) @map("bcr_hits_new")
+  bcrHitsClosed   Int       @default(0) @map("bcr_hits_closed")
+  bcrError        String?   @db.Text @map("bcr_error")
+
+  @@index([bcrStartedOn(sort: Desc)], map: "ix_bug_check_run_started")
+  @@map("bug_check_run")
+  @@schema("audit")
+}

@@ -9,6 +9,7 @@ import {
 import { Request, Response } from 'express';
 import { frameworkValidationCode } from '../validation/house-validation';
 import { wordedResponse } from '../error-wording/error-wording';
+import { houseErrorCodeOf, reportServerError } from '../bug-capture/server-error-sink';
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name);
@@ -26,6 +27,13 @@ export class AllExceptionsFilter implements ExceptionFilter {
         `${request.method} ${request.url}`,
         exception instanceof Error ? exception.stack : JSON.stringify(exception),
       );
+      // Bug capture P2: the error goes to audit.bug_log too (queued, never in the way).
+      reportServerError({
+        exception,
+        request,
+        statusCode,
+        code: houseErrorCodeOf(message) ?? 'INTERNAL_ERROR',
+      });
     }
     // Notes 119: a refusal already in the house shape ({ success, message,
     // errors[] }) goes out as it is, so `errors[0].code` stays where the client

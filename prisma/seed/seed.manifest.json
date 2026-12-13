@@ -5,7 +5,8 @@
     "one inserts. A .sql file that is not listed here still runs — appended after these,",
     "in file-name order, with mode 'always' — so a new independent seed needs no edit here.",
     "mode: 'always' (default) re-runs every deploy; every file below is idempotent.",
-    "mode: 'once' runs one time only, while the file's checksum stays unchanged."
+    "mode: 'once' runs one time only, while the file's checksum stays unchanged.",
+    "serverRole: 'SITE' / 'LIVE' runs the file only where SERVER_ROLE is written as that value (missing = never)."
   ],
   "seeds": [
     {
@@ -181,6 +182,11 @@
     {
       "file": "Gsp_Providers.sql",
       "description": "public.gst_provider + service/account/endpoint/field-map/error-map — the GSP catalogue (NIC direct, CHARTERED wrapper seeded INACTIVE). Depends only on 20260921120000_add_gst_provider_integration, so it can run anywhere in the order; kept last because nothing else reads it"
+    },
+    {
+      "file": "Bug_Checks.sql",
+      "serverRole": "SITE",
+      "description": "audit.bug_check — the Bug Log's check rules (menu 311; migration 20261213200000_bug_capture makes the table). SITE only (owner 13-12, bug capture review N8): skipped unless SERVER_ROLE=SITE is written, so the LIVE copy and a server with no role get no rules"
     }
   ]
 }

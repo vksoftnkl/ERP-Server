@@ -2586,6 +2586,83 @@ Table audit_screen {
   screenSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
 }
 
+Table bug_log {
+  blId String [pk]
+  blSource String [not null, note: 'Which server wrote the row; part of the de-dup key.']
+  blCompanyId String
+  blBranchId String
+  blKind String [not null, note: 'ERROR | CHECK | CHECK_BROKEN (ck_bl_kind)']
+  blSeverity String [not null, default: 'BUG', note: 'BUG | WARN (ck_bl_severity)']
+  blCode String [not null, note: 'CHECK / CHECK_BROKEN: the rule code (G1, D3, M9 ...). ERROR: the error code.']
+  blKey String [not null, note: 'De-dup key. CHECK: code|company|doc type|doc id. ERROR: route|code|masked message.']
+  blMessage String [not null]
+  blMenuId Int
+  blRoute String
+  blDocType String
+  blDocId String [note: 'Text: a document / master uuid, a ledger role code (M13) or a voucher type id (M15).']
+  blDocAccYear String [note: 'YYYY-YYYY, so Open document finds a partitioned document / voucher.']
+  blDocNo String [note: 'A document number, or a master\'s code (its name when it has no code).']
+  blUserId String
+  blDeviceId String
+  blAppVersion String
+  blDetails Json [note: 'ERROR: request (secrets stripped) + stack. CHECK: the rule\'s detail column.']
+  blFirstSeenOn DateTime [default: `now()`, not null]
+  blLastSeenOn DateTime [default: `now()`, not null]
+  blTimesSeen Int [not null, default: 1]
+  blClosedOn DateTime
+  blClosedBy String
+  blCloseNote String
+  blSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
+  blCreatedOn DateTime [default: `now()`, not null]
+  blModifiedOn DateTime
+
+  Note: 'One row per problem: a server ERROR (status >= 500), a CHECK hit of a
+bug_check rule, or a CHECK_BROKEN rule. NO unique key on purpose: the app
+finds the open row by (blSource, blKey) with blClosedOn null and adds to
+blTimesSeen (two sites may both hold an open row with the same key).'
+}
+
+Table bug_check {
+  bcCode String [pk]
+  bcTitle String [not null]
+  bcArea String [not null, note: 'TXN | MASTER (ck_bc_area)']
+  bcSeverity String [not null, default: 'BUG', note: 'BUG | WARN (ck_bc_severity)']
+  bcSql String [not null]
+  bcDocType String
+  bcSort Int [not null, default: 0]
+  bcActive Boolean [not null, default: true, note: 'The site\'s own switch; the seed never changes it.']
+  bcLastRunOn DateTime
+  bcLastHits Int
+  bcLastMs Int
+  bcLastError String
+  bcCreatedOn DateTime [default: `now()`, not null]
+  bcModifiedOn DateTime
+
+  Note: 'The rules, filled only by prisma/seed/Bug_Checks.sql (never bcActive).
+bcSql takes $1 = since (timestamptz), $2 = skip test data (boolean) and returns
+company_id, branch_id, doc_type, doc_id, doc_acc_year, doc_no, user_id, message, detail.
+Site-local: no sync column.'
+}
+
+Table bug_check_run {
+  bcrId String [pk]
+  bcrTrigger String [not null, note: 'NIGHTLY | STARTUP | MANUAL (ck_bcr_trigger)']
+  bcrUserId String
+  bcrSince DateTime [note: 'The $1 the rules ran with (01/04 of the current year, IST).']
+  bcrStartedOn DateTime [default: `now()`, not null]
+  bcrEndedOn DateTime
+  bcrStatus String [not null, default: 'RUNNING', note: 'RUNNING | DONE | FAILED (ck_bcr_status)']
+  bcrRulesTotal Int [not null, default: 0]
+  bcrRulesDone Int [not null, default: 0]
+  bcrRulesBroken Int [not null, default: 0]
+  bcrHitsNew Int [not null, default: 0]
+  bcrHitsClosed Int [not null, default: 0]
+  bcrError String
+
+  Note: 'One row per check run (NIGHTLY 02:00, STARTUP catch-up, MANUAL = Run checks now).
+Site-local: no sync column.'
+}
+
 Table user_login_sessions {
   ulsId String [pk]
   ulsCompanyId String

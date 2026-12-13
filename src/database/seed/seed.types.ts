@@ -21,6 +21,11 @@ export interface SeedManifestEntry {
   /** File name inside `prisma/seed`, e.g. `Bank_Master.sql`. */
   file: string;
   mode?: SeedMode;
+  /**
+   * Run the file only where the env SERVER_ROLE is written as this value (trimmed, any case);
+   * missing or another value = skipped. Bug_Checks.sql is SITE-only (owner 13-12).
+   */
+  serverRole?: 'SITE' | 'LIVE';
   /** Free text, shown in logs. */
   description?: string;
 }

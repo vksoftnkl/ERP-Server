@@ -1,4 +1,4 @@
--- Seed: fixed.grid_details -- the configured list/report grids and the SQL behind them (226 rows).
+-- Seed: fixed.grid_details -- the configured list/report grids and the SQL behind them (227 rows).
 --
 -- 116 MAIN LIST - DELIVERY CHALLANS as migration 20261118100000_dc_dc_return leaves it: days,
 -- open_pkgs, open_kg, age_level and the tokens iamber_days / iold_days (an unsent one reads as
@@ -72,6 +72,12 @@
 -- bill marks the line ON_DRAFT_BILL. Tokens icompany_id, ibranch_id, igodown_id, ifrom_date, ito_date,
 -- iunknown_supplier_id, always sent, compared as text, never cast; sorted by the hidden row_rank (SUPPLIER NOT KNOWN
 -- first). Their 31 / 8 / 13 columns are in Grid_Columns.sql.
+--
+-- 235 MAIN LIST - BUG LOG (Bug Log, menu 311) as migration 20261213200000_bug_capture inserts it. It
+-- lists audit.bug_log rows of the company and rows with no company, open first, newest last-seen first
+-- (row_rank). Tokens icompany_id, ibranch_id, ifrom_date, ito_date, ikind, istatus, isearch, every
+-- one always sent and compared as text; times as IST 12-hour text. Its 26 columns are in
+-- Grid_Columns.sql.
 --
 -- grid_sql is user-configurable SQL executed by the grid "run" endpoint through the
 -- read-only pool, with p_* named tokens bound as parameters (bindGridParams). It is
@@ -6928,6 +6934,55 @@ SELECT o.gri_item_id::text AS item_id,
   LEFT JOIN inventory.item_unit_master um ON um.unit_id = iuc.iuc_unit_id
   LEFT JOIN purchase.suppliers s ON s.sup_id = o.grn_supplier_id
  GROUP BY o.gri_item_id, im.item_name_en, o.gri_uom_id, um.unit_name, o.grn_supplier_id, s.sup_name, o.is_unknown_supplier
+ ORDER BY row_rank$seed$)
+    ,(235, 'MAIN LIST - BUG LOG', 'Bug Log (menu 311, plan-bug-capture-2026-12-03): audit.bug_log rows of the company (and rows with no company), open first, newest last-seen first (row_rank). Tokens (send every one, compared as text): icompany_id, ibranch_id ('''' = all; a branch also lists rows with no branch), ifrom_date / ito_date (''YYYY-MM-DD'' IST days, '''' = no bound; a row is listed when it was seen inside the range), ikind ('''' = all, ERROR / CHECK / CHECK_BROKEN), istatus ('''' = all, OPEN, CLOSED), isearch (code, message, document no, route, user). Times are IST 12-hour text. Hidden: last seen, severity, status, closed on / by / note, doc_type, doc_id, doc_acc_year, doc_no, route, menu_id, app_version, source, branch_id, user_id, bl_id, row_rank.', 'row_rank', 'Ascending', 'Desktop', true , false, 'system', $seed$WITH bl AS (
+  SELECT b.*
+    FROM audit.bug_log b
+   WHERE (b.bl_company_id IS NULL OR b.bl_company_id::text = 'icompany_id')
+     AND ('ibranch_id' = '' OR b.bl_branch_id IS NULL OR b.bl_branch_id::text = 'ibranch_id')
+     AND ('ifrom_date' = '' OR to_char(b.bl_last_seen_on AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') >= 'ifrom_date')
+     AND ('ito_date' = '' OR to_char(b.bl_first_seen_on AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') <= 'ito_date')
+     AND ('ikind' = '' OR b.bl_kind = 'ikind')
+     AND ('istatus' = ''
+          OR ('istatus' = 'OPEN' AND b.bl_closed_on IS NULL)
+          OR ('istatus' = 'CLOSED' AND b.bl_closed_on IS NOT NULL))
+)
+SELECT b.bl_id::text AS bl_id,
+       row_number() OVER (ORDER BY (b.bl_closed_on IS NULL) DESC, b.bl_last_seen_on DESC, b.bl_id) AS row_rank,
+       to_char(b.bl_first_seen_on AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI AM') AS found_on,
+       b.bl_kind AS kind,
+       b.bl_code AS code,
+       CASE WHEN COALESCE(b.bl_doc_no, '') <> ''
+            THEN concat_ws(' ',
+                           replace(replace(initcap(lower(replace(COALESCE(b.bl_doc_type, ''), '_', ' '))), 'Grn', 'GRN'), 'Dc ', 'DC '),
+                           b.bl_doc_no)
+            ELSE COALESCE(b.bl_route, '') END AS doc_text,
+       b.bl_message AS message,
+       COALESCE(br.br_name, '') AS branch_name,
+       COALESCE(u.usr_login_name, '') AS user_name,
+       b.bl_times_seen AS times_seen,
+       to_char(b.bl_last_seen_on AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI AM') AS last_seen_on,
+       b.bl_severity AS severity,
+       CASE WHEN b.bl_closed_on IS NULL THEN 'Open' ELSE 'Fixed' END AS status_text,
+       COALESCE(to_char(b.bl_closed_on AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI AM'), '') AS closed_on,
+       COALESCE(cu.usr_login_name, '') AS closed_by_name,
+       COALESCE(b.bl_close_note, '') AS close_note,
+       COALESCE(b.bl_doc_type, '') AS doc_type,
+       COALESCE(b.bl_doc_id, '') AS doc_id,
+       COALESCE(b.bl_doc_acc_year, '') AS doc_acc_year,
+       COALESCE(b.bl_doc_no, '') AS doc_no,
+       COALESCE(b.bl_route, '') AS route,
+       b.bl_menu_id AS menu_id,
+       COALESCE(b.bl_app_version, '') AS app_version,
+       b.bl_source AS source,
+       COALESCE(b.bl_branch_id::text, '') AS branch_id,
+       COALESCE(b.bl_user_id::text, '') AS user_id
+  FROM bl b
+  LEFT JOIN public.branch_master br ON br.br_id = b.bl_branch_id
+  LEFT JOIN public.user_master u ON u.usr_id = b.bl_user_id
+  LEFT JOIN public.user_master cu ON cu.usr_id = b.bl_closed_by
+ WHERE ('isearch' = ''
+        OR concat_ws(' ', b.bl_code, b.bl_message, b.bl_doc_no, b.bl_route, u.usr_login_name) ILIKE '%' || 'isearch' || '%')
  ORDER BY row_rank$seed$)
 ON CONFLICT (grid_id) DO NOTHING;
 

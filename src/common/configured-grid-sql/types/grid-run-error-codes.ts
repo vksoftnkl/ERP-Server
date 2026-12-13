@@ -30,3 +30,12 @@ export enum GridRunErrorCode {
 export interface GridRunErrorDetail extends ModuleErrorDetail {
   code: GridRunErrorCode;
 }
+
+/**
+ * Grids GET /configured-grid-sql/run does not run (review F11, 13-12): their rows are served by a
+ * route of their own that checks the menu's rights. Asked here, they are not found
+ * (GRID_RUN_GRID_NOT_FOUND), so this route says nothing about their rows.
+ */
+export const GRIDS_SERVED_ELSEWHERE: ReadonlyMap<bigint, string> = new Map([
+  [235n, 'Grid 235 (Bug Log) is served by GET /bug-log with menu 311 rights, not by this route'],
+]);

@@ -73,6 +73,7 @@ import { TillSessionService } from '../../till/services/till-session.service';
 import { CASH_TENDER_TYPE_ID, TillEventCode } from '../../till/types/till-enum';
 import { ACC } from './types/acc-error-codes';
 import { VCH } from '../vouchers/vouchers.errors';
+import { assertDocumentHasLines } from './document-lines.guard';
 
 /**
  * §5.2 — THE transaction.
@@ -1379,13 +1380,27 @@ export class ReceiptPostingService {
   ): Promise<void> {
     const now = new Date();
 
+    // tr_av_refresh_totals has already written these from the legs. This
+    // re-derives them so an unbalanced voucher is refused with a message
+    // naming it, rather than by ck_avh_balanced with a 23514 that names
+    // nothing — and so the trigger and the service can never quietly
+    // disagree about the same legs.
+    const totalsByKey = new Map<VoucherKey, Awaited<ReturnType<typeof deriveVoucherTotals>>>();
     for (const voucher of params.vouchers) {
-      // tr_av_refresh_totals has already written these from the legs. This
-      // re-derives them so an unbalanced voucher is refused with a message
-      // naming it, rather than by ck_avh_balanced with a 23514 that names
-      // nothing — and so the trigger and the service can never quietly
-      // disagree about the same legs.
-      const totals = await deriveVoucherTotals(tx, voucher.voucherId, voucher.accYear);
+      totalsByKey.set(voucher.key, await deriveVoucherTotals(tx, voucher.voucherId, voucher.accYear));
+    }
+    // Bug capture P0 (Q6): a receipt none of whose vouchers carries a leg moves no
+    // money; 0 = 0 passes ck_avh_balanced, so it is refused here (ACC_NO_LINES).
+    // Per document, not per voucher: an all post-dated receipt's own voucher is
+    // empty by design (document-lines.guard.ts).
+    assertDocumentHasLines(
+      'receipt',
+      params.vouchers[0]?.voucherRefno ?? params.header.avhVoucherRefno ?? null,
+      params.vouchers.map((voucher) => ({ voucherRefno: voucher.voucherRefno, ...totalsByKey.get(voucher.key)! })),
+    );
+
+    for (const voucher of params.vouchers) {
+      const totals = totalsByKey.get(voucher.key)!;
       if (!totals.difference.isZero()) {
         // The constraint would catch this too, as a 23514 naming
         // ck_avh_balanced. This says which voucher and by how much.

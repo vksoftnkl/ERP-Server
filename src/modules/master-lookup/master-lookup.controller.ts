@@ -1,5 +1,5 @@
 import { CacheTTL } from '@nestjs/cache-manager';
-import { Controller, Get, Header, Param, ParseIntPipe, Query, Version } from '@nestjs/common';
+import { Controller, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Query, Version } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiBadRequestResponse,
@@ -124,8 +124,12 @@ export class MasterLookupController {
   @ApiOperation({ summary: 'Get branches for a specific company' })
   @ApiParam({ name: 'companyId', type: String, description: 'UUID of the company' })
   @ApiOkResponse({ type: NameIdOptionListSuccessDto })
+  @ApiBadRequestResponse({
+    type: HttpErrorResponseDto,
+    description: 'VALIDATION_IS_UUID: companyId is not a uuid (it used to reach the database and answer 500).',
+  })
   async getBranchesByCompany(
-    @Param('companyId') companyId: string,
+    @Param('companyId', new ParseUUIDPipe()) companyId: string,
   ): Promise<MasterLookupSuccessResponse<NameIdOption[]>> {
     const data = await this.masterLookupService.getBranchesByCompany(companyId);
     return { success: true, message: `Branches fetched for company ${companyId}`, data };
@@ -135,8 +139,12 @@ export class MasterLookupController {
   @ApiOperation({ summary: 'Get fiscal years for a specific company' })
   @ApiParam({ name: 'companyId', type: String, description: 'UUID of the company' })
   @ApiOkResponse({ type: FiscalYearOptionListSuccessDto })
+  @ApiBadRequestResponse({
+    type: HttpErrorResponseDto,
+    description: 'VALIDATION_IS_UUID: companyId is not a uuid (it used to reach the database and answer 500).',
+  })
   async getFiscalYearsByCompany(
-    @Param('companyId') companyId: string,
+    @Param('companyId', new ParseUUIDPipe()) companyId: string,
   ): Promise<MasterLookupSuccessResponse<FiscalYearOption[]>> {
     const data = await this.masterLookupService.getFiscalYearsByCompany(companyId);
     return { success: true, message: `Fiscal years fetched for company ${companyId}`, data };
@@ -213,8 +221,12 @@ export class MasterLookupController {
   })
   @ApiParam({ name: 'itemId', type: String, description: 'UUID of the item' })
   @ApiOkResponse({ type: ItemUnitOptionListSuccessDto })
+  @ApiBadRequestResponse({
+    type: HttpErrorResponseDto,
+    description: 'VALIDATION_IS_UUID: itemId is not a uuid (it used to reach the database and answer 500).',
+  })
   async getUnitsByItem(
-    @Param('itemId') itemId: string,
+    @Param('itemId', new ParseUUIDPipe()) itemId: string,
   ): Promise<MasterLookupSuccessResponse<ItemUnitOption[]>> {
     const data = await this.masterLookupService.getUnitsByItem(itemId);
     return { success: true, message: `Units fetched for item ${itemId}`, data };

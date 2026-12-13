@@ -79,9 +79,23 @@ describe('ListBatchPrefixQueryDto (through the house pipe)', () => {
     ['a page of 0', { page: '0' }, 'page'],
     ['a page that is not a number', { page: 'two' }, 'page'],
     ['a fractional page', { page: '1.5' }, 'page'],
+    // Bug capture: page 1e18 overflowed Prisma's skip and answered 500.
+    ['a page over 1,000,000', { page: '1000001' }, 'page'],
+    ['a page of 1e18', { page: '1000000000000000000' }, 'page'],
     ['a limit of 0', { limit: '0' }, 'limit'],
     ['a limit over 100', { limit: '101' }, 'limit'],
   ])('refuses %s', async (_label, query, field) => {
     await expect(refusedFields(query, ListBatchPrefixQueryDto, 'query')).resolves.toEqual([field]);
+  });
+  it('answers a page past the cap 400 VALIDATION_MAX, and takes the cap itself', async () => {
+    const refusal = await transform({ page: '1000000000000000000' }, ListBatchPrefixQueryDto, 'query').catch(
+      (error: HttpException) => error,
+    );
+    expect(refusal).toBeInstanceOf(HttpException);
+    expect((refusal as HttpException).getStatus()).toBe(400);
+    expect((refusal as HttpException).getResponse()).toMatchObject({
+      errors: [{ field: 'page', code: 'VALIDATION_MAX' }],
+    });
+    await expect(transform({ page: '1000000' }, ListBatchPrefixQueryDto, 'query')).resolves.toMatchObject({ page: 1_000_000 });
   });
 });

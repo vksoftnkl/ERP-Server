@@ -54,6 +54,11 @@ export const ACC = {
   OTHER_LINE_UNFUNDED: 'ACC_OTHER_LINE_UNFUNDED',
   /** The request itself is wrong — something the client should never send. */
   INVALID: 'ACC_INVALID',
+  /**
+   * Bug capture P0 (plan-bug-capture-2026-12-03 Q6): none of the document's vouchers carries a
+   * ledger line, so posting it would book a voucher for 0.00 (document-lines.guard.ts).
+   */
+  NO_LINES: 'ACC_NO_LINES',
 
   // Payment only
   /** An issued cheque dated before the payment. */

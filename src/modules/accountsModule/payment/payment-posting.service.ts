@@ -84,6 +84,7 @@ import { tillErrorCodeOf } from '../../till/till-errors';
 import { VCH, throwRefusals, type VoucherWarning } from '../vouchers/vouchers.errors';
 import { checkCashPaymentLimit } from './cash-payment-limit';
 import { ACC } from '../receipt/types/acc-error-codes';
+import { assertDocumentHasLines } from '../receipt/document-lines.guard';
 
 /**
  * §5.2 — THE transaction, direction OUT. `receipt-posting.service.ts` step for
@@ -1406,8 +1407,21 @@ export class PaymentPostingService {
     },
   ): Promise<void> {
     const now = new Date();
+    const totalsByKey = new Map<VoucherKey, Awaited<ReturnType<typeof deriveVoucherTotals>>>();
     for (const voucher of params.vouchers) {
-      const totals = await deriveVoucherTotals(tx, voucher.voucherId, voucher.accYear);
+      totalsByKey.set(voucher.key, await deriveVoucherTotals(tx, voucher.voucherId, voucher.accYear));
+    }
+    // Bug capture P0 (Q6): a payment none of whose vouchers carries a leg moves no
+    // money; 0 = 0 passes ck_avh_balanced, so it is refused here (ACC_NO_LINES).
+    // Per document, not per voucher: an all post-dated payment's own voucher is
+    // empty by design (receipt/document-lines.guard.ts).
+    assertDocumentHasLines(
+      'payment',
+      params.vouchers[0]?.voucherRefno ?? params.header.avhVoucherRefno ?? null,
+      params.vouchers.map((voucher) => ({ voucherRefno: voucher.voucherRefno, ...totalsByKey.get(voucher.key)! })),
+    );
+    for (const voucher of params.vouchers) {
+      const totals = totalsByKey.get(voucher.key)!;
       if (!totals.difference.isZero()) {
         throwAccountsBadRequest<PaymentErrorDetail>('The voucher does not balance', [
           {

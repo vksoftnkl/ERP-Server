@@ -1,4 +1,4 @@
--- Seed: fixed.grid_columns -- the column layout of every configured grid (3589 rows).
+-- Seed: fixed.grid_columns -- the column layout of every configured grid (3615 rows).
 --
 -- Runs after Grid_Details.sql -- grid_id is a foreign key into it, ON DELETE CASCADE.
 --
@@ -26,6 +26,10 @@
 -- GRNS - ITEM-WISE (13, 8 shown), Pending GRNs (menu 310): pinned uuids 01a2129c-2320-...-000000232001, ...2330-...233001,
 -- ...2340-...234001 onwards, as migration 20261202130000_grn_pending inserts them; the desk lays its grids out from
 -- ui_tables 99 / 100 (Ui_Table_Columns.sql).
+--
+-- 235 MAIN LIST - BUG LOG (26 columns, 8 shown: Found on, Kind, Code, Document / route, Message, Branch,
+-- User, Seen), Bug Log (menu 311): pinned uuids 01a2129c-2350-...-000000235001 - ...026, as migration
+-- 20261213200000_bug_capture inserts them.
 --
 -- grid_column_id is the primary key (uuidv7 by default) and is exported as-is, so a
 -- re-run conflicts on it and does nothing. On top of that, a grid that ALREADY HAS
@@ -3861,6 +3865,32 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-2340-7000-8000-000000234011', 234, 11 , 'Oldest GRN'     , 'oldest_date'              , 'Date'          , 9.86  , 11.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'oldest_date'              , false, 'system')
     ,('01a2129c-2340-7000-8000-000000234012', 234, 12 , 'Days'           , 'days'                     , 'Number'        , 5.75  , 12.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, 'days'                     , false, 'system')
     ,('01a2129c-2340-7000-8000-000000234013', 234, 13 , 'Rank'           , 'row_rank'                 , 'Number'        , 0.00  , 13.00 , 'Right' , false, false, false, false, NULL, NULL, NULL, 'row_rank'                 , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235001', 235, 1  , 'Found on'       , 'found_on'                 , 'Text'          , 12.00 , 1.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'found_on'                 , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235002', 235, 2  , 'Kind'           , 'kind'                     , 'Text'          , 6.00  , 2.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'kind'                     , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235003', 235, 3  , 'Code'           , 'code'                     , 'Text'          , 11.00 , 3.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'code'                     , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235004', 235, 4  , 'Document / route', 'doc_text'                 , 'Text'          , 15.00 , 4.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'doc_text'                 , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235005', 235, 5  , 'Message'        , 'message'                  , 'Text'          , 38.00 , 5.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'message'                  , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235006', 235, 6  , 'Branch'         , 'branch_name'              , 'Text'          , 8.50  , 6.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'branch_name'              , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235007', 235, 7  , 'User'           , 'user_name'                , 'Text'          , 5.50  , 7.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'user_name'                , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235008', 235, 8  , 'Seen'           , 'times_seen'               , 'Number'        , 4.00  , 8.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'times_seen'               , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235009', 235, 9  , 'Last seen'      , 'last_seen_on'             , 'Text'          , 0.00  , 9.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'last_seen_on'             , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235010', 235, 10 , 'Severity'       , 'severity'                 , 'Text'          , 0.00  , 10.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'severity'                 , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235011', 235, 11 , 'Status'         , 'status_text'              , 'Text'          , 0.00  , 11.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'status_text'              , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235012', 235, 12 , 'Fixed on'       , 'closed_on'                , 'Text'          , 0.00  , 12.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'closed_on'                , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235013', 235, 13 , 'Fixed by'       , 'closed_by_name'           , 'Text'          , 0.00  , 13.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'closed_by_name'           , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235014', 235, 14 , 'Fix note'       , 'close_note'               , 'Text'          , 0.00  , 14.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'close_note'               , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235015', 235, 15 , 'Doc type'       , 'doc_type'                 , 'Text'          , 0.00  , 15.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'doc_type'                 , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235016', 235, 16 , 'Doc id'         , 'doc_id'                   , 'Text'          , 0.00  , 16.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'doc_id'                   , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235017', 235, 17 , 'Doc year'       , 'doc_acc_year'             , 'Text'          , 0.00  , 17.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'doc_acc_year'             , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235018', 235, 18 , 'Doc no'         , 'doc_no'                   , 'Text'          , 0.00  , 18.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'doc_no'                   , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235019', 235, 19 , 'Route'          , 'route'                    , 'Text'          , 0.00  , 19.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'route'                    , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235020', 235, 20 , 'Menu id'        , 'menu_id'                  , 'Number'        , 0.00  , 20.00 , 'Right' , false, false, false, false, NULL, NULL, NULL, 'menu_id'                  , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235021', 235, 21 , 'App version'    , 'app_version'              , 'Text'          , 0.00  , 21.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'app_version'              , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235022', 235, 22 , 'Source'         , 'source'                   , 'Text'          , 0.00  , 22.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'source'                   , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235023', 235, 23 , 'Branch id'      , 'branch_id'                , 'Text'          , 0.00  , 23.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'branch_id'                , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235024', 235, 24 , 'User id'        , 'user_id'                  , 'Text'          , 0.00  , 24.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'user_id'                  , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235025', 235, 25 , 'Bug id'         , 'bl_id'                    , 'Text'          , 0.00  , 25.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'bl_id'                    , false, 'system')
+    ,('01a2129c-2350-7000-8000-000000235026', 235, 26 , 'Rank'           , 'row_rank'                 , 'Number'        , 0.00  , 26.00 , 'Right' , false, false, false, false, NULL, NULL, NULL, 'row_rank'                 , false, 'system')
 ) AS v(grid_column_id, grid_id, grid_column_number, grid_column_name, grid_column_sql_field_name, grid_column_data_type, grid_column_width, grid_column_position, grid_column_alignment, grid_column_visibility, grid_column_filter, grid_column_group, grid_column_total, grid_column_color, grid_column_condition, grid_column_condition_color, grid_column_notes, grid_column_is_deleted, grid_column_created_by)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.grid_columns existing
