@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma/prisma.service';
 import { RequestContextService } from '../../common/request-context/request-context.service';
 import type { TxnAdjacentQueryDto } from './dto/txn-adjacent-query.dto';
-import { TXN_DOC_REGISTRY, TXN_DOC_TYPES } from './txn-adjacent.registry';
+import { TXN_DOC_REGISTRY, TXN_DOC_TYPES, TXN_LEGACY_ANCHOR_FALLBACK } from './txn-adjacent.registry';
 import { TxnAdjacentService } from './txn-adjacent.service';
 
 const COMPANY_ID = '019c6f6c-be87-7a11-8905-36092c46d001';
@@ -245,6 +245,130 @@ describe('TxnAdjacentService', () => {
     });
   });
 
+  // BO-I07 (owner 13-12): one TRANSFER_OUT, two screens; the receipt on its own menu.
+  describe('STOCK_TRANSFER / BRANCH_OUTWARD / STOCK_TRANSFER_RECEIPT', () => {
+    const BRANCH_ROW =
+      '(h.svh_to_branch_id IS NOT NULL AND h.svh_to_branch_id <> h.svh_branch_id)';
+
+    it('BRANCH_OUTWARD reads VIEW on 192 and walks only transfers to another branch', async () => {
+      queryRaw.mockResolvedValueOnce([VIEW_ROW]).mockResolvedValueOnce(FOUND);
+
+      await service.adjacent(query({ docType: 'BRANCH_OUTWARD', docId: DOC_ID }));
+
+      expect(queryOf(queryRaw, 0).values).toEqual([USER_ID, 192]);
+      // the doc on screen must be a branch outward too, else 404
+      expect(squash(queryOf(queryRaw, 1))).toContain(
+        `AND h.svh_voucher_type IN ($5) AND ${BRANCH_ROW}`,
+      );
+      expect(squash(queryOf(queryRaw, 2))).toContain(
+        `AND h.svh_voucher_type IN ($4) AND ${BRANCH_ROW}`,
+      );
+      expect(queryOf(queryRaw, 2).values[3]).toBe('TRANSFER_OUT');
+    });
+
+    it('STOCK_TRANSFER reads VIEW on 41 and walks only godown transfers (the NOT of the branch test)', async () => {
+      queryRaw.mockResolvedValueOnce([VIEW_ROW]);
+
+      await service.adjacent(query({ docType: 'STOCK_TRANSFER' }));
+
+      expect(queryOf(queryRaw, 0).values).toEqual([USER_ID, 41]);
+      expect(squash(queryOf(queryRaw, 1))).toContain(
+        `AND h.svh_voucher_type IN ($4) AND (NOT ${BRANCH_ROW})`,
+      );
+    });
+
+    it('STOCK_TRANSFER_RECEIPT reads VIEW on 193 (Branch Inward), every TRANSFER_IN', async () => {
+      queryRaw.mockResolvedValueOnce([VIEW_ROW]);
+
+      await service.adjacent(query({ docType: 'STOCK_TRANSFER_RECEIPT' }));
+
+      expect(queryOf(queryRaw, 0).values).toEqual([USER_ID, 193]);
+      const walk = squash(queryOf(queryRaw, 1));
+      expect(walk).toContain('AND h.svh_voucher_type IN ($4)');
+      expect(walk).not.toContain('svh_to_branch_id');
+      expect(queryOf(queryRaw, 1).values[3]).toBe('TRANSFER_IN');
+    });
+
+    // Review S2 — an old build's Branch Outward screen sends STOCK_TRANSFER.
+    describe('legacy fallback: STOCK_TRANSFER with a branch outward on screen', () => {
+      it('probes the anchor against BRANCH_OUTWARD rows, then walks branch outwards on 192 View', async () => {
+        queryRaw
+          .mockResolvedValueOnce(FOUND) // the anchor IS a branch outward
+          .mockResolvedValueOnce([VIEW_ROW])
+          .mockResolvedValueOnce(FOUND)
+          .mockResolvedValueOnce([nextRow({ type_code: 'TRANSFER_OUT' })]);
+
+        const out = await service.adjacent(query({ docType: 'STOCK_TRANSFER', docId: DOC_ID, direction: 'prev' }));
+
+        const probe = queryOf(queryRaw, 0);
+        expect(squash(probe)).toContain('FROM stock.stock_voucher h');
+        expect(squash(probe)).toContain(`AND h.svh_voucher_type IN ($5) AND ${BRANCH_ROW} LIMIT 1`);
+        expect(probe.values).toEqual([DOC_ID, COMPANY_ID, BRANCH_ID, ACC_YEAR, 'TRANSFER_OUT']);
+        expect(queryOf(queryRaw, 1).values).toEqual([USER_ID, 192]);
+        expect(squash(queryOf(queryRaw, 3))).toContain(`AND h.svh_voucher_type IN ($4) AND ${BRANCH_ROW}`);
+        expect(squash(queryOf(queryRaw, 3))).not.toContain('NOT (');
+        // the response names the docType the client sent
+        expect(out.docType).toBe('STOCK_TRANSFER');
+        expect(out.doc?.docId).toBe(NEXT_ID);
+      });
+
+      it('a godown transfer on screen: the probe misses, the walk stays godown-only on 41', async () => {
+        queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([VIEW_ROW]).mockResolvedValueOnce(FOUND);
+
+        await service.adjacent(query({ docType: 'STOCK_TRANSFER', docId: DOC_ID }));
+
+        expect(queryOf(queryRaw, 1).values).toEqual([USER_ID, 41]);
+        expect(squash(queryOf(queryRaw, 3))).toContain(`AND (NOT ${BRANCH_ROW})`);
+      });
+
+      it('an empty screen: no probe, godown transfers on 41', async () => {
+        queryRaw.mockResolvedValueOnce([VIEW_ROW]);
+
+        await service.adjacent(query({ docType: 'STOCK_TRANSFER' }));
+
+        expect(queryOf(queryRaw, 0).values).toEqual([USER_ID, 41]);
+        expect(queryRaw).toHaveBeenCalledTimes(2);
+      });
+
+      it('a branch outward on screen without 192 View: 403 naming branch outwards, nothing walked', async () => {
+        queryRaw.mockResolvedValueOnce(FOUND).mockResolvedValueOnce([]);
+
+        const { error, detail } = await refusal(
+          service.adjacent(query({ docType: 'STOCK_TRANSFER', docId: DOC_ID })),
+        );
+
+        expect(error).toBeInstanceOf(ForbiddenException);
+        expect((detail as unknown as { message: string }).message).toContain('view branch outwards (menu 192');
+        expect(queryRaw).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([
+        ['BRANCH_OUTWARD', 192],
+        ['STOCK_TRANSFER_RECEIPT', 193],
+      ] as const)('%s never probes: VIEW on %i first', async (docType, menu) => {
+        queryRaw.mockResolvedValueOnce([VIEW_ROW]).mockResolvedValueOnce(FOUND);
+
+        await service.adjacent(query({ docType, docId: DOC_ID }));
+
+        expect(queryOf(queryRaw, 0).values).toEqual([USER_ID, menu]);
+        expect(queryRaw).toHaveBeenCalledTimes(3);
+      });
+    });
+
+    it('403 TXN_RIGHT_VIEW naming branch outwards when 192 is not viewable', async () => {
+      queryRaw.mockResolvedValueOnce([]);
+
+      const { error, detail } = await refusal(
+        service.adjacent(query({ docType: 'BRANCH_OUTWARD' })),
+      );
+
+      expect(error).toBeInstanceOf(ForbiddenException);
+      expect(detail).toMatchObject({ code: 'TXN_RIGHT_VIEW' });
+      expect((detail as unknown as { message: string }).message).toContain('view branch outwards');
+      expect(queryRaw).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('SALE_BILL', () => {
     // Notes 152: a POS bill is numbered on the device's own series, a
     // wholesale bill on the branch's, so the serial cannot order a date's bills.
@@ -364,12 +488,17 @@ describe('TxnAdjacentService', () => {
   it.each(TXN_DOC_TYPES.filter((t) => TXN_DOC_REGISTRY[t].menu !== 'VOUCHER_TYPE'))(
     '%s builds a walk over its own table',
     async (docType) => {
+      // a docType with a legacy fallback probes the anchor first (review S2): a miss here
+      const probes = TXN_LEGACY_ANCHOR_FALLBACK[docType] ? 1 : 0;
+      if (probes) {
+        queryRaw.mockResolvedValueOnce([]);
+      }
       queryRaw.mockResolvedValueOnce([VIEW_ROW]).mockResolvedValueOnce(FOUND);
 
       await service.adjacent(query({ docType, docId: DOC_ID }));
 
       const spec = TXN_DOC_REGISTRY[docType];
-      const walk = squash(queryOf(queryRaw, 2));
+      const walk = squash(queryOf(queryRaw, 2 + probes));
       expect(walk).toContain(`FROM ${spec.table} h`);
       expect(walk).toContain(`FROM ${spec.table} c WHERE c.${spec.id} = `);
       expect(walk).toContain(`h.${spec.deleted} = false`);

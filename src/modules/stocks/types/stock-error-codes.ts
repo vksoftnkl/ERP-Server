@@ -275,6 +275,13 @@ export enum StockErrorCode {
    * received or damaged against it.
    */
   TRANSFER_RECALL_RECEIVED = 'STOCK_TRANSFER_RECALL_RECEIVED',
+  /**
+   * BO-G06 (owner 13-12) — "Expected on" earlier than the transfer's document
+   * date, on the save (header.expectedOn) or the despatch (its expectedOn).
+   * The same day is allowed. `field` is `expectedOn`; params expectedOn,
+   * docDate (dd/MM/yyyy).
+   */
+  TRANSFER_EXPECTED_BEFORE_DOC_DATE = 'STOCK_TRANSFER_EXPECTED_BEFORE_DOC_DATE',
   /** A receipt that names no despatch. */
   RECEIPT_NO_TRANSFER = 'STOCK_RECEIPT_NO_TRANSFER',
   /** A receipt with no lines (nothing arrived is not a receipt). */

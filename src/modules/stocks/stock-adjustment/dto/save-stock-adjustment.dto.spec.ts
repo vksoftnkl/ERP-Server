@@ -128,4 +128,26 @@ describe('PickStockQueryDto', () => {
   it('refuses a bucket that is not one of the five', async () => {
     await expect(pick({ bucket: 'LOST' })).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  // GT-J07 / BO-I06 (owner 13-12) — the screen asking names its menu.
+  describe('menuId', () => {
+    it('is optional: absent means Stock Adjustment (264), judged in the controller', async () => {
+      expect((await pick({})).menuId).toBeUndefined();
+    });
+
+    it.each([
+      ['264', 264],
+      ['41', 41],
+      ['192', 192],
+    ])('takes %s from the query string as the number %i', async (raw, menuId) => {
+      expect((await pick({ menuId: raw })).menuId).toBe(menuId);
+    });
+
+    it.each(['12', '999', '0', '-41', '41.5', 'abc'])('refuses menuId=%s with a 400', async (raw) => {
+      const refusal = await pick({ menuId: raw }).catch((error: unknown) => error);
+
+      expect(refusal).toBeInstanceOf(BadRequestException);
+      expect(JSON.stringify((refusal as BadRequestException).getResponse())).toContain('menuId');
+    });
+  });
 });

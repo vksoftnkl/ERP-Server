@@ -11,6 +11,15 @@ import { STOCK_BUCKETS, type StockBucket } from '../../stock-voucher/types/stock
 
 const ACC_YEAR_PATTERN = /^\d{4}-\d{4}$/;
 
+/**
+ * The screens whose stock list is /pick-stock (GT-J07 / BO-I06, owner 13-12):
+ * Stock Adjustment 264, Godown Transfer 41, Branch Outward 192. The picker is
+ * judged on the View right of the one asking, so a Godown Transfer user needs
+ * no Stock Adjustment row.
+ */
+export const PICK_STOCK_MENU_IDS = [264, 41, 192] as const;
+export type PickStockMenuId = (typeof PICK_STOCK_MENU_IDS)[number];
+
 export class StockAdjustmentScopeQueryDto {
   @ApiProperty({ format: 'uuid' })
   @RequiredUuid()
@@ -104,4 +113,16 @@ export class PickStockQueryDto {
   @ApiPropertyOptional({ default: 200, maximum: 1000 })
   @OptionalInteger(1, 1000)
   limit?: number;
+
+  @ApiPropertyOptional({
+    enum: PICK_STOCK_MENU_IDS,
+    default: 264,
+    description:
+      'The screen asking, whose View right the picker is judged on (GT-J07 / BO-I06, 13-12): 264 Stock Adjustment (the default, absent), 41 Godown Transfer, 192 Branch Outward. Any other value is 400 VALIDATION_IS_IN. A refusal is 403 ADJ_RIGHT_VIEW on 264, TRF_RIGHT_VIEW on 41 / 192, naming the menu.',
+  })
+  @OptionalInteger()
+  @IsIn(PICK_STOCK_MENU_IDS as readonly number[], {
+    message: `menuId must be one of ${PICK_STOCK_MENU_IDS.join(', ')} (Stock Adjustment, Godown Transfer, Branch Outward)`,
+  })
+  menuId?: PickStockMenuId;
 }

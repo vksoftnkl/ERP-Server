@@ -1,4 +1,9 @@
-import { TXN_DOC_REGISTRY, TXN_DOC_TYPES } from './txn-adjacent.registry';
+import {
+  STOCK_TYPE_SPLITS,
+  TXN_DOC_REGISTRY,
+  TXN_DOC_TYPES,
+  TXN_LEGACY_ANCHOR_FALLBACK,
+} from './txn-adjacent.registry';
 
 /**
  * The registry's strings go into the walk's SQL through Prisma.raw. These
@@ -47,11 +52,67 @@ describe('TXN_DOC_REGISTRY', () => {
     }
   });
 
-  it('keeps the stock types apart: no voucher type walks under two stock docTypes', () => {
+  // A stock voucher type walks under ONE docType — unless STOCK_TYPE_SPLITS
+  // names it, and then under exactly the two docTypes listed there, whose
+  // `where`s are a condition and its NOT, so each row is in one walk and
+  // never in two or none (BO-I07: TRANSFER_OUT = Godown Transfer on 41 +
+  // Branch Outward on 192).
+  it('keeps the stock types apart: a voucher type walks under one stock docType, or under a declared split', () => {
     const stock = TXN_DOC_TYPES.filter((t) => TXN_DOC_REGISTRY[t].table === 'stock.stock_voucher');
-    const types = stock.flatMap((t) => TXN_DOC_REGISTRY[t].types ?? []);
-    expect(new Set(types).size).toBe(types.length);
     expect(stock.every((t) => TXN_DOC_REGISTRY[t].types?.length)).toBe(true);
+
+    const owners = new Map<string, string[]>();
+    for (const docType of stock) {
+      for (const type of TXN_DOC_REGISTRY[docType].types ?? []) {
+        owners.set(type, [...(owners.get(type) ?? []), docType]);
+      }
+    }
+    const shared = [...owners].filter(([, docTypes]) => docTypes.length > 1);
+    expect(Object.fromEntries(shared.map(([type, docTypes]) => [type, [...docTypes].sort()]))).toEqual(
+      Object.fromEntries(Object.entries(STOCK_TYPE_SPLITS).map(([type, pair]) => [type, [...pair].sort()])),
+    );
+  });
+
+  it.each(Object.entries(STOCK_TYPE_SPLITS))(
+    'splits %s by a condition and its exact NOT, each half on its own menu',
+    (type, [half, rest]) => {
+      const a = TXN_DOC_REGISTRY[half];
+      const b = TXN_DOC_REGISTRY[rest];
+      expect(a.types).toEqual([type]);
+      expect(b.types).toEqual([type]);
+      expect(a.where).toMatch(/^\(.+\)$/); // spliced after an AND: must be parenthesised
+      expect(b.where).toBe(`(NOT ${a.where})`);
+      expect(a.menu).not.toBe(b.menu);
+    },
+  );
+
+  // Review S2: the split has ONE declared exception — an old build's
+  // STOCK_TRANSFER with a branch outward on screen walks as BRANCH_OUTWARD
+  // (the service probes the anchor against BRANCH_OUTWARD's own rows). The
+  // rows walked are still exactly one half's, so the split stays exact; a
+  // fallback may only name the other half of the same declared split.
+  it('lets a legacy fallback pair only the two halves of one declared split', () => {
+    expect(TXN_LEGACY_ANCHOR_FALLBACK).toEqual({ STOCK_TRANSFER: 'BRANCH_OUTWARD' });
+    const halves = Object.values(STOCK_TYPE_SPLITS).map((pair) => [...pair].sort().join('|'));
+    for (const [from, to] of Object.entries(TXN_LEGACY_ANCHOR_FALLBACK)) {
+      expect(halves).toContain([from, to].sort().join('|'));
+      expect(TXN_DOC_REGISTRY[to as keyof typeof TXN_DOC_REGISTRY].where).toBeDefined();
+    }
+  });
+
+  it('walks a branch outward on 192, a godown transfer on 41, a branch inward on 193', () => {
+    expect(TXN_DOC_REGISTRY.BRANCH_OUTWARD).toMatchObject({
+      types: ['TRANSFER_OUT'],
+      menu: 192,
+      where: '(h.svh_to_branch_id IS NOT NULL AND h.svh_to_branch_id <> h.svh_branch_id)',
+    });
+    expect(TXN_DOC_REGISTRY.STOCK_TRANSFER).toMatchObject({
+      types: ['TRANSFER_OUT'],
+      menu: 41,
+      where: '(NOT (h.svh_to_branch_id IS NOT NULL AND h.svh_to_branch_id <> h.svh_branch_id))',
+    });
+    expect(TXN_DOC_REGISTRY.STOCK_TRANSFER_RECEIPT).toMatchObject({ types: ['TRANSFER_IN'], menu: 193 });
+    expect(TXN_DOC_REGISTRY.STOCK_TRANSFER_RECEIPT.where).toBeUndefined();
   });
 
   it('puts drafts where each list draws them', () => {
@@ -65,7 +126,7 @@ describe('TXN_DOC_REGISTRY', () => {
   // date's documents across devices, so neither is in the walk key.
   it('leaves a per-device serial out of the key', () => {
     const stock = TXN_DOC_TYPES.filter((t) => TXN_DOC_REGISTRY[t].table === 'stock.stock_voucher');
-    expect(stock).toHaveLength(5);
+    expect(stock).toHaveLength(6);
     for (const docType of stock) {
       expect(TXN_DOC_REGISTRY[docType].serial).toBeNull();
     }

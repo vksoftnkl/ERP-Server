@@ -4,6 +4,7 @@ import {
   ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -31,6 +32,7 @@ import {
   PickStockQueryDto,
   StockAdjustmentRefDto,
   StockAdjustmentRefQueryDto,
+  type PickStockMenuId,
 } from './dto/stock-adjustment-query.dto';
 import { StockAdjustmentService, type PickStockRow, type StockAdjustmentPayload } from './stock-adjustment.service';
 
@@ -49,7 +51,8 @@ import { StockAdjustmentService, type PickStockRow, type StockAdjustmentPayload 
  * RIGHTS (notes 151 #1). Every route is judged on the caller's `user_menus`
  * row for menu 264, as the physical count (45) is since notes 150 #6 and
  * receipts (99) / payments (100) since notes 62: reads and the picker need
- * view, a new document create, a draft change edit, post / cancel / delete
+ * view (the picker on the asking screen's menu since 13-12, see
+ * PICK_STOCK_SCREENS), a new document create, a draft change edit, post / cancel / delete
  * their own right, and a save that also posts needs post as well. No row, no
  * rights — SUPER ADMIN included. 403 `ADJ_RIGHT_<RIGHT>`. Until this only
  * `AccessTokenGuard` ran, and `pick-stock?companyId=<another company>`
@@ -59,6 +62,18 @@ import { StockAdjustmentService, type PickStockRow, type StockAdjustmentPayload 
  * #7, memory token-scope-is-home-company-and-device-branch).
  */
 export const STOCK_ADJUSTMENT_MENU_ID = 264;
+
+/**
+ * GT-J07 / BO-I06 (owner 13-12) — whose View right /pick-stock is judged on,
+ * by the `menuId` the screen sends, and the refusal's code family: the
+ * adjustment's own (ADJ_) or the transfer's (TRF_, as every /stock/transfer
+ * route answers).
+ */
+const PICK_STOCK_SCREENS: Readonly<Record<PickStockMenuId, { codePrefix: string; action: string }>> = {
+  264: { codePrefix: 'ADJ', action: 'pick stock for an adjustment' },
+  41: { codePrefix: 'TRF', action: 'pick stock for a godown transfer' },
+  192: { codePrefix: 'TRF', action: 'pick stock for a branch outward' },
+};
 
 @ApiTags('Stock Adjustment')
 @ApiBearerAuth('access-token')
@@ -179,11 +194,22 @@ export class StockAdjustmentController {
   @ApiOperation({
     summary: 'Pick stock from the balance — the holdings an outward line is chosen from',
     description:
-      'Balance-grain rows (godown × lot × bucket) with available > 0: item, batch, expiry, MRP, the lot\'s supplier, on hand, available, the average cost and (notes 151 #8) the batch\'s sizeId / sizeName, colourId / colourName and model. With bucket=DAMAGED it is the "what goes back to which supplier" list; without bucket, every bucket, each row naming its own. `batchNo` (notes 151 #9) is the exact batch-label scan, folded as the lot key folds it; `search` stays a loose match on name, code and batch. Notes 153: each row also carries `loadRate` / `unloadRate`, the Godown Transfer line\'s default rates per unit of the holding\'s unit (unit_loading / unit_unloading when the item has item_allow_loading, else 0). Notes 160 A: `freeAvailableQty` is the free goods the holding can still give, in the base unit (sbl_free_in_qty − sbl_free_out_qty, never below 0); a line\'s free quantity above it is refused. Live, never cached.',
+      'Balance-grain rows (godown × lot × bucket) with available > 0: item, batch, expiry, MRP, the lot\'s supplier, on hand, available, the average cost and (notes 151 #8) the batch\'s sizeId / sizeName, colourId / colourName and model. With bucket=DAMAGED it is the "what goes back to which supplier" list; without bucket, every bucket, each row naming its own. `batchNo` (notes 151 #9) is the exact batch-label scan, folded as the lot key folds it; `search` stays a loose match on name, code and batch. Notes 153: each row also carries `loadRate` / `unloadRate`, the Godown Transfer line\'s default rates per unit of the holding\'s unit (unit_loading / unit_unloading when the item has item_allow_loading, else 0). Notes 160 A: `freeAvailableQty` is the free goods the holding can still give, in the base unit (sbl_free_in_qty − sbl_free_out_qty, never below 0); a line\'s free quantity above it is refused. Live, never cached. RIGHTS (GT-J07 / BO-I06, 13-12): View on `menuId` — 264 Stock Adjustment when absent (403 ADJ_RIGHT_VIEW), 41 Godown Transfer or 192 Branch Outward (403 TRF_RIGHT_VIEW); any other menuId is 400.',
   })
   @ApiOkResponse({ description: 'The holdings.' })
+  @ApiForbiddenResponse({ type: HttpErrorResponseDto })
   async pickStock(@Query() query: PickStockQueryDto): Promise<StockVoucherSuccessResponse<PickStockRow[]>> {
-    await this.requireRight('view', 'pick stock for an adjustment');
+    // GT-J07 / BO-I06 (owner 13-12): the picker is the Godown Transfer and
+    // Branch Outward screens' stock list too, so it is judged on the View
+    // right of the screen asking, not always on 264.
+    const asking = PICK_STOCK_SCREENS[query.menuId ?? STOCK_ADJUSTMENT_MENU_ID];
+    await assertMenuRight(this.prisma, {
+      userId: this.requestContext.getUserId(),
+      menuId: query.menuId ?? STOCK_ADJUSTMENT_MENU_ID,
+      right: 'view',
+      codePrefix: asking.codePrefix,
+      action: asking.action,
+    });
     const data = await this.service.pickStock(query);
     return { success: true, message: `${data.length} holdings`, data };
   }

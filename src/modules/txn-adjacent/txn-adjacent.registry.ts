@@ -31,6 +31,7 @@ export const TXN_DOC_TYPES = [
   'STOCK_ADJUSTMENT',
   'PHYSICAL_STOCK',
   'STOCK_TRANSFER',
+  'BRANCH_OUTWARD',
   'STOCK_TRANSFER_RECEIPT',
   'SALE_BILL',
   'QUOTATION',
@@ -147,10 +148,58 @@ const VOUCHER_STATUSES = ['DRAFT', 'APPROVED', 'POSTED', 'CANCELLED'] as const;
 const STOCK_MENU_ID = {
   OPENING: 44,
   PHYSICAL: 45,
+  /** Godown Transfer — a TRANSFER_OUT that stays in the branch. */
   TRANSFER: 41,
+  /** Branch Outward — a TRANSFER_OUT to another branch. */
+  BRANCH_OUTWARD: 192,
+  /** Branch Inward — the TRANSFER_IN receipt. */
+  BRANCH_INWARD: 193,
   ADJUSTMENT: 264,
   CONVERSION: 43,
 } as const;
+
+/**
+ * BO-I07 (owner 13-12) — one voucher type, two screens. A TRANSFER_OUT that
+ * names another branch is a Branch Outward (menu 192, grid 184); every other
+ * TRANSFER_OUT is a Godown Transfer (menu 41, grid 183). The engine draws the
+ * same line (`v_same := svh_to_branch_id IS NULL OR svh_to_branch_id =
+ * svh_branch_id`), and so does the transfer controller (transferKindOf).
+ *
+ * The godown side is written as the NOT of the branch side, so the two are
+ * complements by construction: every TRANSFER_OUT row walks under exactly one
+ * of them (svh_branch_id is NOT NULL, so the NOT never meets an unknown).
+ * Parenthesised because ownRowsSql splices a `where` after an `AND`.
+ */
+const BRANCH_OUTWARD_ROW = '(h.svh_to_branch_id IS NOT NULL AND h.svh_to_branch_id <> h.svh_branch_id)';
+const GODOWN_TRANSFER_ROW = `(NOT ${BRANCH_OUTWARD_ROW})`;
+
+/**
+ * The only stock voucher types that walk under more than one docType, and the
+ * docTypes that split them. Each split is a `where` and its exact negation
+ * (checked in the registry spec), so no row is ever in two walks or in none.
+ * Every other stock voucher type belongs to one docType alone.
+ */
+export const STOCK_TYPE_SPLITS: Readonly<Record<string, readonly [TxnDocType, TxnDocType]>> = {
+  TRANSFER_OUT: ['BRANCH_OUTWARD', 'STOCK_TRANSFER'],
+};
+
+/**
+ * Review S2 (owner 13-12: keep old builds working). NexERP builds from before
+ * the split send STOCK_TRANSFER from the Branch Outward screen too. When such a
+ * `/txn/adjacent` request names a document on screen (`docId`) that is a row of
+ * the OTHER half of the split, the walk is that half's: its rows, and View on
+ * its menu (a branch outward on screen → BRANCH_OUTWARD, menu 192). From an
+ * empty screen nothing tells the two screens apart, so STOCK_TRANSFER stays
+ * godown-only. The response still names the docType the client sent.
+ *
+ * Only the two halves of one declared split may pair here (registry spec), so
+ * the fallback can never walk rows outside the voucher type the client asked
+ * for. `/txn/find` has no fallback: it takes no document on screen, and no
+ * build ever called it from a transfer screen.
+ */
+export const TXN_LEGACY_ANCHOR_FALLBACK: Readonly<Partial<Record<TxnDocType, TxnDocType>>> = {
+  STOCK_TRANSFER: 'BRANCH_OUTWARD',
+};
 /** Quotation's menu: SALES_MENU_ID has no entry for it. */
 const QUOTATION_MENU_ID = 14;
 
@@ -310,9 +359,21 @@ export const TXN_DOC_REGISTRY: Readonly<Record<TxnDocType, TxnDocSpec>> = {
     "COALESCE(h.svh_link_src_module, 'STOCK') = 'STOCK'",
   ),
   PHYSICAL_STOCK: stockVoucher('physical stock voucher', ['PHYSICAL'], STOCK_MENU_ID.PHYSICAL),
-  // The despatch and the receipt are two screens over one menu.
-  STOCK_TRANSFER: stockVoucher('stock transfer', ['TRANSFER_OUT'], STOCK_MENU_ID.TRANSFER),
-  STOCK_TRANSFER_RECEIPT: stockVoucher('transfer receipt', ['TRANSFER_IN'], STOCK_MENU_ID.TRANSFER),
+  // One TRANSFER_OUT, two screens (STOCK_TYPE_SPLITS): a godown transfer on
+  // menu 41, a branch outward on 192. The receipt is Branch Inward, 193.
+  STOCK_TRANSFER: stockVoucher(
+    'godown transfer',
+    ['TRANSFER_OUT'],
+    STOCK_MENU_ID.TRANSFER,
+    GODOWN_TRANSFER_ROW,
+  ),
+  BRANCH_OUTWARD: stockVoucher(
+    'branch outward',
+    ['TRANSFER_OUT'],
+    STOCK_MENU_ID.BRANCH_OUTWARD,
+    BRANCH_OUTWARD_ROW,
+  ),
+  STOCK_TRANSFER_RECEIPT: stockVoucher('branch inward', ['TRANSFER_IN'], STOCK_MENU_ID.BRANCH_INWARD),
 
   // A POS bill's number comes from the DEVICE's own series when the branch
   // sets posSeriesPerDevice (bill.service createBillInTx), a wholesale bill's

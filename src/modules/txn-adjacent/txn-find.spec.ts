@@ -125,6 +125,24 @@ describe('TxnAdjacentService.find (GET /txn/find)', () => {
     expect(squash(queryOf(queryRaw, 0))).toContain('JOIN public.user_menus um ON um.um_menu_id = vt.vchr_menu_id');
     expect(queryOf(queryRaw, 0).values[0]).toBe(USER_ID);
   });
+
+  it('BO-I07: BRANCH_OUTWARD finds on 192 among branch outwards only; STOCK_TRANSFER on 41 among godown transfers only', async () => {
+    const branchRow = '(h.svh_to_branch_id IS NOT NULL AND h.svh_to_branch_id <> h.svh_branch_id)';
+
+    queryRaw.mockResolvedValueOnce([VIEW_ROW]).mockResolvedValueOnce([row('TRF/2026-2027/D14/00104')]);
+    await service.find(q({ docType: 'BRANCH_OUTWARD', number: 'TRF/2026-2027/D14/00104' }));
+    expect(queryOf(queryRaw, 0).values).toEqual([USER_ID, 192]);
+    expect(squash(queryOf(queryRaw, 1))).toContain(`AND h.svh_voucher_type IN ($4) AND ${branchRow} AND upper(h.svh_refno)`);
+
+    queryRaw.mockReset().mockResolvedValueOnce([VIEW_ROW]).mockResolvedValueOnce([row('TRF/2026-2027/D14/00102')]);
+    await service.find(q({ docType: 'STOCK_TRANSFER', number: 'TRF/2026-2027/D14/00102' }));
+    expect(queryOf(queryRaw, 0).values).toEqual([USER_ID, 41]);
+    expect(squash(queryOf(queryRaw, 1))).toContain(`AND h.svh_voucher_type IN ($4) AND (NOT ${branchRow}) AND upper(h.svh_refno)`);
+
+    queryRaw.mockReset().mockResolvedValueOnce([VIEW_ROW]).mockResolvedValueOnce([row('TRI/2026-2027/D14/00001')]);
+    await service.find(q({ docType: 'STOCK_TRANSFER_RECEIPT', number: 'TRI/2026-2027/D14/00001' }));
+    expect(queryOf(queryRaw, 0).values).toEqual([USER_ID, 193]);
+  });
 });
 
 describe('TxnFindQueryDto', () => {

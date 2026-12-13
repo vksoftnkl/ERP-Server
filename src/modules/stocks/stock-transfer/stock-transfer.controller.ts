@@ -6,6 +6,7 @@ import {
   ApiConflictResponse,
   ApiCreatedResponse,
   ApiExtraModels,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -15,7 +16,7 @@ import {
 } from '@nestjs/swagger';
 import { API_VERSION } from 'src/common/constants/api-version';
 import { HttpErrorResponseDto } from 'src/common/dto/http-error-response.dto';
-import { assertMenuRight, type MenuRight } from 'src/common/posting/rights';
+import { assertMenuRight, loadRights, type MenuRight } from 'src/common/posting/rights';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { StockVoucherExceptionFilter } from '../stock-voucher/stock-voucher-exception.filter';
@@ -41,7 +42,13 @@ import {
   DespatchStockTransferDto,
   RecallStockTransferDto,
 } from './dto/post-stock-transfer.dto';
-import type { StockTransferDespatchResult, StockTransitRow } from './types/stock-transfer.types';
+import {
+  GODOWN_TRANSFER_SCOPE_SQL,
+  transferKindOf,
+  type StockTransferDespatchResult,
+  type StockTransitRow,
+  type TransferKind,
+} from './types/stock-transfer.types';
 import {
   StockTransferCancelSuccessDto,
   StockTransferDeleteSuccessDto,
@@ -112,22 +119,31 @@ const TRANSFER_OUT_RULES: StockVoucherTypeRules = {
 
 /**
  * Notes 153 E3 (as notes 151 #1 for menu 264) — every /stock/transfer route
- * is judged on the caller's public.user_menus row for menu 41 (Stock Transfer,
- * shown as "Godown Transfer"): 403 TRF_RIGHT_<RIGHT>, no SUPER ADMIN bypass.
- * The route serves the branch-to-branch form too, which has no screen yet;
- * when Branch Outward (192) gets one, its form wants its own menu here. The
- * receipt routes (/stock/transfer/receive) are not gated yet — Branch Inward
- * (193). Company and branch are not compared with the token's (memory
+ * is judged on the caller's public.user_menus row: 403 TRF_RIGHT_<RIGHT>, no
+ * SUPER ADMIN bypass. Since BO-I07 (owner 13-12) on the menu of the screen
+ * the document belongs to — menu 41 (Stock Transfer, shown as "Godown
+ * Transfer") for a godown-to-godown transfer, menu 192 (Branch Outward) for
+ * one that names another branch (transferKindOf: the engine's and grids
+ * 183 / 184's own test). The save goes by the payload; every route naming a
+ * stored document by its kind. The legacy list (GET without svhId) stays on
+ * 41. The receipt routes (/stock/transfer/receive) go by Branch Inward (193),
+ * their settle-short by Post on 192 — see StockTransferReceiveController.
+ * Company and branch are not compared with the token's (memory
  * token-scope-is-home-company-and-device-branch).
  */
 export const STOCK_TRANSFER_MENU_ID = 41;
 
 /**
- * Notes 160 B — Branch Outward. Only the recall is judged on it (CANCEL, 403
- * TRF_RIGHT_CANCEL naming menu 192); the despatch's other routes still go by
- * menu 41, as above.
+ * Notes 160 B — Branch Outward. The recall (CANCEL) since notes 160 B, and
+ * since BO-I07 (owner 13-12) every route on a branch-to-branch transfer.
  */
 export const BRANCH_OUTWARD_MENU_ID = 192;
+
+/** BO-I07 — each kind's menu, and the noun its refusals use. */
+const TRANSFER_SCREENS: Readonly<Record<TransferKind, { menuId: number; noun: string }>> = {
+  GODOWN: { menuId: STOCK_TRANSFER_MENU_ID, noun: 'stock transfer' },
+  BRANCH: { menuId: BRANCH_OUTWARD_MENU_ID, noun: 'branch outward' },
+};
 
 /**
  * NO @CacheTTL ANYWHERE. Every read here is a live balance, a live transit row
@@ -137,6 +153,11 @@ export const BRANCH_OUTWARD_MENU_ID = 192;
 @ApiTags('Stock Transfer')
 @ApiBearerAuth('access-token')
 @ApiUnauthorizedResponse({ type: HttpErrorResponseDto })
+@ApiForbiddenResponse({
+  type: HttpErrorResponseDto,
+  description:
+    'TRF_RIGHT_<RIGHT> (BO-I07): judged on menu 192 (Branch Outward) for a transfer that names another branch, menu 41 (Godown Transfer) otherwise; the recall always on 192.',
+})
 @Controller('stock/transfer')
 @UseFilters(StockVoucherExceptionFilter)
 export class StockTransferController {
@@ -152,7 +173,7 @@ export class StockTransferController {
   @ApiOperation({
     summary: 'Create or update a stock transfer draft (godown → godown or branch → branch)',
     description:
-      'One endpoint for both forms — omit toBranchId, or send this branch, for a godown-to-godown move. Every line names the lot it moves and the SOURCE godown; the destination is on the header. Never send a cost: the engine stamps it and it travels with the stock.',
+      'One endpoint for both forms — omit toBranchId, or send this branch, for a godown-to-godown move. Every line names the lot it moves and the SOURCE godown; the destination is on the header. Never send a cost: the engine stamps it and it travels with the stock. BO-G06: header.expectedOn earlier than header.docDate is 422 STOCK_TRANSFER_EXPECTED_BEFORE_DOC_DATE, field `expectedOn`, params expectedOn / docDate (dd/MM/yyyy); the same day is allowed. Rights (BO-I07): menu 192 when toBranchId names another branch, else 41; re-saving a draft as the other kind needs edit on both.',
   })
   @ApiCreatedResponse({ type: StockTransferDocumentSuccessDto })
   @ApiBadRequestResponse({ type: StockTransferErrorResponseDto })
@@ -162,9 +183,25 @@ export class StockTransferController {
   async save(
     @Body() dto: SaveStockTransferDto,
   ): Promise<StockVoucherSuccessResponse<StockVoucherPayload>> {
-    await this.requireRight(dto.header.svhId ? 'edit' : 'create', 'save a stock transfer');
-    if (dto.header.post === true || dto.header.status === 'POSTED') {
-      await this.requireRight('post', 'despatch a stock transfer');
+    // BO-I07: judged on the screen the payload is — another branch named =
+    // Branch Outward (192), else Godown Transfer (41).
+    const { header } = dto;
+    const kind = transferKindOf(header.toBranchId, header.branchId);
+    await this.requireRight(kind, header.svhId ? 'edit' : 'create', (noun) => `save a ${noun}`);
+    if (header.svhId) {
+      // A draft re-saved as the other kind is changed on both screens.
+      const stored = await this.stockTransferService.documentKind(
+        header.svhId,
+        header.accYear,
+        header.companyId,
+        header.branchId,
+      );
+      if (stored !== null && stored !== kind) {
+        await this.requireRight(stored, 'edit', (noun) => `save a ${noun}`);
+      }
+    }
+    if (header.post === true || header.status === 'POSTED') {
+      await this.requireRight(kind, 'post', (noun) => `despatch a ${noun}`);
     }
     const data = await this.stockTransferService.save(TRANSFER_OUT_RULES, dto);
     return {
@@ -195,8 +232,8 @@ export class StockTransferController {
       (StockVoucherPayload & { transit: StockTransitRow[] }) | StockVoucherListResult
     >
   > {
-    await this.requireRight('view', 'view stock transfers');
     if (query.svhId) {
+      await this.requireRightOnDocument(query, query.svhId, 'view', (noun) => `view ${noun}s`);
       const data = await this.stockTransferService.getOne(
         TRANSFER_OUT_RULES,
         query.svhId,
@@ -206,7 +243,15 @@ export class StockTransferController {
       );
       return { success: true, message: 'Stock transfer fetched successfully', data };
     }
-    const data = await this.stockVoucherService.list(TRANSFER_OUT_RULES, query);
+    // The legacy list (the screens list through grids 183 / 184): judged on
+    // menu 41, so it lists godown transfers only (review NIT 3) — a branch
+    // outward is 192's to show.
+    await this.requireRight('GODOWN', 'view', (noun) => `view ${noun}s`);
+    const data = await this.stockVoucherService.list(
+      TRANSFER_OUT_RULES,
+      query,
+      GODOWN_TRANSFER_SCOPE_SQL,
+    );
     return { success: true, message: 'Stock transfer list fetched successfully', data };
   }
 
@@ -222,7 +267,7 @@ export class StockTransferController {
   async validate(
     @Query() query: StockTransferRefQueryDto,
   ): Promise<StockVoucherSuccessResponse<StockVoucherLineProblem[]>> {
-    await this.requireRight('view', 'validate a stock transfer');
+    await this.requireRightOnDocument(query, query.svhId, 'view', (noun) => `validate a ${noun}`);
     const data = await this.stockVoucherService.validate(
       TRANSFER_OUT_RULES,
       query.svhId,
@@ -245,7 +290,7 @@ export class StockTransferController {
   @ApiOperation({
     summary: 'Despatch the transfer',
     description:
-      'The engine chooses the shape. A same-branch transfer writes the OUT and IN ledger rows as a pair and ends POSTED; an inter-branch despatch writes the OUT row plus one stock_transit row per line and ends IN_TRANSIT. The response says which happened — read from the row, not from the request. LR, vehicle and expected date are written to the transit rows in the same transaction.',
+      'The engine chooses the shape. A same-branch transfer writes the OUT and IN ledger rows as a pair and ends POSTED; an inter-branch despatch writes the OUT row plus one stock_transit row per line and ends IN_TRANSIT. The response says which happened — read from the row, not from the request. LR, vehicle and expected date are written to the transit rows in the same transaction. BO-G06: an expectedOn earlier than the stored document date is 422 STOCK_TRANSFER_EXPECTED_BEFORE_DOC_DATE, field `expectedOn`, params expectedOn / docDate (dd/MM/yyyy), nothing posted; the same day is allowed. Rights (BO-I07): POST on menu 192 for a branch-to-branch transfer, else 41.',
   })
   @ApiOkResponse({ type: StockTransferDespatchSuccessDto })
   @ApiUnprocessableEntityResponse({ type: StockTransferErrorResponseDto })
@@ -254,7 +299,7 @@ export class StockTransferController {
   async despatch(
     @Body() dto: DespatchStockTransferDto,
   ): Promise<StockVoucherSuccessResponse<StockTransferDespatchResult>> {
-    await this.requireRight('post', 'despatch a stock transfer');
+    await this.requireRightOnDocument(dto, dto.svhId, 'post', (noun) => `despatch a ${noun}`);
     const data = await this.stockTransferService.despatch(TRANSFER_OUT_RULES, dto);
     return {
       success: true,
@@ -278,7 +323,7 @@ export class StockTransferController {
   async cancel(
     @Body() dto: CancelStockTransferDto,
   ): Promise<StockVoucherSuccessResponse<StockVoucherCancelResult>> {
-    await this.requireRight('cancel', 'cancel a stock transfer');
+    await this.requireRightOnDocument(dto, dto.svhId, 'cancel', (noun) => `cancel a ${noun}`);
     const data = await this.stockVoucherService.cancel(
       TRANSFER_OUT_RULES,
       dto.svhId,
@@ -345,7 +390,7 @@ export class StockTransferController {
   async remove(
     @Query() query: StockTransferRefQueryDto,
   ): Promise<StockVoucherSuccessResponse<StockVoucherDeleteResult>> {
-    await this.requireRight('delete', 'delete a stock transfer draft');
+    await this.requireRightOnDocument(query, query.svhId, 'delete', (noun) => `delete a ${noun} draft`);
     const data = await this.stockVoucherService.softDelete(
       TRANSFER_OUT_RULES,
       query.svhId,
@@ -356,15 +401,52 @@ export class StockTransferController {
     return { success: true, message: 'Stock transfer deleted successfully', data };
   }
 
-  /** Notes 153 E3 — the caller's `user_menus` row for menu 41, one right per route. 403 TRF_RIGHT_<RIGHT>. */
-  private async requireRight(right: MenuRight, action: string): Promise<void> {
+  /**
+   * Notes 153 E3 / BO-I07 — the caller's `user_menus` row for the menu of the
+   * screen this kind of transfer belongs to, one right per route. 403
+   * TRF_RIGHT_<RIGHT> naming that menu.
+   *
+   * `kind` null — no TRANSFER_OUT with that id here: the right on EITHER menu
+   * lets the route run on to its own 404; neither is the 403 naming menu 41,
+   * as before BO-I07.
+   */
+  private async requireRight(
+    kind: TransferKind | null,
+    right: MenuRight,
+    action: (noun: string) => string,
+  ): Promise<void> {
+    const userId = this.requestContext.getUserId();
+    if (kind === null && userId) {
+      for (const screen of Object.values(TRANSFER_SCREENS)) {
+        if ((await loadRights(this.prisma, userId, screen.menuId))[right]) {
+          return;
+        }
+      }
+    }
+    const screen = TRANSFER_SCREENS[kind ?? 'GODOWN'];
     await assertMenuRight(this.prisma, {
-      userId: this.requestContext.getUserId(),
-      menuId: STOCK_TRANSFER_MENU_ID,
+      userId,
+      menuId: screen.menuId,
       right,
       codePrefix: 'TRF',
-      action,
+      action: action(screen.noun),
     });
+  }
+
+  /** BO-I07 — a route naming a stored transfer is judged on its kind's menu. */
+  private async requireRightOnDocument(
+    scope: { accYear: string; companyId: string; branchId: string },
+    svhId: string,
+    right: MenuRight,
+    action: (noun: string) => string,
+  ): Promise<void> {
+    const kind = await this.stockTransferService.documentKind(
+      svhId,
+      scope.accYear,
+      scope.companyId,
+      scope.branchId,
+    );
+    await this.requireRight(kind, right, action);
   }
 }
 

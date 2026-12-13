@@ -2395,10 +2395,15 @@ export class StockVoucherService {
    *
    * NOT a configured grid: there is no grid id for these, so they do not go
    * through ConfiguredGridSqlService.
+   *
+   * `scope` is a further fixed condition on the `svh` alias, written in the
+   * CALLER's code and never built from a request — the Godown Transfer list
+   * keeps the branch outwards out with it (review NIT 3, 13-12).
    */
   async list(
     rules: StockVoucherTypeRules,
     query: ListStockVouchersQuery,
+    scope: Prisma.Sql = Prisma.empty,
   ): Promise<StockVoucherListResult> {
     const limit = this.clamp(query.limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT);
     const offset = Math.max(query.offset ?? 0, 0);
@@ -2461,6 +2466,7 @@ export class StockVoucherService {
          AND svh.svh_acc_year     = ${query.accYear}::bpchar
          AND svh.svh_voucher_type = ${rules.voucherType}
          AND svh.svh_is_deleted   = false
+         ${scope}
          AND (${query.status ?? null}::varchar IS NULL OR svh.svh_status = ${query.status ?? null}::varchar)
          AND (${query.fromDate ?? null}::date IS NULL OR svh.svh_doc_date >= ${query.fromDate ?? null}::date)
          AND (${query.toDate ?? null}::date   IS NULL OR svh.svh_doc_date <= ${query.toDate ?? null}::date)

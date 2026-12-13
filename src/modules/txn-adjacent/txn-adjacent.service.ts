@@ -11,7 +11,12 @@ import { PrismaService } from '../../database/prisma/prisma.service';
 import type { TxnAdjacentQueryDto } from './dto/txn-adjacent-query.dto';
 import type { TxnFindQueryDto } from './dto/txn-find.dto';
 import { TXN_ADJ, TXN_RIGHT_PREFIX } from './txn-adjacent.errors';
-import { TXN_DOC_REGISTRY, type TxnDocSpec, type TxnDocType } from './txn-adjacent.registry';
+import {
+  TXN_DOC_REGISTRY,
+  TXN_LEGACY_ANCHOR_FALLBACK,
+  type TxnDocSpec,
+  type TxnDocType,
+} from './txn-adjacent.registry';
 
 /** The neighbouring document's KEY: the screen loads it with its own `/get`. */
 export interface TxnAdjacentDoc {
@@ -84,7 +89,7 @@ export class TxnAdjacentService {
   ) {}
 
   async adjacent(q: TxnAdjacentQueryDto): Promise<TxnAdjacentPayload> {
-    const spec = TXN_DOC_REGISTRY[q.docType];
+    const spec = TXN_DOC_REGISTRY[await this.walkedDocType(q)];
     const userId = this.requestContext.getUserId();
 
     if (q.status && !spec.statuses.includes(q.status)) {
@@ -282,6 +287,34 @@ export class TxnAdjacentService {
         status: r.status,
       })),
     };
+  }
+
+  /**
+   * Review S2 — the docType the walk follows. The one sent, unless the
+   * registry declares a legacy fallback for it (TXN_LEGACY_ANCHOR_FALLBACK)
+   * and the document on screen is one of the fallback's own rows under all
+   * four keys: then the fallback's rows and menu. One indexed probe, only for
+   * such a docType with a docId.
+   */
+  private async walkedDocType(q: TxnAdjacentQueryDto): Promise<TxnDocType> {
+    const fallback = TXN_LEGACY_ANCHOR_FALLBACK[q.docType];
+    if (!fallback || !q.docId) {
+      return q.docType;
+    }
+    const spec = TXN_DOC_REGISTRY[fallback];
+    const h = (column: string) => Prisma.raw(`h.${column}`);
+    const anchor = await this.prisma.$queryRaw<{ found: number }[]>`
+      SELECT 1 AS found
+        FROM ${Prisma.raw(spec.table)} h
+        ${spec.join ? Prisma.raw(spec.join) : Prisma.empty}
+       WHERE ${h(spec.id)}      = ${q.docId}::uuid
+         AND ${h(spec.company)} = ${q.companyId}::uuid
+         AND ${h(spec.branch)}  = ${q.branchId}::uuid
+         AND ${h(spec.year)}    = ${q.accYear}::bpchar
+         AND ${h(spec.deleted)} = false
+         ${ownRowsSql(spec)}
+       LIMIT 1`;
+    return anchor.length > 0 ? fallback : q.docType;
   }
 
   /**

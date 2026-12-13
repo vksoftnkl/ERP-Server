@@ -471,12 +471,20 @@ UPDATE fixed.menu_master
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- 192 Branch Outward (notes 160 B / 20261027110000_transfers_notes_160): CANCEL is
--- the recall of a despatch nobody received (POST /stock/transfer/recall). Its other
--- routes are judged on menu 41. Same guard as above.
-UPDATE fixed.menu_master
-   SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,CANCEL}'
- WHERE menu_id = 192
-   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+-- the recall of a despatch nobody received (POST /stock/transfer/recall). Since BO-I07
+-- (owner 13-12, 20261213100000_branch_transfer_post_verbs) every route on a
+-- branch-to-branch transfer is judged on 192, not 41: POST is despatch and "settle short".
+-- 193 Branch Inward (same migration): /stock/transfer/receive/* is judged on 193 --
+-- VIEW, CREATE / EDIT (save), POST (post), DELETE; it keeps PRINT / EXPORT and has no
+-- CANCEL. No user_menus rows: the admin ticks each right (rule 11-20). The migration sets
+-- the same lists; this catches a fresh database. Same guard as above.
+UPDATE fixed.menu_master m
+   SET menu_verbs = v.verbs::text[]
+  FROM (VALUES (192, '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,CANCEL}'),
+               (193, '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST}')
+       ) AS v(id, verbs)
+ WHERE m.menu_id = v.id
+   AND m.menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Purchase (20261028130000_purchase_masters_menus, 20261029130000_purchase_fidelity_db_needs):
 -- 195 Shortage Receipt posts and cancels; 196 GRN also takes OVERRIDE (posting past

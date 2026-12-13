@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Matches, MaxLength, MinLength } from 'class-validator';
+import { IsISO8601, Matches, MaxLength, MinLength } from 'class-validator';
 import {
   NullableStringStrict,
   OptionalUuid,
@@ -8,6 +8,7 @@ import {
 } from 'src/common/dto/dtoDecorators';
 
 const ACC_YEAR_PATTERN = /^\d{4}-\d{4}$/;
+const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 export class StockTransferRefDto {
   @ApiProperty({ format: 'uuid' })
@@ -58,8 +59,22 @@ export class DespatchStockTransferDto extends StockTransferRefDto {
   @NullableStringStrict(30)
   vehicleNo?: string | null;
 
-  @ApiPropertyOptional({ type: 'string', format: 'date', example: '2026-09-12' })
+  @ApiPropertyOptional({
+    type: 'string',
+    format: 'date',
+    example: '2026-09-12',
+    description:
+      'A calendar day, yyyy-MM-dd: another form is 400 VALIDATION_MATCHES, a day that does not exist (2026-02-30) 400 VALIDATION_IS_ISO8601, both on expectedOn, nothing posted. BO-G06 (13-12): not before the transfer\'s document date — 422 STOCK_TRANSFER_EXPECTED_BEFORE_DOC_DATE, field expectedOn. The same day is allowed.',
+  })
   @NullableStringStrict(10)
+  // Owner 13-12 (e): a malformed day is a 400 here, never a G06 rule quietly
+  // skipped (expectedOnErrors compares yyyy-MM-dd text) nor a 500 at ::date.
+  // Decorators register bottom-up and the house pipe reports a field's FIRST
+  // failed constraint, so Matches sits last: a wrong form is
+  // VALIDATION_MATCHES, a well-formed day that does not exist (2026-02-30)
+  // VALIDATION_IS_ISO8601.
+  @IsISO8601({ strict: true, strictSeparator: true }, { message: 'expectedOn must be a calendar date' })
+  @Matches(ISO_DAY_PATTERN, { message: 'expectedOn must be yyyy-MM-dd' })
   expectedOn?: string | null;
 }
 

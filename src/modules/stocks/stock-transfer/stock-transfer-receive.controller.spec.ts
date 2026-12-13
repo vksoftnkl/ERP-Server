@@ -1,10 +1,15 @@
+import { ForbiddenException } from '@nestjs/common';
+import type { RequestContextService } from 'src/common/request-context/request-context.service';
 import { TxnStatusDocType } from 'src/common/txn-status-log/txn-status-log.helper';
+import type { PrismaService } from 'src/database/prisma/prisma.service';
 import type { StockVoucherService } from '../stock-voucher/stock-voucher.service';
 import type { SaveStockTransferReceiveDto } from './dto/save-stock-transfer-receive.dto';
 import {
+  BRANCH_INWARD_MENU_ID,
   StockTransferReceiveController,
   TRANSFER_IN_RULES,
 } from './stock-transfer-receive.controller';
+import { BRANCH_OUTWARD_MENU_ID } from './stock-transfer.controller';
 import type { StockTransferService } from './stock-transfer.service';
 
 const IN_ID = '01000000-0000-7000-8000-0000000000f2';
@@ -17,6 +22,24 @@ const ACC_YEAR = '2026-2027';
 
 const REF = { svhId: IN_ID, accYear: ACC_YEAR, companyId: COMPANY_ID, branchId: BRANCH_B };
 
+const RIGHT_FLAGS = [
+  'um_can_view',
+  'um_can_create',
+  'um_can_edit',
+  'um_can_delete',
+  'um_can_print',
+  'um_can_export',
+  'um_can_post',
+  'um_can_cancel',
+  'um_can_amend',
+  'um_can_override',
+  'um_can_retender',
+] as const;
+type RightFlag = (typeof RIGHT_FLAGS)[number];
+/** A user_menus row with exactly `granted` set. */
+const rowWith = (...granted: RightFlag[]) =>
+  Object.fromEntries(RIGHT_FLAGS.map((flag) => [flag, granted.includes(flag)]));
+
 describe('StockTransferReceiveController', () => {
   let transfers: {
     getReceipt: jest.Mock;
@@ -28,8 +51,21 @@ describe('StockTransferReceiveController', () => {
   };
   let vouchers: { softDelete: jest.Mock };
   let controller: StockTransferReceiveController;
+  /** The caller's user_menus rows by menu: every right on 192 and 193 unless a test narrows it. */
+  let rowsByMenu: Record<number, Record<string, boolean>>;
+  let rightsRead: jest.Mock;
+  let userId: string | null;
+  const menusRead = () => rightsRead.mock.calls.map((call) => (call as unknown[])[2] as number);
 
   beforeEach(() => {
+    rowsByMenu = {
+      [BRANCH_INWARD_MENU_ID]: rowWith(...RIGHT_FLAGS),
+      [BRANCH_OUTWARD_MENU_ID]: rowWith(...RIGHT_FLAGS),
+    };
+    userId = USER_ID;
+    rightsRead = jest.fn(async (_sql: unknown, _user: unknown, menuId: number) =>
+      rowsByMenu[menuId] ? [rowsByMenu[menuId]] : [],
+    );
     transfers = {
       getReceipt: jest.fn(),
       inbound: jest.fn(),
@@ -42,7 +78,127 @@ describe('StockTransferReceiveController', () => {
     controller = new StockTransferReceiveController(
       transfers as unknown as StockTransferService,
       vouchers as unknown as StockVoucherService,
+      { $queryRaw: rightsRead } as unknown as PrismaService,
+      { getUserId: () => userId } as unknown as RequestContextService,
     );
+  });
+
+  // ── Branch Inward (owner 13-12): menu 193 by action; settle-short Post on 192 ──
+  describe('rights', () => {
+    /** The first error detail of a 403. */
+    const refusal = async (promise: Promise<unknown>) => {
+      const error = await promise.then(
+        () => {
+          throw new Error('expected a refusal');
+        },
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(ForbiddenException);
+      return (error as ForbiddenException).getResponse() as {
+        errors: { field: string; code: string; message: string }[];
+      };
+    };
+    const saveBody = (header: Record<string, unknown> = {}) =>
+      ({
+        header: { accYear: ACC_YEAR, companyId: COMPANY_ID, branchId: BRANCH_B, ...header },
+        lines: [],
+      }) as unknown as SaveStockTransferReceiveDto;
+
+    beforeEach(() => {
+      transfers.inbound.mockResolvedValue({ items: [], meta: { limit: 100, offset: 0, count: 0 } });
+      transfers.getReceipt.mockResolvedValue({ header: { svhId: IN_ID }, lines: [], transit: [] });
+      transfers.prefill.mockResolvedValue({ outVoucher: { refno: 'TRF/1' }, rows: [] });
+      transfers.saveReceive.mockResolvedValue({ header: { svhId: IN_ID }, lines: [] });
+      transfers.receive.mockResolvedValue({
+        inVoucher: { ledgerRows: 1 },
+        outVoucher: { refno: 'TRF/1', closed: true },
+      });
+      transfers.settleShort.mockResolvedValue({
+        outVoucher: { refno: 'TRF/1' },
+        shortQty: '1',
+        shortValue: '10',
+      });
+      vouchers.softDelete.mockResolvedValue({ svhId: IN_ID, deleted: true });
+    });
+
+    it.each([
+      ['inbound', 'um_can_view', () => controller.inbound({ companyId: COMPANY_ID, branchId: BRANCH_B } as never)],
+      ['load', 'um_can_view', () => controller.load(REF)],
+      ['prefill', 'um_can_view', () => controller.prefill({ companyId: COMPANY_ID, branchId: BRANCH_B, outVoucherId: OUT_ID, accYear: ACC_YEAR } as never)],
+      ['save (new)', 'um_can_create', () => controller.save(saveBody())],
+      ['save (existing)', 'um_can_edit', () => controller.save(saveBody({ svhId: IN_ID }))],
+      ['post', 'um_can_post', () => controller.post(REF)],
+      ['delete', 'um_can_delete', () => controller.remove(REF)],
+    ] as const)('%s needs %s on menu 193 alone', async (_route, flag, call) => {
+      rowsByMenu = { [BRANCH_INWARD_MENU_ID]: rowWith(flag) };
+
+      await expect(call()).resolves.toMatchObject({ success: true });
+      expect(new Set(menusRead())).toEqual(new Set([BRANCH_INWARD_MENU_ID]));
+    });
+
+    it.each([
+      ['inbound', 'TRF_RIGHT_VIEW', () => controller.inbound({ companyId: COMPANY_ID, branchId: BRANCH_B } as never)],
+      ['load', 'TRF_RIGHT_VIEW', () => controller.load(REF)],
+      ['prefill', 'TRF_RIGHT_VIEW', () => controller.prefill({ companyId: COMPANY_ID, branchId: BRANCH_B, outVoucherId: OUT_ID, accYear: ACC_YEAR } as never)],
+      ['save (new)', 'TRF_RIGHT_CREATE', () => controller.save(saveBody())],
+      ['save (existing)', 'TRF_RIGHT_EDIT', () => controller.save(saveBody({ svhId: IN_ID }))],
+      ['post', 'TRF_RIGHT_POST', () => controller.post(REF)],
+      ['delete', 'TRF_RIGHT_DELETE', () => controller.remove(REF)],
+    ] as const)('%s without it: 403 %s naming menu 193, nothing read or written', async (_route, code, call) => {
+      // every right on Godown Transfer and Branch Outward: neither stands in for Branch Inward
+      rowsByMenu = { 41: rowWith(...RIGHT_FLAGS), [BRANCH_OUTWARD_MENU_ID]: rowWith(...RIGHT_FLAGS) };
+
+      const body = await refusal(call());
+
+      expect(body.errors[0]).toMatchObject({ field: 'userId', code });
+      expect(body.errors[0].message).toContain('menu 193');
+      expect(transfers.inbound).not.toHaveBeenCalled();
+      expect(transfers.getReceipt).not.toHaveBeenCalled();
+      expect(transfers.prefill).not.toHaveBeenCalled();
+      expect(transfers.saveReceive).not.toHaveBeenCalled();
+      expect(transfers.receive).not.toHaveBeenCalled();
+      expect(vouchers.softDelete).not.toHaveBeenCalled();
+    });
+
+    it.each([[{ post: true }], [{ status: 'POSTED' }]])(
+      'a save that also posts (%p) needs Post on 193 too',
+      async (posting) => {
+        rowsByMenu = { [BRANCH_INWARD_MENU_ID]: rowWith('um_can_create') };
+
+        const body = await refusal(controller.save(saveBody(posting)));
+
+        expect(body.errors[0]).toMatchObject({ code: 'TRF_RIGHT_POST' });
+        expect(body.errors[0].message).toContain('post a branch inward');
+        expect(transfers.saveReceive).not.toHaveBeenCalled();
+
+        rowsByMenu = { [BRANCH_INWARD_MENU_ID]: rowWith('um_can_create', 'um_can_post') };
+        await expect(controller.save(saveBody(posting))).resolves.toMatchObject({ success: true });
+      },
+    );
+
+    it('settle-short is the sender\'s: Post on 192, as the despatch — 193 does not count', async () => {
+      const dto = { svhId: OUT_ID, accYear: ACC_YEAR, companyId: COMPANY_ID, branchId: BRANCH_B, reasonId: REASON_ID } as never;
+      rowsByMenu = { [BRANCH_INWARD_MENU_ID]: rowWith(...RIGHT_FLAGS), [BRANCH_OUTWARD_MENU_ID]: rowWith('um_can_view') };
+
+      const body = await refusal(controller.settleShort(dto));
+
+      expect(body.errors[0]).toMatchObject({ field: 'userId', code: 'TRF_RIGHT_POST' });
+      expect(body.errors[0].message).toContain('menu 192');
+      expect(transfers.settleShort).not.toHaveBeenCalled();
+
+      rowsByMenu = { [BRANCH_OUTWARD_MENU_ID]: rowWith('um_can_post') };
+      await expect(controller.settleShort(dto)).resolves.toMatchObject({ success: true });
+      expect(transfers.settleShort).toHaveBeenCalledTimes(1);
+    });
+
+    it('no user in the request context: 403, no rights read', async () => {
+      userId = null;
+
+      const body = await refusal(controller.load(REF));
+
+      expect(body.errors[0]).toMatchObject({ code: 'TRF_RIGHT_VIEW' });
+      expect(rightsRead).not.toHaveBeenCalled();
+    });
   });
 
   // ── the rule record ───────────────────────────────────────────────────────

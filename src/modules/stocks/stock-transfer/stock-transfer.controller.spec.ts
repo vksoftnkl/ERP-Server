@@ -11,10 +11,12 @@ import {
   TRANSFER_OUT_RULES,
 } from './stock-transfer.controller';
 import type { StockTransferService } from './stock-transfer.service';
+import { GODOWN_TRANSFER_SCOPE_SQL } from './types/stock-transfer.types';
 
 const SVH_ID = '01000000-0000-7000-8000-0000000000f1';
 const COMPANY_ID = '01000000-0000-7000-8000-0000000000c1';
 const BRANCH_ID = '01000000-0000-7000-8000-0000000000b1';
+const OTHER_BRANCH_ID = '01000000-0000-7000-8000-0000000000b2';
 const USER_ID = '01000000-0000-7000-8000-0000000000a1';
 const ACC_YEAR = '2026-2027';
 
@@ -36,7 +38,7 @@ const allRights = () => ({
 });
 
 describe('StockTransferController', () => {
-  let transfers: { save: jest.Mock; getOne: jest.Mock; despatch: jest.Mock };
+  let transfers: { save: jest.Mock; getOne: jest.Mock; despatch: jest.Mock; documentKind: jest.Mock };
   let vouchers: {
     list: jest.Mock;
     validate: jest.Mock;
@@ -51,7 +53,13 @@ describe('StockTransferController', () => {
   beforeEach(() => {
     rightsRow = allRights();
     rightsRead = jest.fn(async () => (rightsRow ? [rightsRow] : []));
-    transfers = { save: jest.fn(), getOne: jest.fn(), despatch: jest.fn() };
+    transfers = {
+      save: jest.fn(),
+      getOne: jest.fn(),
+      despatch: jest.fn(),
+      // BO-I07 — a stored transfer is a godown transfer unless a test says not.
+      documentKind: jest.fn().mockResolvedValue('GODOWN'),
+    };
     vouchers = {
       list: jest.fn(),
       validate: jest.fn(),
@@ -98,7 +106,8 @@ describe('StockTransferController', () => {
         status: 403,
         response: { errors: [expect.objectContaining({ code, field: 'userId' })] },
       });
-      for (const fn of [...Object.values(transfers), ...Object.values(vouchers)]) {
+      const { documentKind: _kindRead, ...writers } = transfers;
+      for (const fn of [...Object.values(writers), ...Object.values(vouchers)]) {
         expect(fn).not.toHaveBeenCalled();
       }
     });
@@ -129,6 +138,192 @@ describe('StockTransferController', () => {
       await expect(anonymous.validate(REF as never)).rejects.toMatchObject({ status: 403 });
       expect(transfers.getOne).not.toHaveBeenCalled();
       expect(vouchers.validate).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── BO-I07 (owner 13-12) — Branch Outward judged on its OWN menu 192 ───────
+  describe('BO-I07 — each kind on its own menu', () => {
+    /** The caller's rows by menu: a test grants exactly the menus it names. */
+    let rowsByMenu: Record<number, Record<string, boolean>>;
+    const menusRead = () =>
+      rightsRead.mock.calls.map((call) => (call as unknown[])[2] as number);
+    const body = (header: Record<string, unknown>) =>
+      ({
+        header: { accYear: ACC_YEAR, companyId: COMPANY_ID, branchId: BRANCH_ID, ...header },
+        lines: [],
+      }) as unknown as SaveStockTransferDto;
+    const branchOut = (header: Record<string, unknown> = {}) =>
+      body({ toBranchId: OTHER_BRANCH_ID, ...header });
+
+    beforeEach(() => {
+      rowsByMenu = {};
+      rightsRead.mockImplementation(async (_sql: unknown, _user: unknown, menuId: number) =>
+        rowsByMenu[menuId] ? [rowsByMenu[menuId]] : [],
+      );
+      transfers.save.mockResolvedValue({ header: { svhId: SVH_ID }, lines: [] });
+      transfers.getOne.mockResolvedValue({ header: { svhId: SVH_ID }, lines: [], transit: [] });
+      transfers.despatch.mockResolvedValue({ sameBranch: false, ledgerRows: 1, transitRows: 1 });
+      vouchers.validate.mockResolvedValue([]);
+      vouchers.cancel.mockResolvedValue({ rowsReversed: 1 });
+      vouchers.softDelete.mockResolvedValue({ svhId: SVH_ID, deleted: true });
+    });
+
+    describe('a 192-only user (all Branch Outward rights, nothing on 41)', () => {
+      beforeEach(() => {
+        rowsByMenu = { [BRANCH_OUTWARD_MENU_ID]: allRights() };
+        transfers.documentKind.mockResolvedValue('BRANCH');
+      });
+
+      it.each([
+        ['save (new)', () => controller.save(branchOut())],
+        ['save + despatch', () => controller.save(branchOut({ post: true }))],
+        ['save (edit)', () => controller.save(branchOut({ svhId: SVH_ID }))],
+        ['load', () => controller.listOrLoad(REF as never)],
+        ['validate', () => controller.validate(REF as never)],
+        ['despatch', () => controller.despatch({ ...REF } as never)],
+        ['cancel', () => controller.cancel({ ...REF, reason: 'Keyed twice' } as never)],
+        ['delete', () => controller.remove(REF as never)],
+      ])('may %s a branch outward — judged on menu 192 only', async (_route, call) => {
+        await expect(call()).resolves.toMatchObject({ success: true });
+        expect(new Set(menusRead())).toEqual(new Set([BRANCH_OUTWARD_MENU_ID]));
+      });
+
+      it('names the stored document by its scope when judging it', async () => {
+        await controller.despatch({ ...REF } as never);
+        expect(transfers.documentKind).toHaveBeenCalledWith(SVH_ID, ACC_YEAR, COMPANY_ID, BRANCH_ID);
+      });
+
+      it('may NOT save, despatch or open a godown transfer: 403 TRF_RIGHT_* naming menu 41', async () => {
+        transfers.documentKind.mockResolvedValue('GODOWN');
+
+        for (const call of [
+          () => controller.save(body({})),
+          () => controller.save(body({ toBranchId: BRANCH_ID })),
+          () => controller.despatch({ ...REF } as never),
+          () => controller.listOrLoad(REF as never),
+        ]) {
+          await expect(call()).rejects.toMatchObject({
+            status: 403,
+            response: {
+              errors: [expect.objectContaining({ message: expect.stringContaining('(menu 41:') })],
+            },
+          });
+        }
+        expect(transfers.save).not.toHaveBeenCalled();
+        expect(transfers.despatch).not.toHaveBeenCalled();
+        expect(transfers.getOne).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('a 41-only user (all Godown Transfer rights, nothing on 192)', () => {
+      beforeEach(() => {
+        rowsByMenu = { [STOCK_TRANSFER_MENU_ID]: allRights() };
+      });
+
+      it('may NOT save a branch outward: 403 TRF_RIGHT_CREATE naming menu 192', async () => {
+        await expect(controller.save(branchOut())).rejects.toMatchObject({
+          status: 403,
+          response: {
+            errors: [
+              expect.objectContaining({
+                code: 'TRF_RIGHT_CREATE',
+                field: 'userId',
+                message: 'This user may not save a branch outward (menu 192: um_can_create is not granted)',
+              }),
+            ],
+          },
+        });
+        expect(transfers.save).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['despatch', 'TRF_RIGHT_POST', () => controller.despatch({ ...REF } as never)],
+        ['cancel', 'TRF_RIGHT_CANCEL', () => controller.cancel({ ...REF, reason: 'Keyed twice' } as never)],
+        ['delete', 'TRF_RIGHT_DELETE', () => controller.remove(REF as never)],
+        ['load', 'TRF_RIGHT_VIEW', () => controller.listOrLoad(REF as never)],
+        ['validate', 'TRF_RIGHT_VIEW', () => controller.validate(REF as never)],
+      ])('may NOT %s a stored branch outward (%s on 192)', async (_route, code, call) => {
+        transfers.documentKind.mockResolvedValue('BRANCH');
+
+        await expect(call()).rejects.toMatchObject({
+          status: 403,
+          response: { errors: [expect.objectContaining({ code })] },
+        });
+        expect(menusRead()).toEqual([BRANCH_OUTWARD_MENU_ID]);
+      });
+
+      it('still does everything to a godown transfer on menu 41 (toBranchId absent or this branch)', async () => {
+        await expect(controller.save(body({}))).resolves.toMatchObject({ success: true });
+        await expect(controller.save(body({ toBranchId: BRANCH_ID, post: true }))).resolves.toMatchObject({
+          success: true,
+        });
+        await expect(controller.despatch({ ...REF } as never)).resolves.toMatchObject({ success: true });
+        expect(new Set(menusRead())).toEqual(new Set([STOCK_TRANSFER_MENU_ID]));
+      });
+
+      it('the legacy list stays on menu 41', async () => {
+        vouchers.list.mockResolvedValue({ items: [] });
+        await controller.listOrLoad({ companyId: COMPANY_ID, branchId: BRANCH_ID, accYear: ACC_YEAR } as never);
+        expect(menusRead()).toEqual([STOCK_TRANSFER_MENU_ID]);
+        expect(transfers.documentKind).not.toHaveBeenCalled();
+      });
+    });
+
+    it('a draft re-saved as the other kind needs edit on both menus', async () => {
+      transfers.documentKind.mockResolvedValue('GODOWN');
+      rowsByMenu = { [BRANCH_OUTWARD_MENU_ID]: allRights() };
+
+      await expect(controller.save(branchOut({ svhId: SVH_ID }))).rejects.toMatchObject({
+        status: 403,
+        response: {
+          errors: [
+            expect.objectContaining({
+              code: 'TRF_RIGHT_EDIT',
+              message: expect.stringContaining('(menu 41:'),
+            }),
+          ],
+        },
+      });
+      rowsByMenu[STOCK_TRANSFER_MENU_ID] = allRights();
+      await expect(controller.save(branchOut({ svhId: SVH_ID }))).resolves.toMatchObject({ success: true });
+    });
+
+    describe('no such transfer here (documentKind null)', () => {
+      beforeEach(() => transfers.documentKind.mockResolvedValue(null));
+
+      it.each([
+        ['41', STOCK_TRANSFER_MENU_ID],
+        ['192', BRANCH_OUTWARD_MENU_ID],
+      ])('the right on menu %s lets the route run on to its own 404', async (_label, menuId) => {
+        rowsByMenu = { [menuId]: allRights() };
+        await expect(controller.validate(REF as never)).resolves.toMatchObject({ success: true });
+        expect(vouchers.validate).toHaveBeenCalled();
+      });
+
+      it('neither menu is the 403 naming menu 41, as before BO-I07', async () => {
+        await expect(controller.validate(REF as never)).rejects.toMatchObject({
+          status: 403,
+          response: {
+            errors: [
+              expect.objectContaining({
+                code: 'TRF_RIGHT_VIEW',
+                message: 'This user may not validate a stock transfer (menu 41: um_can_view is not granted)',
+              }),
+            ],
+          },
+        });
+        expect(vouchers.validate).not.toHaveBeenCalled();
+      });
+    });
+
+    it('the recall stays on menu 192, CANCEL, whatever the kind read', async () => {
+      rowsByMenu = { [BRANCH_OUTWARD_MENU_ID]: allRights() };
+      vouchers.recall.mockResolvedValue({ header: { refno: 'TRF/1' }, rowsReversed: 1, transitRowsClosed: 1 });
+
+      await expect(controller.recall({ ...REF, reason: 'Lorry never left' } as never)).resolves.toMatchObject({
+        success: true,
+      });
+      expect(menusRead()).toEqual([BRANCH_OUTWARD_MENU_ID]);
     });
   });
 
@@ -192,7 +387,11 @@ describe('StockTransferController', () => {
         message: 'Stock transfer list fetched successfully',
         data: list,
       });
-      expect(vouchers.list).toHaveBeenCalledWith(TRANSFER_OUT_RULES, query);
+      // godown transfers only: menu 41 does not show branch outwards (review NIT 3)
+      expect(vouchers.list).toHaveBeenCalledWith(TRANSFER_OUT_RULES, query, GODOWN_TRANSFER_SCOPE_SQL);
+      expect(GODOWN_TRANSFER_SCOPE_SQL.sql).toBe(
+        'AND NOT (svh.svh_to_branch_id IS NOT NULL AND svh.svh_to_branch_id <> svh.svh_branch_id)',
+      );
       expect(transfers.getOne).not.toHaveBeenCalled();
     });
   });

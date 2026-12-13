@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import type {
   StockBucket,
   StockVoucherCancelResult,
@@ -16,6 +17,35 @@ import type {
  */
 export const TRANSFER_LINK_SRC_MODULE = 'STOCK';
 export const TRANSFER_LINK_SRC_DOC_TYPE = 'STOCK_VOUCHER';
+
+/**
+ * BO-I07 (owner 13-12) — which screen a TRANSFER_OUT belongs to, and so whose
+ * rights judge it: GODOWN = Godown Transfer (menu 41), BRANCH = Branch
+ * Outward (menu 192).
+ */
+export type TransferKind = 'GODOWN' | 'BRANCH';
+
+/**
+ * Decided exactly as the engine (`v_same := svh_to_branch_id IS NULL OR
+ * svh_to_branch_id = svh_branch_id`) and the two list grids (183 Godown
+ * Transfer, 184 Branch Outward) decide it: another branch named = BRANCH.
+ */
+export function transferKindOf(
+  toBranchId: string | null | undefined,
+  branchId: string | null | undefined,
+): TransferKind {
+  // Review NIT 4: a uuid may arrive in either case; Postgres compares values.
+  return toBranchId && toBranchId.toLowerCase() !== (branchId ?? '').toLowerCase()
+    ? 'BRANCH'
+    : 'GODOWN';
+}
+
+/**
+ * Review NIT 3 — the godown transfers of the `svh` alias: every TRANSFER_OUT
+ * that is not a branch outward (the NOT of grid 184's test, as the /txn/adjacent
+ * split). For StockVoucherService.list's `scope`.
+ */
+export const GODOWN_TRANSFER_SCOPE_SQL = Prisma.sql`AND NOT (svh.svh_to_branch_id IS NOT NULL AND svh.svh_to_branch_id <> svh.svh_branch_id)`;
 
 /**
  * One `stock_transit` row as the screens read it.

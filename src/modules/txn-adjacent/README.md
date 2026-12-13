@@ -26,8 +26,9 @@ or `null` at either end. `refno` is null on a draft that has no number yet.
 | `OPENING_STOCK` | stock.stock_voucher | `svh_voucher_type` OPENING | svh_voucher_type | 44 | none: `svh_slno` is per device |
 | `STOCK_ADJUSTMENT` | stock.stock_voucher | ADJUSTMENT, ISSUE, DAMAGE, EXPIRY_WRITEOFF; never a sale bill's stock movement (`svh_link_src_module` STOCK or null, as grid 122) | svh_voucher_type, one of the four | 264 | none: per device |
 | `PHYSICAL_STOCK` | stock.stock_voucher | PHYSICAL | svh_voucher_type | 45 | none: per device |
-| `STOCK_TRANSFER` | stock.stock_voucher | TRANSFER_OUT | svh_voucher_type | 41 | none: per device |
-| `STOCK_TRANSFER_RECEIPT` | stock.stock_voucher | TRANSFER_IN | svh_voucher_type | 41 | none: per device |
+| `STOCK_TRANSFER` | stock.stock_voucher | TRANSFER_OUT that stays in the branch (Godown Transfer: `NOT` the Branch Outward test, as grid 183) | svh_voucher_type | 41 | none: per device |
+| `BRANCH_OUTWARD` | stock.stock_voucher | TRANSFER_OUT to another branch (`svh_to_branch_id` set and not `svh_branch_id`, as grid 184) | svh_voucher_type | 192 | none: per device |
+| `STOCK_TRANSFER_RECEIPT` | stock.stock_voucher | TRANSFER_IN (Branch Inward) | svh_voucher_type | 193 | none: per device |
 | `SALE_BILL` | sales.sale_bill | all | sb_doc_type | 12 | none: a POS bill numbers on the device's series (`posSeriesPerDevice`), a wholesale bill on the branch's |
 | `QUOTATION` | sales.sale_quotation | all | sq_doc_type | 14 | `sq_quote_slno` (branch MAIN series) |
 | `SALE_ORDER` | sales.sale_order | all | so_doc_type | 11 | `so_order_slno` (branch MAIN series) |
@@ -37,6 +38,8 @@ or `null` at either end. `refno` is null on a draft that has no number yet.
 | `RECEIPT` | accounts.acc_voucher_header | type `Rct`, no PDC child / reversal | vchr_type_code | 99 | `avh_voucher_slno` (company-wide); a draft at the new end (as /receipts/adjacent) |
 | `PAYMENT` | accounts.acc_voucher_header | type `Pmt`, no PDC child / reversal | vchr_type_code | 100 | `avh_voucher_slno`; a draft at the new end (as /payments/adjacent) |
 | `VOUCHER` | accounts.acc_voucher_header | `vchr_in_register` types | vchr_type_code (Jrl, Con, RcpV …) | each type's own menu, row by row | `avh_voucher_slno`; a draft at the old end (as /vouchers/adjacent) |
+
+**Split TRANSFER_OUT (BO-I07, 13-12).** `STOCK_TRANSFER` and `BRANCH_OUTWARD` walk the two halves of TRANSFER_OUT (`STOCK_TYPE_SPLITS`: a condition and its exact `NOT`). **Legacy fallback (review S2):** a build from before the split sends `STOCK_TRANSFER` from the Branch Outward screen too; when its `docId` is a branch outward (probed under all four keys), the walk is `BRANCH_OUTWARD`'s — its rows, View on 192 — and the response still says `STOCK_TRANSFER`. From an empty screen `STOCK_TRANSFER` stays godown-only. `/txn/find` has no fallback (no document on screen; no transfer screen calls it).
 
 ## Rules
 

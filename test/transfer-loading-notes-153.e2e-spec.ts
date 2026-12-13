@@ -15,6 +15,7 @@ import {
   restoreMenuRights,
   type MenuRightsMemo,
   STOCK_TRANSFER_MENU,
+  BRANCH_OUTWARD_MENU,
 } from './helpers/menu-rights';
 
 /**
@@ -121,7 +122,7 @@ describe('Godown Transfer loading / unloading — notes 153 (e2e, live DB)', () 
     ((res.body?.errors ?? []) as Array<{ code: string }>).map((error) => error.code);
 
   beforeAll(async () => {
-    menuRights = await grantMenuRights(prisma, [STOCK_TRANSFER_MENU, ADJUSTMENT_MENU]);
+    menuRights = await grantMenuRights(prisma, [STOCK_TRANSFER_MENU, BRANCH_OUTWARD_MENU, ADJUSTMENT_MENU]);
     const [found] = await prisma.$queryRaw<Holding[]>`
       SELECT b.sbl_godown_id AS godown_id, b.sbl_item_id AS item_id, b.sbl_lot_id AS lot_id,
              b.sbl_base_uom_id AS base_uom_id, i.item_allow_loading AS allow_loading,

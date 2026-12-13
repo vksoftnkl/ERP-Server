@@ -15,6 +15,8 @@ import {
   restoreMenuRights,
   type MenuRightsMemo,
   STOCK_TRANSFER_MENU,
+  BRANCH_OUTWARD_MENU,
+  BRANCH_INWARD_MENU,
 } from './helpers/menu-rights';
 
 /**
@@ -58,7 +60,7 @@ describe('Branch Inward — reading a receipt back, notes 154 (e2e, read-only)',
   let receipt: Receipt | undefined;
 
   beforeAll(async () => {
-    menuRights = await grantMenuRights(prisma, [STOCK_TRANSFER_MENU]);
+    menuRights = await grantMenuRights(prisma, [STOCK_TRANSFER_MENU, BRANCH_OUTWARD_MENU, BRANCH_INWARD_MENU]);
     [receipt] = await prisma.$queryRaw<Receipt[]>`
       SELECT i.svh_id AS in_id, i.svh_acc_year AS in_year, i.svh_company_id AS company_id,
              i.svh_branch_id AS in_branch_id,

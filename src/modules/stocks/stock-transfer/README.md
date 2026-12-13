@@ -132,8 +132,13 @@ cached inbound worklist tells a branch stock is coming that it already has.
 - **Default rates** — `/stock/opening/item-lookup` (the keyed unit) and
   `/stock/adjustment/pick-stock` (the holding's unit) answer `loadRate` /
   `unloadRate` = `unit_loading` / `unit_unloading` when `item_allow_loading`, else 0.
-- **Rights (E3)** — every `/stock/transfer` route (not `/receive`) is judged on
-  menu 41: 403 `TRF_RIGHT_<RIGHT>`; save+post needs post too.
+- **Rights (E3, BO-I07 13-12)** — a `/stock/transfer` route is judged on the
+  transfer's kind: menu 192 (Branch Outward) when it names another branch, else
+  41 (Godown Transfer); a save by the payload's kind (re-saving as the other kind
+  needs Edit on both), the document routes by the stored row's; the recall always
+  on 192 Cancel. 403 `TRF_RIGHT_<RIGHT>`; save+post needs post too. The legacy
+  list (`GET /stock/transfer` without svhId) is on 41 and lists godown transfers
+  only.
 - **A cancelled transfer keeps its figures (E1)** — the cancel's re-total leaves
   the reversal rows out on this shape; every other type still re-totals to 0.
 - **Reasons (E4, migration `20261026110000`)** — three shared BOTH reasons for
@@ -152,8 +157,11 @@ cached inbound worklist tells a branch stock is coming that it already has.
   the despatch rules. A receipt is read through `GET /stock/transfer/receive`.
 - The prefill's `outVoucher` names `fromBranchName`, `fromGodownName`,
   `toGodownName`; every voucher header names `toBranchName` beside `toBranchId`.
-- Not gated by menu rights yet: the `/receive` routes (Branch Inward 193), and
-  the branch form of `/stock/transfer` is judged on menu 41, not Branch Outward 192.
+- Rights (13-12): every `/receive` route is judged on Branch Inward (193) by
+  action — View for inbound / get / prefill, Create / Edit for a save (plus Post
+  when it also posts), Post for post, Delete for delete — and `settle-short` on
+  Post of Branch Outward (192), as the despatch. The branch form of
+  `/stock/transfer` is judged on 192 (see Rights above).
 
 ## Notes 160 (2026-10-27)
 

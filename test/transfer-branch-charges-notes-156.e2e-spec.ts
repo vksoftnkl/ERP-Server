@@ -15,6 +15,8 @@ import {
   restoreMenuRights,
   type MenuRightsMemo,
   STOCK_TRANSFER_MENU,
+  BRANCH_OUTWARD_MENU,
+  BRANCH_INWARD_MENU,
 } from './helpers/menu-rights';
 
 /**
@@ -130,7 +132,7 @@ describe('Branch transfer labour posts with each half — notes 156 (e2e, live D
          AND h.avh_src_doc_id = ${srcDocId}::uuid AND h.avh_is_deleted = false`;
 
   beforeAll(async () => {
-    menuRights = await grantMenuRights(prisma, [STOCK_TRANSFER_MENU]);
+    menuRights = await grantMenuRights(prisma, [STOCK_TRANSFER_MENU, BRANCH_OUTWARD_MENU, BRANCH_INWARD_MENU]);
     const [found] = await prisma.$queryRaw<Holding[]>`
       SELECT b.sbl_godown_id AS godown_id, b.sbl_item_id AS item_id, b.sbl_lot_id AS lot_id,
              b.sbl_base_uom_id AS base_uom_id

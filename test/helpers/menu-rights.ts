@@ -25,6 +25,10 @@ export const PAYMENT_MENU = 100;
 export const PHYSICAL_STOCK_MENU = 45;
 /** Stock Transfer ("Godown Transfer") — every /stock/transfer route (not /receive) since notes 153 E3. */
 export const STOCK_TRANSFER_MENU = 41;
+/** Branch Outward — a /stock/transfer route on a transfer to another branch, and /receive/settle-short (BO-I07, 13-12). */
+export const BRANCH_OUTWARD_MENU = 192;
+/** Branch Inward — every /stock/transfer/receive route but settle-short (13-12). */
+export const BRANCH_INWARD_MENU = 193;
 /** Users & Rights — every /user-administration route since review list 11-19 S2 (own-row GET excepted). */
 export const USERS_RIGHTS_MENU = 58;
 

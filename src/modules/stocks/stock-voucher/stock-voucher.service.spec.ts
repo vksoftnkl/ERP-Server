@@ -4000,8 +4000,26 @@ describe('StockVoucherService', () => {
           ACC_YEAR,
           'OPENING',
         ]);
+        // No scope from the caller: an empty fragment (review NIT 3).
+        expect(valuesOf()[5]).toBe(Prisma.empty);
         // No status / date filter sent: each binds as NULL, which the SQL reads as "any".
-        expect(valuesOf().slice(5, 11)).toEqual([null, null, null, null, null, null]);
+        expect(valuesOf().slice(6, 12)).toEqual([null, null, null, null, null, null]);
+      });
+
+      it('adds the caller\'s fixed scope after the type, before the filters', async () => {
+        client.$queryRaw.mockResolvedValue([]);
+        const scope = Prisma.sql`AND NOT (svh.svh_to_branch_id IS NOT NULL)`;
+
+        await service.list(OPENING_RULES, query, scope);
+
+        expect(valuesOf()[5]).toBe(scope);
+        expect(valuesOf().slice(0, 5)).toEqual([
+          OPENING_RULES.statusDocType,
+          COMPANY_ID,
+          BRANCH_ID,
+          ACC_YEAR,
+          'OPENING',
+        ]);
       });
 
       it('binds the filters it was sent', async () => {
@@ -4014,7 +4032,7 @@ describe('StockVoucherService', () => {
           toDate: '2026-04-30',
         });
 
-        expect(valuesOf().slice(5, 11)).toEqual([
+        expect(valuesOf().slice(6, 12)).toEqual([
           'DRAFT',
           'DRAFT',
           '2026-04-01',

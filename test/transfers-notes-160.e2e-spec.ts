@@ -15,6 +15,7 @@ import {
   restoreMenuRights,
   type MenuRightsMemo,
   STOCK_TRANSFER_MENU,
+  BRANCH_INWARD_MENU,
 } from './helpers/menu-rights';
 
 /**
@@ -137,6 +138,7 @@ describe('Transfers — free stock, recall, short numbers — notes 160 (e2e, li
     menuRights = await grantMenuRights(prisma, [
       STOCK_TRANSFER_MENU,
       BRANCH_OUTWARD_MENU,
+      BRANCH_INWARD_MENU, // GET /receive/inbound is judged on 193 since 13-12
       STOCK_ADJUSTMENT_MENU,
     ]);
     const [found] = await prisma.$queryRaw<Holding[]>`

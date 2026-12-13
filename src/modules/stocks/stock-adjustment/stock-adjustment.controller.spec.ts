@@ -192,6 +192,68 @@ describe('StockAdjustmentController', () => {
     expect(service.remove).toHaveBeenCalledWith(SVH_ID, ACC_YEAR, COMPANY_ID, BRANCH_ID);
   });
 
+  // ── GT-J07 / BO-I06 (owner 13-12) — the picker on the asking screen's menu ─
+  describe('pick-stock judged on menuId', () => {
+    const query = (menuId?: 264 | 41 | 192) => ({
+      companyId: COMPANY_ID,
+      branchId: BRANCH_ID,
+      godownId: GODOWN_ID,
+      ...(menuId !== undefined ? { menuId } : {}),
+    });
+    /** The caller's rows by menu: only the menus a test names are granted. */
+    let rowsByMenu: Record<number, Record<string, boolean>>;
+    const menusRead = () => rightsRead.mock.calls.map((call) => (call as unknown[])[2] as number);
+
+    beforeEach(() => {
+      rowsByMenu = {};
+      rightsRead.mockImplementation(async (_sql: unknown, _user: unknown, menuId: number) =>
+        rowsByMenu[menuId] ? [rowsByMenu[menuId]] : [],
+      );
+    });
+
+    it.each([
+      ['absent → 264', undefined, 264],
+      ['264', 264, 264],
+      ['41 (Godown Transfer)', 41, 41],
+      ['192 (Branch Outward)', 192, 192],
+    ] as const)('menuId %s reads View on menu %i only', async (_label, menuId, judged) => {
+      rowsByMenu = { [judged]: allRights() };
+
+      await expect(controller.pickStock(query(menuId))).resolves.toMatchObject({ message: '2 holdings' });
+      expect(menusRead()).toEqual([judged]);
+    });
+
+    it('a Godown Transfer user with no 264 row picks with menuId=41 and is refused without it', async () => {
+      rowsByMenu = { 41: { ...allRights(), um_can_create: false, um_can_post: false } };
+
+      await expect(controller.pickStock(query(41))).resolves.toMatchObject({ success: true });
+      await expect(controller.pickStock(query())).rejects.toMatchObject({
+        status: 403,
+        response: {
+          errors: [
+            expect.objectContaining({
+              code: 'ADJ_RIGHT_VIEW',
+              message: 'This user may not pick stock for an adjustment (menu 264: um_can_view is not granted)',
+            }),
+          ],
+        },
+      });
+    });
+
+    it.each([
+      [41, 'TRF_RIGHT_VIEW', 'This user may not pick stock for a godown transfer (menu 41: um_can_view is not granted)'],
+      [192, 'TRF_RIGHT_VIEW', 'This user may not pick stock for a branch outward (menu 192: um_can_view is not granted)'],
+    ] as const)('menuId %i without View there: 403 %s naming that menu', async (menuId, code, message) => {
+      rowsByMenu = { 264: allRights(), [menuId === 41 ? 192 : 41]: allRights() };
+
+      await expect(controller.pickStock(query(menuId))).rejects.toMatchObject({
+        status: 403,
+        response: { errors: [expect.objectContaining({ code, message, field: 'userId' })] },
+      });
+      expect(service.pickStock).not.toHaveBeenCalled();
+    });
+  });
+
   it('counts the holdings the picker found', async () => {
     const query = { companyId: COMPANY_ID, branchId: BRANCH_ID, godownId: GODOWN_ID };
 

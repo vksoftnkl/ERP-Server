@@ -291,10 +291,12 @@ describe('BranchMasterService', () => {
     });
 
     describe('a typed code waits on the company code-series lock (review N2, 19/11)', () => {
+      // the lock reads only — a typed code is also what a prefix-less branch
+      // prints, so the BRN-F08 printed-prefix read may follow (13-12)
       const lockSql = () =>
-        (prisma.$queryRaw.mock.calls as Array<[TemplateStringsArray]>).map(([sql]) =>
-          sql.join('?'),
-        );
+        (prisma.$queryRaw.mock.calls as Array<[TemplateStringsArray]>)
+          .map(([sql]) => sql.join('?'))
+          .filter((sql) => sql.includes('pg_advisory_xact_lock'));
       const codeReadOrder = () =>
         prisma.branchMaster.findFirst.mock.calls.findIndex(
           ([args]: [{ where: Where }]) => 'brCode' in args.where,
@@ -1328,6 +1330,159 @@ describe('BranchMasterService', () => {
         { field: 'brPin', code: BranchMasterErrorCode.PIN_INVALID },
         { field: 'brBillPrefix', code: BranchMasterErrorCode.BILL_PREFIX_INVALID },
       ]);
+    });
+  });
+
+  // ── BRN-F08 (owner 13-12) — one PRINTED bill prefix per company ───────────
+  // What a branch prints is its bill prefix, or its Branch Code when the
+  // prefix is blank; both sides are compared on that.
+  describe('bill prefix unique in the company', () => {
+    const PRINTED = "upper(COALESCE(NULLIF(btrim(br_bill_prefix), ''), btrim(br_code))) = upper(?)";
+    /** The prefix reads: their SQL text and bound values, nested fragments flattened as Prisma does. */
+    const prefixReads = () =>
+      (prisma.$queryRaw.mock.calls as Array<[TemplateStringsArray, ...unknown[]]>)
+        .filter(([sql]) => sql.join('?').includes('br_bill_prefix'))
+        .map(([strings, ...values]) => Prisma.sql(strings, ...values))
+        .map((query) => ({ sql: query.sql.replace(/\s+/g, ' '), values: query.values }));
+    /** Another live branch of the company prints the same: by its prefix, or (byCode) by its Branch Code. */
+    const taken = (byCode = false) =>
+      prisma.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) =>
+        sql.join('?').includes('br_bill_prefix')
+          ? [{ br_name: 'ZT Branch Setup Store', by_code: byCode }]
+          : [],
+      );
+
+    it('refuses a new branch whose prefix another branch of the company prints: 409 on brBillPrefix', async () => {
+      taken();
+
+      const refusal = await refusalOf(create({ brBillPrefix: 'TPR' }));
+
+      expect(refusal.status).toBe(409);
+      expect(errorsOf(refusal)).toEqual([
+        {
+          field: 'brBillPrefix',
+          code: BranchMasterErrorCode.BILL_PREFIX_DUPLICATE,
+          message: 'Bill prefix TPR is already printed by ZT Branch Setup Store, another branch of this company',
+        },
+      ]);
+      expect(prisma.branchMaster.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a prefix that another branch prints as its Branch Code (its own prefix blank): still on brBillPrefix', async () => {
+      taken(true);
+
+      const refusal = await refusalOf(create({ brBillPrefix: 'CBE', brCode: 'CB01' }));
+
+      expect(errorsOf(refusal)).toEqual([
+        {
+          field: 'brBillPrefix',
+          code: BranchMasterErrorCode.BILL_PREFIX_DUPLICATE,
+          message:
+            'Bill prefix CBE is already printed by ZT Branch Setup Store, another branch of this company, which has no bill prefix and prints its Branch Code CBE',
+        },
+      ]);
+      // its own prefix is what prints, so the code is not what is compared
+      expect(prefixReads()[0].values).toEqual([COMPANY_ID, 'CBE']);
+    });
+
+    it('a branch with no prefix prints its code: a clash is reported on brCode', async () => {
+      taken();
+
+      const refusal = await refusalOf(create({ brBillPrefix: null, brCode: 'tpr' }));
+
+      expect(refusal.status).toBe(409);
+      expect(errorsOf(refusal)).toEqual([
+        {
+          field: 'brCode',
+          code: BranchMasterErrorCode.BILL_PREFIX_DUPLICATE,
+          message:
+            'This branch has no bill prefix, so its Branch Code TPR prints on bills — and TPR is already printed by ZT Branch Setup Store, another branch of this company',
+        },
+      ]);
+      expect(prefixReads()[0].values).toEqual([COMPANY_ID, 'tpr']);
+      expect(prisma.branchMaster.create).not.toHaveBeenCalled();
+    });
+
+    it('compares what each branch prints, trimmed and any case, among the live branches of THIS company only', async () => {
+      await create({ brBillPrefix: 'TPR' });
+
+      const [read] = prefixReads();
+      expect(read.sql).toContain('br_comp_id = ?::uuid');
+      expect(read.sql).toContain('br_is_deleted = false');
+      expect(read.sql).toContain(PRINTED);
+      expect(read.sql).toContain("NULLIF(btrim(br_bill_prefix), '') IS NULL AS by_code");
+      expect(read.sql).not.toContain('br_id <>');
+      expect(read.values).toEqual([COMPANY_ID, 'TPR']);
+      expect(createdData().brBillPrefix).toBe('TPR');
+    });
+
+    it('leaves the branch\'s own row out on an update, in the company it will belong to', async () => {
+      stored = branchRow({ brBillPrefix: 'TPR' });
+
+      await update({ brBillPrefix: 'TPR' });
+
+      const [read] = prefixReads();
+      expect(read.sql).toContain('br_id <> ?::uuid');
+      expect(read.values).toEqual([COMPANY_ID, 'TPR', BRANCH_ID]);
+    });
+
+    it('judges the STORED prefix when an update omits it — and refuses a stored clash', async () => {
+      stored = branchRow({ brBillPrefix: 'TPR' });
+      taken();
+
+      const refusal = await refusalOf(update());
+
+      expect(refusal.status).toBe(409);
+      expect(errorsOf(refusal)[0].code).toBe(BranchMasterErrorCode.BILL_PREFIX_DUPLICATE);
+      expect(prisma.branchMaster.update).not.toHaveBeenCalled();
+    });
+
+    it('judges the STORED code when an update clears the prefix and omits the code', async () => {
+      stored = branchRow({ brBillPrefix: 'TPR', brCode: 'ER01' });
+
+      await update({ brBillPrefix: null });
+
+      expect(prefixReads()[0].values).toEqual([COMPANY_ID, 'ER01', BRANCH_ID]);
+    });
+
+    it('refuses an update that takes another branch\'s prefix', async () => {
+      stored = branchRow({ brBillPrefix: null });
+      taken();
+
+      const refusal = await refusalOf(update({ brBillPrefix: 'TPR' }));
+
+      expect(refusal.status).toBe(409);
+      expect(errorsOf(refusal)[0]).toMatchObject({
+        field: 'brBillPrefix',
+        code: BranchMasterErrorCode.BILL_PREFIX_DUPLICATE,
+      });
+    });
+
+    it('reads nothing when neither a prefix nor a code is set — nothing prints', async () => {
+      await create();
+      await create({ brBillPrefix: null, brCode: null });
+      stored = branchRow({ brBillPrefix: 'TPR', brCode: null });
+      await update({ brBillPrefix: null });
+
+      expect(prefixReads()).toEqual([]);
+    });
+
+    it('a code taken anywhere is BRANCH_CODE_DUPLICATE first, never reported as a prefix clash', async () => {
+      clash.code = true;
+      taken();
+
+      const refusal = await refusalOf(create({ brBillPrefix: null, brCode: 'AN01' }));
+
+      expect(errorsOf(refusal)[0]).toMatchObject({ field: 'brCode', code: BranchMasterErrorCode.CODE_DUPLICATE });
+      expect(prefixReads()).toEqual([]);
+    });
+
+    it('checks the prefix in the company the branch moves to', async () => {
+      stored = branchRow({ brBillPrefix: 'TPR' });
+
+      await update({ brCompId: OTHER_COMPANY_ID });
+
+      expect(prefixReads()[0].values).toEqual([OTHER_COMPANY_ID, 'TPR', BRANCH_ID]);
     });
   });
 });

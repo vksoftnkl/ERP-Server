@@ -102,6 +102,28 @@ describe('SaveStockVoucherDto', () => {
       expect(failuresOf(body({ header: overrides }))).toEqual([path]);
     });
 
+    // 13-12: the same strict day as the despatch's expectedOn; the house pipe
+    // reports a field's FIRST constraint as its code.
+    it.each([
+      ['13/12/2026', 'matches'],
+      ['2026-12-1', 'matches'],
+      ['next week', 'matches'],
+      ['2026-12-13T10:00:00Z', 'matches'],
+      ['2026-02-30', 'isIso8601'],
+      ['2026-13-01', 'isIso8601'],
+      ['2027-02-29', 'isIso8601'],
+    ])('refuses expectedOn %p (%s first)', (expectedOn, constraint) => {
+      const errors = validateSync(plainToInstance(SaveStockVoucherDto, body({ header: { expectedOn } })));
+      expect(failuresOf(body({ header: { expectedOn } }))).toEqual(['header.expectedOn']);
+      const headerError = errors.find((e) => e.property === 'header');
+      const field = headerError?.children?.find((e) => e.property === 'expectedOn');
+      expect(Object.keys(field?.constraints ?? {})[0]).toBe(constraint);
+    });
+
+    it.each([['2026-12-13'], ['2028-02-29'], [null], [undefined]])('accepts expectedOn %p', (expectedOn) => {
+      expect(failuresOf(body({ header: { expectedOn } }))).toEqual([]);
+    });
+
     it.each(['DRAFT', 'POSTED'])('accepts status %s', (status) => {
       expect(failuresOf(body({ header: { status } }))).toEqual([]);
     });

@@ -39,8 +39,14 @@ import type {
   StockTransferReceiveResult,
   StockTransferSettleShortResult,
   StockTransitRow,
+  TransferKind,
 } from './types/stock-transfer.types';
-import { TRANSFER_LINK_SRC_DOC_TYPE, TRANSFER_LINK_SRC_MODULE } from './types/stock-transfer.types';
+import {
+  TRANSFER_LINK_SRC_DOC_TYPE,
+  TRANSFER_LINK_SRC_MODULE,
+  transferKindOf,
+} from './types/stock-transfer.types';
+import { ddmmyyyy } from 'src/modules/txn-date/business-day';
 
 /** What the raw transit reads hand back, before Decimal → number. */
 interface TransitDbRow {
@@ -106,6 +112,37 @@ interface BalanceRow {
  * WHAT IS NOT HERE, DELIBERATELY: any UPDATE of svh_status. Only the engine
  * writes that column, and there is no reopen action.
  */
+/** A refusal the catalogue words with `{name}` placeholders. */
+type StockErrorDetailWithParams = StockErrorDetail & { params: Record<string, string> };
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * BO-G06 (owner 13-12) — the lorry is expected on or after the day the
+ * transfer is dated: an "Expected on" earlier than the document date is
+ * refused, the same day is not. Both are 'YYYY-MM-DD' days, compared as text
+ * (no zone involved). Nothing to judge when either is absent or not a day —
+ * the DTO answers a malformed one.
+ */
+export function expectedOnErrors(
+  expectedOn: string | null | undefined,
+  docDate: string | null | undefined,
+): StockErrorDetailWithParams[] {
+  const expected = expectedOn?.trim().slice(0, 10) ?? '';
+  const dated = docDate?.trim().slice(0, 10) ?? '';
+  if (!ISO_DAY.test(expected) || !ISO_DAY.test(dated) || expected >= dated) {
+    return [];
+  }
+  return [
+    {
+      field: 'expectedOn',
+      code: StockErrorCode.TRANSFER_EXPECTED_BEFORE_DOC_DATE,
+      message: `Expected on ${expected} is before the transfer's date ${dated}. Goods are expected on or after the day they are despatched.`,
+      params: { expectedOn: ddmmyyyy(expected), docDate: ddmmyyyy(dated) },
+    },
+  ];
+}
+
 @Injectable()
 export class StockTransferService {
   constructor(
@@ -211,6 +248,9 @@ export class StockTransferService {
         });
       }
     });
+
+    // BO-G06 (owner 13-12): not expected before it is despatched.
+    errors.push(...expectedOnErrors(header.expectedOn, header.docDate));
 
     // ── ux_stt_out_line's two collisions, both caught HERE because neither ──
     // ── says anything useful when it fires. ─────────────────────────────────
@@ -493,22 +533,43 @@ export class StockTransferService {
       companyId,
       branchId,
       args.userId,
-      hasLorry
-        ? async (tx) => {
-            await tx.stockTransit.updateMany({
-              where: { sttOutVoucherId: svhId, sttOutAccYear: accYear, sttIsDeleted: false },
-              data: {
-                ...(args.lrNo !== undefined ? { sttLrNo: args.lrNo } : {}),
-                ...(args.vehicleNo !== undefined ? { sttVehicleNo: args.vehicleNo } : {}),
-                ...(args.expectedOn !== undefined
-                  ? { sttExpectedOn: args.expectedOn ? new Date(args.expectedOn) : null }
-                  : {}),
-                sttModifiedOn: new Date(),
-                sttModifiedBy: actor,
-              },
-            });
+      {
+        // BO-G06 (owner 13-12) — the Expected on sent here against the date
+        // of the LOCKED draft, so a save landing in between is judged too.
+        beforePost: async (tx) => {
+          if (!args.expectedOn) {
+            return;
           }
-        : undefined,
+          const rows = await tx.$queryRaw<Array<{ doc_date: string }>>`
+            SELECT svh_doc_date::text AS doc_date
+              FROM stock.stock_voucher
+             WHERE svh_id = ${svhId}::uuid
+               AND svh_acc_year = ${accYear}::bpchar`;
+          const errors = expectedOnErrors(args.expectedOn, rows[0]?.doc_date);
+          if (errors.length) {
+            throwStockUnprocessable<StockErrorDetail, StockErrorResponse>(
+              'This transfer cannot be despatched',
+              errors,
+            );
+          }
+        },
+        afterPost: hasLorry
+          ? async (tx) => {
+              await tx.stockTransit.updateMany({
+                where: { sttOutVoucherId: svhId, sttOutAccYear: accYear, sttIsDeleted: false },
+                data: {
+                  ...(args.lrNo !== undefined ? { sttLrNo: args.lrNo } : {}),
+                  ...(args.vehicleNo !== undefined ? { sttVehicleNo: args.vehicleNo } : {}),
+                  ...(args.expectedOn !== undefined
+                    ? { sttExpectedOn: args.expectedOn ? new Date(args.expectedOn) : null }
+                    : {}),
+                  sttModifiedOn: new Date(),
+                  sttModifiedBy: actor,
+                },
+              });
+            }
+          : undefined,
+      },
     );
 
     const transit = await this.loadTransitRows(svhId, accYear);
@@ -529,6 +590,35 @@ export class StockTransferService {
   // ──────────────────────────────────────────────────────────────────────────
   // §5 — lists and loads
   // ──────────────────────────────────────────────────────────────────────────
+
+  /**
+   * BO-I07 (owner 13-12) — whose screen a stored TRANSFER_OUT is, so the
+   * controller judges it on that screen's menu: BRANCH (Branch Outward, 192)
+   * when it names another branch, else GODOWN (Godown Transfer, 41). null
+   * when this company, branch and year hold no TRANSFER_OUT with that id —
+   * the route's own read then answers 404. A deleted row still has a kind:
+   * refusing it is the shared service's to word.
+   */
+  async documentKind(
+    svhId: string,
+    accYear: string,
+    companyId: string,
+    branchId: string,
+  ): Promise<TransferKind | null> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{ svh_branch_id: string; svh_to_branch_id: string | null }>
+    >`
+      SELECT svh_branch_id, svh_to_branch_id
+        FROM stock.stock_voucher
+       WHERE svh_id = ${svhId}::uuid
+         AND svh_acc_year = ${accYear}::bpchar
+         AND svh_company_id = ${companyId}::uuid
+         AND svh_branch_id = ${branchId}::uuid
+         AND svh_voucher_type = 'TRANSFER_OUT'
+       LIMIT 1`;
+    const row = rows[0];
+    return row ? transferKindOf(row.svh_to_branch_id, row.svh_branch_id) : null;
+  }
 
   /**
    * §5.3 — one voucher, plus its transit rows on an inter-branch OUT, so the

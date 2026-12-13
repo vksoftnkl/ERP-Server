@@ -48,4 +48,9 @@ export enum BranchMasterErrorCode {
   PIN_INVALID = 'BRANCH_PIN_INVALID',
   /** brBillPrefix is not 1 – 4 letters or digits (plan B5). */
   BILL_PREFIX_INVALID = 'BRANCH_BILL_PREFIX_INVALID',
+  /**
+   * BRN-F08 (owner 13-12) — another live branch of the same company already
+   * has this bill prefix (trimmed, any case). 409 on brBillPrefix.
+   */
+  BILL_PREFIX_DUPLICATE = 'BRANCH_BILL_PREFIX_DUPLICATE',
 }

@@ -10,7 +10,8 @@ import { PrismaService } from '../../../database/prisma/prisma.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { settleTransitShort } from '../stock-voucher/stock-voucher-posting.helper';
 import { StockErrorCode } from '../types/stock-error-codes';
-import { StockTransferService } from './stock-transfer.service';
+import { expectedOnErrors, StockTransferService } from './stock-transfer.service';
+import type { StockPostHooks } from '../stock-voucher/types/stock-voucher.types';
 
 // Short-settle's two collaborators that write: the engine's settle step and the
 // status trail. Everything else in both modules stays real.
@@ -724,9 +725,9 @@ describe('StockTransferService', () => {
       let hookRan = false;
       const tx = { stockTransit: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
       voucherService.post.mockImplementation(
-        async (_r, _id, _y, _c, _b, _u, afterPost?: (t: unknown, n: number) => Promise<void>) => {
-          if (afterPost) {
-            await afterPost(tx, 1);
+        async (_r, _id, _y, _c, _b, _u, hooks?: StockPostHooks) => {
+          if (hooks?.afterPost) {
+            await hooks.afterPost(tx as never, 1, OUT_ID);
             hookRan = true;
           }
           return postResult();
@@ -766,8 +767,8 @@ describe('StockTransferService', () => {
     it('writes only the lorry fields it was sent, and clears the expected date on a null', async () => {
       const tx = { stockTransit: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
       voucherService.post.mockImplementation(
-        async (_r, _id, _y, _c, _b, _u, afterPost?: (t: unknown, n: number) => Promise<void>) => {
-          await afterPost?.(tx, 1);
+        async (_r, _id, _y, _c, _b, _u, hooks?: StockPostHooks) => {
+          await hooks?.afterPost?.(tx as never, 1, OUT_ID);
           return postResult();
         },
       );
@@ -793,11 +794,11 @@ describe('StockTransferService', () => {
       });
     });
 
-    it('passes no hook when the despatch carries no lorry', async () => {
+    it('passes no afterPost hook when the despatch carries no lorry', async () => {
       voucherService.post.mockImplementation((...args: unknown[]) => {
-        // args[6] is the afterPost hook. Absent means nothing will be written
-        // to stock_transit, which is right when no lorry was given.
-        expect(args[6]).toBeUndefined();
+        // args[6] is the hooks object; its afterPost absent means nothing will
+        // be written to stock_transit, which is right when no lorry was given.
+        expect((args[6] as StockPostHooks).afterPost).toBeUndefined();
         return Promise.resolve(postResult());
       });
       prisma.$queryRaw.mockResolvedValue([transitDbRow()]);
@@ -837,6 +838,148 @@ describe('StockTransferService', () => {
       expect(result.status).toBe('IN_TRANSIT');
       expect(result.transitRows).toBe(1);
       expect(result.transit[0]).toMatchObject({ sentQty: 30, remainingQty: 30, costRate: 28 });
+    });
+
+    // ── BO-G06 (owner 13-12) — not expected before it is despatched ─────────
+    describe('BO-G06 — expectedOn against the LOCKED draft\'s date', () => {
+      /** Runs the post's beforePost hook over a tx whose draft is dated `docDate`. */
+      const despatchDated = async (docDate: string, expectedOn: string | null | undefined) => {
+        const tx = { $queryRaw: jest.fn().mockResolvedValue([{ doc_date: docDate }]) };
+        voucherService.post.mockImplementation(
+          async (_r, _id, _y, _c, _b, _u, hooks?: StockPostHooks) => {
+            await hooks?.beforePost?.(tx as never, OUT_ID);
+            return postResult();
+          },
+        );
+        prisma.$queryRaw.mockResolvedValue([transitDbRow()]);
+        const run = service.despatch(TRANSFER_OUT_RULES, {
+          svhId: OUT_ID,
+          accYear: ACC_YEAR,
+          companyId: COMPANY_ID,
+          branchId: BRANCH_A,
+          ...(expectedOn !== undefined ? { expectedOn } : {}),
+        });
+        return { run, tx };
+      };
+
+      it('refuses an Expected on the day before the despatch: 422, field expectedOn, dd/MM/yyyy params', async () => {
+        const { run, tx } = await despatchDated('2026-04-10', '2026-04-09');
+        const refusal = await refusalOf(run);
+
+        expect(refusal.status).toBe(422);
+        expect(refusal.body).toMatchObject({
+          message: 'This transfer cannot be despatched',
+          errors: [
+            {
+              field: 'expectedOn',
+              code: StockErrorCode.TRANSFER_EXPECTED_BEFORE_DOC_DATE,
+              params: { expectedOn: '09/04/2026', docDate: '10/04/2026' },
+            },
+          ],
+        });
+        // The date is read off the locked row, inside the post's transaction.
+        const [strings, ...values] = tx.$queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+        expect(strings.join('?')).toContain('svh_doc_date::text');
+        expect(values).toEqual([OUT_ID, ACC_YEAR]);
+        expect(prisma.stockTransit.updateMany).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['the same day', '2026-04-10'],
+        ['a later day', '2026-04-12'],
+      ])('allows %s', async (_label, expectedOn) => {
+        const { run } = await despatchDated('2026-04-10', expectedOn);
+        await expect(run).resolves.toMatchObject({ status: 'IN_TRANSIT' });
+      });
+
+      it.each([
+        ['absent', undefined],
+        ['null (cleared)', null],
+      ])('reads nothing when expectedOn is %s', async (_label, expectedOn) => {
+        const { run, tx } = await despatchDated('2026-04-10', expectedOn);
+        await expect(run).resolves.toMatchObject({ status: 'IN_TRANSIT' });
+        expect(tx.$queryRaw).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  // ────────────────────────────────────────────────────────────────────────
+  // BO-G06 at the save, and the rule itself
+  // ────────────────────────────────────────────────────────────────────────
+
+  describe('BO-G06 — expectedOn on the save', () => {
+    it('refuses header.expectedOn before header.docDate, before anything is read or written', async () => {
+      const refusal = await refusalOf(
+        service.save(
+          TRANSFER_OUT_RULES,
+          outPayload({ header: { toBranchId: BRANCH_B, docDate: '2026-04-10', expectedOn: '2026-04-01' } }),
+        ),
+      );
+
+      expect(refusal.status).toBe(422);
+      expect(refusal.body).toMatchObject({
+        errors: [
+          {
+            field: 'expectedOn',
+            code: StockErrorCode.TRANSFER_EXPECTED_BEFORE_DOC_DATE,
+            params: { expectedOn: '01/04/2026', docDate: '10/04/2026' },
+          },
+        ],
+      });
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect(voucherService.save).not.toHaveBeenCalled();
+    });
+
+    it('saves an Expected on the same day as the transfer', async () => {
+      stockReads();
+      await service.save(
+        TRANSFER_OUT_RULES,
+        outPayload({ header: { toBranchId: BRANCH_B, docDate: '2026-04-10', expectedOn: '2026-04-10' } }),
+      );
+      expect(voucherService.save).toHaveBeenCalled();
+    });
+  });
+
+  describe('expectedOnErrors', () => {
+    it.each([
+      ['2026-04-09', '2026-04-10', 1],
+      ['2025-12-31', '2026-01-01', 1],
+      ['2026-04-10', '2026-04-10', 0],
+      ['2026-04-11', '2026-04-10', 0],
+      [null, '2026-04-10', 0],
+      [undefined, '2026-04-10', 0],
+      ['', '2026-04-10', 0],
+      ['2026-04-09', undefined, 0],
+      ['not-a-day', '2026-04-10', 0],
+    ])('expectedOn %p against docDate %p → %i refusals', (expectedOn, docDate, count) => {
+      expect(expectedOnErrors(expectedOn as string | null | undefined, docDate as string | undefined)).toHaveLength(
+        count as number,
+      );
+    });
+  });
+
+  // ────────────────────────────────────────────────────────────────────────
+  // BO-I07 — whose screen a stored transfer is
+  // ────────────────────────────────────────────────────────────────────────
+
+  describe('documentKind', () => {
+    it.each([
+      ['BRANCH', BRANCH_B],
+      ['GODOWN', null],
+      ['GODOWN', BRANCH_A],
+    ])('answers %s when svh_to_branch_id is %p', async (kind, toBranch) => {
+      prisma.$queryRaw.mockResolvedValueOnce([{ svh_branch_id: BRANCH_A, svh_to_branch_id: toBranch }]);
+
+      await expect(service.documentKind(OUT_ID, ACC_YEAR, COMPANY_ID, BRANCH_A)).resolves.toBe(kind);
+    });
+
+    it('answers null when this company, branch and year hold no such TRANSFER_OUT', async () => {
+      prisma.$queryRaw.mockResolvedValueOnce([]);
+
+      await expect(service.documentKind(OUT_ID, ACC_YEAR, COMPANY_ID, BRANCH_A)).resolves.toBeNull();
+      const [strings, ...values] = prisma.$queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+      expect(strings.join('?')).toContain("svh_voucher_type = 'TRANSFER_OUT'");
+      expect(values).toEqual([OUT_ID, ACC_YEAR, COMPANY_ID, BRANCH_A]);
     });
   });
 

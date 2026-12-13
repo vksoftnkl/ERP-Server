@@ -5,6 +5,7 @@ import {
   ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -14,6 +15,9 @@ import {
 } from '@nestjs/swagger';
 import { API_VERSION } from 'src/common/constants/api-version';
 import { HttpErrorResponseDto } from 'src/common/dto/http-error-response.dto';
+import { assertMenuRight, type MenuRight } from 'src/common/posting/rights';
+import { RequestContextService } from 'src/common/request-context/request-context.service';
+import { PrismaService } from 'src/database/prisma/prisma.service';
 import { StockVoucherExceptionFilter } from '../stock-voucher/stock-voucher-exception.filter';
 import { StockVoucherService } from '../stock-voucher/stock-voucher.service';
 import type {
@@ -23,6 +27,7 @@ import type {
   StockVoucherTypeRules,
 } from '../stock-voucher/types/stock-voucher.types';
 import { StockTransferService } from './stock-transfer.service';
+import { BRANCH_OUTWARD_MENU_ID } from './stock-transfer.controller';
 import { SaveStockTransferReceiveDto } from './dto/save-stock-transfer-receive.dto';
 import {
   StockTransferInboundQueryDto,
@@ -96,15 +101,36 @@ const TRANSFER_IN_RULES: StockVoucherTypeRules = {
   refuseTypes: ['OPENING', 'PHYSICAL', 'TRANSFER_OUT', 'REPACK_IN', 'REPACK_OUT'],
 };
 
+/**
+ * BO-I07 / Branch Inward (owner 13-12) — every receipt route is judged on the
+ * caller's public.user_menus row for menu 193 (Branch Inward), one right per
+ * route: View to read (inbound, a receipt, the prefill), Create / Edit to save
+ * a new / an existing draft (plus Post when the save also posts), Post to post,
+ * Delete to delete a draft. 403 TRF_RIGHT_<RIGHT> naming menu 193, no SUPER
+ * ADMIN bypass. Until this they were not gated at all.
+ *
+ * settle-short is the SENDING branch's decision about its own despatch (the
+ * Branch Outward screen offers it), so it is judged as the despatch is: Post on
+ * menu 192 (Branch Outward).
+ */
+export const BRANCH_INWARD_MENU_ID = 193;
+
 @ApiTags('Stock Transfer')
 @ApiBearerAuth('access-token')
 @ApiUnauthorizedResponse({ type: HttpErrorResponseDto })
+@ApiForbiddenResponse({
+  type: HttpErrorResponseDto,
+  description:
+    'TRF_RIGHT_<RIGHT> on menu 193 (Branch Inward): View for inbound / load / prefill, Create or Edit for a save (plus Post when it also posts), Post for post, Delete for delete. settle-short: Post on menu 192 (Branch Outward).',
+})
 @Controller('stock/transfer/receive')
 @UseFilters(StockVoucherExceptionFilter)
 export class StockTransferReceiveController {
   constructor(
     private readonly stockTransferService: StockTransferService,
     private readonly stockVoucherService: StockVoucherService,
+    private readonly prisma: PrismaService,
+    private readonly requestContext: RequestContextService,
   ) {}
 
   @Get('inbound')
@@ -116,6 +142,7 @@ export class StockTransferReceiveController {
   })
   @ApiOkResponse({ type: StockTransferInboundSuccessDto })
   async inbound(@Query() query: StockTransferInboundQueryDto) {
+    await this.requireRight(BRANCH_INWARD_MENU_ID, 'view', 'view what is on its way to this branch');
     const data = await this.stockTransferService.inbound(
       query.companyId,
       query.branchId,
@@ -141,6 +168,7 @@ export class StockTransferReceiveController {
   async load(
     @Query() query: StockTransferRefQueryDto,
   ): Promise<StockVoucherSuccessResponse<StockTransferReceiptPayload>> {
+    await this.requireRight(BRANCH_INWARD_MENU_ID, 'view', 'view branch inwards');
     const data = await this.stockTransferService.getReceipt(
       TRANSFER_IN_RULES,
       query.svhId,
@@ -164,6 +192,7 @@ export class StockTransferReceiveController {
   async prefill(
     @Query() query: StockTransferPrefillQueryDto,
   ): Promise<StockVoucherSuccessResponse<StockTransferPrefill>> {
+    await this.requireRight(BRANCH_INWARD_MENU_ID, 'view', 'open a branch inward against a despatch');
     const data = await this.stockTransferService.prefill(
       query.companyId,
       query.branchId,
@@ -192,6 +221,14 @@ export class StockTransferReceiveController {
   async save(
     @Body() dto: SaveStockTransferReceiveDto,
   ): Promise<StockVoucherSuccessResponse<StockVoucherPayload>> {
+    await this.requireRight(
+      BRANCH_INWARD_MENU_ID,
+      dto.header.svhId ? 'edit' : 'create',
+      'save a branch inward',
+    );
+    if (dto.header.post === true || dto.header.status === 'POSTED') {
+      await this.requireRight(BRANCH_INWARD_MENU_ID, 'post', 'post a branch inward');
+    }
     const data = await this.stockTransferService.saveReceive(TRANSFER_IN_RULES, dto);
     return {
       success: true,
@@ -216,6 +253,7 @@ export class StockTransferReceiveController {
   async post(
     @Body() dto: StockTransferRefDto,
   ): Promise<StockVoucherSuccessResponse<StockTransferReceiveResult>> {
+    await this.requireRight(BRANCH_INWARD_MENU_ID, 'post', 'post a branch inward');
     const data = await this.stockTransferService.receive(
       TRANSFER_IN_RULES,
       dto.svhId,
@@ -238,7 +276,7 @@ export class StockTransferReceiveController {
   @ApiOperation({
     summary: 'Short-settle a despatch whose remainder will never arrive',
     description:
-      'Allowed only on an IN_TRANSIT despatch every row of which has been received at least in part. Each PARTIAL row flips to RECEIVED and KEEPS its short, so the loss report still shows it; the despatch closes; the destination stops expecting the goods. Under PERPETUAL the loss is posted DR the reason ledger / CR Stock-in-Hand at the cost the goods left with.',
+      'Allowed only on an IN_TRANSIT despatch every row of which has been received at least in part. Each PARTIAL row flips to RECEIVED and KEEPS its short, so the loss report still shows it; the despatch closes; the destination stops expecting the goods. Under PERPETUAL the loss is posted DR the reason ledger / CR Stock-in-Hand at the cost the goods left with. Rights (owner 13-12): Post on menu 192 (Branch Outward), as the despatch.',
   })
   @ApiOkResponse({ description: 'The closed despatch, what was short, and the accounts voucher if one was posted.' })
   @ApiUnprocessableEntityResponse({ type: StockTransferErrorResponseDto })
@@ -246,6 +284,9 @@ export class StockTransferReceiveController {
   async settleShort(
     @Body() dto: SettleShortStockTransferDto,
   ): Promise<StockVoucherSuccessResponse<StockTransferSettleShortResult>> {
+    // The sender's write-off of its own despatch: Post on Branch Outward, as
+    // the despatch itself (owner 13-12).
+    await this.requireRight(BRANCH_OUTWARD_MENU_ID, 'post', 'settle a branch outward short');
     const data = await this.stockTransferService.settleShort(dto);
     return {
       success: true,
@@ -267,6 +308,7 @@ export class StockTransferReceiveController {
   async remove(
     @Query() query: StockTransferRefQueryDto,
   ): Promise<StockVoucherSuccessResponse<StockVoucherDeleteResult>> {
+    await this.requireRight(BRANCH_INWARD_MENU_ID, 'delete', 'delete a branch inward draft');
     const data = await this.stockVoucherService.softDelete(
       TRANSFER_IN_RULES,
       query.svhId,
@@ -275,6 +317,17 @@ export class StockTransferReceiveController {
       query.branchId,
     );
     return { success: true, message: 'Transfer receipt deleted successfully', data };
+  }
+
+  /** The caller's `user_menus` row for `menuId`, one right per route. 403 TRF_RIGHT_<RIGHT> naming the menu. */
+  private async requireRight(menuId: number, right: MenuRight, action: string): Promise<void> {
+    await assertMenuRight(this.prisma, {
+      userId: this.requestContext.getUserId(),
+      menuId,
+      right,
+      codePrefix: 'TRF',
+      action,
+    });
   }
 }
 

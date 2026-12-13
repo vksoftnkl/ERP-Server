@@ -5,6 +5,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsIn,
+  IsISO8601,
   IsOptional,
   IsUUID,
   Matches,
@@ -422,9 +423,15 @@ export class SaveStockVoucherHeaderDto {
     nullable: true,
     example: '2026-09-12',
     description:
-      'When the goods are expected. stt_expected_on is a DATE, not an instant — a lorry arrives on a day.',
+      'When the goods are expected. stt_expected_on is a DATE, not an instant — a lorry arrives on a day. A calendar day, yyyy-MM-dd: another form is 400 VALIDATION_MATCHES, a day that does not exist (2026-02-30) 400 VALIDATION_IS_ISO8601, both on header.expectedOn. On a transfer (BO-G06, 13-12) not before docDate: 422 STOCK_TRANSFER_EXPECTED_BEFORE_DOC_DATE, field expectedOn; the same day is allowed.',
   })
   @IsOptional()
+  // 13-12: a day that does not exist is a 400 here, not a 500 at ::date.
+  // Same check and order as DespatchStockTransferDto.expectedOn: decorators
+  // register bottom-up and the house pipe reports a field's FIRST failed
+  // constraint, so Matches sits last (wrong form → VALIDATION_MATCHES, an
+  // impossible day → VALIDATION_IS_ISO8601).
+  @IsISO8601({ strict: true, strictSeparator: true }, { message: 'expectedOn must be a calendar date' })
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'expectedOn must be yyyy-MM-dd' })
   expectedOn?: string | null;
 

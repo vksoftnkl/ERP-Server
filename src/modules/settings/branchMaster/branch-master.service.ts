@@ -568,6 +568,14 @@ export class BranchMasterService {
         await this.ensureNameIsUnique(tx, saveBranchMasterDto.brCompId, normalizedName);
         await this.lockCodeSeriesFor(tx, saveBranchMasterDto.brCode);
         await this.ensureCodeIsUnique(tx, saveBranchMasterDto.brCode ?? null);
+        // After the code check: a code taken anywhere is BRANCH_CODE_DUPLICATE,
+        // not a prefix clash.
+        await this.ensureBillPrefixIsUnique(
+          tx,
+          saveBranchMasterDto.brCompId,
+          saveBranchMasterDto.brBillPrefix ?? null,
+          saveBranchMasterDto.brCode ?? null,
+        );
         if (saveBranchMasterDto.brIsDefault === true) {
           await this.clearDefaultBranch(tx, saveBranchMasterDto.brCompId);
         }
@@ -653,6 +661,18 @@ export class BranchMasterService {
         await this.ensureNameIsUnique(tx, saveBranchMasterDto.brCompId, normalizedName, brId);
         await this.lockCodeSeriesFor(tx, saveBranchMasterDto.brCode);
         await this.ensureCodeIsUnique(tx, saveBranchMasterDto.brCode ?? null, brId);
+        // BRN-F08: judged on what the branch will print — its prefix, else its
+        // code; an omitted one keeps the stored value — in the company it will
+        // belong to. After the code check, as on create.
+        await this.ensureBillPrefixIsUnique(
+          tx,
+          saveBranchMasterDto.brCompId,
+          saveBranchMasterDto.brBillPrefix !== undefined
+            ? saveBranchMasterDto.brBillPrefix
+            : existing.brBillPrefix,
+          saveBranchMasterDto.brCode !== undefined ? saveBranchMasterDto.brCode : existing.brCode,
+          brId,
+        );
         if (saveBranchMasterDto.brIsDefault === true) {
           await this.clearDefaultBranch(tx, saveBranchMasterDto.brCompId, brId);
         }
@@ -790,6 +810,61 @@ export class BranchMasterService {
         ],
       );
     }
+  }
+  /**
+   * BRN-F08 (owner 13-12) — two live branches of one company may not print the
+   * same bill prefix: 409 BRANCH_BILL_PREFIX_DUPLICATE. What a branch PRINTS is
+   * its bill prefix, or its Branch Code when the prefix is blank, so both sides
+   * are compared on that: trimmed, case-folded, live branches of the same
+   * company, the branch's own row excluded; other companies may print it.
+   *
+   * The field names what the user has to change on the branch being saved:
+   * `brBillPrefix` when its own prefix clashes; `brCode` when it has no prefix
+   * and its code is what clashes. Neither prefix nor code: nothing prints,
+   * nothing to compare.
+   */
+  private async ensureBillPrefixIsUnique(
+    tx: BranchMasterWriteClient,
+    brCompId: string,
+    brBillPrefix: string | null | undefined,
+    brCode: string | null | undefined,
+    excludeBrId?: string,
+  ): Promise<void> {
+    const ownPrefix = brBillPrefix?.trim() ?? '';
+    const printed = ownPrefix || (brCode?.trim() ?? '');
+    if (!printed) {
+      return;
+    }
+    const taken = await tx.$queryRaw<Array<{ br_name: string; by_code: boolean }>>`
+      SELECT br_name,
+             NULLIF(btrim(br_bill_prefix), '') IS NULL AS by_code
+        FROM public.branch_master
+       WHERE br_comp_id = ${brCompId}::uuid
+         AND br_is_deleted = false
+         AND upper(COALESCE(NULLIF(btrim(br_bill_prefix), ''), btrim(br_code))) = upper(${printed})
+         ${excludeBrId !== undefined ? Prisma.sql`AND br_id <> ${excludeBrId}::uuid` : Prisma.empty}
+       ORDER BY br_name
+       LIMIT 1`;
+    if (!taken.length) {
+      return;
+    }
+    const shown = printed.toUpperCase();
+    const other = taken[0].by_code
+      ? `${taken[0].br_name}, another branch of this company, which has no bill prefix and prints its Branch Code ${shown}`
+      : `${taken[0].br_name}, another branch of this company`;
+    throwSettingsConflict<BranchMasterErrorDetail>('Bill prefix already used in this company', [
+      ownPrefix
+        ? {
+            field: 'brBillPrefix',
+            message: `Bill prefix ${shown} is already printed by ${other}`,
+            code: BranchMasterErrorCode.BILL_PREFIX_DUPLICATE,
+          }
+        : {
+            field: 'brCode',
+            message: `This branch has no bill prefix, so its Branch Code ${shown} prints on bills — and ${shown} is already printed by ${other}`,
+            code: BranchMasterErrorCode.BILL_PREFIX_DUPLICATE,
+          },
+    ]);
   }
   /**
    * Review N2 (19/11) — a typed Branch Code is checked and written under the
