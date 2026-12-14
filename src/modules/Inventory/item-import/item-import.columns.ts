@@ -186,6 +186,14 @@ export interface ItemColumnsInput {
   skipMrp: boolean;
 }
 
+/**
+ * The MRP columns under inventory.skip_mrp (II-J08, 14-12): in the list as hidden, so a file's
+ * MRP column is recognised for the MRP_OFF note (not COLUMN_UNKNOWN) and never read.
+ */
+export function mrpOffKeys(skipMrp: boolean): Set<string> {
+  return new Set(skipMrp ? [1, 2, 3].map((n) => PRICE_KEYS.mrp(n)) : []);
+}
+
 /** The keys of a switched-off level's columns (their header in a file = LEVEL_OFF note). */
 export function offLevelKeys(levels: ItemColumnsInput['levels']): Set<string> {
   const out = new Set<string>();
@@ -198,7 +206,7 @@ export function offLevelKeys(levels: ItemColumnsInput['levels']): Set<string> {
   return out;
 }
 
-function priceBlock(levels: ItemColumnsInput['levels'], skipMrp: boolean): BaseColumn[] {
+function priceBlock(levels: ItemColumnsInput['levels']): BaseColumn[] {
   const out: BaseColumn[] = [];
   for (const n of [1, 2, 3]) {
     const pre = n === 1 ? '' : `Unit ${n} `;
@@ -224,9 +232,8 @@ function priceBlock(levels: ItemColumnsInput['levels'], skipMrp: boolean): BaseC
         aliases: [`${pre}Price ${letter} w/o tax`, ...(shortName ? [`${pre}${shortName} w/o tax`] : [])],
       });
     }
-    if (!skipMrp) {
-      out.push({ key: PRICE_KEYS.mrp(n), header: `${pre}MRP`, kind: 'DECIMAL', formField: PRICE_BLOCK_FIELD, aliases: [prefixed('max price')] });
-    }
+    // Under inventory.skip_mrp it is hidden (mrpOffKeys), not left out (II-J08).
+    out.push({ key: PRICE_KEYS.mrp(n), header: `${pre}MRP`, kind: 'DECIMAL', formField: PRICE_BLOCK_FIELD, aliases: [prefixed('max price')] });
     out.push({ key: PRICE_KEYS.min(n), header: prefixed('min price'), kind: 'DECIMAL', formField: PRICE_BLOCK_FIELD });
   }
   return out;
@@ -236,16 +243,18 @@ function priceBlock(levels: ItemColumnsInput['levels'], skipMrp: boolean): BaseC
  * The client's columns in file order, each with its header (" (optional)" on an always-column the
  * card hides), its aliases (the card's label, the standard words, the key) and `hidden`. The
  * columns of a switched-off price level are in the list as hidden (a file's column of one is
- * recognised, for the LEVEL_OFF note, and never read).
+ * recognised, for the LEVEL_OFF note, and never read); so are the MRP columns under
+ * inventory.skip_mrp (the MRP_OFF note).
  */
 export function itemColumns(input: ItemColumnsInput): ImportColumnSpec[] {
   const fieldOf = new Map(input.formFields.map((field) => [field.fieldName, field] as const));
   const off = offLevelKeys(input.levels);
+  const mrpOff = mrpOffKeys(input.skipMrp);
   const all: BaseColumn[] = [
     ...MUST_HAVES,
     ...UNIT_BLOCK,
     ...BARCODE_BLOCK,
-    ...priceBlock(input.levels, input.skipMrp),
+    ...priceBlock(input.levels),
     ...REORDER_BLOCK,
     ...MORE_BLOCK,
     ...YESNO_ATTRIBUTES,
@@ -270,7 +279,7 @@ export function itemColumns(input: ItemColumnsInput): ImportColumnSpec[] {
       always: base.always === true,
       mustType: base.key === 'item_name_en',
       required: base.required === true,
-      hidden: off.has(base.key) || (hiddenOnCard && base.always !== true),
+      hidden: off.has(base.key) || mrpOff.has(base.key) || (hiddenOnCard && base.always !== true),
     };
   });
 }

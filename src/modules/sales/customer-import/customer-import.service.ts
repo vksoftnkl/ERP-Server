@@ -7,6 +7,7 @@ import {
   assertBatch,
   assertHasRows,
   assertSameFile,
+  hasNameColumn,
   matchOrRefuse,
   parseProblemRows,
   parseProblemsOrRefuse,
@@ -238,6 +239,7 @@ export class CustomerImportService {
       codePrefix: CUSTOMER_IMPORT_RIGHT_PREFIX,
       sheet: dto.sheet,
       defaultSheet: CUSTOMER_IMPORT_SHEET,
+      isDataSheet: hasNameColumn(ctx.specs, 'cusName'),
     });
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
     assertHasRows(read.sheet, CUSTOMER_IMPORT_RIGHT_PREFIX);
@@ -280,6 +282,7 @@ export class CustomerImportService {
       codePrefix: CUSTOMER_IMPORT_RIGHT_PREFIX,
       sheet: dto.sheet,
       defaultSheet: CUSTOMER_IMPORT_SHEET,
+      isDataSheet: hasNameColumn(ctx.specs, 'cusName'),
     });
     this.assertSameFile(read.fileHash, dto.fileHash, read.sheet, wanted);
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
@@ -312,6 +315,7 @@ export class CustomerImportService {
       codePrefix: CUSTOMER_IMPORT_RIGHT_PREFIX,
       sheet: dto.sheet,
       defaultSheet: CUSTOMER_IMPORT_SHEET,
+      isDataSheet: hasNameColumn(ctx.specs, 'cusName'),
     });
     this.assertSameFile(read.fileHash, dto.fileHash, read.sheet, problems.map((p) => p.rowNo));
     const match = this.matchOrRefuse(read.sheet, ctx.specs);

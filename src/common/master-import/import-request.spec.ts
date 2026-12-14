@@ -6,6 +6,7 @@ import {
   assertBatch,
   assertHasRows,
   assertSameFile,
+  hasNameColumn,
   matchOrRefuse,
   parseProblemRows,
   parseProblemsOrRefuse,
@@ -137,12 +138,36 @@ describe('master import request parts (Supplier Import plan rev 1 §5.0)', () =>
     expect(twice.body).toMatchObject({
       message: 'Import file refused',
       errors: [
-        { field: 'file', code: 'SUPPLIER_IMPORT_HEADER_TWICE', message: 'Two columns are both "CITY"', params: { column: 'CITY' } },
+        {
+          field: 'file',
+          code: 'SUPPLIER_IMPORT_HEADER_TWICE',
+          message: 'Two columns are both "CITY"',
+          params: { column: 'CITY', sheet: 'Suppliers', sheets: ['Suppliers'] },
+        },
       ],
     });
     expect(bodyOf(() => matchOrRefuse(sheetOf(['City']), SPECS, name)).body).toMatchObject({
       errors: [{ field: 'file', code: 'SUPPLIER_IMPORT_NO_NAME_COLUMN', message: 'Row 1 has no Supplier name column' }],
     });
+  });
+
+  it('II-C07: the refusals after the read carry the sheet read and every sheet of the file', () => {
+    const name = { codePrefix: 'SUPPLIER_IMPORT', key: 'supName', header: 'Supplier name' };
+    const notes: ImportSheet = { ...sheetOf(['Read me first']), sheets: ['Notes', 'My suppliers'], sheet: 'Notes' };
+    expect(bodyOf(() => matchOrRefuse(notes, SPECS, name)).body).toMatchObject({
+      errors: [{ code: 'SUPPLIER_IMPORT_NO_NAME_COLUMN', params: { sheet: 'Notes', sheets: ['Notes', 'My suppliers'] } }],
+    });
+    expect(bodyOf(() => assertHasRows({ ...notes, rows: [] }, 'SUPPLIER_IMPORT')).body).toMatchObject({
+      errors: [{ code: 'SUPPLIER_IMPORT_NO_ROWS', params: { sheet: 'Notes', sheets: ['Notes', 'My suppliers'] } }],
+    });
+  });
+
+  it('II-C07: hasNameColumn reads row 1 the way matchOrRefuse does (aliases, case)', () => {
+    const isData = hasNameColumn([spec('supName', 'Supplier name', ['Party name']), spec('supCity', 'City')], 'supName');
+    expect(isData(['SUPPLIER NAME', 'City'])).toBe(true);
+    expect(isData(['Party name'])).toBe(true);
+    expect(isData(['City', 'Mobile'])).toBe(false);
+    expect(isData([])).toBe(false);
   });
 
   it('refuses a sheet with no data row', () => {

@@ -6,6 +6,7 @@ import {
   assertBatch,
   assertHasRows,
   assertSameFile,
+  hasNameColumn,
   matchOrRefuse,
   parseProblemsOrRefuse,
   problemsOfRefusal as refusalProblems,
@@ -166,7 +167,7 @@ export class SupplierImportService {
   async check(dto: SupplierImportCheckDto, upload: ImportUpload | undefined): Promise<SupplierImportCheckPayload> {
     await this.assertAllowed('view', 'open Supplier Import', dto);
     const ctx = await this.loadContext(dto.companyId, dto.branchId);
-    const read = await this.readFile(upload, dto.sheet);
+    const read = await this.readFile(upload, dto.sheet, ctx.specs);
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
     assertHasRows(read.sheet, SUPPLIER_IMPORT_RIGHT_PREFIX);
     const nameTaken: SupplierNameTakenChoice = dto.nameTaken ?? 'SKIP';
@@ -196,7 +197,7 @@ export class SupplierImportService {
     assertBatch(wanted, SUPPLIER_IMPORT_RIGHT_PREFIX, SUPPLIER_IMPORT_MAX_BATCH);
     const yes = new Set(rowList(dto.yesRows));
     const ctx = await this.loadContext(dto.companyId, dto.branchId);
-    const read = await this.readFile(upload, dto.sheet);
+    const read = await this.readFile(upload, dto.sheet, ctx.specs);
     assertSameFile(read.fileHash, dto.fileHash, read.sheet, wanted, SUPPLIER_IMPORT_RIGHT_PREFIX);
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
     const nameTaken: SupplierNameTakenChoice = dto.nameTaken ?? 'SKIP';
@@ -223,7 +224,7 @@ export class SupplierImportService {
     await this.assertAllowed('view', 'open Supplier Import', dto);
     const problems = parseProblemsOrRefuse(dto.problems, SUPPLIER_IMPORT_RIGHT_PREFIX);
     const ctx = await this.loadContext(dto.companyId, dto.branchId);
-    const read = await this.readFile(upload, dto.sheet);
+    const read = await this.readFile(upload, dto.sheet, ctx.specs);
     assertSameFile(read.fileHash, dto.fileHash, read.sheet, problems.map((p) => p.rowNo), SUPPLIER_IMPORT_RIGHT_PREFIX);
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
     const columns = ctx.specs.filter((spec) => !spec.hidden);
@@ -267,11 +268,12 @@ export class SupplierImportService {
     return { companyId, branchId, specs: supplierColumns(formFields), masters, defaults };
   }
 
-  private readFile(upload: ImportUpload | undefined, sheet: string | undefined) {
+  private readFile(upload: ImportUpload | undefined, sheet: string | undefined, specs: readonly ImportColumnSpec[]) {
     return readImportFile(upload, {
       codePrefix: SUPPLIER_IMPORT_RIGHT_PREFIX,
       sheet,
       defaultSheet: SUPPLIER_IMPORT_SHEET,
+      isDataSheet: hasNameColumn(specs, 'supName'),
     });
   }
 

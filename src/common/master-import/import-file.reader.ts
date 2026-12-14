@@ -22,11 +22,20 @@ export const IMPORT_MAX_ROWS = 2000;
 export interface ImportReadOptions {
   /** The master's code prefix, e.g. CUSTOMER_IMPORT. */
   codePrefix: string;
-  /** The sheet asked for; blank = the one named like the master, else the first. */
+  /**
+   * The sheet asked for; blank = the one named like the master, else the first whose row 1
+   * has the master's name column (`isDataSheet`), else the first.
+   */
   sheet?: string | null;
   /** The master's own sheet name ("Customers"). */
   defaultSheet: string;
   maxRows?: number;
+  /**
+   * True when a sheet's row 1 holds the master's name column (II-C07, 14-12): a workbook with no
+   * sheet named like the master is read from the first sheet that is really a data sheet, not
+   * from a "Notes" sheet in front of it.
+   */
+  isDataSheet?: (headers: readonly string[]) => boolean;
 }
 
 /** sha256 of the bytes, hex: ties row numbers to the file that was checked. */
@@ -39,7 +48,7 @@ function refuse(
   code: string,
   message: string,
   field = 'file',
-  params?: Record<string, string>,
+  params?: Record<string, string | string[]>,
 ): never {
   const detail = { field, code, message, ...(params ? { params } : {}) };
   if (status === 400) {
@@ -229,7 +238,7 @@ function headerText(raw: RawCell): string {
   return raw instanceof Date ? raw.toISOString().slice(0, 10) : String(raw).trim();
 }
 
-function capRows(rows: ImportSheetRow[], options: ImportReadOptions): void {
+function capRows(rows: ImportSheetRow[], options: ImportReadOptions, sheet: string, sheets: string[]): void {
   const limit = options.maxRows ?? IMPORT_MAX_ROWS;
   if (rows.length > limit) {
     refuse(
@@ -237,9 +246,21 @@ function capRows(rows: ImportSheetRow[], options: ImportReadOptions): void {
       `${options.codePrefix}_TOO_MANY_ROWS`,
       `The sheet has ${rows.length} data rows; one file takes up to ${limit}`,
       'file',
-      { rows: String(rows.length), limit: String(limit) },
+      { rows: String(rows.length), limit: String(limit), sheet, sheets },
     );
   }
+}
+
+/** Row 1 of a sheet, as typed (trimmed), by 0-based column index; a gap is ''. */
+function headersOf(worksheet: ExcelJS.Worksheet): string[] {
+  const headers: string[] = [];
+  worksheet.getRow(1).eachCell({ includeEmpty: false }, (cell, colNumber) => {
+    headers[colNumber - 1] = headerText(rawOfExcelValue(cell.value));
+  });
+  for (let i = 0; i < headers.length; i += 1) {
+    headers[i] ??= '';
+  }
+  return headers;
 }
 
 async function readXlsx(buffer: Buffer, options: ImportReadOptions): Promise<ImportSheet> {
@@ -266,21 +287,17 @@ async function readXlsx(buffer: Buffer, options: ImportReadOptions): Promise<Imp
     if (!worksheet) {
       refuse(422, `${options.codePrefix}_SHEET_NOT_FOUND`, `The workbook has no sheet "${asked}"`, 'sheet', {
         sheet: asked,
+        sheets,
       });
     }
   } else {
+    const isDataSheet = options.isDataSheet;
     worksheet =
       workbook.worksheets.find((ws) => ws.name.trim().toLowerCase() === options.defaultSheet.toLowerCase()) ??
+      (isDataSheet ? workbook.worksheets.find((ws) => isDataSheet(headersOf(ws))) : undefined) ??
       workbook.worksheets[0];
   }
-  const headers: string[] = [];
-  const headerRow = worksheet.getRow(1);
-  headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
-    headers[colNumber - 1] = headerText(rawOfExcelValue(cell.value));
-  });
-  for (let i = 0; i < headers.length; i += 1) {
-    headers[i] ??= '';
-  }
+  const headers = headersOf(worksheet);
   const rows: ImportSheetRow[] = [];
   worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
     if (rowNumber === 1) {
@@ -297,7 +314,7 @@ async function readXlsx(buffer: Buffer, options: ImportReadOptions): Promise<Imp
       rows.push({ rowNo: rowNumber, cells });
     }
   });
-  capRows(rows, options);
+  capRows(rows, options, worksheet.name, sheets);
   return { fileType: 'XLSX', sheets, sheet: worksheet.name, headers, rows };
 }
 
@@ -323,10 +340,10 @@ function readCsvFile(buffer: Buffer, fileName: string, options: ImportReadOption
       rows.push({ rowNo: i + 1, cells });
     }
   }
-  capRows(rows, options);
   // A CSV has one sheet: `options.sheet` is never read here (review N1), and the name it is
   // answered under (the file's base name) is cut to the DTO's 255 so the screen can send it back.
   const sheet = (fileName.replace(/\.[^.]*$/, '') || 'CSV').slice(0, 255);
+  capRows(rows, options, sheet, [sheet]);
   return { fileType: 'CSV', sheets: [sheet], sheet, headers, rows };
 }
 

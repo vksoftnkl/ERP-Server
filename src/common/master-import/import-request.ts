@@ -175,6 +175,25 @@ export function assertSameFile(
 }
 
 /**
+ * The reader's `isDataSheet` for a master (II-C07, 14-12): row 1 holds its name column, read the
+ * way `matchOrRefuse` reads it.
+ */
+export function hasNameColumn(
+  specs: readonly ImportColumnSpec[],
+  nameKey: string,
+): (headers: readonly string[]) => boolean {
+  return (headers) => matchHeaders(headers, specs).found.has(nameKey);
+}
+
+/**
+ * The sheet read and every sheet of the file (II-C07, 14-12), on each refusal raised after the
+ * workbook was read, so the screen can fill its Sheet box and the user can pick another sheet.
+ */
+function sheetParams(sheet: ImportSheet): { sheet: string; sheets: string[] } {
+  return { sheet: sheet.sheet, sheets: sheet.sheets };
+}
+
+/**
  * The header row matched; a header twice (`<prefix>_HEADER_TWICE`), or no name column
  * (`<prefix>_NO_NAME_COLUMN`, "Row 1 has no <nameHeader> column"), refuses the file.
  */
@@ -190,13 +209,18 @@ export function matchOrRefuse(
         field: 'file',
         code: `${name.codePrefix}_HEADER_TWICE`,
         message: `Two columns are both "${match.twice}"`,
-        params: { column: match.twice },
+        params: { column: match.twice, ...sheetParams(sheet) },
       },
     ]);
   }
   if (!match.found.has(name.key)) {
     throwUnprocessable('Import file refused', [
-      { field: 'file', code: `${name.codePrefix}_NO_NAME_COLUMN`, message: `Row 1 has no ${name.header} column` },
+      {
+        field: 'file',
+        code: `${name.codePrefix}_NO_NAME_COLUMN`,
+        message: `Row 1 has no ${name.header} column`,
+        params: sheetParams(sheet),
+      },
     ]);
   }
   return match;
@@ -206,7 +230,12 @@ export function matchOrRefuse(
 export function assertHasRows(sheet: ImportSheet, codePrefix: string): void {
   if (sheet.rows.length === 0) {
     throwUnprocessable('Import file refused', [
-      { field: 'file', code: `${codePrefix}_NO_ROWS`, message: 'The sheet has no data row under the header' },
+      {
+        field: 'file',
+        code: `${codePrefix}_NO_ROWS`,
+        message: 'The sheet has no data row under the header',
+        params: sheetParams(sheet),
+      },
     ]);
   }
 }

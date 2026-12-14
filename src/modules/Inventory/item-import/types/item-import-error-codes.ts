@@ -34,6 +34,8 @@ export enum ItemImportErrorCode {
   COLUMN_UNKNOWN = 'ITEM_IMPORT_COLUMN_UNKNOWN',
   /** A price column of a level that is switched off (or past inventory.price_level_count). */
   LEVEL_OFF = 'ITEM_IMPORT_LEVEL_OFF',
+  /** An MRP column while inventory.skip_mrp is on (II-J08, 14-12): not read. */
+  MRP_OFF = 'ITEM_IMPORT_MRP_OFF',
 
   // c · row problems
   NAME_BLANK = 'ITEM_IMPORT_NAME_BLANK',

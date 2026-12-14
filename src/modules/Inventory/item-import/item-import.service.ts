@@ -7,6 +7,7 @@ import {
   assertBatch,
   assertHasRows,
   assertSameFile,
+  hasNameColumn,
   matchOrRefuse,
   parseProblemsOrRefuse,
   rowList,
@@ -34,6 +35,7 @@ import {
   gridColumns,
   ITC_WORDS,
   itemColumns,
+  mrpOffKeys,
   offLevelKeys,
   PRICE_KEYS,
   REORDER_KEYS,
@@ -199,7 +201,7 @@ export class ItemImportService {
   async check(dto: ItemImportCheckDto, upload: ImportUpload | undefined): Promise<ItemImportCheckPayload> {
     await this.assertAllowed('view', 'open Item Import', dto);
     const ctx = await this.loadContext(dto.companyId, dto.branchId);
-    const read = await this.readFile(upload, dto.sheet);
+    const read = await this.readFile(upload, dto.sheet, ctx.specs);
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
     assertHasRows(read.sheet, ITEM_IMPORT_RIGHT_PREFIX);
     const outcomes = await this.checkRows(ctx, read.sheet, match, null);
@@ -227,7 +229,7 @@ export class ItemImportService {
     assertBatch(wanted, ITEM_IMPORT_RIGHT_PREFIX, ITEM_IMPORT_MAX_BATCH);
     const yes = new Set(rowList(dto.yesRows));
     const ctx = await this.loadContext(dto.companyId, dto.branchId);
-    const read = await this.readFile(upload, dto.sheet);
+    const read = await this.readFile(upload, dto.sheet, ctx.specs);
     assertSameFile(read.fileHash, dto.fileHash, read.sheet, wanted, ITEM_IMPORT_RIGHT_PREFIX);
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
     // Every row is checked again: the masters, names and barcodes may have changed since.
@@ -253,7 +255,7 @@ export class ItemImportService {
     await this.assertAllowed('view', 'open Item Import', dto);
     const problems = parseProblemsOrRefuse(dto.problems, ITEM_IMPORT_RIGHT_PREFIX, ITEM_IMPORT_MAX_ROWS);
     const ctx = await this.loadContext(dto.companyId, dto.branchId);
-    const read = await this.readFile(upload, dto.sheet);
+    const read = await this.readFile(upload, dto.sheet, ctx.specs);
     assertSameFile(read.fileHash, dto.fileHash, read.sheet, problems.map((p) => p.rowNo), ITEM_IMPORT_RIGHT_PREFIX);
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
     const columns = ctx.specs.filter((spec) => !spec.hidden);
@@ -314,12 +316,13 @@ export class ItemImportService {
     return { companyId, branchId, specs, masters, defaults, levels, skipMrp, belowCost, defaultSlot, hsnRule };
   }
 
-  private readFile(upload: ImportUpload | undefined, sheet: string | undefined) {
+  private readFile(upload: ImportUpload | undefined, sheet: string | undefined, specs: readonly ImportColumnSpec[]) {
     return readImportFile(upload, {
       codePrefix: ITEM_IMPORT_RIGHT_PREFIX,
       sheet,
       defaultSheet: ITEM_IMPORT_SHEET,
       maxRows: ITEM_IMPORT_MAX_ROWS,
+      isDataSheet: hasNameColumn(specs, 'item_name_en'),
     });
   }
 
@@ -329,17 +332,23 @@ export class ItemImportService {
   }
 
   /**
-   * The file-level notes: a column of a switched-off level (LEVEL_OFF), a column hidden on the card
-   * (COLUMN_HIDDEN), a column that is no item field (COLUMN_UNKNOWN), a template value gone.
+   * The file-level notes: a column of a switched-off level (LEVEL_OFF), an MRP column under
+   * inventory.skip_mrp (MRP_OFF), a column hidden on the card (COLUMN_HIDDEN), a column that is no
+   * item field (COLUMN_UNKNOWN), a template value gone.
    */
   private notesOf(match: HeaderMatch, ctx: ImportContext): ImportProblem[] {
     const off = offLevelKeys(ctx.levels);
+    const mrpOff = mrpOffKeys(ctx.skipMrp);
     const header = templateHeaderOf(ctx.specs);
     const notes: ImportProblem[] = [];
     for (const column of match.hidden) {
       const key = [...matchHeaders([column], ctx.specs).found][0];
       notes.push(
-        wordedProblem({ severity: 'NOTE', code: off.has(key) ? Code.LEVEL_OFF : Code.COLUMN_HIDDEN, column }),
+        wordedProblem({
+          severity: 'NOTE',
+          code: off.has(key) ? Code.LEVEL_OFF : mrpOff.has(key) ? Code.MRP_OFF : Code.COLUMN_HIDDEN,
+          column,
+        }),
       );
     }
     for (const column of match.unknown) {

@@ -122,7 +122,45 @@ describe('import file reader (Customer Import plan rev 3 §5.1)', () => {
     expect(await refusal(readImportFile({ buffer, originalname: 'a.xlsx' }, { ...OPTIONS, sheet: 'Sheet9' }))).toEqual({
       status: 422,
       code: 'CUSTOMER_IMPORT_SHEET_NOT_FOUND',
-      params: { sheet: 'Sheet9' },
+      params: { sheet: 'Sheet9', sheets: ['Customers'] },
+    });
+  });
+
+  describe('II-C07: no sheet named like the master', () => {
+    const named = (headers: readonly string[]) => headers.includes('Customer name');
+    const book = () =>
+      xlsx((wb) => {
+        wb.addWorksheet('Notes').addRow(['Read me first']);
+        const ws = wb.addWorksheet('My customers');
+        ws.addRow(['Customer name', 'Mobile']);
+        ws.addRow(['Sri Murugan Stores', 9843011223]);
+      });
+
+    it('reads the first sheet whose row 1 has the name column, not the Notes in front of it', async () => {
+      const read = await readImportFile({ buffer: await book(), originalname: 'c.xlsx' }, { ...OPTIONS, isDataSheet: named });
+      expect(read.sheet.sheet).toBe('My customers');
+      expect(read.sheet.sheets).toEqual(['Notes', 'My customers']);
+      expect(read.sheet.rows).toHaveLength(1);
+    });
+
+    it('falls back to the first sheet when none has the name column, or no check is given', async () => {
+      const none = await xlsx((wb) => {
+        wb.addWorksheet('Notes').addRow(['Read me first']);
+        wb.addWorksheet('Other').addRow(['Mobile']);
+      });
+      const read = await readImportFile({ buffer: none, originalname: 'c.xlsx' }, { ...OPTIONS, isDataSheet: named });
+      expect(read.sheet.sheet).toBe('Notes');
+      expect((await readImportFile({ buffer: await book(), originalname: 'c.xlsx' }, OPTIONS)).sheet.sheet).toBe('Notes');
+    });
+
+    it('a sheet named like the master wins, and a sheet asked for is read as asked', async () => {
+      const both = await xlsx((wb) => {
+        wb.addWorksheet('Mine').addRow(['Customer name']);
+        wb.addWorksheet('Customers').addRow(['Customer name']);
+      });
+      const opts = { ...OPTIONS, isDataSheet: named };
+      expect((await readImportFile({ buffer: both, originalname: 'c.xlsx' }, opts)).sheet.sheet).toBe('Customers');
+      expect((await readImportFile({ buffer: both, originalname: 'c.xlsx' }, { ...opts, sheet: 'Mine' })).sheet.sheet).toBe('Mine');
     });
   });
 
@@ -142,7 +180,7 @@ describe('import file reader (Customer Import plan rev 3 §5.1)', () => {
     expect(await refusal(readImportFile({ buffer, originalname: 'a.csv' }, { ...OPTIONS, maxRows: 2 }))).toEqual({
       status: 422,
       code: 'CUSTOMER_IMPORT_TOO_MANY_ROWS',
-      params: { rows: '3', limit: '2' },
+      params: { rows: '3', limit: '2', sheet: 'a', sheets: ['a'] },
     });
   });
 
