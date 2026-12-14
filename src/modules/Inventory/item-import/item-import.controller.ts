@@ -1,0 +1,213 @@
+import {
+  Body,
+  Controller,
+  HttpCode,
+  Post,
+  Req,
+  Res,
+  UploadedFile,
+  UseFilters,
+  UseInterceptors,
+  Version,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { MulterModuleOptions } from '@nestjs/platform-express';
+import {
+  ApiBadRequestResponse,
+  ApiBearerAuth,
+  ApiBody,
+  ApiConflictResponse,
+  ApiConsumes,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiProduces,
+  ApiTags,
+  ApiUnprocessableEntityResponse,
+} from '@nestjs/swagger';
+import type { Response } from 'express';
+import { API_VERSION } from 'src/common/constants/api-version';
+import { DataChangeService } from 'src/common/data-changes/data-change.service';
+import { HttpErrorResponseDto } from 'src/common/dto/http-error-response.dto';
+import { IMPORT_MULTER_MAX_BYTES } from 'src/common/master-import/import-file.reader';
+import type { ImportUpload } from 'src/common/master-import/import-types';
+import { ItemImportExceptionFilter } from './item-import-exception.filter';
+import { ItemImportService, XLSX_CONTENT_TYPE, type ImportFileBytes } from './item-import.service';
+import {
+  ItemImportCheckDto,
+  ItemImportProblemFileDto,
+  ItemImportRunDto,
+  ItemImportTemplateDto,
+} from './dto/item-import.dto';
+import type { ItemImportCheckPayload, ItemImportRunPayload } from './types/item-import-api.types';
+
+/** One file part; a Tamil file name stays UTF-8 (Supplier Import review S2). */
+const IMPORT_UPLOAD: MulterModuleOptions = {
+  limits: { fileSize: IMPORT_MULTER_MAX_BYTES, files: 1 },
+  defParamCharset: 'utf8',
+};
+/** The problems JSON of 5,000 rows can pass multer's 1 MiB text-field default. */
+const PROBLEM_FILE_UPLOAD: MulterModuleOptions = {
+  ...IMPORT_UPLOAD,
+  limits: { ...IMPORT_UPLOAD.limits, fieldSize: 8 * 1024 * 1024 },
+};
+
+interface Envelope<T> {
+  success: true;
+  message: string;
+  data: T;
+}
+
+const FILE_REFUSALS =
+  'Refusals: 400 ITEM_IMPORT_FILE_MISSING; 422 ITEM_IMPORT_FILE_TOO_BIG / _FILE_TYPE / _FILE_UNREADABLE / ' +
+  '_CSV_NOT_UTF8 / _SHEET_NOT_FOUND / _NO_NAME_COLUMN / _HEADER_TWICE / _TOO_MANY_ROWS (5,000); ' +
+  '403 AUTH_COMPANY_NOT_ALLOWED / AUTH_BRANCH_NOT_ALLOWED.';
+
+/**
+ * Item Import (menu 316), plan rev 2 Phase A. Stateless: every call sends the file again.
+ * Template / check / problem-file need View on menu 316; import needs Create (menu 29's rights are
+ * not read). Each imported row is the Item card's own composite save.
+ */
+@ApiTags('Item Import')
+@ApiBearerAuth('access-token')
+@UseFilters(ItemImportExceptionFilter)
+@Controller('item-import')
+export class ItemImportController {
+  constructor(
+    private readonly itemImportService: ItemImportService,
+    private readonly dataChangeService: DataChangeService,
+  ) {}
+
+  @Post('template')
+  @Version(API_VERSION)
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'The .xlsx template for this company / branch. Menu 316 VIEW',
+    description:
+      'Sheets "Items" (header only: the must-haves, units, barcodes, prices per switched-on level, reorder, then ' +
+      'the Item card\'s other fields, as its Visibility Settings show them), "How to fill" and "Lists" (units, ' +
+      'groups, brands, categories, sections, taxes, Tracked as, suppliers, this branch\'s godowns, Yes / No, ' +
+      'reorder types, food types, ITC, stock policy). ' +
+      '403 ITEM_IMPORT_RIGHT_VIEW / AUTH_COMPANY_NOT_ALLOWED / AUTH_BRANCH_NOT_ALLOWED.',
+  })
+  @ApiProduces(XLSX_CONTENT_TYPE)
+  @ApiOkResponse({ description: 'The workbook bytes (attachment item-import-template.xlsx).' })
+  @ApiForbiddenResponse({ type: HttpErrorResponseDto })
+  @ApiBadRequestResponse({ type: HttpErrorResponseDto })
+  async template(@Body() dto: ItemImportTemplateDto, @Res({ passthrough: true }) response: Response): Promise<void> {
+    this.send(response, await this.itemImportService.template(dto));
+  }
+
+  @Post('check')
+  @Version(API_VERSION)
+  @HttpCode(200)
+  @UseInterceptors(FileInterceptor('file', IMPORT_UPLOAD))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({ type: ItemImportCheckDto })
+  @ApiOperation({
+    summary: 'Check every row of the file; nothing is saved. Menu 316 VIEW',
+    description:
+      'data: { fileName, fileHash, sheet, sheets[], columns[{key, header, required, inFile, frozen, kind}], ' +
+      'notes[problem], defaults[{key, header, value, display, source}], priceLevels[{slot, id, name, short}], ' +
+      'counts{all, ready, warning, duplicate, error, renamed, looksSame}, rows[{rowNo, status, ticked, values{}, ' +
+      'filled{}, marks{}, problems[]}] }. Keys: the item save\'s own (item_name_en …) and u1_unit, u1_weight, ' +
+      'u2_unit, u2_holds, u2_weight, u3_unit, u3_holds, u3_weight, default_unit, big_unit, u1_barcode, ' +
+      'u1_barcodes, u2_barcodes, u3_barcodes, uN_cost, uN_cost_wot, uN_price_<slot>, uN_price_<slot>_wot, uN_mrp, ' +
+      'uN_min, ro_godown, ro_min, ro_max, ro_level, ro_qty, ro_type. filled = DEFAULT | GROUP | CATEGORY | CARD | ' +
+      'TAX | RULE. A problem is {severity, code, field, column, params?, title, line, todo}. ' +
+      `${FILE_REFUSALS} 422 ITEM_IMPORT_NO_ROWS; 403 ITEM_IMPORT_RIGHT_VIEW.`,
+  })
+  @ApiOkResponse({ description: 'The check answer (plan rev 1 §4.2).' })
+  @ApiBadRequestResponse({ type: HttpErrorResponseDto })
+  @ApiForbiddenResponse({ type: HttpErrorResponseDto })
+  @ApiUnprocessableEntityResponse({ type: HttpErrorResponseDto })
+  async check(
+    @Body() dto: ItemImportCheckDto,
+    @UploadedFile() file?: ImportUpload,
+  ): Promise<Envelope<ItemImportCheckPayload>> {
+    const data = await this.itemImportService.check(dto, file);
+    return {
+      success: true,
+      message: `${data.counts.all} row(s) checked: ${data.counts.ready} ready, ${data.counts.warning} warning, ${data.counts.duplicate} duplicate, ${data.counts.error} error`,
+      data,
+    };
+  }
+
+  @Post('import')
+  @Version(API_VERSION)
+  @UseInterceptors(FileInterceptor('file', IMPORT_UPLOAD))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({ type: ItemImportRunDto })
+  @ApiOperation({
+    summary: 'Import one batch of checked rows, each through the Item card\'s composite save. Menu 316 CREATE',
+    description:
+      'data: { fileName, counts{sent, added, notAdded}, results[{rowNo, status ADDED|NOT_ADDED, itemId?, itemName?, ' +
+      'problems?[]}] }. Each row is checked again, then saved as the card saves (one transaction per item); ' +
+      'History reads "Imported from <file>, row N". A WARNING row not in yesRows is ITEM_IMPORT_NOT_CONFIRMED. ' +
+      `${FILE_REFUSALS} 400 ITEM_IMPORT_ROWS_MISSING / _BATCH_TOO_BIG (200); 409 ITEM_IMPORT_FILE_CHANGED; ` +
+      '403 ITEM_IMPORT_RIGHT_CREATE.',
+  })
+  @ApiCreatedResponse({ description: 'The import answer (plan rev 1 §4.3).' })
+  @ApiBadRequestResponse({ type: HttpErrorResponseDto })
+  @ApiForbiddenResponse({ type: HttpErrorResponseDto })
+  @ApiConflictResponse({ type: HttpErrorResponseDto })
+  @ApiUnprocessableEntityResponse({ type: HttpErrorResponseDto })
+  async run(
+    @Body() dto: ItemImportRunDto,
+    @Req() request: { user?: { sid?: string | null } },
+    @UploadedFile() file?: ImportUpload,
+  ): Promise<Envelope<ItemImportRunPayload>> {
+    const data = await this.itemImportService.run(dto, file);
+    // Open item lists re-read (the interceptor announces only `item-import`).
+    if (data.counts.added > 0) {
+      this.dataChangeService.publish({
+        resource: 'items',
+        method: 'POST',
+        at: Date.now(),
+        originSessionId: request.user?.sid ?? null,
+      });
+    }
+    return {
+      success: true,
+      message: `${data.counts.added} of ${data.counts.sent} row(s) added`,
+      data,
+    };
+  }
+
+  @Post('problem-file')
+  @Version(API_VERSION)
+  @HttpCode(200)
+  @UseInterceptors(FileInterceptor('file', PROBLEM_FILE_UPLOAD))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({ type: ItemImportProblemFileDto })
+  @ApiOperation({
+    summary: 'The rows not imported as an .xlsx, with "Problem" and "Row" in front. Menu 316 VIEW',
+    description:
+      `${FILE_REFUSALS} 400 ITEM_IMPORT_PROBLEMS_INVALID; 409 ITEM_IMPORT_FILE_CHANGED; ` +
+      '403 ITEM_IMPORT_RIGHT_VIEW.',
+  })
+  @ApiProduces(XLSX_CONTENT_TYPE)
+  @ApiOkResponse({ description: 'The workbook bytes (attachment <file>-problems.xlsx).' })
+  @ApiBadRequestResponse({ type: HttpErrorResponseDto })
+  @ApiForbiddenResponse({ type: HttpErrorResponseDto })
+  @ApiConflictResponse({ type: HttpErrorResponseDto })
+  @ApiUnprocessableEntityResponse({ type: HttpErrorResponseDto })
+  async problemFile(
+    @Body() dto: ItemImportProblemFileDto,
+    @Res({ passthrough: true }) response: Response,
+    @UploadedFile() file?: ImportUpload,
+  ): Promise<void> {
+    this.send(response, await this.itemImportService.problemFile(dto, file));
+  }
+
+  private send(response: Response, file: ImportFileBytes): void {
+    const safe = file.fileName.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 120) || 'items.xlsx';
+    response.setHeader('Content-Type', XLSX_CONTENT_TYPE);
+    response.setHeader('Content-Length', String(file.bytes.length));
+    response.setHeader('Content-Disposition', `attachment; filename="${safe}"`);
+    // Built from today's masters and this client's settings: never cached.
+    response.setHeader('Cache-Control', 'no-store');
+    response.end(file.bytes);
+  }
+}

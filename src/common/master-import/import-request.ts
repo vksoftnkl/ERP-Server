@@ -30,8 +30,14 @@ export function rowList(text: string | null | undefined): number[] {
   return out;
 }
 
-/** The problems the problem file takes: `[{ rowNo, text }]`, 1–2,000, or null when not that. */
-export function parseProblemRows(text: string | null | undefined): { rowNo: number; text: string }[] | null {
+/**
+ * The problems the problem file takes: `[{ rowNo, text }]`, 1–`maxRows` (default 2,000; Item
+ * Import P1-E: the master's own row cap, 5,000 for items), or null when not that.
+ */
+export function parseProblemRows(
+  text: string | null | undefined,
+  maxRows: number = IMPORT_MAX_ROWS,
+): { rowNo: number; text: string }[] | null {
   if (!text) {
     return null;
   }
@@ -41,7 +47,7 @@ export function parseProblemRows(text: string | null | undefined): { rowNo: numb
   } catch {
     return null;
   }
-  if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > IMPORT_MAX_ROWS) {
+  if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > maxRows) {
     return null;
   }
   const out: { rowNo: number; text: string }[] = [];
@@ -59,15 +65,19 @@ export function parseProblemRows(text: string | null | undefined): { rowNo: numb
   return out;
 }
 
-/** parseProblemRows, or 400 `<prefix>_PROBLEMS_INVALID`. */
-export function parseProblemsOrRefuse(text: string | null | undefined, codePrefix: string): { rowNo: number; text: string }[] {
-  const problems = parseProblemRows(text);
+/** parseProblemRows, or 400 `<prefix>_PROBLEMS_INVALID` (up to `maxRows`, default 2,000). */
+export function parseProblemsOrRefuse(
+  text: string | null | undefined,
+  codePrefix: string,
+  maxRows: number = IMPORT_MAX_ROWS,
+): { rowNo: number; text: string }[] {
+  const problems = parseProblemRows(text, maxRows);
   if (!problems) {
     throwBadRequest('Problem rows refused', [
       {
         field: 'problems',
         code: `${codePrefix}_PROBLEMS_INVALID`,
-        message: `problems must be JSON [{ "rowNo": <int>, "text": "…" }] with 1–${IMPORT_MAX_ROWS} items`,
+        message: `problems must be JSON [{ "rowNo": <int>, "text": "…" }] with 1–${maxRows} items`,
       },
     ]);
   }

@@ -209,6 +209,14 @@ const RESTORE_CLASH_CODES: Readonly<Record<ItemUniqueField, ItemErrorCode>> = {
 };
 /** Namespace of the advisory locks the unique-key check takes (see assertUniqueKeys). */
 const UNIQUE_LOCK_NAMESPACE = 'inventory.item_master.unique';
+/** The second argument of saveComposite (Item Import plan rev 2, P1-S / II-03). */
+export interface ItemCompositeSaveOptions {
+  /**
+   * The History note of a NEW item, in place of none on its revision row and "Item created"
+   * on its audit row (Item Import: "Imported from <file>, row N"). An update ignores it.
+   */
+  auditNote?: string;
+}
 @Injectable()
 export class ItemsMasterService {
   constructor(
@@ -252,7 +260,10 @@ export class ItemsMasterService {
    * Any failure — including an EAN/reorder row naming a unit the item has no
    * conversion row for — rolls the whole save back, item included.
    */
-  async saveComposite(dto: SaveItemCompositeDto): Promise<ItemCompositePayload> {
+  async saveComposite(
+    dto: SaveItemCompositeDto,
+    options: ItemCompositeSaveOptions = {},
+  ): Promise<ItemCompositePayload> {
     // Item master review point 1 (2026-11-23): the HSN against the GST list and the
     // company's digits, by inventory.hsn_check — before anything is written.
     await this.itemHsnCheck?.assertHsn(dto);
@@ -265,7 +276,7 @@ export class ItemsMasterService {
             childrenFollow: true,
             unitConversions: dto.unit_conversions,
           })
-        : { payload: await this.createItem(dto, tx), before: null };
+        : { payload: await this.createItem(dto, tx, options.auditNote ?? null), before: null };
       const itemId = saved.payload.item_id;
       const children = await this.itemMasterUpdateService.syncChildren(itemId, dto, tx);
       // Kit phase 1 A (plan §6.1 / §6.3): the Made from rows and bulk godown rows, judged on the
@@ -305,7 +316,7 @@ export class ItemsMasterService {
       }
       const item = await this.alignBaseUnit(tx, saved.payload, dto, children.unit_conversions);
       const result = { item, ...children, scheduled_prices, ...recipe };
-      await this.writeItemRevision(tx, before, result);
+      await this.writeItemRevision(tx, before, result, dto.item_id ? null : (options.auditNote ?? null));
       return result;
     }, COMPOSITE_TRANSACTION_OPTIONS);
   }
@@ -323,6 +334,7 @@ export class ItemsMasterService {
     tx: Prisma.TransactionClient,
     before: ItemCompositePayload | null,
     saved: ItemCompositePayload,
+    auditNote: string | null = null,
   ): Promise<void> {
     const after = itemRevisionSnapshot(await this.resolveCompositeNames(saved));
     const was = before ? itemRevisionSnapshot(before) : null;
@@ -338,6 +350,8 @@ export class ItemsMasterService {
         before: was,
         after,
         branchId: saved.item.item_branch_id ?? null,
+        // Item Import plan rev 2 P1-S (II-03): "Imported from <file>, row N" on the History row.
+        ...(auditNote ? { notes: auditNote } : {}),
       },
       tx,
     );
@@ -1080,6 +1094,8 @@ export class ItemsMasterService {
   private async createItem(
     saveItemDto: SaveItemDto,
     tx?: Prisma.TransactionClient,
+    /** The import's row note in place of "Item created" (Item Import P1-S). */
+    auditNote: string | null = null,
   ): Promise<ItemPayload> {
     const itemNameEn = saveItemDto.item_name_en?.trim();
     if (!itemNameEn) {
@@ -1148,7 +1164,7 @@ export class ItemsMasterService {
           originalRecord: null,
           modifiedRecord: payload,
           userId: createdBy,
-          notes: 'Item created',
+          notes: auditNote ?? 'Item created',
         },
         client,
       );

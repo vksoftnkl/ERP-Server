@@ -143,9 +143,12 @@ VALUES
     -- 310 Pending GRNs (20261202130000_grn_pending, mockup-grn-pending-v3 Q1): the desk of posted GRN lines
     -- not yet on a posted bill, right after Purchase Note (196, 4.00). Verbs below.
     ,( 310,    2, 'Pending GRNs'                         , NULL                  , true ,   4.20, NULL, NULL, NULL, true , false)
-    -- ============ &3 Inventory (menu 3, 18 rows) ============
+    -- ============ &3 Inventory (menu 3, 19 rows) ============
     ,(   3, NULL, '&3 Inventory'                         , NULL                  , true ,  30.00, '0', NULL, NULL, true , false)
     ,(  29,    3, 'Items'                                , 'CTRL+I'              , true ,  10.00, NULL, NULL, NULL, true , false)
+    -- 316 Item Import (20261214130000_item_import, plan-item-import-2026-12-14 rev 2 Q1 / Q2): the Excel / CSV
+    -- import of new items, its own right, right after 29 Items. Verbs below.
+    ,( 316,    3, 'Item Import'                          , NULL                  , true ,  11.00, NULL, NULL, NULL, true , false)
     ,(  30,    3, 'Change Selling Price'                 , 'CTRL+G'              , true ,  20.00, NULL, NULL, NULL, true , false)
     -- 298 (20261105120000_cost_price_bulk_change): type the new cost, the selling
     -- prices follow each unit's own rule; grid = ui_table 67. Verbs below.
@@ -633,6 +636,16 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,EXPORT}'
  WHERE menu_id = 315
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Item Import (316, 20261214130000_item_import, plan-item-import-2026-12-14 rev 2 Q2): its own right, ticked per user
+-- (Create on Items 29 does not imply it). VIEW opens the screen, downloads the template, checks a file and saves the
+-- problem rows; CREATE imports. No user_menus rows here: the admin ticks each right (rule 11-20); the migration grants
+-- VIEW + CREATE to VKPOS only, for the tests. The migration sets the same list; this catches a fresh database. Same
+-- guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE}'
+ WHERE menu_id = 316
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

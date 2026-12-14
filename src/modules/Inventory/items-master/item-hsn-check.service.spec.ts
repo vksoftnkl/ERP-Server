@@ -123,3 +123,63 @@ describe('ItemHsnCheckService.assertHsn', () => {
     await expect(service.assertHsn(dto({ item_hsn_code: '' }))).resolves.toBeUndefined();
   });
 });
+
+describe('ItemHsnCheckService — the non-throwing check (Item Import P1-S)', () => {
+  let found: string[];
+  let mode: string;
+  let service: ItemHsnCheckService;
+  let queryRaw: jest.Mock;
+
+  beforeEach(() => {
+    found = ['1006', '100630'];
+    mode = 'WARN';
+    queryRaw = jest.fn((strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join('?');
+      if (sql.includes('EXISTS')) {
+        return Promise.resolve([{ found: found.includes(String(values[0])) }]);
+      }
+      const asked = values[0] as string[];
+      return Promise.resolve(asked.filter((c) => found.includes(c)).map((code) => ({ code })));
+    });
+    service = new ItemHsnCheckService(
+      { $queryRaw: queryRaw } as unknown as PrismaService,
+      { getCompanyId: () => COMPANY, getWorkBranchId: () => null, getDeviceId: () => null, getUserId: () => null } as unknown as RequestContextService,
+      { hsnDigits: jest.fn(() => Promise.resolve({ limit: null, digits: 6 })) } as unknown as StatutoryService,
+      {
+        resolveEffective: jest.fn(() =>
+          Promise.resolve([setting('inventory.hsn_check', mode), setting('inventory.hsn_min_length', '0')]),
+        ),
+      } as unknown as AppSettingValueService,
+    );
+  });
+
+  it('checkHsn answers the problem instead of throwing', async () => {
+    await expect(service.checkHsn('9999', { companyId: COMPANY })).resolves.toMatchObject({
+      mode: 'WARN',
+      problem: { code: 'ITEM_HSN_NOT_IN_LIST' },
+    });
+    await expect(service.checkHsn('1006', { companyId: COMPANY })).resolves.toMatchObject({
+      problem: { code: 'ITEM_HSN_TOO_SHORT' },
+    });
+    await expect(service.checkHsn('100630', { companyId: COMPANY })).resolves.toEqual({ mode: 'WARN', problem: null });
+  });
+
+  it('checkHsn: OFF, or a blank code, has no problem and reads no list', async () => {
+    mode = 'OFF';
+    await expect(service.checkHsn('9999', { companyId: COMPANY })).resolves.toEqual({ mode: 'OFF', problem: null });
+    mode = 'BLOCK';
+    await expect(service.checkHsn('  ', { companyId: COMPANY })).resolves.toEqual({ mode: 'BLOCK', problem: null });
+    expect(queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('ruleFor + codesInList: one read each for a whole file', async () => {
+    await expect(service.ruleFor({ companyId: COMPANY })).resolves.toEqual({ mode: 'WARN', minDigits: 6 });
+    const inList = await service.codesInList(['1006', ' 9999 ', '1006', '']);
+    expect([...inList]).toEqual(['1006']);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(hsnProblem('9999', inList.has('9999'), 6)?.code).toBe('ITEM_HSN_NOT_IN_LIST');
+    mode = 'OFF';
+    await expect(service.ruleFor({ companyId: COMPANY })).resolves.toEqual({ mode: 'OFF', minDigits: 0 });
+    await expect(service.codesInList([])).resolves.toEqual(new Set());
+  });
+});

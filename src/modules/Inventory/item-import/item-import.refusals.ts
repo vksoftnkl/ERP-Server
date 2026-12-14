@@ -1,0 +1,268 @@
+import type { HttpException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import type { ImportColumnSpec } from 'src/common/master-import/import-columns';
+import { addedOnText, wordedProblem } from 'src/common/master-import/import-problems';
+import type { ImportProblem } from 'src/common/master-import/import-types';
+import { nameKey } from 'src/common/party/party-name-offer';
+import type { SaveItemCompositeDto } from '../items-master/dto/save-item-composite.dto';
+import { ItemErrorCode } from '../items-master/types/item-error-codes';
+import { ItemEanErrorCode } from '../items-ean-code-master/types/item-ean-error-codes';
+import { ItemPriceErrorCode } from '../items-price-master/types/item-price-error-codes';
+import { MAIN_BARCODE_KEY, PRICE_KEYS, UNIT_KEYS } from './item-import.columns';
+import type { ItemImportHolders, TaxEntry } from './item-import.lookups';
+import { money } from './item-import.prices';
+import { barcodesOf } from './item-import.rows';
+import { ItemImportErrorCode as Code } from './types/item-import-error-codes';
+
+/**
+ * Item Import rev 1 §4.3 — a refused composite save as row problems, moved out of the service
+ * (review fix batch 14-12) so it can be tested alone: a name / barcode / code / SKU taken since the
+ * check in the import's own words (with who holds it), a More / Unit 2 / Unit 3 barcode taken
+ * (ITEM_EAN_CODE_TAKEN, fix 2), a price below the cess (ITEM_PRICE_NEGATIVE_FIGURE, the backstop of
+ * fix 1), the card's HSN codes as they are, anything else ITEM_IMPORT_ROW_FAILED with the server's
+ * message. `refusalProblems` never throws (fix 5): a failure while reading the refusal is
+ * ROW_FAILED, so one row cannot lose the whole batch answer.
+ */
+
+/** The refused row: the save's object, and its cells as the check showed them (outcome.values). */
+export interface RefusedRow {
+  dto: SaveItemCompositeDto;
+  values: Readonly<Record<string, string>>;
+}
+
+/** What the mapping reads besides the row. */
+export interface RefusalContext {
+  specs: readonly ImportColumnSpec[];
+  taxes: readonly TaxEntry[];
+  /** Who holds these names / codes / SKUs / barcodes now (loadItemHolders of this company). */
+  loadHolders: (input: { names: string[]; codes: string[]; skus: string[]; barcodes: string[] }) => Promise<ItemImportHolders>;
+}
+
+type RefusalDetail = { code?: unknown; field?: unknown; message?: unknown };
+
+const SLOTS = ['a', 'b', 'c', 'd'] as const;
+
+const TAKEN_CODES = new Set<string>([
+  ItemErrorCode.NAME_TAKEN,
+  ItemErrorCode.BARCODE_TAKEN,
+  ItemErrorCode.CODE_TAKEN,
+  ItemErrorCode.SKU_TAKEN,
+  ItemEanErrorCode.CODE_TAKEN,
+]);
+
+function detailsOf(error: HttpException): RefusalDetail[] {
+  const body = error.getResponse();
+  return typeof body === 'object' && body !== null && Array.isArray((body as { errors?: unknown }).errors)
+    ? (body as { errors: RefusalDetail[] }).errors
+    : [];
+}
+
+/** ROW_FAILED with the refusal's own words ("CODE: message"). */
+function rowFailed(code: string, message: string): ImportProblem {
+  return wordedProblem({ severity: 'ERROR', code: Code.ROW_FAILED, message: code ? `${code}: ${message}` : message });
+}
+
+/** Every barcode of the save (the main one, then the EAN rows), as typed. */
+function barcodesOfDto(dto: SaveItemCompositeDto): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const code of [dto.item_default_barcode, ...(dto.ean_codes ?? []).map((ean) => ean.ean_code)]) {
+    const text = typeof code === 'string' ? code.trim() : '';
+    if (text && !seen.has(text.toUpperCase())) {
+      seen.add(text.toUpperCase());
+      out.push(text);
+    }
+  }
+  return out;
+}
+
+/** UPPER(barcode) → the column key it was typed in (the main Barcode, More / Unit 2 / Unit 3 barcodes). */
+function barcodeKeys(values: Readonly<Record<string, string>>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const key of [MAIN_BARCODE_KEY, UNIT_KEYS.barcodes(1), UNIT_KEYS.barcodes(2), UNIT_KEYS.barcodes(3)]) {
+    const shown = values[key] ?? '';
+    const codes = key === MAIN_BARCODE_KEY ? (shown.trim() ? [shown.trim()] : []) : barcodesOf(shown);
+    for (const code of codes) {
+      if (!out.has(code.toUpperCase())) out.set(code.toUpperCase(), key);
+    }
+  }
+  return out;
+}
+
+const dec = (value: unknown): Prisma.Decimal => {
+  try {
+    return new Prisma.Decimal(typeof value === 'number' || typeof value === 'string' ? value : 0);
+  } catch {
+    return new Prisma.Decimal(0);
+  }
+};
+
+/** The unit number (1 = base, 2, 3 by holds) of each unit of the save. */
+function unitNumbers(dto: SaveItemCompositeDto): Map<string, 1 | 2 | 3> {
+  const out = new Map<string, 1 | 2 | 3>();
+  const baseId = dto.item_base_unit_id ?? null;
+  if (baseId) out.set(baseId, 1);
+  const others = (dto.unit_conversions ?? [])
+    .filter((row) => row.iuc_unit_id && row.iuc_unit_id !== baseId)
+    .sort((a, b) => dec(a.iuc_to_base_factor).comparedTo(dec(b.iuc_to_base_factor)));
+  others.forEach((row, index) => {
+    if (index < 2) out.set(row.iuc_unit_id, (index + 2) as 2 | 3);
+  });
+  return out;
+}
+
+/**
+ * The backstop of review fix 1: the price lines of the save whose w/o tax figure is below 0, each as
+ * PRICE_BELOW_CESS on the with-tax column (the check raises the same before any save).
+ */
+function belowCessProblems(dto: SaveItemCompositeDto, ctx: RefusalContext, column: (key: string) => string): ImportProblem[] {
+  const tax = ctx.taxes.find((entry) => entry.id === dto.item_default_tax_id);
+  const cess = money(tax?.cessQty ?? new Prisma.Decimal(0));
+  const numbers = unitNumbers(dto);
+  const out: ImportProblem[] = [];
+  for (const line of (dto.prices ?? []) as unknown as Record<string, unknown>[]) {
+    const n = numbers.get(String(line.ipm_uc_unit_id ?? ''));
+    if (!n) continue;
+    const pairs: [string, string, string][] = [
+      ['ipm_cost_price', 'ipm_cost_wot', PRICE_KEYS.cost(n)],
+      ...SLOTS.map((slot): [string, string, string] => [`ipm_sales_price_${slot}`, `ipm_price_${slot}_wot`, PRICE_KEYS.price(n, slot)]),
+    ];
+    for (const [priceField, wotField, key] of pairs) {
+      if (dec(line[wotField]).lessThan(0)) {
+        out.push(
+          wordedProblem({
+            severity: 'ERROR',
+            code: Code.PRICE_BELOW_CESS,
+            field: key,
+            column: column(key),
+            params: { value: money(dec(line[priceField])), cess },
+          }),
+        );
+      }
+    }
+  }
+  return out;
+}
+
+/** The refusal as row problems; may throw (a holder lookup) — `refusalProblems` is the safe one. */
+export async function problemsOfRefusal(error: HttpException, row: RefusedRow, ctx: RefusalContext): Promise<ImportProblem[]> {
+  const errors = detailsOf(error);
+  if (errors.length === 0) {
+    return [wordedProblem({ severity: 'ERROR', code: Code.ROW_FAILED, message: error.message })];
+  }
+  const { dto } = row;
+  const allBarcodes = barcodesOfDto(dto);
+  const holders = errors.some((detail) => typeof detail.code === 'string' && TAKEN_CODES.has(detail.code))
+    ? await ctx.loadHolders({
+        names: [dto.item_name_en],
+        codes: dto.item_code ? [dto.item_code] : [],
+        skus: dto.item_sku ? [dto.item_sku] : [],
+        barcodes: allBarcodes,
+      })
+    : null;
+  const column = (key: string) => ctx.specs.find((spec) => spec.key === key)?.header.replace(/\s*\*$/, '') ?? key;
+  return errors.flatMap((detail): ImportProblem[] => {
+    const code = typeof detail.code === 'string' ? detail.code : '';
+    const message = typeof detail.message === 'string' ? detail.message : error.message;
+    switch (code) {
+      case ItemErrorCode.NAME_TAKEN: {
+        const holder = holders?.names.get(nameKey(dto.item_name_en)) ?? holders?.names.values().next().value;
+        return [
+          wordedProblem({
+            severity: 'DUPLICATE',
+            code: Code.ALREADY_ITEM,
+            field: 'item_name_en',
+            column: column('item_name_en'),
+            params: { addedOn: addedOnText(holder?.createdOn ?? null) },
+          }),
+        ];
+      }
+      case ItemErrorCode.BARCODE_TAKEN: {
+        const main = dto.item_default_barcode ?? '';
+        return [
+          wordedProblem({
+            severity: 'ERROR',
+            code: Code.BARCODE_TAKEN,
+            field: MAIN_BARCODE_KEY,
+            column: column(MAIN_BARCODE_KEY),
+            params: {
+              value: main,
+              holder: holders?.barcodes.get(main.trim().toUpperCase()) ?? holders?.barcodes.values().next().value ?? '',
+            },
+          }),
+        ];
+      }
+      case ItemEanErrorCode.CODE_TAKEN: {
+        // Review fix 2: a More / Unit 2 / Unit 3 barcode put on another item between the check and
+        // the save — each one now held, on the column it was typed in.
+        const keys = barcodeKeys(row.values);
+        const taken = allBarcodes.filter((barcode) => holders?.barcodes.has(barcode.toUpperCase()));
+        if (taken.length === 0) {
+          return [rowFailed(code, message)];
+        }
+        return taken.map((barcode) => {
+          const key = keys.get(barcode.toUpperCase()) ?? UNIT_KEYS.barcodes(1);
+          return wordedProblem({
+            severity: 'ERROR',
+            code: Code.BARCODE_TAKEN,
+            field: key,
+            column: column(key),
+            params: { value: barcode, holder: holders!.barcodes.get(barcode.toUpperCase())! },
+          });
+        });
+      }
+      case ItemErrorCode.CODE_TAKEN:
+      case ItemErrorCode.SKU_TAKEN: {
+        const key = code === ItemErrorCode.CODE_TAKEN ? 'item_code' : 'item_sku';
+        const value = (key === 'item_code' ? dto.item_code : dto.item_sku) ?? '';
+        const map = key === 'item_code' ? holders?.codes : holders?.skus;
+        return [
+          wordedProblem({
+            severity: 'ERROR',
+            code: Code.VALUE_TAKEN,
+            field: key,
+            column: column(key),
+            params: { value, holder: map?.get(value.trim().toLowerCase()) ?? map?.values().next().value ?? '' },
+          }),
+        ];
+      }
+      case ItemPriceErrorCode.NEGATIVE_FIGURE: {
+        // Review fix 1 backstop: should never come, the check refuses a price below the cess first.
+        const located = belowCessProblems(dto, ctx, column);
+        return located.length > 0 ? located : [rowFailed(code, message)];
+      }
+      case ItemErrorCode.HSN_NOT_IN_LIST:
+      case ItemErrorCode.HSN_TOO_SHORT:
+        return [wordedProblem({ severity: 'ERROR', code, field: 'item_hsn_code', column: column('item_hsn_code') })];
+      default:
+        return [rowFailed(code, message)];
+    }
+  });
+}
+
+/**
+ * Review fix 5 — the refusal as row problems, never a throw: when reading the refusal fails (the
+ * holder lookup, an odd body), the row is ROW_FAILED with the refusal's own words and `onFail` is
+ * told (the service logs it). The rest of the batch carries on.
+ */
+export async function refusalProblems(
+  error: HttpException,
+  row: RefusedRow,
+  ctx: RefusalContext,
+  onFail?: (failure: unknown) => void,
+): Promise<ImportProblem[]> {
+  try {
+    return await problemsOfRefusal(error, row, ctx);
+  } catch (failure) {
+    onFail?.(failure);
+    let first: RefusalDetail | undefined;
+    try {
+      first = detailsOf(error)[0];
+    } catch {
+      first = undefined;
+    }
+    const code = typeof first?.code === 'string' ? first.code : '';
+    const message = typeof first?.message === 'string' ? first.message : error.message;
+    return [rowFailed(code, message)];
+  }
+}

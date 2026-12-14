@@ -397,6 +397,27 @@ describe('ItemsMasterService composite endpoints', () => {
     expect(result.reorders).toHaveLength(1);
   });
 
+  it('Item Import P1-S: options.auditNote goes on the History row and the create audit row; none without it', async () => {
+    prisma.itemMaster.create.mockResolvedValue(makeItemRecord());
+    await service.saveComposite(fullCompositeDto(), { auditNote: 'Imported from items.xlsx, row 7' });
+    const [revision] = (auditLogService.logDocumentRevision as jest.Mock).mock.calls[0] as [Record<string, unknown>];
+    expect(revision).toMatchObject({ before: null, notes: 'Imported from items.xlsx, row 7' });
+    const created = (auditLogService.logEntityChange as jest.Mock).mock.calls.find(
+      ([entry]: [{ action?: string }]) => entry.action === 'New',
+    ) as [{ notes?: string }] | undefined;
+    expect(created?.[0].notes).toBe('Imported from items.xlsx, row 7');
+
+    (auditLogService.logDocumentRevision as jest.Mock).mockClear();
+    (auditLogService.logEntityChange as jest.Mock).mockClear();
+    await service.saveComposite(fullCompositeDto());
+    const [plain] = (auditLogService.logDocumentRevision as jest.Mock).mock.calls[0] as [Record<string, unknown>];
+    expect(plain).not.toHaveProperty('notes');
+    const plainCreated = (auditLogService.logEntityChange as jest.Mock).mock.calls.find(
+      ([entry]: [{ action?: string }]) => entry.action === 'New',
+    ) as [{ notes?: string }] | undefined;
+    expect(plainCreated?.[0].notes).toBe('Item created');
+  });
+
   it('saves children in dependency order: unit conversions, then prices, then EAN codes', async () => {
     prisma.itemMaster.create.mockResolvedValue(makeItemRecord());
     const order: string[] = [];

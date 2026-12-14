@@ -13,6 +13,22 @@ import {
 describe('master import row problems (Supplier Import plan rev 1 §5.0)', () => {
   afterEach(() => setErrorWording([], null));
 
+  it('Item Import P1-E: a severity=ERROR variant is picked by the problem severity', () => {
+    setErrorWording(
+      [
+        { code: 'X_BELOW', lang: 'en', variant: '', title: 'Below', line: '{column} low', todo: 'Imports after your Yes.' },
+        { code: 'X_BELOW', lang: 'en', variant: 'severity=ERROR', title: 'Below', line: '{column} low', todo: 'Raise it.' },
+      ] as never,
+      null,
+    );
+    expect(wordedProblem({ severity: 'WARNING', code: 'X_BELOW', column: 'Retail price' }).todo).toBe('Imports after your Yes.');
+    expect(wordedProblem({ severity: 'ERROR', code: 'X_BELOW', column: 'Retail price' }).todo).toBe('Raise it.');
+    // The severity is not a param: the answer keeps only column / params.
+    expect(wordedProblem({ severity: 'ERROR', code: 'X_BELOW', column: 'Retail price' }).params).toEqual({
+      column: 'Retail price',
+    });
+  });
+
   it('words a problem from the catalogue, the column as a placeholder', () => {
     setErrorWording(
       [{ code: 'X_TOO_LONG', lang: 'en', variant: '', title: 'Too long', line: '{column} over {max}', todo: 'Cut it' }] as never,

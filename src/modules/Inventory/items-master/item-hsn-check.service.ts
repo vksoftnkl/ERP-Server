@@ -58,6 +58,33 @@ export function hsnProblem(code: string, inList: boolean, minDigits: number): Hs
   return null;
 }
 
+/** What the company's HSN check asks (Item Import plan rev 2 P1-S): the mode and the digits. */
+export interface HsnCheckRule {
+  mode: HsnCheckMode;
+  /** The law's digits for the company's turnover, or inventory.hsn_min_length when more. */
+  minDigits: number;
+}
+
+/** The scope a check is judged in: the item's company, the branch its settings resolve at. */
+export interface HsnCheckScope {
+  companyId: string;
+  branchId?: string | null;
+  deviceId?: string | null;
+  userId?: string | null;
+}
+
+/** The answer of the non-throwing check: the mode, and what is wrong (null = nothing, or OFF). */
+export interface HsnCheckResult {
+  mode: HsnCheckMode;
+  problem: HsnProblem | null;
+}
+
+/** inventory.hsn_min_length as the resolver answers it (blank or not a number = 0). */
+function ownMinLength(effective: readonly AppSettingEffectiveItem[]): number {
+  const own = Number.parseInt(effective.find((e) => e.asdKey === HSN_MIN_LENGTH_SETTING_KEY)?.value ?? '0', 10);
+  return Number.isNaN(own) ? 0 : own;
+}
+
 /** Today in India (the law rows are dated in IST). */
 function istToday(now: Date = new Date()): string {
   return new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10);
@@ -79,25 +106,12 @@ export class ItemHsnCheckService {
     if (!code || !companyId) {
       return;
     }
-    const effective = await this.appSettingValueService.resolveEffective({
+    const { mode, problem } = await this.checkHsn(code, {
       companyId,
-      branchId: dto.item_branch_id || this.requestContext.getWorkBranchId() || undefined,
-      deviceId: this.requestContext.getDeviceId() ?? undefined,
-      userId: this.requestContext.getUserId() ?? undefined,
+      branchId: dto.item_branch_id || this.requestContext.getWorkBranchId() || null,
+      deviceId: this.requestContext.getDeviceId() ?? null,
+      userId: this.requestContext.getUserId() ?? null,
     });
-    const mode = resolveHsnCheckMode(effective);
-    if (mode === 'OFF') {
-      return;
-    }
-    const rows = await this.prisma.$queryRaw<{ found: boolean }[]>`
-      SELECT EXISTS (SELECT 1 FROM fixed.hsn_master WHERE hsn_code = ${code} AND hsn_is_active) AS found`;
-    const { digits } = await this.statutory.hsnDigits(companyId, istToday());
-    const ownMin = Number.parseInt(
-      effective.find((e) => e.asdKey === HSN_MIN_LENGTH_SETTING_KEY)?.value ?? '0',
-      10,
-    );
-    const minDigits = Math.max(digits ?? 0, Number.isNaN(ownMin) ? 0 : ownMin);
-    const problem = hsnProblem(code, rows[0]?.found === true, minDigits);
     if (!problem || (mode === 'WARN' && dto.item_hsn_confirmed === true)) {
       return;
     }
@@ -113,5 +127,59 @@ export class ItemHsnCheckService {
         confirmable: mode === 'WARN',
       },
     ]);
+  }
+
+  /**
+   * Item Import plan rev 2 P1-S (II-04): the same check without throwing — the mode, and what is
+   * wrong with `code` (null when nothing is, when the code is blank, or when the check is OFF).
+   * assertHsn is this plus the refusal.
+   */
+  async checkHsn(code: string, scope: HsnCheckScope): Promise<HsnCheckResult> {
+    const trimmed = code.trim();
+    const effective = await this.effectiveOf(scope);
+    const mode = resolveHsnCheckMode(effective);
+    if (mode === 'OFF' || !trimmed) {
+      return { mode, problem: null };
+    }
+    const rows = await this.prisma.$queryRaw<{ found: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM fixed.hsn_master WHERE hsn_code = ${trimmed} AND hsn_is_active) AS found`;
+    const { digits } = await this.statutory.hsnDigits(scope.companyId, istToday());
+    const minDigits = Math.max(digits ?? 0, ownMinLength(effective));
+    return { mode, problem: hsnProblem(trimmed, rows[0]?.found === true, minDigits) };
+  }
+
+  /**
+   * For many codes at once (an import): the company's rule, read once. Pair it with
+   * `codesInList` and the pure `hsnProblem` — one query for a whole file, not one per row.
+   */
+  async ruleFor(scope: HsnCheckScope): Promise<HsnCheckRule> {
+    const effective = await this.effectiveOf(scope);
+    const mode = resolveHsnCheckMode(effective);
+    if (mode === 'OFF') {
+      return { mode, minDigits: 0 };
+    }
+    const { digits } = await this.statutory.hsnDigits(scope.companyId, istToday());
+    return { mode, minDigits: Math.max(digits ?? 0, ownMinLength(effective)) };
+  }
+
+  /** Which of `codes` the GST list holds (active rows), in one query. */
+  async codesInList(codes: readonly string[]): Promise<Set<string>> {
+    const wanted = [...new Set(codes.map((c) => c.trim()).filter((c) => c !== ''))];
+    if (wanted.length === 0) {
+      return new Set();
+    }
+    const rows = await this.prisma.$queryRaw<{ code: string }[]>`
+      SELECT DISTINCT hsn_code AS code FROM fixed.hsn_master
+       WHERE hsn_code = ANY(${wanted}::text[]) AND hsn_is_active`;
+    return new Set(rows.map((row) => row.code));
+  }
+
+  private effectiveOf(scope: HsnCheckScope): Promise<AppSettingEffectiveItem[]> {
+    return this.appSettingValueService.resolveEffective({
+      companyId: scope.companyId,
+      branchId: scope.branchId || undefined,
+      deviceId: scope.deviceId ?? undefined,
+      userId: scope.userId ?? undefined,
+    });
   }
 }

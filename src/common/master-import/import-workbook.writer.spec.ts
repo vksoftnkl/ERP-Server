@@ -92,4 +92,24 @@ describe('problemFileRows (Supplier Import plan rev 1 §5.0)', () => {
       ['Name taken', 3, 'Ganesh', null, null, null],
     ]);
   });
+
+  it('Item Import P1-E: the list validations cover `dataRows` rows (default 2,000)', async () => {
+    const spec = (dataRows?: number) => ({
+      sheetName: 'Items',
+      columns: [
+        { header: 'Item name', shaded: true, textFormat: false },
+        { header: 'Base unit', shaded: true, textFormat: false, listName: 'Units' },
+      ],
+      lists: { sheetName: 'Lists', lists: [{ name: 'Units', values: ['PCS', 'BOX'] }] },
+      ...(dataRows ? { dataRows } : {}),
+    });
+    const ranges = async (dataRows?: number) => {
+      const wb = await load(await writeImportWorkbook(spec(dataRows)));
+      const model = (wb.getWorksheet('Items') as unknown as { dataValidations: { model: Record<string, unknown> } })
+        .dataValidations.model;
+      return Object.keys(model);
+    };
+    expect((await ranges()).join(' ')).toContain('B2001');
+    expect((await ranges(5000)).join(' ')).toContain('B5001');
+  });
 });

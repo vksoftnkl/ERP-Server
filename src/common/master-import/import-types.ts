@@ -23,9 +23,20 @@ export type ImportColumnKind =
 
 /**
  * Where a value the file did not hold came from. 'LOYALTY' (Customer Import Addendum L, 05-12):
- * Allow loyalty set Yes because the row has opening points or a card.
+ * Allow loyalty set Yes because the row has opening points or a card. Item Import plan rev 2
+ * P1-E (decision 26): 'GROUP' / 'CATEGORY' = the item group's / category's default Tax, HSN or
+ * Unit; 'TAX' = a price worked out from its "w/o tax" twin (or the twin from it) at the item's GST.
  */
-export type ImportFilled = 'GSTIN' | 'DEFAULT' | 'CARD' | 'RULE' | 'RENAMED' | 'LOYALTY';
+export type ImportFilled =
+  | 'GSTIN'
+  | 'DEFAULT'
+  | 'CARD'
+  | 'RULE'
+  | 'RENAMED'
+  | 'LOYALTY'
+  | 'GROUP'
+  | 'CATEGORY'
+  | 'TAX';
 
 /** One problem of a row (or a file-level note), worded on the server (§4.0). */
 export interface ImportProblem {

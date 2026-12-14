@@ -11,7 +11,7 @@ import type { ImportSheet, RawCell } from './import-types';
  * columns are text-formatted, so Excel keeps "09843011223" as typed.
  */
 
-/** The data rows a template is formatted for (rows 2–2001). */
+/** The data rows a template is formatted for (rows 2–2001), unless the spec says `dataRows`. */
 export const TEMPLATE_DATA_ROWS = 2000;
 
 const HEADER_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9D9D9' } };
@@ -42,6 +42,11 @@ export interface WorkbookSpec {
   lead?: string[];
   /** Data rows, one value per lead column then per template column. */
   rows?: RawCell[][];
+  /**
+   * Item Import P1-E: the data rows the list validations cover (rows 2 to dataRows + 1); default
+   * TEMPLATE_DATA_ROWS (2,000), the master's row cap (5,000 for items).
+   */
+  dataRows?: number;
 }
 
 function columnLetter(index: number): string {
@@ -107,7 +112,7 @@ export async function writeImportWorkbook(spec: WorkbookSpec): Promise<Buffer> {
 
   if (spec.lists) {
     const listSheet = workbook.addWorksheet(spec.lists.sheetName);
-    const lastDataRow = Math.max(TEMPLATE_DATA_ROWS, (spec.rows ?? []).length) + 1;
+    const lastDataRow = Math.max(spec.dataRows ?? TEMPLATE_DATA_ROWS, (spec.rows ?? []).length) + 1;
     spec.lists.lists.forEach((list, listIndex) => {
       const letter = columnLetter(listIndex);
       listSheet.getCell(`${letter}1`).value = list.name;

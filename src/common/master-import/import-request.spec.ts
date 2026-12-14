@@ -68,6 +68,18 @@ describe('master import request parts (Supplier Import plan rev 1 §5.0)', () =>
     expect(parseProblemRows('nope')).toBeNull();
   });
 
+  it('Item Import P1-E: the problem rows take the master cap (default 2,000)', () => {
+    const many = JSON.stringify(Array.from({ length: 2001 }, (_, i) => ({ rowNo: i + 2, text: 'x' })));
+    expect(parseProblemRows(many)).toBeNull();
+    expect(parseProblemRows(many, 5000)).toHaveLength(2001);
+    const { status, body } = bodyOf(() => parseProblemsOrRefuse('[]', 'ITEM_IMPORT', 5000));
+    expect(status).toBe(400);
+    expect(body).toMatchObject({
+      errors: [{ code: 'ITEM_IMPORT_PROBLEMS_INVALID', message: 'problems must be JSON [{ "rowNo": <int>, "text": "…" }] with 1–5000 items' }],
+    });
+    expect(parseProblemsOrRefuse(many, 'ITEM_IMPORT', 5000)).toHaveLength(2001);
+  });
+
   it('refuses bad problem rows with <prefix>_PROBLEMS_INVALID', () => {
     const { status, body } = bodyOf(() => parseProblemsOrRefuse('[]', 'SUPPLIER_IMPORT'));
     expect(status).toBe(400);

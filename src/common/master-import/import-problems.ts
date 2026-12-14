@@ -37,7 +37,9 @@ export function wordedProblem(input: {
     column: input.column ?? null,
     ...(Object.keys(params).length > 0 ? { params } : {}),
   };
-  const words = wordingFor({ code: input.code, field: input.field ?? undefined, params });
+  // Item Import P1-E: the severity too, so a code worded per severity (a `severity=ERROR` variant,
+  // ITEM_IMPORT_PRICE_BELOW_COST under "restrict") picks its own words. No other row has one.
+  const words = wordingFor({ code: input.code, field: input.field ?? undefined, severity: input.severity, params });
   if (words) {
     problem.title = words.title;
     problem.line = words.line;

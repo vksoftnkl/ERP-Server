@@ -27,5 +27,8 @@ import { ItemRecipeModule } from '../item-recipe/item-recipe.module';
   ],
   controllers: [ItemsMasterController],
   providers: [ItemsMasterService, ItemMasterUpdateService, ItemHsnCheckService, ItemExceptionFilter],
+  // Item Import (menu 316) plan rev 2 P1-S (II-04): the import saves each row through the
+  // card's own saveComposite and judges the HSN with the card's check, without throwing.
+  exports: [ItemsMasterService, ItemHsnCheckService],
 })
 export class ItemsMasterModule {}
