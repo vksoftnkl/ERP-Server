@@ -49,6 +49,13 @@ export const envValidationSchema = Joi.object({
     })
     .allow('')
     .optional(),
+  // Ask NexERP: the AI's own read-only DB login (owner D1). Optional; unset = AI SQL is off.
+  DATABASE_AI_URL: Joi.string()
+    .uri({
+      scheme: ['postgres', 'postgresql'],
+    })
+    .allow('')
+    .optional(),
   DB_HOST: Joi.string().default('localhost'),
   DB_PORT: Joi.number().port().default(5432),
   DB_USER: Joi.string().default('erp_app'),
@@ -120,4 +127,9 @@ export const envValidationSchema = Joi.object({
   // the boot (SERVER_ROLE: anything but SITE / LIVE runs as SITE with a warning, decision 58).
   SERVER_ROLE: Joi.string().allow('').optional(),
   CLOCK_INTERNET_URL: Joi.string().allow('').optional(),
+  // Ask NexERP — all optional; no key = asking is "not set up".
+  ANTHROPIC_API_KEY: Joi.string().allow('').optional(),
+  AI_MODEL: Joi.string().allow('').optional(),
+  AI_TIMEOUT_MS: Joi.number().integer().min(5000).max(600000).empty('').optional(),
+  AI_ALLOW_FAKE: Joi.boolean().empty('').optional(),
 });

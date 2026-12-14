@@ -79,6 +79,13 @@
 -- one always sent and compared as text; times as IST 12-hour text. Its 26 columns are in
 -- Grid_Columns.sql.
 --
+-- 236 AI ASK - RECENT QUESTIONS and 237 AI ASK - SAVED REPORTS (Ask NexERP, menu 315) as migration
+-- 20261213400000_ai_report inserts them; run by the module's own routes (GET /ai-report/asks,
+-- /ai-report/reports). 236 lists the login's own ASK / FOLLOW_UP rows of audit.ai_ask_log, newest
+-- first (tokens icompany_id, iuser_id); 237 the company's live public.ai_saved_report rows by name
+-- (token icompany_id). Tokens always sent and compared as text; times as IST 12-hour text, the hidden
+-- sort keys as IST ISO text. Their 8 / 7 columns are in Grid_Columns.sql.
+--
 -- grid_sql is user-configurable SQL executed by the grid "run" endpoint through the
 -- read-only pool, with p_* named tokens bound as parameters (bindGridParams). It is
 -- dollar-quoted below ($seed$...$seed$) so quotes and newlines survive verbatim --
@@ -6984,6 +6991,31 @@ SELECT b.bl_id::text AS bl_id,
  WHERE ('isearch' = ''
         OR concat_ws(' ', b.bl_code, b.bl_message, b.bl_doc_no, b.bl_route, u.usr_login_name) ILIKE '%' || 'isearch' || '%')
  ORDER BY row_rank$seed$)
+    ,(236, 'AI ASK - RECENT QUESTIONS', 'Ask NexERP (menu 315, plan-ask-nexerp-2026-12-13 3.5): the login''s own questions and follow-ups (audit.ai_ask_log kinds ASK, FOLLOW_UP) in this company, newest first. Run by GET /ai-report/asks. Tokens (send both, compared as text): icompany_id, iuser_id (the login, set by the server). Search: question. asked_on_text is IST 12-hour text; asked_on is the IST sort key. Hidden: ask_id, asked_on, kind, state.', 'asked_on', 'Descending', 'Desktop', true , false, 'system', $seed$SELECT l.ail_id::text AS ask_id,
+       l.ail_question AS question,
+       l.ail_kind AS kind,
+       l.ail_state AS state,
+       COALESCE(l.ail_outcome, '') AS outcome,
+       l.ail_row_count AS row_count,
+       to_char(l.ail_asked_on AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS asked_on,
+       to_char(l.ail_asked_on AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH12:MI AM') AS asked_on_text
+  FROM audit.ai_ask_log l
+ WHERE l.ail_company_id::text = 'icompany_id'
+   AND l.ail_user_id::text = 'iuser_id'
+   AND l.ail_kind IN ('ASK', 'FOLLOW_UP')
+ ORDER BY l.ail_asked_on DESC, l.ail_id DESC$seed$)
+    ,(237, 'AI ASK - SAVED REPORTS', 'Ask NexERP (menu 315, plan-ask-nexerp-2026-12-13 3.5): the company''s saved reports (public.ai_saved_report, not deleted), by name. Run by GET /ai-report/reports. Token (compared as text): icompany_id. Search: name. Saved by = the user''s display name, else the login name. saved_on_text is IST 12-hour text; saved_on is the IST sort key. Hidden: report_id, title, question, saved_on.', 'name', 'Ascending', 'Desktop', true , false, 'system', $seed$SELECT r.asr_id::text AS report_id,
+       r.asr_name AS name,
+       r.asr_title AS title,
+       r.asr_question AS question,
+       COALESCE(NULLIF(btrim(u.usr_display_name), ''), u.usr_login_name, '') AS saved_by,
+       to_char(r.asr_created_on AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS saved_on,
+       to_char(r.asr_created_on AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH12:MI AM') AS saved_on_text
+  FROM public.ai_saved_report r
+  LEFT JOIN public.user_master u ON u.usr_id = r.asr_created_by
+ WHERE r.asr_company_id::text = 'icompany_id'
+   AND r.asr_is_deleted = false
+ ORDER BY lower(r.asr_name), r.asr_created_on$seed$)
 ON CONFLICT (grid_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

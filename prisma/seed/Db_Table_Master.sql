@@ -25,7 +25,7 @@
 -- Ids are written out, in blocks of 100 per module (1xx core, 2xx UI, 3xx
 -- audit/system, 4xx accounts, 5xx till, 6xx sales, 7xx loyalty, 8xx purchase,
 -- 9xx inventory, 10xx stock, 11xx GST, 12xx print, 13xx transport, 14xx
--- WhatsApp), so a new table takes a free id in its module's block.
+-- WhatsApp, 15xx AI), so a new table takes a free id in its module's block.
 --
 -- A NEW TABLE: add its row here in the same change as its migration. Until
 -- then public.v_db_table_master_drift lists it as UNREGISTERED and
@@ -327,7 +327,11 @@ SELECT v.id, v.sch, v.tbl, v.parent, v.name, v.kind, v.module, v.prefix, v.sync_
     -- on purpose: they describe this server's link to wa-relay and never push to a cloud.
     (1401, 'public',     'wa_connection',              NULL,  'WhatsApp Connection',              'SETTING',     'WHATSAPP',  'wac_',              NULL,                       307,   'EDITABLE',    NULL,  true,   'This server''s link to wa-relay, one live row per company: state, shop code, install key (encrypted), the connected number, the event cursor and the poll lease. Never syncs.'),
     (1402, 'public',     'wa_template',                NULL,  'WhatsApp Template',                'METADATA',    'WHATSAPP',  'wat_',              NULL,                       307,   'DERIVED',     NULL,  true,   'Mirror of the relay''s message templates per company (name x language), with Meta''s approval status. Never syncs.'),
-    (1403, 'public',     'wa_message_log',             NULL,  'WhatsApp Message Log',             'LOG',         'WHATSAPP',  'wml_',              'wml_sync_date',            309,   'EDITABLE',    NULL,  true,   'One row per WhatsApp send try (bill, order, receipt, payment reminder, test) with its statuses, reason and cost; details purged after whatsapp.log_retention_years.')
+    (1403, 'public',     'wa_message_log',             NULL,  'WhatsApp Message Log',             'LOG',         'WHATSAPP',  'wml_',              'wml_sync_date',            309,   'EDITABLE',    NULL,  true,   'One row per WhatsApp send try (bill, order, receipt, payment reminder, test) with its statuses, reason and cost; details purged after whatsapp.log_retention_years.'),
+    -- 1500s AI (20261213400000_ai_report, plan admin/ai-assistant/plan-ask-nexerp-2026-12-13 §3.3): Ask NexERP,
+    -- menu 315. Both tables push to the cloud (Q16).
+    (1501, 'audit',      'ai_ask_log',                 NULL,  'AI Ask Log',                       'LOG',         'AI',        'ail_',              'ail_sync_date',            315,   'DERIVED',     365,   true,   'One row per Ask NexERP question, follow-up, re-run or saved-report run: the question, the AI''s SQL (never the rows), row count, times, tokens, cost, outcome. Written by the server; pushed to the cloud.'),
+    (1502, 'public',     'ai_saved_report',            NULL,  'AI Saved Report',                  'METADATA',    'AI',        'asr_',              'asr_sync_date',            315,   'EDITABLE',    NULL,  true,   'A question and its checked SQL saved from Ask NexERP; runs again without the AI. Company-wide; no unique name (two offline branches may both save one).')
   ) AS v(id, sch, tbl, parent, name, kind, module, prefix, sync_col, menu, write_mode, keep_days, active, descr)
  WHERE to_regclass(format('%I.%I', v.sch, v.tbl)) IS NOT NULL
 ON CONFLICT (dtm_id) DO UPDATE SET

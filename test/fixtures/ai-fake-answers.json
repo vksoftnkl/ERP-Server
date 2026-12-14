@@ -1,0 +1,645 @@
+{
+  "version": 1,
+  "about": "Ask NexERP fake answers (plan §4.5). A question 'ZT-FAKE: <key>' is answered from here when NODE_ENV is not production and AI_ALLOW_FAKE=true. Keys are lower case. Also: 'ZT-FAKE: sql: <query>' (bad then the fixed good query) and 'ZT-FAKE: sql-always: <query>' (the same query both tries). {{previousSql}} / {{steps}} are filled from the follow-up thread.",
+  "answers": {
+    "count bills": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Posted bills",
+        "counts": "posted sale bills and returns · all branches",
+        "sql": "SELECT count(*) FILTER (WHERE doc_kind = 'BILL') AS bills, count(*) FILTER (WHERE doc_kind = 'RETURN') AS returns, round(sum(taxable_value), 2) AS net_sales FROM sales_bill",
+        "columns": [
+          {
+            "field": "bills",
+            "header": "Bills",
+            "type": "count",
+            "align": "right",
+            "total": "sum"
+          },
+          {
+            "field": "returns",
+            "header": "Returns",
+            "type": "count",
+            "align": "right",
+            "total": "sum"
+          },
+          {
+            "field": "net_sales",
+            "header": "Net sales",
+            "type": "money",
+            "align": "right",
+            "total": "sum"
+          }
+        ],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": ""
+      }
+    },
+    "sales by branch": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Sales by branch — all dates",
+        "counts": "posted sale bills and returns · net value after discount, before GST · returns taken off",
+        "sql": "SELECT branch_name, count(*) FILTER (WHERE doc_kind = 'BILL') AS bills, round(sum(taxable_value), 2) AS net_sales, round(sum(net_value), 2) AS total_with_gst FROM sales_bill GROUP BY branch_name ORDER BY net_sales DESC",
+        "columns": [
+          {
+            "field": "branch_name",
+            "header": "Branch",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          },
+          {
+            "field": "bills",
+            "header": "Bills",
+            "type": "count",
+            "align": "right",
+            "total": "sum"
+          },
+          {
+            "field": "net_sales",
+            "header": "Net sales",
+            "type": "money",
+            "align": "right",
+            "total": "sum"
+          },
+          {
+            "field": "total_with_gst",
+            "header": "Total with GST",
+            "type": "money",
+            "align": "right",
+            "total": "sum"
+          }
+        ],
+        "chart": {
+          "type": "bar",
+          "labelField": "branch_name",
+          "valueField": "net_sales"
+        },
+        "reply": ""
+      }
+    },
+    "top items": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Top 10 items sold — all dates",
+        "counts": "posted sale bills and returns · net value · returns taken off · ranked by value",
+        "sql": "SELECT item_name, unit_name, round(sum(qty_sold), 3) AS qty, round(sum(taxable_value), 2) AS value FROM sales_line GROUP BY item_name, unit_name ORDER BY value DESC LIMIT 10",
+        "columns": [
+          {
+            "field": "item_name",
+            "header": "Item",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          },
+          {
+            "field": "unit_name",
+            "header": "Unit",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          },
+          {
+            "field": "qty",
+            "header": "Qty",
+            "type": "qty",
+            "align": "right",
+            "total": "none"
+          },
+          {
+            "field": "value",
+            "header": "Value",
+            "type": "money",
+            "align": "right",
+            "total": "sum"
+          }
+        ],
+        "chart": {
+          "type": "hbar",
+          "labelField": "item_name",
+          "valueField": "value"
+        },
+        "reply": ""
+      }
+    },
+    "money by mode": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Money by mode — all dates",
+        "counts": "money lines of posted documents · received minus paid",
+        "sql": "SELECT mode, round(sum(signed_amount), 2) AS net_amount, count(*) AS lines FROM money_by_mode GROUP BY mode ORDER BY net_amount DESC",
+        "columns": [
+          {
+            "field": "mode",
+            "header": "Mode",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          },
+          {
+            "field": "net_amount",
+            "header": "Net amount",
+            "type": "money",
+            "align": "right",
+            "total": "sum"
+          },
+          {
+            "field": "lines",
+            "header": "Lines",
+            "type": "count",
+            "align": "right",
+            "total": "sum"
+          }
+        ],
+        "chart": {
+          "type": "bar",
+          "labelField": "mode",
+          "valueField": "net_amount"
+        },
+        "reply": ""
+      }
+    },
+    "dues": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Dues by side — today",
+        "counts": "bills pending today · advances left out",
+        "sql": "SELECT side, count(*) AS bills, round(sum(pending_value), 2) AS pending FROM pending_bill WHERE NOT is_on_account GROUP BY side ORDER BY side",
+        "columns": [
+          {
+            "field": "side",
+            "header": "Side",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          },
+          {
+            "field": "bills",
+            "header": "Bills",
+            "type": "count",
+            "align": "right",
+            "total": "sum"
+          },
+          {
+            "field": "pending",
+            "header": "Pending",
+            "type": "money",
+            "align": "right",
+            "total": "none"
+          }
+        ],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": ""
+      }
+    },
+    "stock value": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Stock value now — by branch",
+        "counts": "stock now · cost value without tax",
+        "sql": "SELECT branch_name, round(sum(qty_on_hand), 3) AS qty, round(sum(stock_value), 2) AS value FROM stock_now GROUP BY branch_name ORDER BY value DESC",
+        "columns": [
+          {
+            "field": "branch_name",
+            "header": "Branch",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          },
+          {
+            "field": "qty",
+            "header": "Qty",
+            "type": "qty",
+            "align": "right",
+            "total": "none"
+          },
+          {
+            "field": "value",
+            "header": "Value",
+            "type": "money",
+            "align": "right",
+            "total": "sum"
+          }
+        ],
+        "chart": {
+          "type": "bar",
+          "labelField": "branch_name",
+          "valueField": "value"
+        },
+        "reply": ""
+      }
+    },
+    "dates and types": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Last 5 bills",
+        "counts": "posted sale bills · newest first",
+        "sql": "SELECT doc_no, doc_date, now() AS asked_at, doc_hour, net_value, paid_value IS NOT NULL AS paid_known FROM sales_bill WHERE doc_kind = 'BILL' ORDER BY doc_date DESC, doc_no DESC LIMIT 5",
+        "columns": [
+          {
+            "field": "doc_no",
+            "header": "Bill",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          },
+          {
+            "field": "doc_date",
+            "header": "Date",
+            "type": "date",
+            "align": "center",
+            "total": "none"
+          },
+          {
+            "field": "asked_at",
+            "header": "Asked at",
+            "type": "datetime",
+            "align": "center",
+            "total": "none"
+          },
+          {
+            "field": "doc_hour",
+            "header": "Hour",
+            "type": "count",
+            "align": "right",
+            "total": "none"
+          },
+          {
+            "field": "net_value",
+            "header": "Net",
+            "type": "money",
+            "align": "right",
+            "total": "sum"
+          },
+          {
+            "field": "paid_known",
+            "header": "Paid known",
+            "type": "text",
+            "align": "center",
+            "total": "none"
+          }
+        ],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": ""
+      }
+    },
+    "undescribed columns": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Columns the answer does not describe",
+        "counts": "for the column typing test",
+        "sql": "SELECT branch_name, count(*) AS bills, sum(net_value) AS total_value, max(doc_date) AS last_date FROM sales_bill GROUP BY branch_name",
+        "columns": [
+          {
+            "field": "branch_name",
+            "header": "Branch",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          },
+          {
+            "field": "not_in_result",
+            "header": "Missing",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          }
+        ],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": ""
+      }
+    },
+    "many rows": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "2,500 rows",
+        "counts": "for the row cap test",
+        "sql": "SELECT a.party_name AS first_party, b.party_name AS second_party FROM party a CROSS JOIN party b ORDER BY 1, 2 LIMIT 2500",
+        "columns": [
+          {
+            "field": "first_party",
+            "header": "First",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          },
+          {
+            "field": "second_party",
+            "header": "Second",
+            "type": "text",
+            "align": "left",
+            "total": "none"
+          }
+        ],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": ""
+      }
+    },
+    "too slow": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "A heavy query",
+        "counts": "for the timeout test",
+        "sql": "SELECT count(*) AS n FROM sales_line a, sales_line b, sales_line c, party d, party e",
+        "columns": [
+          {
+            "field": "n",
+            "header": "Count",
+            "type": "count",
+            "align": "right",
+            "total": "none"
+          }
+        ],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": ""
+      }
+    },
+    "follow up": {
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Follow-up",
+        "counts": "follow-up of: {{previousSql}} · {{steps}} earlier steps",
+        "sql": "SELECT count(*) AS bills FROM sales_bill WHERE doc_kind = 'BILL'",
+        "columns": [
+          {
+            "field": "bills",
+            "header": "Bills",
+            "type": "count",
+            "align": "right",
+            "total": "sum"
+          }
+        ],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": ""
+      }
+    },
+    "bad then good": {
+      "attempts": [
+        {
+          "kind": "ANSWER",
+          "title": "Bad first",
+          "counts": "refused first",
+          "sql": "SELECT * FROM sales.sale_bill",
+          "columns": [],
+          "chart": {
+            "type": "none",
+            "labelField": "",
+            "valueField": ""
+          },
+          "reply": ""
+        },
+        {
+          "kind": "ANSWER",
+          "title": "Good second",
+          "counts": "posted bills",
+          "sql": "SELECT count(*) AS bills FROM sales_bill",
+          "columns": [
+            {
+              "field": "bills",
+              "header": "Bills",
+              "type": "count",
+              "align": "right",
+              "total": "sum"
+            }
+          ],
+          "chart": {
+            "type": "none",
+            "labelField": "",
+            "valueField": ""
+          },
+          "reply": ""
+        }
+      ]
+    },
+    "bad twice": {
+      "attempts": [
+        {
+          "kind": "ANSWER",
+          "title": "Bad",
+          "counts": "refused",
+          "sql": "SELECT pg_sleep(1)",
+          "columns": [],
+          "chart": {
+            "type": "none",
+            "labelField": "",
+            "valueField": ""
+          },
+          "reply": ""
+        }
+      ]
+    },
+    "unknown column then fixed": {
+      "attempts": [
+        {
+          "kind": "ANSWER",
+          "title": "Bad first",
+          "counts": "unknown column",
+          "sql": "SELECT no_such_column FROM sales_bill",
+          "columns": [],
+          "chart": {
+            "type": "none",
+            "labelField": "",
+            "valueField": ""
+          },
+          "reply": ""
+        },
+        {
+          "kind": "ANSWER",
+          "title": "Good second",
+          "counts": "posted bills",
+          "sql": "SELECT count(*) AS bills FROM sales_bill",
+          "columns": [
+            {
+              "field": "bills",
+              "header": "Bills",
+              "type": "count",
+              "align": "right",
+              "total": "sum"
+            }
+          ],
+          "chart": {
+            "type": "none",
+            "labelField": "",
+            "valueField": ""
+          },
+          "reply": ""
+        }
+      ]
+    },
+    "unknown column twice": {
+      "attempts": [
+        {
+          "kind": "ANSWER",
+          "title": "Bad",
+          "counts": "unknown column",
+          "sql": "SELECT no_such_column FROM sales_bill WHERE customer_name = 'secret value'",
+          "columns": [],
+          "chart": {
+            "type": "none",
+            "labelField": "",
+            "valueField": ""
+          },
+          "reply": ""
+        }
+      ]
+    },
+    "cannot answer": {
+      "answer": {
+        "kind": "CANNOT_ANSWER",
+        "title": "Staff salary",
+        "counts": "",
+        "sql": "",
+        "columns": [],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": "Salaries are not in the report views. Ask about sales, purchases, stock, dues or money received and paid."
+      }
+    },
+    "need detail": {
+      "answer": {
+        "kind": "NEED_DETAIL",
+        "title": "Which period?",
+        "counts": "",
+        "sql": "",
+        "columns": [],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": "Which month do you mean?"
+      }
+    },
+    "refusal": {
+      "fail": "REFUSAL"
+    },
+    "max tokens": {
+      "fail": "MAX_TOKENS"
+    },
+    "bad json": {
+      "fail": "BAD_JSON"
+    },
+    "bad shape": {
+      "fail": "BAD_SHAPE"
+    },
+    "connection error": {
+      "fail": "CONNECTION"
+    },
+    "timeout": {
+      "fail": "TIMEOUT"
+    },
+    "401": {
+      "fail": "AUTH"
+    },
+    "403": {
+      "fail": "PERMISSION"
+    },
+    "429": {
+      "fail": "RATE_LIMIT"
+    },
+    "529": {
+      "fail": "OVERLOADED"
+    },
+    "500": {
+      "fail": "SERVER_ERROR"
+    },
+    "spend limit": {
+      "fail": "SPEND_LIMIT"
+    },
+    "billing": {
+      "fail": "BILLING"
+    },
+    "slow": {
+      "delayMs": 30000,
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Slow answer",
+        "counts": "for the stop test",
+        "sql": "SELECT count(*) AS bills FROM sales_bill",
+        "columns": [
+          {
+            "field": "bills",
+            "header": "Bills",
+            "type": "count",
+            "align": "right",
+            "total": "sum"
+          }
+        ],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": ""
+      }
+    },
+    "slow 3s": {
+      "delayMs": 3000,
+      "answer": {
+        "kind": "ANSWER",
+        "title": "Slow answer",
+        "counts": "for the busy-state test",
+        "sql": "SELECT count(*) AS bills FROM sales_bill",
+        "columns": [
+          {
+            "field": "bills",
+            "header": "Bills",
+            "type": "count",
+            "align": "right",
+            "total": "sum"
+          }
+        ],
+        "chart": {
+          "type": "none",
+          "labelField": "",
+          "valueField": ""
+        },
+        "reply": ""
+      }
+    },
+    "400": {
+      "fail": "BAD_REQUEST"
+    },
+    "404": {
+      "fail": "NOT_FOUND"
+    },
+    "413": {
+      "fail": "TOO_LARGE"
+    },
+    "422": {
+      "fail": "UNPROCESSABLE"
+    }
+  }
+}

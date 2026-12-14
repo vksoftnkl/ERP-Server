@@ -204,6 +204,10 @@ function buildConfig(target) {
     // Swagger UI page assets and pdfkit's AFM font metrics are read with fs.
     'node_modules/swagger-ui-dist/**/*',
     'node_modules/pdfkit/js/data/**/*',
+    // Ask NexERP's SQL guard: libpg-query loads PostgreSQL's parser from this
+    // WebAssembly file at run time (pkg found it on its own in the 12-13 spike;
+    // listed so a pkg change cannot drop it silently).
+    'node_modules/libpg-query/wasm/libpg-query.wasm',
   ];
 
   // Matched against absolute paths of everything pkg would pack, including what

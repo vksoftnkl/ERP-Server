@@ -145,6 +145,9 @@ model BranchMaster {
   // ── Promotion usage (20260921180000) ────────────────────────────────────
   promotionUsages       PromotionUsage[]          @relation("PromotionUsageBranch")
 
+  // ── Ask NexERP (20261213400000) ─────────────────────────────────────────
+  aiAskLogs             AiAskLog[]                @relation("AiAskLogBranch")
+
   @@map("branch_master")
   @@schema("public")
 }

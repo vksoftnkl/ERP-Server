@@ -51,6 +51,10 @@ export default () => ({
     // user-configured grid/dropdown SQL. Falls back to `url` (with the session
     // forced read-only) when unset.
     readOnlyUrl: process.env.DATABASE_READONLY_URL ?? '',
+    // Ask NexERP only (owner D1, 13-12): the login the AI-written SQL runs under — its own
+    // read-only role (nexerp_ai_reader). Never falls back to url / readOnlyUrl: empty = the AI's
+    // SQL does not run at all (AIR_NOT_SET_UP).
+    aiUrl: process.env.DATABASE_AI_URL?.trim() ?? '',
     host: process.env.DB_HOST ?? 'localhost',
     port: parseNumber(process.env.DB_PORT, 5432),
     username: process.env.DB_USER ?? 'erp_app',
@@ -122,5 +126,15 @@ export default () => ({
     url: process.env.CLOUD_DATABASE_URL ?? '',
     intervalSeconds: parseNumber(process.env.CLOUD_SYNC_INTERVAL_SECONDS, 60),
     batchSize: parseNumber(process.env.CLOUD_SYNC_BATCH_SIZE, 500),
+  },
+  // Ask NexERP (src/modules/ai-report). The key comes from ANTHROPIC_API_KEY only and is
+  // never logged; empty = not set up (asking answers AIR_NOT_SET_UP; saved reports still run,
+  // on a SERVER_ROLE=SITE server with a safe DATABASE_AI_URL login).
+  // AI_ALLOW_FAKE lets `ZT-FAKE:` questions use the fake client, never in production.
+  ai: {
+    apiKey: process.env.ANTHROPIC_API_KEY?.trim() ?? '',
+    model: process.env.AI_MODEL?.trim() || 'claude-opus-5-5',
+    timeoutMs: parseNumber(process.env.AI_TIMEOUT_MS, 60000),
+    allowFake: parseBoolean(process.env.AI_ALLOW_FAKE),
   },
 });

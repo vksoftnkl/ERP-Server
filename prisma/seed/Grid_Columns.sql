@@ -31,6 +31,11 @@
 -- User, Seen), Bug Log (menu 311): pinned uuids 01a2129c-2350-...-000000235001 - ...026, as migration
 -- 20261213200000_bug_capture inserts them.
 --
+-- 236 AI ASK - RECENT QUESTIONS (8 columns, 4 shown: Question, Asked on, Outcome, Rows) and 237 AI ASK -
+-- SAVED REPORTS (7 columns, 3 shown: Report, Saved by, Saved on), Ask NexERP (menu 315): pinned uuids
+-- 01a2129c-2360-...-000000236001 - ...008 and 01a2129c-2370-...-000000237001 - ...007, as migration
+-- 20261213400000_ai_report inserts them. Search on Question (236) and Report (237).
+--
 -- grid_column_id is the primary key (uuidv7 by default) and is exported as-is, so a
 -- re-run conflicts on it and does nothing. On top of that, a grid that ALREADY HAS
 -- ANY COLUMN is skipped entirely (WHERE NOT EXISTS below): that is what protects a
@@ -3891,6 +3896,21 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-2350-7000-8000-000000235024', 235, 24 , 'User id'        , 'user_id'                  , 'Text'          , 0.00  , 24.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'user_id'                  , false, 'system')
     ,('01a2129c-2350-7000-8000-000000235025', 235, 25 , 'Bug id'         , 'bl_id'                    , 'Text'          , 0.00  , 25.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'bl_id'                    , false, 'system')
     ,('01a2129c-2350-7000-8000-000000235026', 235, 26 , 'Rank'           , 'row_rank'                 , 'Number'        , 0.00  , 26.00 , 'Right' , false, false, false, false, NULL, NULL, NULL, 'row_rank'                 , false, 'system')
+    ,('01a2129c-2360-7000-8000-000000236001', 236, 1  , 'Question'       , 'question'                 , 'Text'          , 60.00 , 1.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'question'                 , false, 'system')
+    ,('01a2129c-2360-7000-8000-000000236002', 236, 2  , 'Asked on'       , 'asked_on_text'            , 'Text'          , 22.00 , 2.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'asked_on_text'            , false, 'system')
+    ,('01a2129c-2360-7000-8000-000000236003', 236, 3  , 'Outcome'        , 'outcome'                  , 'Text'          , 10.00 , 3.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'outcome'                  , false, 'system')
+    ,('01a2129c-2360-7000-8000-000000236004', 236, 4  , 'Rows'           , 'row_count'                , 'Number'        , 8.00  , 4.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'row_count'                , false, 'system')
+    ,('01a2129c-2360-7000-8000-000000236005', 236, 5  , 'Ask id'         , 'ask_id'                   , 'Text'          , 0.00  , 5.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'ask_id'                   , false, 'system')
+    ,('01a2129c-2360-7000-8000-000000236006', 236, 6  , 'Asked at'       , 'asked_on'                 , 'Text'          , 0.00  , 6.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'asked_on'                 , false, 'system')
+    ,('01a2129c-2360-7000-8000-000000236007', 236, 7  , 'Kind'           , 'kind'                     , 'Text'          , 0.00  , 7.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'kind'                     , false, 'system')
+    ,('01a2129c-2360-7000-8000-000000236008', 236, 8  , 'State'          , 'state'                    , 'Text'          , 0.00  , 8.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'state'                    , false, 'system')
+    ,('01a2129c-2370-7000-8000-000000237001', 237, 1  , 'Report'         , 'name'                     , 'Text'          , 55.00 , 1.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'name'                     , false, 'system')
+    ,('01a2129c-2370-7000-8000-000000237002', 237, 2  , 'Saved by'       , 'saved_by'                 , 'Text'          , 20.00 , 2.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'saved_by'                 , false, 'system')
+    ,('01a2129c-2370-7000-8000-000000237003', 237, 3  , 'Saved on'       , 'saved_on_text'            , 'Text'          , 25.00 , 3.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'saved_on_text'            , false, 'system')
+    ,('01a2129c-2370-7000-8000-000000237004', 237, 4  , 'Report id'      , 'report_id'                , 'Text'          , 0.00  , 4.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'report_id'                , false, 'system')
+    ,('01a2129c-2370-7000-8000-000000237005', 237, 5  , 'Title'          , 'title'                    , 'Text'          , 0.00  , 5.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'title'                    , false, 'system')
+    ,('01a2129c-2370-7000-8000-000000237006', 237, 6  , 'Question'       , 'question'                 , 'Text'          , 0.00  , 6.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'question'                 , false, 'system')
+    ,('01a2129c-2370-7000-8000-000000237007', 237, 7  , 'Saved at'       , 'saved_on'                 , 'Text'          , 0.00  , 7.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'saved_on'                 , false, 'system')
 ) AS v(grid_column_id, grid_id, grid_column_number, grid_column_name, grid_column_sql_field_name, grid_column_data_type, grid_column_width, grid_column_position, grid_column_alignment, grid_column_visibility, grid_column_filter, grid_column_group, grid_column_total, grid_column_color, grid_column_condition, grid_column_condition_color, grid_column_notes, grid_column_is_deleted, grid_column_created_by)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.grid_columns existing

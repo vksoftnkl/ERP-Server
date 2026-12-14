@@ -2543,6 +2543,81 @@ of the void. tvdApprovalId is set only where a company switched the
 VOID_BILL rule on (shipped NEVER).'
 }
 
+Table ai_ask_log {
+  ailId String [pk, note: 'The askId the screen polls with.']
+  ailCompanyId String [not null]
+  ailBranchId String [note: 'The login branch.']
+  ailUserId String [not null, note: 'Who asked (no FK, like sb_user_id).']
+  ailDeviceId String
+  ailKind String [not null, note: 'ASK | FOLLOW_UP | RERUN | SAVED_RUN (ck_ail_kind)']
+  ailFollowupOf String [note: 'The ask this one follows (no FK: app-checked, sync order).']
+  ailSavedReportId String [note: 'For SAVED_RUN (no FK).']
+  ailQuestion String [not null, note: 'The question; for SAVED_RUN the report\'s name.']
+  ailState String [not null, default: 'RUNNING', note: 'RUNNING | DONE | FAILED | STOPPED (ck_ail_state)']
+  ailOutcome String [note: 'ANSWER | CANNOT_ANSWER | NEED_DETAIL when DONE (ck_ail_outcome)']
+  ailErrorCode String [note: 'The AIR_* code when FAILED.']
+  ailErrorDetail String [note: 'Guard reason / Postgres message / SDK error: server log only.']
+  ailTitle String
+  ailCountsText String [note: '"What this counts".']
+  ailReply String [note: 'Text of CANNOT_ANSWER / NEED_DETAIL.']
+  ailSql String [note: 'The AI\'s SQL as finally run (catalogue names, not the expansion).']
+  ailColumns Json [note: '[{field, header, type, align, total}]']
+  ailChart Json [note: '{type, labelField, valueField}']
+  ailCatalogueVersion String [not null, note: 'e.g. ai-cat-1']
+  ailRowCount Int
+  ailTruncated Boolean [not null, default: false]
+  ailRetried Boolean [not null, default: false]
+  ailAiCalled Boolean [not null, default: false, note: 'Counts against the daily caps.']
+  ailModel String [note: 'The model that served it (a fallback shows here).']
+  ailFallbackUsed Boolean [not null, default: false]
+  ailEffort String
+  ailStopReason String [note: 'The API\'s stop_reason (up to \'model_context_window_exceeded\', 29 characters).']
+  ailInputTokens Int [not null, default: 0, note: 'Both calls of a retry added up.']
+  ailCacheWriteTokens Int [not null, default: 0]
+  ailCacheReadTokens Int [not null, default: 0]
+  ailOutputTokens Int [not null, default: 0, note: 'Thinking included.']
+  ailCostUsd Decimal [not null, default: 0]
+  ailAiMs Int
+  ailDbMs Int
+  ailTotalMs Int
+  ailDay DateTime [not null, note: 'The IST day of ailAskedOn, set by the app (cap counting).']
+  ailAskedOn DateTime [default: `now()`, not null]
+  ailDoneOn DateTime
+  ailSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
+  company companys [not null]
+  branch branch_master
+
+  Note: 'One row per Ask NexERP question (ASK), follow-up (FOLLOW_UP), run-again
+(RERUN) or saved-report run (SAVED_RUN). Holds the question and the AI\'s SQL,
+never the data rows. Written only by the server. The daily caps count today\'s
+(ailDay, IST) rows with ailAiCalled = true on this server.'
+}
+
+Table ai_saved_report {
+  asrId String [pk, note: 'The reportId.']
+  asrCompanyId String [not null]
+  asrName String [not null, note: 'Not blank (ck_asr_name).']
+  asrQuestion String [not null]
+  asrTitle String [not null]
+  asrCountsText String
+  asrSql String [not null, note: 'Copied by the server from the ask log, never taken from the client.']
+  asrColumns Json [not null]
+  asrChart Json
+  asrCatalogueVersion String [not null, note: 'A server without this catalogue answers AIR_REPORT_NEEDS_UPDATE.']
+  asrFromAskId String [note: 'The ask it was saved from (no FK).']
+  asrIsDeleted Boolean [not null, default: false]
+  asrCreatedOn DateTime [default: `now()`, not null]
+  asrCreatedBy String [not null]
+  asrModifiedOn DateTime
+  asrModifiedBy String
+  asrSyncDate DateTime [note: 'NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).']
+  company companys [not null]
+
+  Note: 'A question and its checked SQL saved from Ask NexERP; runs again with no AI
+and no cost. Company-wide (Q14). NO unique name: two offline branches may both
+save one (the server warns with AIR_REPORT_NAME_TAKEN, then saves on confirm).'
+}
+
 Table audit_log {
   logId String [pk]
   logDate DateTime [default: `now()`, not null]
@@ -4577,6 +4652,7 @@ Table branch_master {
   couponsIssued loyalty_coupon [not null]
   couponTxns loyalty_coupon_txn [not null]
   promotionUsages promotion_usage [not null]
+  aiAskLogs ai_ask_log [not null]
 }
 
 Table charge_master {
@@ -4817,6 +4893,8 @@ the e-invoice applicability rows in StatutoryLimit.']
   partyTaxCertificates acc_party_tax_certificate [not null]
   waConnections wa_connection [not null]
   waTemplates wa_template [not null]
+  aiAskLogs ai_ask_log [not null]
+  aiSavedReports ai_saved_report [not null]
 }
 
 Table company_aato {
@@ -9303,7 +9381,7 @@ line regardless of any broader rule.
 
 Read only when prm_item_scope = \'LIST\'.
 
-── The discount trio ─────────────���─────────────────────────────────────
+── The discount trio ───────────────────────────────────────────────────
 A rate may be stated here, on the item row, instead of on a slab band —
 that is all "Discount On Items (Offer Per Item)" ever was. Stored in the
 bill\'s own idiom because they are copied straight onto
@@ -14184,6 +14262,12 @@ Ref: till_variance.(tvrSessionId, tvrAccYear) > till_session.(tssId, tssAccYear)
 Ref: till_variance.tvrTenderTypeId > acc_tender_types.ttmTypeId [delete: Restrict]
 
 Ref: till_variance.tvrReasonId > till_reason.trsId [delete: Restrict]
+
+Ref: ai_ask_log.ailCompanyId > companys.compId [delete: Restrict]
+
+Ref: ai_ask_log.ailBranchId > branch_master.brId [delete: Restrict]
+
+Ref: ai_saved_report.asrCompanyId > companys.compId [delete: Restrict]
 
 Ref: audit_log.logScreenId > audit_screen.screenId [delete: Restrict]
 

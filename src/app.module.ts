@@ -58,6 +58,7 @@ import { TxnDateModule } from './modules/txn-date/txn-date.module';
 import { FiscalYearsModule } from './modules/settings/fiscal-years/fiscal-years.module';
 import { ErrorMessagesModule } from './modules/error-messages/error-messages.module';
 import { BugLogModule } from './modules/bug-log/bug-log.module';
+import { AiReportModule } from './modules/ai-report/ai-report.module';
 import { ExpenseModule } from './modules/accountsModule/expense/expense.module';
 import { TenderSettlementModule } from './modules/accountsModule/tenderSettlement/tender-settlement.module';
 import { ChequesModule } from './modules/accountsModule/cheques/cheques.module';
@@ -261,6 +262,8 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     ErrorMessagesModule,
     // Bug capture P2 (menu 311 Bug Log): server errors + nightly checks into audit.bug_log.
     BugLogModule,
+    // Ask NexERP (menu 315): plain-words questions → read-only reports (plan-ask-nexerp-2026-12-13).
+    AiReportModule,
     ExpenseModule,
     TenderSettlementModule,
     ChequesModule,

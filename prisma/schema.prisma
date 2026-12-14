@@ -4208,6 +4208,140 @@ model TillVoid {
   @@schema("accounts")
 }
 
+// ----- prisma/ai/aiReport.prisma -----
+/* =========================================================
+   Ask NexERP (menu 315): the ask log and the saved reports
+   Migration 20261213400000_ai_report; plan
+   Shared/Prathap/admin/ai-assistant/plan-ask-nexerp-2026-12-13.md (section 3).
+
+   DB-only, not expressible here:
+     CHECK ck_ail_kind     (ail_kind IN ('ASK','FOLLOW_UP','RERUN','SAVED_RUN'))
+     CHECK ck_ail_state    (ail_state IN ('RUNNING','DONE','FAILED','STOPPED'))
+     CHECK ck_ail_outcome  (ail_outcome IS NULL OR IN ('ANSWER','CANNOT_ANSWER','NEED_DETAIL'))
+     CHECK ck_ail_tokens   (the four token counts >= 0)
+     CHECK ck_ail_cost     (ail_cost_usd >= 0)
+     CHECK ck_asr_name     (btrim(asr_name) <> '')
+     partial index ix_ail_company_day (ail_company_id, ail_day) WHERE ail_ai_called
+     partial index ix_asr_company (asr_company_id, asr_name) WHERE NOT asr_is_deleted
+     partial indexes ix_sync_pending_ai_ask_log / ix_sync_pending_ai_saved_report
+     triggers zz_sync_mark_dirty / zz_sync_log_delete on both tables
+       (the cloud-sync functions; absent where cloud sync is not installed)
+   ========================================================= */
+
+
+/// One row per Ask NexERP question (ASK), follow-up (FOLLOW_UP), run-again
+/// (RERUN) or saved-report run (SAVED_RUN). Holds the question and the AI's SQL,
+/// never the data rows. Written only by the server. The daily caps count today's
+/// (ailDay, IST) rows with ailAiCalled = true on this server.
+model AiAskLog {
+  /// The askId the screen polls with.
+  ailId                 String    @id(map: "pk_ai_ask_log") @default(dbgenerated("uuidv7()")) @db.Uuid @map("ail_id")
+  ailCompanyId          String    @db.Uuid @map("ail_company_id")
+  /// The login branch.
+  ailBranchId           String?   @db.Uuid @map("ail_branch_id")
+  /// Who asked (no FK, like sb_user_id).
+  ailUserId             String    @db.Uuid @map("ail_user_id")
+  ailDeviceId           String?   @db.VarChar(250) @map("ail_device_id")
+  /// ASK | FOLLOW_UP | RERUN | SAVED_RUN (ck_ail_kind)
+  ailKind               String    @db.VarChar(12) @map("ail_kind")
+  /// The ask this one follows (no FK: app-checked, sync order).
+  ailFollowupOf         String?   @db.Uuid @map("ail_followup_of")
+  /// For SAVED_RUN (no FK).
+  ailSavedReportId      String?   @db.Uuid @map("ail_saved_report_id")
+  /// The question; for SAVED_RUN the report's name.
+  ailQuestion           String    @db.VarChar(500) @map("ail_question")
+  /// RUNNING | DONE | FAILED | STOPPED (ck_ail_state)
+  ailState              String    @default("RUNNING") @db.VarChar(10) @map("ail_state")
+  /// ANSWER | CANNOT_ANSWER | NEED_DETAIL when DONE (ck_ail_outcome)
+  ailOutcome            String?   @db.VarChar(14) @map("ail_outcome")
+  /// The AIR_* code when FAILED.
+  ailErrorCode          String?   @db.VarChar(60) @map("ail_error_code")
+  /// Guard reason / Postgres message / SDK error: server log only.
+  ailErrorDetail        String?   @db.Text @map("ail_error_detail")
+  ailTitle              String?   @db.VarChar(200) @map("ail_title")
+  /// "What this counts".
+  ailCountsText         String?   @db.VarChar(500) @map("ail_counts_text")
+  /// Text of CANNOT_ANSWER / NEED_DETAIL.
+  ailReply              String?   @db.Text @map("ail_reply")
+  /// The AI's SQL as finally run (catalogue names, not the expansion).
+  ailSql                String?   @db.Text @map("ail_sql")
+  /// [{field, header, type, align, total}]
+  ailColumns            Json?     @db.JsonB @map("ail_columns")
+  /// {type, labelField, valueField}
+  ailChart              Json?     @db.JsonB @map("ail_chart")
+  /// e.g. ai-cat-1
+  ailCatalogueVersion   String    @db.VarChar(20) @map("ail_catalogue_version")
+  ailRowCount           Int?      @map("ail_row_count")
+  ailTruncated          Boolean   @default(false) @map("ail_truncated")
+  ailRetried            Boolean   @default(false) @map("ail_retried")
+  /// Counts against the daily caps.
+  ailAiCalled           Boolean   @default(false) @map("ail_ai_called")
+  /// The model that served it (a fallback shows here).
+  ailModel              String?   @db.VarChar(60) @map("ail_model")
+  ailFallbackUsed       Boolean   @default(false) @map("ail_fallback_used")
+  ailEffort             String?   @db.VarChar(10) @map("ail_effort")
+  /// The API's stop_reason (up to 'model_context_window_exceeded', 29 characters).
+  ailStopReason         String?   @db.VarChar(40) @map("ail_stop_reason")
+  /// Both calls of a retry added up.
+  ailInputTokens        Int       @default(0) @map("ail_input_tokens")
+  ailCacheWriteTokens   Int       @default(0) @map("ail_cache_write_tokens")
+  ailCacheReadTokens    Int       @default(0) @map("ail_cache_read_tokens")
+  /// Thinking included.
+  ailOutputTokens       Int       @default(0) @map("ail_output_tokens")
+  ailCostUsd            Decimal   @default(0) @db.Decimal(12, 6) @map("ail_cost_usd")
+  ailAiMs               Int?      @map("ail_ai_ms")
+  ailDbMs               Int?      @map("ail_db_ms")
+  ailTotalMs            Int?      @map("ail_total_ms")
+  /// The IST day of ailAskedOn, set by the app (cap counting).
+  ailDay                DateTime  @db.Date @map("ail_day")
+  ailAskedOn            DateTime  @default(now()) @db.Timestamptz(6) @map("ail_asked_on")
+  ailDoneOn             DateTime? @db.Timestamptz(6) @map("ail_done_on")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  ailSyncDate           DateTime? @db.Timestamptz(6) @map("ail_sync_date")
+
+  company               Company       @relation("AiAskLogCompany", fields: [ailCompanyId], references: [compId], onUpdate: Cascade, onDelete: Restrict, map: "fk_ail_company")
+  branch                BranchMaster? @relation("AiAskLogBranch",  fields: [ailBranchId],  references: [brId],   onUpdate: Cascade, onDelete: Restrict, map: "fk_ail_branch")
+
+  @@index([ailUserId, ailCompanyId, ailAskedOn(sort: Desc)], map: "ix_ail_user_recent")
+  @@map("ai_ask_log")
+  @@schema("audit")
+}
+
+
+/// A question and its checked SQL saved from Ask NexERP; runs again with no AI
+/// and no cost. Company-wide (Q14). NO unique name: two offline branches may both
+/// save one (the server warns with AIR_REPORT_NAME_TAKEN, then saves on confirm).
+model AiSavedReport {
+  /// The reportId.
+  asrId                 String    @id(map: "pk_ai_saved_report") @default(dbgenerated("uuidv7()")) @db.Uuid @map("asr_id")
+  asrCompanyId          String    @db.Uuid @map("asr_company_id")
+  /// Not blank (ck_asr_name).
+  asrName               String    @db.VarChar(80) @map("asr_name")
+  asrQuestion           String    @db.VarChar(500) @map("asr_question")
+  asrTitle              String    @db.VarChar(200) @map("asr_title")
+  asrCountsText         String?   @db.VarChar(500) @map("asr_counts_text")
+  /// Copied by the server from the ask log, never taken from the client.
+  asrSql                String    @db.Text @map("asr_sql")
+  asrColumns            Json      @db.JsonB @map("asr_columns")
+  asrChart              Json?     @db.JsonB @map("asr_chart")
+  /// A server without this catalogue answers AIR_REPORT_NEEDS_UPDATE.
+  asrCatalogueVersion   String    @db.VarChar(20) @map("asr_catalogue_version")
+  /// The ask it was saved from (no FK).
+  asrFromAskId          String?   @db.Uuid @map("asr_from_ask_id")
+  asrIsDeleted          Boolean   @default(false) @map("asr_is_deleted")
+  asrCreatedOn          DateTime  @default(now()) @db.Timestamptz(6) @map("asr_created_on")
+  asrCreatedBy          String    @db.Uuid @map("asr_created_by")
+  asrModifiedOn         DateTime? @db.Timestamptz(6) @map("asr_modified_on")
+  asrModifiedBy         String?   @db.Uuid @map("asr_modified_by")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  asrSyncDate           DateTime? @db.Timestamptz(6) @map("asr_sync_date")
+
+  company               Company   @relation("AiSavedReportCompany", fields: [asrCompanyId], references: [compId], onUpdate: Cascade, onDelete: Restrict, map: "fk_asr_company")
+
+  @@map("ai_saved_report")
+  @@schema("public")
+}
+
 // ----- prisma/auditlogs/auditLog.prisma -----
 /* =========================================================
    Enums
@@ -7394,6 +7528,9 @@ model BranchMaster {
   // ── Promotion usage (20260921180000) ────────────────────────────────────
   promotionUsages       PromotionUsage[]          @relation("PromotionUsageBranch")
 
+  // ── Ask NexERP (20261213400000) ─────────────────────────────────────────
+  aiAskLogs             AiAskLog[]                @relation("AiAskLogBranch")
+
   @@map("branch_master")
   @@schema("public")
 }
@@ -7732,6 +7869,10 @@ model Company {
   // ── WhatsApp (20261119100000) ───────────────────────────────────────────
   waConnections         WaConnection[]            @relation("WaConnectionCompany")
   waTemplates           WaTemplate[]              @relation("WaTemplateCompany")
+
+  // ── Ask NexERP (20261213400000) ─────────────────────────────────────────
+  aiAskLogs             AiAskLog[]                @relation("AiAskLogCompany")
+  aiSavedReports        AiSavedReport[]           @relation("AiSavedReportCompany")
 
   @@map("companys")
   @@schema("public")

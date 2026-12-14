@@ -214,6 +214,9 @@ VALUES
     -- 290 Price Change Log (notes 144, 20261023130000_price_change_log_menu_notes_144):
     -- the report over inventory.item_price_change_log, beside Audit Logs.
     ,(   6, NULL, '&6 Reports'                           , NULL                  , true ,  60.00, '0', NULL, NULL, true , false)
+    -- 315 Ask NexERP (20261213400000_ai_report, plan-ask-nexerp-2026-12-13 §3.4, Q13): a question in plain
+    -- words answered as a read-only table and chart; the first item under Reports. Verbs below.
+    ,( 315,    6, 'Ask NexERP'                           , NULL                  , true ,   0.50, NULL, NULL, NULL, true , false)
     ,( 106,    6, 'Audit Logs'                           , NULL                  , false,   1.00, NULL, NULL, NULL, true , false)
     -- 311 Bug Log (20261213200000_bug_capture, plan-bug-capture-2026-12-03 Q1): right after Audit
     -- Logs 106, visible. Verbs below.
@@ -620,6 +623,16 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE,EDIT,EXPORT}'
  WHERE menu_id = 311
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Ask NexERP (315, 20261213400000_ai_report, plan-ask-nexerp-2026-12-13 decision 20 / Q5): VIEW opens the page, runs
+-- saved reports and the user's own past questions (no AI, no cost); CREATE asks the AI and saves an answer as a
+-- report; EDIT renames a saved report; DELETE deletes one; EXPORT is Excel / Copy (checked by the screen). No PRINT
+-- in v1. No user_menus rows here: the admin ticks each right (rule 11-20); the migration grants all five to VKPOS
+-- only, for the tests. The migration sets the same list; this catches a fresh database. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,EXPORT}'
+ WHERE menu_id = 315
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

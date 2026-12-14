@@ -184,6 +184,10 @@ model Company {
   waConnections         WaConnection[]            @relation("WaConnectionCompany")
   waTemplates           WaTemplate[]              @relation("WaTemplateCompany")
 
+  // ── Ask NexERP (20261213400000) ─────────────────────────────────────────
+  aiAskLogs             AiAskLog[]                @relation("AiAskLogCompany")
+  aiSavedReports        AiSavedReport[]           @relation("AiSavedReportCompany")
+
   @@map("companys")
   @@schema("public")
 }
