@@ -358,10 +358,14 @@ export class BranchMasterService {
         select: { compId: true },
       });
       if (!company) {
+        const deletedCompany = await tx.company.findFirst({
+          where: { compId: existing.brCompId },
+          select: { compName: true },
+        });
         throwSettingsConflict<BranchMasterErrorDetail>('The branch’s company is deleted', [
           {
             field: 'brCompId',
-            message: 'Restore the company first (POST /company-masters/restore)',
+            message: `Restore the company first: ${deletedCompany?.compName ?? 'its company'} is deleted.`,
             code: BranchMasterErrorCode.COMPANY_DELETED,
           },
         ]);

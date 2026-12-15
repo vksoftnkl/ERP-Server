@@ -10,6 +10,8 @@ export interface UserAdminErrorDetail extends ModuleApiErrorDetail {
   code: string;
   /** USER_RESTORE_LOGIN_TAKEN: the live user's login name, for the wording's {loginName}. */
   loginName?: string;
+  /** Catalogue {placeholders} (USER_DELETE_LAST_ADMIN: login). */
+  params?: Record<string, string>;
 }
 export type UserAdminErrorResponse = ModuleApiErrorResponse<UserAdminErrorDetail>;
 export type UserAdminSuccessResponse<

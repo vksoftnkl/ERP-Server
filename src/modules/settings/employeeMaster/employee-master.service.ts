@@ -28,14 +28,25 @@ import {
   throwSettingsBadRequest,
   throwSettingsConflict,
   throwSettingsNotFound,
+  throwUnprocessable,
   toNumber,
 } from 'src/common/utils/module-service.utils';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { EMPLOYEE_CODE_RULE, initialsCode, nextFreeCode } from '../shared/code-from-name';
 import { EMPLOYEE_CODE_SERIES, lockCodeSeries } from '../shared/code-series-lock';
 import { isUniqueViolationOf } from '../shared/unique-violation';
+import { loadRights, MenuRight } from '../../../common/posting/rights';
+import { throwForbidden } from '../../../common/utils/module-shared.utils';
 const EMPLOYEE_MASTER_TABLE_NAME = 'emp_master';
 const EMPLOYEE_MASTER_AUDIT_SCREEN_NAME = 'Employee Master';
+/** Employees (fixed.menu_master 57): every route is judged on the caller's row for it. */
+export const EMPLOYEE_MASTER_MENU_ID = 57;
+/**
+ * Payment (100, 261) and Receipt (99, 260) screens read ONE employee by id to
+ * show the "Paid by" / "Collected by" name. A user who may open those screens but has no
+ * Employees row keeps that read (View only; never create / edit / delete).
+ */
+export const EMPLOYEE_NAME_LOOKUP_MENU_IDS = [99, 100, 260, 261];
 const VALIDATION_FAILED_MESSAGE = 'Validation failed';
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 const EMPLOYEE_MASTER_OPTIONAL_FIELDS = [
@@ -100,13 +111,37 @@ export class EmployeeMasterService {
     private readonly requestContextService: RequestContextService,
     private readonly staffAdvanceLedgers: StaffAdvanceLedgerService,
   ) {}
+
+  /** 403 NO_MENU_RIGHT unless the caller holds `right` on Employees (57), or on one of `alsoMenus`. */
+  private async assertMenuRight(
+    right: MenuRight,
+    action: string,
+    alsoMenus: number[] = [],
+  ): Promise<void> {
+    const userId = this.requestContextService.getUserId();
+    if (userId) {
+      for (const menuId of [EMPLOYEE_MASTER_MENU_ID, ...alsoMenus]) {
+        if ((await loadRights(this.prisma, userId, menuId))[right]) return;
+      }
+    }
+    const message = `This user may not ${action} (menu ${EMPLOYEE_MASTER_MENU_ID}: the ${right} right is not granted)`;
+    throwForbidden<EmployeeMasterErrorDetail>(message, [
+      { field: 'menu', message, code: 'NO_MENU_RIGHT' },
+    ]);
+  }
+
   async save(saveEmployeeMasterDto: SaveEmployeeMasterDto): Promise<EmployeeMasterPayload> {
+    await this.assertMenuRight(
+      saveEmployeeMasterDto.empId ? 'edit' : 'create',
+      saveEmployeeMasterDto.empId ? 'edit employees' : 'create employees',
+    );
     if (saveEmployeeMasterDto.empId) {
       return this.updateEmployee(saveEmployeeMasterDto);
     }
     return this.createEmployee(saveEmployeeMasterDto);
   }
   async getById(empId: string): Promise<EmployeeMasterPayload> {
+    await this.assertMenuRight('view', 'view employees', EMPLOYEE_NAME_LOOKUP_MENU_IDS);
     const record = await this.prisma.employeeMaster.findFirst({
       where: {
         empId,
@@ -173,7 +208,43 @@ export class EmployeeMasterService {
       empLoanLedgerName: loanLedger?.ledName ?? null,
     };
   }
+  /** Owner decision 15-12 (EMP-G05 / G06) — no delete while a live vehicle or a live user holds the employee. */
+  private async assertNotInUse(
+    tx: SettingsWriteClient,
+    employee: Pick<EmployeeMaster, 'empId' | 'empName'>,
+  ): Promise<void> {
+    const vehicle = await tx.vehicleMaster.findFirst({
+      where: { vehDriverId: employee.empId, vehIsDeleted: false },
+      select: { vehVehicleNo: true },
+    });
+    if (vehicle) {
+      throwUnprocessable<EmployeeMasterErrorDetail>('Employee is a driver', [
+        {
+          field: 'empId',
+          code: EmployeeMasterErrorCode.IN_USE_DRIVER,
+          message: `${employee.empName} is the driver of vehicle ${vehicle.vehVehicleNo}.`,
+          params: { employee: employee.empName, vehicle: vehicle.vehVehicleNo },
+        },
+      ]);
+    }
+    const user = await tx.userMaster.findFirst({
+      where: { usrEmployeeId: employee.empId, usrIsDeleted: false },
+      select: { usrLoginName: true },
+    });
+    if (user) {
+      throwUnprocessable<EmployeeMasterErrorDetail>('Employee is a user', [
+        {
+          field: 'empId',
+          code: EmployeeMasterErrorCode.IN_USE_USER,
+          message: `${employee.empName} is linked to user ${user.usrLoginName}.`,
+          params: { employee: employee.empName, login: user.usrLoginName },
+        },
+      ]);
+    }
+  }
+
   async softDelete(empId: string): Promise<{ empId: string; deleted: true }> {
+    await this.assertMenuRight('delete', 'delete employees');
     return this.prisma.$transaction(async (tx) => {
       const existing = await tx.employeeMaster.findFirst({
         where: {
@@ -184,6 +255,7 @@ export class EmployeeMasterService {
       if (!existing) {
         this.throwNotFound(empId);
       }
+      await this.assertNotInUse(tx, existing);
       // Notes 95 §A.4 — refused while the staff advance ledger holds money; on a zero balance
       // the ledger is deleted with the employee.
       const ledger = await this.staffAdvanceLedgers.liveLedgerOf(tx, existing);
@@ -249,6 +321,7 @@ export class EmployeeMasterService {
   // one through the same settle() a save runs. One transaction per employee, so a name clash on
   // one is reported and the rest still land. Idempotent: a second run walks nobody.
   async backfillStaffAdvanceLedgers(): Promise<EmployeeLedgerBackfillReport> {
+    await this.assertMenuRight('create', 'create staff advance ledgers');
     const pending = await this.prisma.employeeMaster.findMany({
       where: { empIsDeleted: false, empLoanLedgerId: null },
       select: { empId: true, empName: true },
@@ -621,7 +694,11 @@ export class EmployeeMasterService {
       data.empCommissionValue = null;
     }
   }
-  private normalizeRequiredValue(value: string, field: string, code: EmployeeMasterErrorCode): string {
+  private normalizeRequiredValue(
+    value: string,
+    field: string,
+    code: EmployeeMasterErrorCode,
+  ): string {
     return normalizeRequiredText<EmployeeMasterErrorDetail>(
       value,
       field,

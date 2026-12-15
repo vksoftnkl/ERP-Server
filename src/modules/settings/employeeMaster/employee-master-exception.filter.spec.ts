@@ -27,7 +27,13 @@ describe('EmployeeMasterExceptionFilter', () => {
     expect(json).toHaveBeenCalledWith({
       success: false,
       message: 'Validation failed',
-      errors: [{ field: 'empSalaryType', code: 'VALIDATION_FAILED', message: 'empSalaryType must be a string' }],
+      errors: [
+        {
+          field: 'empSalaryType',
+          code: 'VALIDATION_FAILED',
+          message: 'empSalaryType must be a string',
+        },
+      ],
     });
   });
 

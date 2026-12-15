@@ -81,4 +81,11 @@ export enum UserAdminErrorCode {
    * generate: true. Type one, or ask for one; not both.
    */
   RESET_PASSWORD_CHOICE = 'USER_RESET_PASSWORD_CHOICE',
+  /** Owner decision 15-12 (USR-F07, 422 on usrId): DELETE of the caller's own user. */
+  DELETE_SELF = 'USER_DELETE_SELF',
+  /**
+   * Owner decision 15-12 (USR-F07, 422 on usrId): DELETE of the last active ADMIN / SUPER ADMIN
+   * of the user's company; nobody would be left to run Users & Rights.
+   */
+  DELETE_LAST_ADMIN = 'USER_DELETE_LAST_ADMIN',
 }

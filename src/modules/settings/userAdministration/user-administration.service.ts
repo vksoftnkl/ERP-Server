@@ -24,6 +24,7 @@ import {
   throwSettingsConflict,
   throwSettingsForbidden,
   throwSettingsNotFound,
+  throwUnprocessable,
 } from 'src/common/utils/module-service.utils';
 import { hashSecret } from 'src/common/utils/secret-hash.utils';
 import { UserAdminErrorCode, UserType } from './types/user-administration.enum';
@@ -147,6 +148,7 @@ export class UserAdministrationService {
         this.throwNotFound(usrId);
       }
       await this.assertMayTouch(tx, existing, 'delete');
+      await this.assertDeleteKeepsAnAdmin(tx, existing);
 
       const now = new Date();
 
@@ -743,6 +745,49 @@ export class UserAdministrationService {
           field: 'usrType',
           code: UserAdminErrorCode.ROLE_RESERVED,
           message: 'Only a SUPER ADMIN can make a user SUPER ADMIN',
+        },
+      ]);
+    }
+  }
+
+  /**
+   * Owner decision 15-12 (USR-F07) — a user does not delete their own record, and the last active
+   * administrator (ADMIN or SUPER ADMIN) of the company is never deleted. Both are checked before
+   * any write. Admins are counted per company (usr_company_id, null = the no-company users).
+   */
+  private async assertDeleteKeepsAnAdmin(
+    tx: UserAdminWriteClient,
+    target: Pick<UserMaster, 'usrId' | 'usrType' | 'usrLoginName' | 'usrCompanyId' | 'usrIsActive'>,
+  ): Promise<void> {
+    if (target.usrId === this.requestContextService.getUserId()) {
+      throwUnprocessable<UserAdminErrorDetail>('Cannot delete yourself', [
+        {
+          field: 'usrId',
+          code: UserAdminErrorCode.DELETE_SELF,
+          message: 'You cannot delete your own user. Ask another administrator to do it.',
+        },
+      ]);
+    }
+    const adminTypes: string[] = [UserType.ADMIN, UserType.SUPER_ADMIN];
+    if (!target.usrIsActive || !target.usrType || !adminTypes.includes(target.usrType)) {
+      return;
+    }
+    const others = await tx.userMaster.count({
+      where: {
+        usrId: { not: target.usrId },
+        usrCompanyId: target.usrCompanyId,
+        usrType: { in: adminTypes },
+        usrIsActive: true,
+        usrIsDeleted: false,
+      },
+    });
+    if (others === 0) {
+      throwUnprocessable<UserAdminErrorDetail>('Cannot delete the last administrator', [
+        {
+          field: 'usrId',
+          code: UserAdminErrorCode.DELETE_LAST_ADMIN,
+          message: `${target.usrLoginName} is the last administrator. Make another user an administrator first.`,
+          params: { login: target.usrLoginName },
         },
       ]);
     }

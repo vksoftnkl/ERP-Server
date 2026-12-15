@@ -43,4 +43,8 @@ export enum EmployeeMasterErrorCode {
   LEDGER_OTHER_COMPANY = 'EMPLOYEE_LEDGER_OTHER_COMPANY',
   /** The shared staff advance account group is missing (it is seeded with the chart of accounts). */
   LEDGER_GROUP_MISSING = 'EMPLOYEE_LEDGER_GROUP_MISSING',
+  /** Owner decision 15-12 (EMP-G05, 422 on empId): delete refused, a live vehicle names the employee as its driver. */
+  IN_USE_DRIVER = 'EMPLOYEE_IN_USE_DRIVER',
+  /** Owner decision 15-12 (EMP-G06, 422 on empId): delete refused, a live user is linked to the employee. */
+  IN_USE_USER = 'EMPLOYEE_IN_USE_USER',
 }

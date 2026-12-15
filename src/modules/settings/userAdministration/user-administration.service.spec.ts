@@ -114,6 +114,7 @@ async function refusalOf(promise: Promise<unknown>): Promise<{ status: number; b
 type PrismaMock = {
   userMaster: {
     findFirst: jest.Mock;
+    count: jest.Mock;
     create: jest.Mock;
     update: jest.Mock;
     updateMany: jest.Mock;
@@ -182,6 +183,7 @@ describe('UserAdministrationService', () => {
     prisma = {
       userMaster: {
         findFirst: jest.fn(),
+        count: jest.fn().mockResolvedValue(1),
         create: jest.fn(async ({ data }: { data: Partial<UserMaster> }) => userRow(data)),
         update: jest.fn(async ({ data }: { data: Partial<UserMaster> }) => userRow(data)),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -988,6 +990,64 @@ describe('UserAdministrationService', () => {
         },
       });
       expect(prisma.userMaster.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses deleting your own user (USR-F07), writing nothing', async () => {
+      lookups({ target: userRow({ usrId: CALLER_ID }) });
+
+      const refusal = await refusalOf(service.softDelete(CALLER_ID));
+
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: {
+          errors: [
+            {
+              field: 'usrId',
+              code: UserAdminErrorCode.DELETE_SELF,
+              message: 'You cannot delete your own user. Ask another administrator to do it.',
+            },
+          ],
+        },
+      });
+      expect(prisma.userMaster.updateMany).not.toHaveBeenCalled();
+      expect(prisma.userMenus.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses deleting the last active administrator of the company (USR-F07)', async () => {
+      lookups({ target: userRow({ usrType: UserType.ADMIN, usrLoginName: 'boss' }) });
+      prisma.userMaster.count.mockResolvedValue(0);
+
+      const refusal = await refusalOf(service.softDelete(USER_ID));
+
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: {
+          errors: [
+            {
+              code: UserAdminErrorCode.DELETE_LAST_ADMIN,
+              message: 'boss is the last administrator. Make another user an administrator first.',
+              params: { login: 'boss' },
+            },
+          ],
+        },
+      });
+      expect(prisma.userMaster.count).toHaveBeenCalledWith({
+        where: {
+          usrId: { not: USER_ID },
+          usrCompanyId: COMPANY_ID,
+          usrType: { in: [UserType.ADMIN, UserType.SUPER_ADMIN] },
+          usrIsActive: true,
+          usrIsDeleted: false,
+        },
+      });
+      expect(prisma.userMaster.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('deletes an administrator while another active one remains', async () => {
+      lookups({ target: userRow({ usrType: UserType.ADMIN }) });
+      prisma.userMaster.count.mockResolvedValue(1);
+
+      await expect(service.softDelete(USER_ID)).resolves.toEqual({ usrId: USER_ID, deleted: true });
     });
 
     it('deactivates the user, drops every menu grant and audits a cancel', async () => {

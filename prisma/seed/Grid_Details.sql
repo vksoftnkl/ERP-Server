@@ -4445,9 +4445,12 @@ $seed$)
                           WHERE ri.pri_src_item_id = x.gri_id AND NOT ri.pri_is_deleted AND NOT r.pr_is_deleted
                             AND r.pr_status <> 'CANCELLED'), 0)) AS grn_open_lines,
        g.grn_provisional_value,
-       (SELECT COALESCE(SUM(r.pr_return_value + r.pr_claim_value), 0) FROM purchase.pur_return r
+       (SELECT round(COALESCE(SUM(ri.pri_qty * x.gri_value / NULLIF(x.gri_received_qty + x.gri_damaged_qty, 0)), 0), 2)
+          FROM purchase.pur_return_item ri
+          JOIN purchase.pur_return r ON r.pr_id = ri.pri_pr_id AND r.pr_acc_year = ri.pri_acc_year
+          JOIN purchase.pur_grn_item x ON x.gri_id = ri.pri_src_item_id
          WHERE r.pr_src_doc_id = g.grn_id AND r.pr_src_acc_year = g.grn_acc_year
-           AND NOT r.pr_is_deleted AND r.pr_status <> 'CANCELLED') AS grn_returned_value,
+           AND NOT ri.pri_is_deleted AND NOT r.pr_is_deleted AND r.pr_status = 'POSTED') AS grn_returned_value,
        (CURRENT_DATE - g.grn_doc_date) AS grn_age_days
   FROM purchase.pur_grn g
  WHERE g.grn_company_id::text = 'icompany_id' AND g.grn_branch_id::text = 'ibranch_id'

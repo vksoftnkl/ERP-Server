@@ -5,6 +5,16 @@ import { EmployeeMasterService } from './employee-master.service';
 import { SaveEmployeeMasterDto } from './dto/save-employee-master.dto';
 import { EmployeeMasterErrorCode } from './types/employee-master-error-codes';
 
+// The menu-57 guard has its own spec (employee-master.rights.spec.ts); here every right is held.
+jest.mock('../../../common/posting/rights', () => ({
+  loadRights: jest.fn().mockResolvedValue({
+    view: true,
+    create: true,
+    edit: true,
+    delete: true,
+  }),
+}));
+
 const EMP_ID = '019c6f6c-be87-7a11-8905-36092c46e401';
 const COMPANY_ID = '019c6f6c-be87-7a11-8905-36092c46e402';
 const BRANCH_ID = '019c6f6c-be87-7a11-8905-36092c46e403';
@@ -101,6 +111,8 @@ type PrismaMock = {
   };
   company: { findFirst: jest.Mock };
   branchMaster: { findFirst: jest.Mock };
+  vehicleMaster: { findFirst: jest.Mock };
+  userMaster: { findFirst: jest.Mock };
   employeeDepartment: { findFirst: jest.Mock };
   employeeDesignation: { findFirst: jest.Mock };
   accLedgerMaster: { findFirst: jest.Mock; findUniqueOrThrow: jest.Mock };
@@ -148,6 +160,8 @@ describe('EmployeeMasterService', () => {
       },
       company: { findFirst: jest.fn().mockResolvedValue({ compId: COMPANY_ID }) },
       branchMaster: { findFirst: jest.fn().mockResolvedValue({ brName: 'Main' }) },
+      vehicleMaster: { findFirst: jest.fn().mockResolvedValue(null) },
+      userMaster: { findFirst: jest.fn().mockResolvedValue(null) },
       employeeDepartment: { findFirst: jest.fn().mockResolvedValue({ edptId: DEPT_ID }) },
       employeeDesignation: { findFirst: jest.fn().mockResolvedValue({ edId: DESIG_ID }) },
       accLedgerMaster: {
@@ -622,7 +636,11 @@ describe('EmployeeMasterService', () => {
 
     it('adds the company, branch, department, designation and ledger names', async () => {
       prisma.employeeMaster.findFirst.mockResolvedValue(
-        employeeRow({ empBranchId: BRANCH_ID, empDepartmentId: DEPT_ID, empDesignationId: DESIG_ID }),
+        employeeRow({
+          empBranchId: BRANCH_ID,
+          empDepartmentId: DEPT_ID,
+          empDesignationId: DESIG_ID,
+        }),
       );
       prisma.company.findFirst.mockResolvedValue({ compName: 'Zeta Traders' });
       prisma.employeeDepartment.findFirst.mockResolvedValue({ edptName: 'Accounts' });
@@ -666,6 +684,59 @@ describe('EmployeeMasterService', () => {
       const refusal = await refusalOf(service.softDelete(EMP_ID));
 
       expect(refusal.status).toBe(404);
+      expect(ledgers.liveLedgerOf).not.toHaveBeenCalled();
+    });
+
+    it('refuses deleting the driver of a live vehicle (EMP-G05)', async () => {
+      prisma.employeeMaster.findFirst.mockResolvedValue(employeeRow());
+      prisma.vehicleMaster.findFirst.mockResolvedValue({ vehVehicleNo: 'TN38AB1234' });
+
+      const refusal = await refusalOf(service.softDelete(EMP_ID));
+
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: {
+          errors: [
+            {
+              field: 'empId',
+              code: 'EMPLOYEE_IN_USE_DRIVER',
+              message: 'Ravi Kumar is the driver of vehicle TN38AB1234.',
+              params: { employee: 'Ravi Kumar', vehicle: 'TN38AB1234' },
+            },
+          ],
+        },
+      });
+      expect(prisma.vehicleMaster.findFirst).toHaveBeenCalledWith({
+        where: { vehDriverId: EMP_ID, vehIsDeleted: false },
+        select: { vehVehicleNo: true },
+      });
+      expect(prisma.employeeMaster.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses deleting an employee linked to a live user (EMP-G06)', async () => {
+      prisma.employeeMaster.findFirst.mockResolvedValue(employeeRow());
+      prisma.userMaster.findFirst.mockResolvedValue({ usrLoginName: 'ravi1' });
+
+      const refusal = await refusalOf(service.softDelete(EMP_ID));
+
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: {
+          errors: [
+            {
+              field: 'empId',
+              code: 'EMPLOYEE_IN_USE_USER',
+              message: 'Ravi Kumar is linked to user ravi1.',
+              params: { employee: 'Ravi Kumar', login: 'ravi1' },
+            },
+          ],
+        },
+      });
+      expect(prisma.userMaster.findFirst).toHaveBeenCalledWith({
+        where: { usrEmployeeId: EMP_ID, usrIsDeleted: false },
+        select: { usrLoginName: true },
+      });
+      expect(prisma.employeeMaster.updateMany).not.toHaveBeenCalled();
       expect(ledgers.liveLedgerOf).not.toHaveBeenCalled();
     });
 
@@ -797,13 +868,17 @@ describe('EmployeeMasterService', () => {
       ]);
       prisma.employeeMaster.findFirst.mockImplementation(
         async ({ where }: { where: { empId: string } }) =>
-          where.empId === 'gone' ? null : employeeRow({ empId: where.empId, empLoanLedgerId: null }),
+          where.empId === 'gone'
+            ? null
+            : employeeRow({ empId: where.empId, empLoanLedgerId: null }),
       );
       ledgers.settle.mockImplementationOnce(() => {
         throw new BadRequestException({
           success: false,
           message: 'Staff advance ledger name already exists',
-          errors: [{ field: 'empName', message: 'Ledger "Ravi Kumar - Staff Advance" already exists.' }],
+          errors: [
+            { field: 'empName', message: 'Ledger "Ravi Kumar - Staff Advance" already exists.' },
+          ],
         });
       });
 
