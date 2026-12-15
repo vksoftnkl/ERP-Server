@@ -69,6 +69,7 @@ import { LoyaltyStatusModule } from './modules/reports/loyalty-status/loyalty-st
 import { ReportsPartyOutstandingModule } from './modules/reports/party-outstanding/party-outstanding.module';
 import { DaySummaryModule } from './modules/reports/day-summary/day-summary.module';
 import { TenderDayBookModule } from './modules/reports/tender-day-book/tender-day-book.module';
+import { PriceListModule } from './modules/reports/price-list/price-list.module';
 import { LedgerMapModule } from './modules/accountsModule/ledgerMap/ledger-map.module';
 import { BillBalanceModule } from './modules/accountsModule/billBalance/bill-balance.module';
 import { LedgerShippingAddressModule } from './modules/accountsModule/ledgerShippingAddress/ledger-shipping-address.module';
@@ -277,6 +278,8 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     // Account Day Summary — the day book (menu 284, Day Book Detail 181).
     DaySummaryModule,
     TenderDayBookModule,
+    // Price List (menu 317), /price-list/*.
+    PriceListModule,
     ReportsPartyOutstandingModule,
     LoyaltyStatusModule,
     LedgerMapModule,

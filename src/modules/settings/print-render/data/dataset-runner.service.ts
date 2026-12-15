@@ -255,6 +255,7 @@ export class DatasetRunnerService {
         params: request.params,
         lang: request.lang,
         rowLimit: limit,
+        versionId: dataset.ptdVersionId,
       });
 
       const rows = Array.isArray(produced) ? produced : [produced];

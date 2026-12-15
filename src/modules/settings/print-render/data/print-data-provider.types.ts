@@ -38,6 +38,11 @@ export interface ProviderRequest {
   readonly lang: string;
   /** ptd_row_limit for this dataset. A provider that can cap in SQL should. */
   readonly rowLimit: number;
+  /**
+   * The revision being rendered (the dataset's ptd_version_id). A provider
+   * that belongs to one print purpose checks it (Price List staff_rows).
+   */
+  readonly versionId?: string | null;
 }
 
 /** One field a provider publishes for the designer's Data panel. */

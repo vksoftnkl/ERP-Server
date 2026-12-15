@@ -6826,6 +6826,142 @@ model LabelJobLine {
   @@schema("inventory")
 }
 
+// ----- prisma/inventory/priceListSent.prisma -----
+/// inventory.price_list_sent — Price List (Reports > Price List, menu 317):
+/// the Sent log, one row per customer (or typed number) per WhatsApp send
+/// (plan inventory/price-list/plan-price-list-2026-12-14.md §4.1, decisions 13
+/// and 23, migration 20261214160000_price_list_report).
+///
+/// Append only and NOT partitioned (decision 13: low volume). Choices, levels,
+/// units, paper, Tamil and the row count are taken from the run on the server;
+/// the client sends only number, language, pages, file name and the texts as
+/// sent. No copy of the PDF is kept.
+///
+/// plsCustomerId is the customer's ledger id (one partyId); NULL = a number
+/// typed for this send only. plsTemplateId has NO FK: a Sent row may reach the
+/// cloud before its template, so the name is copied (plsTemplateName).
+///
+/// CHECK constraints (DB-only; each reads its own row):
+///   ck_pls_number      btrim(pls_number) <> ''
+///   ck_pls_way         CHAT | BUSINESS
+///   ck_pls_lang        en | ta
+///   ck_pls_units       TWO | EVERY | FIRST | BASE
+///   ck_pls_paper       STANDARD | COMPACT
+///   ck_pls_choices     jsonb_typeof(pls_choices) = 'object'
+///   ck_pls_row_count   >= 0
+///   ck_pls_page_count  NULL or >= 1
+/// Partial index (DB-only):
+///   ix_sync_pending_price_list_sent (pls_id) WHERE pls_sync_date IS NULL
+/// FKs (DB-only, no Prisma relation, so no other fragment changes), all
+/// ON UPDATE CASCADE ON DELETE RESTRICT:
+///   fk_pls_company  (pls_company_id)  -> public.companys (comp_id)
+///   fk_pls_branch   (pls_branch_id)   -> public.branch_master (br_id)
+///   fk_pls_customer (pls_customer_id) -> accounts.acc_ledger_master (led_id)
+/// Sync triggers zz_sync_mark_dirty / zz_sync_log_delete (house plumbing).
+model PriceListSent {
+  /// The sentId.
+  plsId            String    @id(map: "pk_price_list_sent") @default(dbgenerated("uuidv7()")) @db.Uuid @map("pls_id")
+  plsCompanyId     String    @db.Uuid                       @map("pls_company_id")
+  plsBranchId      String    @db.Uuid                       @map("pls_branch_id")
+  /// The counter that sent it (no FK).
+  plsDeviceId      String?   @db.Uuid                       @map("pls_device_id")
+  /// The login that sent it (no FK).
+  plsUserId        String    @db.Uuid                       @map("pls_user_id")
+  /// The customer's ledger id (one partyId); NULL = a typed number.
+  plsCustomerId    String?   @db.Uuid                       @map("pls_customer_id")
+  /// The number the chat opened on, not blank (ck_pls_number).
+  plsNumber        String    @db.VarChar(20)                @map("pls_number")
+  /// CHAT (click-to-chat on this PC) | BUSINESS (later phase) (ck_pls_way).
+  plsWay           String    @default("CHAT") @db.VarChar(12) @map("pls_way")
+  /// en | ta (ck_pls_lang).
+  plsLang          String    @default("en") @db.VarChar(5)  @map("pls_lang")
+  plsAsOn          DateTime  @db.Date                       @map("pls_as_on")
+  /// The levels the paper printed, as text ("Whole Sale", "WS, RET").
+  plsLevels        String    @default("") @db.VarChar(120)  @map("pls_levels")
+  /// TWO | EVERY | FIRST | BASE (ck_pls_units).
+  plsUnits         String    @db.VarChar(8)                 @map("pls_units")
+  /// STANDARD | COMPACT (ck_pls_paper).
+  plsPaper         String    @db.VarChar(10)                @map("pls_paper")
+  plsTamil         Boolean   @default(false)                @map("pls_tamil")
+  /// "Same list for all (as on screen)" was ticked.
+  plsSameList      Boolean   @default(false)                @map("pls_same_list")
+  /// No FK (sync order); see plsTemplateName.
+  plsTemplateId    String?   @db.Uuid                       @map("pls_template_id")
+  plsTemplateName  String?   @db.VarChar(80)                @map("pls_template_name")
+  plsGreeting      String?   @db.VarChar(200)               @map("pls_greeting")
+  plsMessage       String?   @db.VarChar(400)               @map("pls_message")
+  /// The chat text as sent (greeting first).
+  plsText          String?   @db.Text                       @map("pls_text")
+  /// The run's choices (a JSON object, ck_pls_choices); Enter on a Sent row re-runs them with As on = today.
+  plsChoices       Json      @db.JsonB                      @map("pls_choices")
+  /// Products on the list (>= 0).
+  plsRowCount      Int                                      @map("pls_row_count")
+  /// Pages of the PDF (NULL or >= 1).
+  plsPageCount     Int?                                     @map("pls_page_count")
+  plsFileName      String?   @db.VarChar(120)               @map("pls_file_name")
+  plsSentOn        DateTime  @default(now()) @db.Timestamptz(6) @map("pls_sent_on")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  plsSyncDate      DateTime? @db.Timestamptz(6)             @map("pls_sync_date")
+
+  /// "The customer's last list" (decision 8).
+  @@index([plsCustomerId, plsSentOn(sort: Desc)], map: "ix_pls_customer_sent")
+  /// The Sent tab (grid 238) and "the branch's last list".
+  @@index([plsCompanyId, plsBranchId, plsSentOn(sort: Desc)], map: "ix_pls_scope_sent")
+  @@map("price_list_sent")
+  @@schema("inventory")
+}
+
+// ----- prisma/inventory/priceListTemplate.prisma -----
+/// inventory.price_list_template — Price List (Reports > Price List, menu 317):
+/// the company's saved templates, a set of the screen's choices
+/// (plan inventory/price-list/plan-price-list-2026-12-14.md §4.1, migration
+/// 20261214160000_price_list_report).
+///
+/// pltChoices keeps everything the screen chose except company, branch and
+/// As on (Q49): "Changed since" as a mode, never a date; Valid until as a
+/// number of days. Grid 239 reads its keys customerId, stock, units, paper,
+/// groupIds, brandIds, categoryIds for the Summary column.
+///
+/// NO unique name (decision 12): two offline branches may both save "Weekly";
+/// the server answers 409 PRICE_LIST_TEMPLATE_NAME_TAKEN with the existing id
+/// and "Replace" resends as an update of that id (needs Edit).
+/// "Opens with": saving one clears it from the company's other templates; on
+/// read the newest flagged one (modified, else created) wins.
+///
+/// CHECK constraints (DB-only):
+///   ck_plt_name      btrim(plt_name) <> ''
+///   ck_plt_choices   jsonb_typeof(plt_choices) = 'object'
+/// Partial indexes (DB-only):
+///   ix_plt_company (plt_company_id, plt_name) WHERE NOT plt_is_deleted
+///   ix_sync_pending_price_list_template (plt_id) WHERE plt_sync_date IS NULL
+/// FK (DB-only, no Prisma relation, so no other fragment changes):
+///   fk_plt_company (plt_company_id) -> public.companys (comp_id)
+///       ON UPDATE CASCADE ON DELETE RESTRICT
+/// pltCreatedBy / pltModifiedBy have no FK (as ai_saved_report).
+/// Sync triggers zz_sync_mark_dirty / zz_sync_log_delete (house plumbing).
+model PriceListTemplate {
+  /// The templateId.
+  pltId           String    @id(map: "pk_price_list_template") @default(dbgenerated("uuidv7()")) @db.Uuid @map("plt_id")
+  pltCompanyId    String    @db.Uuid                       @map("plt_company_id")
+  /// Up to 80 letters, not blank (ck_plt_name); not unique.
+  pltName         String    @db.VarChar(80)                @map("plt_name")
+  /// A JSON object (ck_plt_choices); the server checks its shape (v1).
+  pltChoices      Json      @default("{}") @db.JsonB       @map("plt_choices")
+  /// The screen opens with this template (newest flagged one wins).
+  pltOpensWith    Boolean   @default(false)                @map("plt_opens_with")
+  pltIsDeleted    Boolean   @default(false)                @map("plt_is_deleted")
+  pltCreatedOn    DateTime  @default(now()) @db.Timestamptz(6) @map("plt_created_on")
+  pltCreatedBy    String    @db.Uuid                       @map("plt_created_by")
+  /// The optimistic-lock stamp (expectedModifiedOn); NULL until the first change.
+  pltModifiedOn   DateTime? @db.Timestamptz(6)             @map("plt_modified_on")
+  pltModifiedBy   String?   @db.Uuid                       @map("plt_modified_by")
+  /// NULL = changed since the last push to the cloud DB (see src/modules/cloud-sync).
+  pltSyncDate     DateTime? @db.Timestamptz(6)             @map("plt_sync_date")
+
+  @@map("price_list_template")
+  @@schema("inventory")
+}
+
 // ----- prisma/inventory/taxRateMaster.prisma -----
 /// GST rate master. One row per rate, shared by every company — a rate is
 /// statutory and national, so the ledgers it names must be global too.

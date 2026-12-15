@@ -1,4 +1,4 @@
--- Seed: fixed.dropdown_columns -- the column layout of every configured lookup popup (298 rows).
+-- Seed: fixed.dropdown_columns -- the column layout of every configured lookup popup (302 rows).
 --
 -- 72 EMPLOYEES BY DESIGNATION: its four columns (the live uuids 01a1789c-...) copied from the live
 -- rows (review step 5, decision 5, 2026-11-20); the dropdown was registered from the share file
@@ -25,6 +25,8 @@
 -- 20261130100000_kit_p1_b1_stock_conversion inserts them.
 -- 88 SUPPLIERS - THIS COMPANY: dropdown 35's four columns (pinned uuids 01a2129c-8800-...0880 - ...0883) as
 -- migration 20261202100000_po_grn_supplier_dropdown inserts them.
+-- 89 CUSTOMERS - THIS COMPANY: its four columns (pinned uuids 01a2129c-8900-...0890 - ...0893: # hidden, Customer,
+-- Area, Level shown; search on Customer and Area) as migration 20261214160000_price_list_report inserts them.
 -- 56 VEHICLES: column 1 Vehicle No (veh_vehicle_no) searchable (dropdown_columns_filter true) as migration
 -- 20261202120000_dropdown56_vehicle_search sets it on the live row.
 -- 48 PRINT PURPOSES - DESKTOP: column 2 Company (ppo_company_id, hidden; pinned uuid ...0482) as
@@ -434,6 +436,11 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-8800-7000-8000-000000000881', 88, 1, 'Short'            , 'sup_short'             , NULL                  , 'Text'   , 10.00 , 'Left' , false, true , 'system')
     ,('01a2129c-8800-7000-8000-000000000882', 88, 2, 'Supplier Name'    , 'sup_name'              , NULL                  , 'Text'   , 100.00, 'Left' , true , true , 'system')
     ,('01a2129c-8800-7000-8000-000000000883', 88, 3, 'Regional Name'    , 'sup_region_name'       , NULL                  , 'Text'   , 10.00 , 'Left' , false, false, 'system')
+    -- ============ CUSTOMERS - THIS COMPANY (id 89) ============
+    ,('01a2129c-8900-7000-8000-000000000890', 89, 0, '#'               , 'cus_id'                , NULL                  , 'Text'   , 10.00 , 'Left' , false, false, 'system')
+    ,('01a2129c-8900-7000-8000-000000000891', 89, 1, 'Customer'        , 'cus_name'              , NULL                  , 'Text'   , 55.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8900-7000-8000-000000000892', 89, 2, 'Area'            , 'area'                  , NULL                  , 'Text'   , 25.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8900-7000-8000-000000000893', 89, 3, 'Level'           , 'level'                 , NULL                  , 'Text'   , 20.00 , 'Left' , true , false, 'system')
 ) AS v(dropdown_columns_id, dropdown_columns_dropdown_id, dropdown_columns_no, dropdown_columns_name, dropdown_columns_sql_name, dropdown_columns_alias, dropdown_columns_data_type, dropdown_columns_width, dropdown_columns_allignment, dropdown_columns_visiblity, dropdown_columns_filter, dropdown_columns_created_by)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.dropdown_columns existing

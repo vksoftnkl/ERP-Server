@@ -32,6 +32,11 @@ import {
 } from './data/providers/stock-summary.providers';
 import { StockSummaryModule } from '../../stocks/reports/stock-summary/stock-summary.module';
 import {
+  PRICE_LIST_PRINT_PROVIDERS,
+  PriceListPrintSource,
+} from './data/providers/price-list.providers';
+import { PriceListModule } from '../../reports/price-list/price-list.module';
+import {
   DELIVERY_PRINT_PROVIDERS,
   DeliveryPrintSource,
 } from './data/providers/delivery.providers';
@@ -84,6 +89,7 @@ import { PrintShareService } from './print-share.service';
   // print the report's own /export rows. ItemLedgerModule: the same for the
   // reports.item_ledger.* providers (purpose ITEM_LEDGER, menu 301).
   // StockSummaryModule: reports.stock_summary.* read its runs (purpose STOCK_SUMMARY, menu 302).
+  // PriceListModule: reports.price_list.* read its runs (purposes PRICE_LIST / PRICE_LIST_STAFF, menu 317).
   // Delivery tracking P5: DeliveryModule (the note's GET payload), DeliveryCoreModule
   // (pending lines), SalesPostingModule (the aging settings) for sales.delivery_note.*,
   // sales.bill.godown_slip.*, sales.bill.delivery and sales.delivery.*; GodownPositionModule
@@ -99,6 +105,7 @@ import { PrintShareService } from './print-share.service';
     ReportsPartyOutstandingModule,
     ItemLedgerModule,
     StockSummaryModule,
+    PriceListModule,
     DeliveryCoreModule,
     DeliveryModule,
     SalesPostingModule,
@@ -142,6 +149,8 @@ import { PrintShareService } from './print-share.service';
     ...ITEM_LEDGER_PRINT_PROVIDERS,
     StockSummaryPrintSource,
     ...STOCK_SUMMARY_PRINT_PROVIDERS,
+    PriceListPrintSource,
+    ...PRICE_LIST_PRINT_PROVIDERS,
     DeliveryPrintSource,
     ...DELIVERY_PRINT_PROVIDERS,
     GodownPositionPrintSource,
@@ -165,6 +174,7 @@ import { PrintShareService } from './print-share.service';
         ...PARTY_OUTSTANDING_PRINT_PROVIDERS,
         ...ITEM_LEDGER_PRINT_PROVIDERS,
         ...STOCK_SUMMARY_PRINT_PROVIDERS,
+        ...PRICE_LIST_PRINT_PROVIDERS,
         ...DELIVERY_PRINT_PROVIDERS,
         ...GODOWN_POSITION_PRINT_PROVIDERS,
         ...DC_PRINT_PROVIDERS,

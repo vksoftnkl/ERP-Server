@@ -213,7 +213,7 @@ VALUES
     ,( 261,    5, 'Payment Voucher'                      , NULL                  , true ,  50.00, NULL, NULL, NULL, true , false)
     ,( 262,    5, 'Voucher Register'                     , NULL                  , true , 160.00, NULL, NULL, NULL, true , true)
     ,( 263,    5, 'Cheque Books'                         , NULL                  , true , 140.00, NULL, NULL, NULL, true , false)
-    -- ============ &6 Reports (menu 6, 13 rows) ============
+    -- ============ &6 Reports (menu 6, 14 rows) ============
     -- 290 Price Change Log (notes 144, 20261023130000_price_change_log_menu_notes_144):
     -- the report over inventory.item_price_change_log, beside Audit Logs.
     ,(   6, NULL, '&6 Reports'                           , NULL                  , true ,  60.00, '0', NULL, NULL, true , false)
@@ -224,6 +224,9 @@ VALUES
     -- 311 Bug Log (20261213200000_bug_capture, plan-bug-capture-2026-12-03 Q1): right after Audit
     -- Logs 106, visible. Verbs below.
     ,( 311,    6, 'Bug Log'                              , NULL                  , true ,   1.10, NULL, NULL, NULL, true , false)
+    -- 317 Price List (20261214160000_price_list_report, plan-price-list-2026-12-14 §4.2, v1 Q22): the
+    -- customer price list with print, PDF, Excel and WhatsApp send, just above Price Change Log. Verbs below.
+    ,( 317,    6, 'Price List'                           , NULL                  , true ,  19.00, NULL, NULL, NULL, true , false)
     ,( 290,    6, 'Price Change Log'                     , NULL                  , true ,  20.00, NULL, NULL, NULL, true , false)
     ,( 137,    6, 'Accounts Reports'                     , NULL                  , true ,  10.00, NULL, NULL, NULL, true , false)
     ,( 279,    6, 'Party Outstanding'                    , NULL                  , false,   7.50, NULL, NULL, NULL, true , false)
@@ -646,6 +649,16 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE}'
  WHERE menu_id = 316
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Price List (317, 20261214160000_price_list_report, plan-price-list-2026-12-14 v1 Q21 / N1 / N2): VIEW opens the
+-- screen; CREATE / EDIT / DELETE are the templates; PRINT the paper and PDF; EXPORT the Excel; POST = Send on WhatsApp;
+-- OVERRIDE = see cost and min price. No user_menus rows here: nobody gets 317 at install, the admin ticks each right
+-- (rule 11-20); the migration grants all eight to VKPOS only, for the tests. The migration sets the same list; this
+-- catches a fresh database. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,OVERRIDE}'
+ WHERE menu_id = 317
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

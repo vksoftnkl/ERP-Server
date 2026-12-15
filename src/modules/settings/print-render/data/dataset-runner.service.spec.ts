@@ -301,6 +301,7 @@ describe('DatasetRunnerService', () => {
         params: { show_cost: true },
         lang: 'ta-IN',
         rowLimit: 25,
+        versionId: 'ptv-1',
       });
     });
 

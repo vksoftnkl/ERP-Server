@@ -1,4 +1,4 @@
--- Seed: fixed.ui_table_columns -- the column layout of every entry-screen item grid (2922 rows).
+-- Seed: fixed.ui_table_columns -- the column layout of every entry-screen item grid (2929 rows).
 --
 -- Purchase 56-59 / 62 and Supplier Dues 65 / 66 as migration 20261029140000 left them, and 56 / 57
 -- as 20261102140000 left them (56: + 45..53, 57: + 23..27), and 59 as 20261104120000 left it
@@ -155,6 +155,9 @@
 -- Unit, Supplier, GRN lines, Qty, Open value, Oldest GRN, Days); every column shown, read-only (no focus, no
 -- necessity); widths the mockup v3 pixel widths in proportion, 97.00 per table (as 80-85), the rounding rest to
 -- Supplier.
+-- 101 Price List (menu 317) WhatsApp send popup as 20261214160000_price_list_report created it (ids 3038-3044,
+-- numbers 0-6: Send tick · Customer · Area · Number · From · Their list · Status; mockup v1 C1): every column shown,
+-- focus only on the Send tick, no necessity; widths the mockup pixel widths in proportion, 97.00 in all.
 -- 2026-12-03: 51-55, 60, 61, 63, 64 are carried now, and the layouts later migrations and
 -- saved layouts changed are written as the reference database holds them.
 --
@@ -2860,6 +2863,14 @@ SELECT v.* FROM (VALUES
     ,(3035, 100 , 5  , 'Open value'             , 10.28            , true , false, 5  , false, NULL, NULL, true , false, 'system')
     ,(3036, 100 , 6  , 'Oldest GRN'             , 9.86             , true , false, 6  , false, NULL, NULL, true , false, 'system')
     ,(3037, 100 , 7  , 'Days'                   , 5.75             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    -- ============ PRICE LIST - WHATSAPP SEND (id 101) ============
+    ,(3038, 101 , 0  , 'Send'                  , 3.35             , true , true , 0  , false, NULL, NULL, true , false, 'system')
+    ,(3039, 101 , 1  , 'Customer'              , 17.66            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3040, 101 , 2  , 'Area'                  , 9.39             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3041, 101 , 3  , 'Number'                , 11.62            , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3042, 101 , 4  , 'From'                  , 10.73            , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3043, 101 , 5  , 'Their list'            , 22.35            , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3044, 101 , 6  , 'Status'                , 21.90            , true , false, 6  , false, NULL, NULL, true , false, 'system')
     -- ============ (unnamed) (id null) ============
     ,(879 , NULL, 0  , '#'                     , 48               , false, false, 0  , false, NULL, NULL, true , false, 'system')
     ,(1   , NULL, 1  , 'Unit'                  , 325              , true , false, 1  , false, NULL, NULL, true , false, 'system')

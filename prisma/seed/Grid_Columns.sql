@@ -36,6 +36,14 @@
 -- 01a2129c-2360-...-000000236001 - ...008 and 01a2129c-2370-...-000000237001 - ...007, as migration
 -- 20261213400000_ai_report inserts them. Search on Question (236) and Report (237).
 --
+-- 238 PRICE LIST - SENT (14 columns, 11 shown: When, Customer, Number, Way, As on, Their list, Rows, Pages,
+-- Status, By, Template), 239 PRICE LIST - TEMPLATES (7 columns, 5 shown: Template, Summary, Saved by, Saved on,
+-- Opens with) and 240 PRICE LIST - WHATSAPP RECIPIENTS (12 columns, 7 shown: Customer, Area, Group, Number,
+-- Level, Stopped on, Last sent), Price List (menu 317): pinned uuids 01a2129c-2380-...-000000238001 - ...014,
+-- 01a2129c-2390-...-000000239001 - ...007 and 01a2129c-2400-...-000000240001 - ...012, as migration
+-- 20261214160000_price_list_report inserts them. Search on Customer + Number (238), Template (239) and
+-- Customer + Area + Number (240).
+--
 -- grid_column_id is the primary key (uuidv7 by default) and is exported as-is, so a
 -- re-run conflicts on it and does nothing. On top of that, a grid that ALREADY HAS
 -- ANY COLUMN is skipped entirely (WHERE NOT EXISTS below): that is what protects a
@@ -3911,6 +3919,39 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-2370-7000-8000-000000237005', 237, 5  , 'Title'          , 'title'                    , 'Text'          , 0.00  , 5.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'title'                    , false, 'system')
     ,('01a2129c-2370-7000-8000-000000237006', 237, 6  , 'Question'       , 'question'                 , 'Text'          , 0.00  , 6.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'question'                 , false, 'system')
     ,('01a2129c-2370-7000-8000-000000237007', 237, 7  , 'Saved at'       , 'saved_on'                 , 'Text'          , 0.00  , 7.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'saved_on'                 , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238001', 238, 1  , 'When'          , 'sent_on_text'            , 'Text'         , 12.00 , 1.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'sent_on_text'            , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238002', 238, 2  , 'Customer'      , 'customer'                , 'Text'         , 15.00 , 2.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'customer'                , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238003', 238, 3  , 'Number'        , 'number'                  , 'Text'         , 9.00  , 3.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'number'                  , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238004', 238, 4  , 'Way'           , 'way'                     , 'Text'         , 9.00  , 4.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'way'                     , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238005', 238, 5  , 'As on'         , 'as_on_text'              , 'Text'         , 7.00  , 5.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'as_on_text'              , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238006', 238, 6  , 'Their list'    , 'their_list'              , 'Text'         , 15.00 , 6.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'their_list'              , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238007', 238, 7  , 'Rows'          , 'row_count'               , 'Number'       , 5.00  , 7.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'row_count'               , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238008', 238, 8  , 'Pages'         , 'page_count'              , 'Number'       , 5.00  , 8.00  , 'Right' , true , false, false, false, NULL, NULL, NULL, 'page_count'              , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238009', 238, 9  , 'Status'        , 'status'                  , 'Text'         , 9.00  , 9.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'status'                  , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238010', 238, 10 , 'By'            , 'sent_by'                 , 'Text'         , 6.00  , 10.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'sent_by'                 , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238011', 238, 11 , 'Template'      , 'template_name'           , 'Text'         , 8.00  , 11.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'template_name'           , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238012', 238, 12 , 'Sent id'       , 'sent_id'                 , 'Text'         , 0.00  , 12.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'sent_id'                 , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238013', 238, 13 , 'Sent at'       , 'sent_on'                 , 'Text'         , 0.00  , 13.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'sent_on'                 , false, 'system')
+    ,('01a2129c-2380-7000-8000-000000238014', 238, 14 , 'Way code'      , 'way_code'                , 'Text'         , 0.00  , 14.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'way_code'                , false, 'system')
+    ,('01a2129c-2390-7000-8000-000000239001', 239, 1  , 'Template'      , 'name'                    , 'Text'         , 35.00 , 1.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'name'                    , false, 'system')
+    ,('01a2129c-2390-7000-8000-000000239002', 239, 2  , 'Summary'       , 'summary'                 , 'Text'         , 30.00 , 2.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'summary'                 , false, 'system')
+    ,('01a2129c-2390-7000-8000-000000239003', 239, 3  , 'Saved by'      , 'saved_by'                , 'Text'         , 12.00 , 3.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'saved_by'                , false, 'system')
+    ,('01a2129c-2390-7000-8000-000000239004', 239, 4  , 'Saved on'      , 'saved_on_text'           , 'Text'         , 15.00 , 4.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'saved_on_text'           , false, 'system')
+    ,('01a2129c-2390-7000-8000-000000239005', 239, 5  , 'Opens with'    , 'opens_with'              , 'Boolean'      , 8.00  , 5.00  , 'Center', true , false, false, false, NULL, NULL, NULL, 'opens_with'              , false, 'system')
+    ,('01a2129c-2390-7000-8000-000000239006', 239, 6  , 'Template id'   , 'template_id'             , 'Text'         , 0.00  , 6.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'template_id'             , false, 'system')
+    ,('01a2129c-2390-7000-8000-000000239007', 239, 7  , 'Modified at'   , 'modified_on'             , 'Text'         , 0.00  , 7.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'modified_on'             , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240001', 240, 1  , 'Customer'      , 'name'                    , 'Text'         , 26.00 , 1.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'name'                    , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240002', 240, 2  , 'Area'          , 'area'                    , 'Text'         , 13.00 , 2.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'area'                    , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240003', 240, 3  , 'Group'         , 'group_name'              , 'Text'         , 13.00 , 3.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'group_name'              , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240004', 240, 4  , 'Number'        , 'number'                  , 'Text'         , 13.00 , 4.00  , 'Left'  , true , true , false, false, NULL, NULL, NULL, 'number'                  , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240005', 240, 5  , 'Level'         , 'level_name'              , 'Text'         , 11.00 , 5.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'level_name'              , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240006', 240, 6  , 'Stopped on'    , 'stopped_on_text'         , 'Text'         , 12.00 , 6.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'stopped_on_text'         , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240007', 240, 7  , 'Last sent'     , 'last_sent_text'          , 'Text'         , 12.00 , 7.00  , 'Left'  , true , false, false, false, NULL, NULL, NULL, 'last_sent_text'          , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240008', 240, 8  , 'Customer id'   , 'customer_id'             , 'Text'         , 0.00  , 8.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'customer_id'             , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240009', 240, 9  , 'From'          , 'number_from'             , 'Text'         , 0.00  , 9.00  , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'number_from'             , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240010', 240, 10 , 'Language'      , 'lang'                    , 'Text'         , 0.00  , 10.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, 'lang'                    , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240011', 240, 11 , 'Level id'      , 'level_id'                , 'Number'       , 0.00  , 11.00 , 'Right' , false, false, false, false, NULL, NULL, NULL, 'level_id'                , false, 'system')
+    ,('01a2129c-2400-7000-8000-000000240012', 240, 12 , 'Offers OK'     , 'allow_promotion'         , 'Boolean'      , 0.00  , 12.00 , 'Center', false, false, false, false, NULL, NULL, NULL, 'allow_promotion'         , false, 'system')
 ) AS v(grid_column_id, grid_id, grid_column_number, grid_column_name, grid_column_sql_field_name, grid_column_data_type, grid_column_width, grid_column_position, grid_column_alignment, grid_column_visibility, grid_column_filter, grid_column_group, grid_column_total, grid_column_color, grid_column_condition, grid_column_condition_color, grid_column_notes, grid_column_is_deleted, grid_column_created_by)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.grid_columns existing

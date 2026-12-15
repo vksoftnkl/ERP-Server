@@ -24,6 +24,8 @@
 -- 20261130100000_kit_p1_b1_stock_conversion inserts them.
 -- 88 SUPPLIERS - THIS COMPANY (Purchase Order and GRN Supplier picker: dropdown 35's columns, this company's
 -- suppliers and the shared ones; param icompany_id) as migration 20261202100000_po_grn_supplier_dropdown inserts it.
+-- 89 CUSTOMERS - THIS COMPANY (Price List customer picker: this company's customers and the shared ones, with area
+-- and price level; param icompany_id) as migration 20261214160000_price_list_report inserts it.
 -- 48 PRINT PURPOSES - DESKTOP returns ppo_company_id (Voucher Types decision 61) as migration
 -- 20261116130000_print_purpose_dropdown_company sets it.
 -- 8 company and 5 branch list active, not-deleted rows only, regional SQL NULL (review list
@@ -853,6 +855,17 @@ ORDER BY e.emp_name$seed$, NULL)
    AND sup_is_deleted = false
    AND (sup_company_id IS NULL OR sup_company_id::text = 'icompany_id')
  ORDER BY sup_name$seed$, NULL)
+    ,(89, 'CUSTOMERS - THIS COMPANY', 'Price List (menu 317, plan-price-list-2026-12-14 decision 20) Customer picker (F8 More filters, WhatsApp popup + Customer F2): this company''s customers and the shared ones (cus_company_id NULL), active, not deleted, by name, with area and price level. Dropdown 39 CUSTOMERS stays for the other forms. Param icompany_id, always sent; compared as text, never cast.', 'cus_name'           , 'asc'      , 10, true , 0   , 'Desktop', 'cus_name'          , 'system', $seed$SELECT c.cus_id,
+       c.cus_name,
+       COALESCE(a.arm_name, '') AS area,
+       COALESCE(p.ipl_name, '') AS level
+  FROM sales.customers c
+  LEFT JOIN sales.area_master a ON a.arm_id = c.cus_area_id
+  LEFT JOIN inventory.item_price_levels p ON p.ipl_id = c.cus_price_level_id
+ WHERE c.cus_is_active = true
+   AND c.cus_is_deleted = false
+   AND (c.cus_company_id IS NULL OR c.cus_company_id::text = 'icompany_id')
+ ORDER BY c.cus_name$seed$, NULL)
 ON CONFLICT (dropdown_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

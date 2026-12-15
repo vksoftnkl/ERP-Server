@@ -86,6 +86,16 @@
 -- (token icompany_id). Tokens always sent and compared as text; times as IST 12-hour text, the hidden
 -- sort keys as IST ISO text. Their 8 / 7 columns are in Grid_Columns.sql.
 --
+-- 238 PRICE LIST - SENT, 239 PRICE LIST - TEMPLATES and 240 PRICE LIST - WHATSAPP RECIPIENTS (Price List,
+-- menu 317) as migration 20261214160000_price_list_report inserts them; run by the module's own routes
+-- (GET /price-list/sent, /price-list/templates, /price-list/send/customers). 238 lists the company's
+-- inventory.price_list_sent rows newest first (tokens icompany_id, ibranch_id, ifrom_date, ito_date,
+-- icustomer_id, iway); 239 the company's live inventory.price_list_template rows by name (token icompany_id;
+-- summary read from plt_choices; opens_with only on the newest flagged one); 240 the company's customers with
+-- their WhatsApp number, language, STOP date and last list (tokens icompany_id, icustomer_id, igroup_id,
+-- iarea_id). Tokens always sent, '' = no bound, compared as text; times as IST 12-hour text. Their 14 / 7 / 12
+-- columns are in Grid_Columns.sql.
+--
 -- grid_sql is user-configurable SQL executed by the grid "run" endpoint through the
 -- read-only pool, with p_* named tokens bound as parameters (bindGridParams). It is
 -- dollar-quoted below ($seed$...$seed$) so quotes and newlines survive verbatim --
@@ -7019,6 +7029,103 @@ SELECT b.bl_id::text AS bl_id,
  WHERE r.asr_company_id::text = 'icompany_id'
    AND r.asr_is_deleted = false
  ORDER BY lower(r.asr_name), r.asr_created_on$seed$)
+    ,(238, 'PRICE LIST - SENT', 'Price List (menu 317, plan-price-list-2026-12-14 4.2), the Sent tab: inventory.price_list_sent rows of the company, newest first. Run by GET /price-list/sent. Tokens (always sent, '''' = no bound, compared as text): icompany_id, ibranch_id, ifrom_date, ito_date (YYYY-MM-DD on the IST send date), icustomer_id, iway (CHAT / BUSINESS). Search: customer, number. sent_on_text is IST 12-hour text; sent_on is the IST sort key. their_list = levels · units · paper. Hidden: sent_id, sent_on, way_code.', 'sent_on', 'Descending', 'Desktop', true , false, 'system', $seed$SELECT s.pls_id::text AS sent_id,
+       to_char(s.pls_sent_on AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS sent_on,
+       to_char(s.pls_sent_on AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH12:MI AM') AS sent_on_text,
+       COALESCE(c.cus_name, l.led_name, '') AS customer,
+       s.pls_number AS number,
+       CASE s.pls_way WHEN 'CHAT' THEN 'Chat on this PC' WHEN 'BUSINESS' THEN 'WhatsApp Business' ELSE s.pls_way END AS way,
+       s.pls_way AS way_code,
+       to_char(s.pls_as_on, 'DD/MM/YYYY') AS as_on_text,
+       concat_ws(' · ',
+                 NULLIF(btrim(s.pls_levels), ''),
+                 CASE s.pls_units WHEN 'TWO' THEN 'Two units' WHEN 'EVERY' THEN 'Every unit'
+                                  WHEN 'FIRST' THEN 'First unit' WHEN 'BASE' THEN 'Base unit' END,
+                 CASE s.pls_paper WHEN 'STANDARD' THEN 'Standard' WHEN 'COMPACT' THEN 'Compact' END) AS their_list,
+       s.pls_row_count AS row_count,
+       s.pls_page_count AS page_count,
+       CASE s.pls_way WHEN 'CHAT' THEN 'CHAT OPENED' ELSE 'SENT' END AS status,
+       COALESCE(NULLIF(btrim(u.usr_display_name), ''), u.usr_login_name, '') AS sent_by,
+       COALESCE(s.pls_template_name, '') AS template_name
+  FROM inventory.price_list_sent s
+  LEFT JOIN sales.customers c ON c.cus_id = s.pls_customer_id
+  LEFT JOIN accounts.acc_ledger_master l ON l.led_id = s.pls_customer_id
+  LEFT JOIN public.user_master u ON u.usr_id = s.pls_user_id
+ WHERE s.pls_company_id::text = 'icompany_id'
+   AND ('ibranch_id' = '' OR s.pls_branch_id::text = 'ibranch_id')
+   AND ('ifrom_date' = '' OR to_char(s.pls_sent_on AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') >= 'ifrom_date')
+   AND ('ito_date' = '' OR to_char(s.pls_sent_on AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') <= 'ito_date')
+   AND ('icustomer_id' = '' OR s.pls_customer_id::text = 'icustomer_id')
+   AND ('iway' = '' OR s.pls_way = 'iway')
+ ORDER BY s.pls_sent_on DESC, s.pls_id DESC$seed$)
+    ,(239, 'PRICE LIST - TEMPLATES', 'Price List (menu 317, plan-price-list-2026-12-14 4.2), the Template list (T1): the company''s live inventory.price_list_template rows by name. Run by GET /price-list/templates. Token (compared as text): icompany_id. Search: name. summary = customer · Stock · units · paper · filters, read from plt_choices (customerId, stock, units, paper, groupIds, brandIds, categoryIds). opens_with is true only on the newest flagged template (decision 12). saved_by / saved_on_text = the last save (modified, else created), IST 12-hour text. Hidden: template_id, modified_on (the same instant as UTC ISO text to the millisecond, as JavaScript toISOString).', 'name', 'Ascending', 'Desktop', true , false, 'system', $seed$SELECT t.plt_id::text AS template_id,
+       t.plt_name AS name,
+       concat_ws(' · ',
+                 c.cus_name,
+                 CASE WHEN t.plt_choices ->> 'stock' = 'true' THEN 'Stock' END,
+                 CASE t.plt_choices ->> 'units' WHEN 'TWO' THEN 'Two units' WHEN 'EVERY' THEN 'Every unit'
+                                                WHEN 'FIRST' THEN 'First unit' WHEN 'BASE' THEN 'Base unit' END,
+                 CASE t.plt_choices ->> 'paper' WHEN 'STANDARD' THEN 'Standard' WHEN 'COMPACT' THEN 'Compact' END,
+                 NULLIF(concat_ws(', ',
+                                  CASE k.n_groups WHEN 0 THEN NULL WHEN 1 THEN '1 group' ELSE k.n_groups || ' groups' END,
+                                  CASE k.n_brands WHEN 0 THEN NULL WHEN 1 THEN '1 brand' ELSE k.n_brands || ' brands' END,
+                                  CASE k.n_categories WHEN 0 THEN NULL WHEN 1 THEN '1 category' ELSE k.n_categories || ' categories' END),
+                        '')) AS summary,
+       COALESCE(NULLIF(btrim(u.usr_display_name), ''), u.usr_login_name, '') AS saved_by,
+       to_char(COALESCE(t.plt_modified_on, t.plt_created_on) AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH12:MI AM') AS saved_on_text,
+       (t.plt_opens_with
+        AND NOT EXISTS (SELECT 1
+                          FROM inventory.price_list_template o
+                         WHERE o.plt_company_id = t.plt_company_id
+                           AND o.plt_opens_with
+                           AND o.plt_is_deleted = false
+                           AND (COALESCE(o.plt_modified_on, o.plt_created_on), o.plt_id)
+                               > (COALESCE(t.plt_modified_on, t.plt_created_on), t.plt_id))) AS opens_with,
+       to_char(COALESCE(t.plt_modified_on, t.plt_created_on) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS modified_on
+  FROM inventory.price_list_template t
+  CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof(t.plt_choices -> 'groupIds') = 'array'
+                                  THEN jsonb_array_length(t.plt_choices -> 'groupIds') ELSE 0 END AS n_groups,
+                             CASE WHEN jsonb_typeof(t.plt_choices -> 'brandIds') = 'array'
+                                  THEN jsonb_array_length(t.plt_choices -> 'brandIds') ELSE 0 END AS n_brands,
+                             CASE WHEN jsonb_typeof(t.plt_choices -> 'categoryIds') = 'array'
+                                  THEN jsonb_array_length(t.plt_choices -> 'categoryIds') ELSE 0 END AS n_categories) k
+  LEFT JOIN sales.customers c ON c.cus_id::text = t.plt_choices ->> 'customerId'
+  LEFT JOIN public.user_master u ON u.usr_id = COALESCE(t.plt_modified_by, t.plt_created_by)
+ WHERE t.plt_company_id::text = 'icompany_id'
+   AND t.plt_is_deleted = false
+ ORDER BY lower(t.plt_name), t.plt_created_on, t.plt_id$seed$)
+    ,(240, 'PRICE LIST - WHATSAPP RECIPIENTS', 'Price List (menu 317, plan-price-list-2026-12-14 4.2), the WhatsApp popup''s "+ Customers of a group / area" (F3) and the rows it adds: the company''s customers (sales.customers active, not deleted, company NULL or the company) with their WhatsApp facts from the ledger (one partyId). Run by GET /price-list/send/customers. Tokens (always sent, '''' = any, compared as text): icompany_id, icustomer_id, igroup_id, iarea_id. Search: name, area, number. number = led_whatsapp_no, else led_phone1, else led_phone2; number_from = WHATSAPP / PHONE1 / PHONE2 / '''' (the WhatsApp module''s WaPhoneSource); lang = led_wa_lang, '''' = the company default (whatsapp.default_language); stopped_on_text = led_wa_all_off_on (STOP); last_sent_text = the customer''s newest Sent row in this company (decision 8), IST 12-hour text. Hidden: customer_id, number_from, lang, level_id, allow_promotion.', 'name', 'Ascending', 'Desktop', true , false, 'system', $seed$SELECT c.cus_id::text AS customer_id,
+       c.cus_name AS name,
+       COALESCE(a.arm_name, '') AS area,
+       COALESCE(g.cgr_name, '') AS group_name,
+       COALESCE(NULLIF(btrim(l.led_whatsapp_no), ''), NULLIF(btrim(l.led_phone1), ''),
+                NULLIF(btrim(l.led_phone2), ''), '') AS number,
+       CASE WHEN NULLIF(btrim(l.led_whatsapp_no), '') IS NOT NULL THEN 'WHATSAPP'
+            WHEN NULLIF(btrim(l.led_phone1), '') IS NOT NULL THEN 'PHONE1'
+            WHEN NULLIF(btrim(l.led_phone2), '') IS NOT NULL THEN 'PHONE2'
+            ELSE '' END AS number_from,
+       COALESCE(l.led_wa_lang, '') AS lang,
+       COALESCE(to_char(l.led_wa_all_off_on AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH12:MI AM'), '') AS stopped_on_text,
+       c.cus_price_level_id AS level_id,
+       COALESCE(NULLIF(btrim(f.price_lvl_name), ''), p.ipl_name, '') AS level_name,
+       c.cus_allow_promotion AS allow_promotion,
+       COALESCE((SELECT to_char(max(x.pls_sent_on) AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH12:MI AM')
+                   FROM inventory.price_list_sent x
+                  WHERE x.pls_customer_id = c.cus_id
+                    AND x.pls_company_id::text = 'icompany_id'), '') AS last_sent_text
+  FROM sales.customers c
+  JOIN accounts.acc_ledger_master l ON l.led_id = c.cus_id
+  LEFT JOIN sales.area_master a ON a.arm_id = c.cus_area_id
+  LEFT JOIN sales.cust_groups g ON g.cgr_id = c.cus_group_id
+  LEFT JOIN inventory.item_price_levels p ON p.ipl_id = c.cus_price_level_id
+  LEFT JOIN fixed.price_levels f ON f.price_lvl_id = c.cus_price_level_id
+ WHERE c.cus_is_active = true
+   AND c.cus_is_deleted = false
+   AND (c.cus_company_id IS NULL OR c.cus_company_id::text = 'icompany_id')
+   AND ('icustomer_id' = '' OR c.cus_id::text = 'icustomer_id')
+   AND ('igroup_id' = '' OR c.cus_group_id::text = 'igroup_id')
+   AND ('iarea_id' = '' OR c.cus_area_id::text = 'iarea_id')
+ ORDER BY lower(c.cus_name), c.cus_id$seed$)
 ON CONFLICT (grid_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from
