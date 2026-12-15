@@ -419,10 +419,11 @@ describe('StockConversionWorker — a Make', () => {
     expect(codes(await allow.w.buildMake(allow.client, doc({ items: [line(1, 'p2', 30, { newPrice: D(10) })] })))).toEqual([]);
   });
 
-  it('refuses a godown of another branch and a date outside the year', async () => {
+  it('refuses a godown of another branch; the date is no longer its to judge (txn date rule, 15-12)', async () => {
     const { w, client } = worker(picture4);
     expect(codes(await w.buildMake(client, doc({ toGodownId: OTHER, items: [line(1, 'p2', 2)] })))).toContain('SCV_GODOWN_NOT_IN_BRANCH');
-    expect(codes(await w.buildMake(client, doc({ docDate: '2027-04-05', items: [line(1, 'p2', 2)] })))).toContain('SCV_DATE_OUTSIDE_YEAR');
+    // the service's guard answers TXN_DATE_OUTSIDE_YEAR (stock-conversion-dates.spec.ts); the April–March check is retired
+    expect(codes(await w.buildMake(client, doc({ docDate: '2027-04-05', items: [line(1, 'p2', 2)] })))).not.toContain('SCV_DATE_OUTSIDE_YEAR');
   });
 
   it('re-costs from the REPACK_OUT ledger rows at post (the engine\'s cost wins)', async () => {

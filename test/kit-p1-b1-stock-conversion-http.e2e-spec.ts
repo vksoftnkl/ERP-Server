@@ -585,7 +585,8 @@ describe('Kit phase 1 B1 — Stock Conversion (HTTP, in process)', () => {
     expect(await v('scrapFromMissing', { header: header(), items: [{ lineNo: 1, itemId: made.sugar500, qty: 2 }, { lineNo: 2, itemId: made.toor500, qty: 2 }], scrap: [{ lineNo: 1, itemId: made.dalBroken, qty: 0.1 }] })).toEqual(['SCV_SCRAP_FROM_INVALID']);
     expect(await v('aboveMrp', { header: header(), items: [{ lineNo: 1, itemId: made.sugar500, qty: 2, newPrice: 30 }] })).toEqual(['SCV_PRICE_ABOVE_MRP']);
     expect(await v('godown', { header: header({ toGodownId: HO_GODOWN }), items: [{ lineNo: 1, itemId: made.hamper, qty: 1 }] })).toContain('SCV_GODOWN_NOT_IN_BRANCH');
-    expect(await v('date', { header: header({ docDate: '2027-04-05' }), items: [{ lineNo: 1, itemId: made.sugar500, qty: 2 }] })).toEqual(['SCV_DATE_OUTSIDE_YEAR']);
+    // txn date rule (menu 43, 15-12): the guard's TXN_DATE_OUTSIDE_YEAR (+ after today) replaced SCV_DATE_OUTSIDE_YEAR
+    expect(await v('date', { header: header({ docDate: '2027-04-05' }), items: [{ lineNo: 1, itemId: made.sugar500, qty: 2 }] })).toEqual(['TXN_DATE_OUTSIDE_YEAR', 'TXN_DATE_FUTURE']);
     expect(await v('actualBelow', { header: header(), items: [{ lineNo: 1, itemId: made.sugar500, qty: 30 }], inputs: [{ inputItemId: made.sugar, actualUsed: 14 }] })).toEqual(['SCV_ACTUAL_BELOW_NEEDED']);
     expect(await v('breakLot', { header: header({ mode: 'BREAK', fromGodownId: MAIN }), items: [{ lineNo: 1, itemId: made.hamper, qty: 1 }] })).toEqual(['SCV_BREAK_LOT_REQUIRED']);
     const [kajuLot] = await prisma.$queryRaw<Array<{ id: string }>>`SELECT slt_id AS id FROM stock.stock_lot WHERE slt_item_id = ${made.kajuA}::uuid LIMIT 1`;

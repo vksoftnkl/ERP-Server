@@ -152,7 +152,10 @@ export enum ScvErrorCode {
    * header.fromGodownId (Break), inputs.N.fromGodownId (a Make input row), scrap.N.intoGodownId.
    */
   GODOWN_NOT_IN_BRANCH = 'SCV_GODOWN_NOT_IN_BRANCH',
-  /** 422 — the doc date is outside the acc year. params: date, accYear. */
+  /**
+   * RETIRED 15-12 (txn date rule on menu 43): no route raises it; a date outside the year is the guard's
+   * TXN_DATE_OUTSIDE_YEAR (field header.docDate). Kept for its catalogue row and older clients.
+   */
   DATE_OUTSIDE_YEAR = 'SCV_DATE_OUTSIDE_YEAR',
   /** 422 — a Break line without a lot. params: item. */
   BREAK_LOT_REQUIRED = 'SCV_BREAK_LOT_REQUIRED',

@@ -1,5 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { businessTodayFor } from '../../txn-date/business-day';
+import { throwTxnDate } from '../../txn-date/txn-date.errors';
+import { TxnDateService } from '../../txn-date/txn-date.service';
+import type { TxnDateMode, TxnDateRefusal } from '../../txn-date/txn-date.types';
 import { Prisma } from '@prisma/client';
 import { VoucherPostingService } from 'src/common/posting/voucher-posting.service';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
@@ -50,6 +53,9 @@ import {
 type Tx = Prisma.TransactionClient;
 const TX_OPTS = { timeout: 120_000, maxWait: 15_000 } as const;
 
+/** Txn date rule (menu 43, 15-12): the field every date refusal of a stock conversion names. */
+export const SCV_DATE_FIELD = 'header.docDate';
+
 /**
  * What /save, /post and /cancel answer: the document, and the Q4 price notes — the cancel's
  * PUR_PRICE_RESTORED / _KEPT_ON_CANCEL, the post's PUR_PRICE_KEPT_NEWER (V4 c, fix batch 2).
@@ -85,6 +91,15 @@ interface ShadowRow {
  * the post through StockPostingService (REPACK_OUT, then REPACK_IN, `ledgerSource` STOCK /
  * STOCK_CONVERSION), the SCV accounts voucher (PERPETUAL only), Q4 prices, the cancel's reversal,
  * the status steps (INVENTORY / STOCK_CONVERSION) and a revision per save / post / cancel.
+ *
+ * Txn date rule (owner decision 15-12; plan txn-date-rule rev 2.1 §5.8 row 12, kind OTHER; the P2-2 pattern): /save
+ * (a draft re-save too: there is no amend, a posted entry is never edited) and /post (the stored draft date) judge the
+ * doc date NEW before anything is written — not outside an OPEN year, not after the business day, not in locked books,
+ * not before today without the Change date tick, not more than usr_back_date_days back — one 422 with every refusal
+ * (field header.docDate); /validate lists them in problems[] (stage SAVE, status 422); /cancel of a POSTED entry is
+ * judged CANCEL on its stored day (year not OPEN → VCH_YEAR_CLOSED, books locked → TXN_DATE_BOOKS_LOCKED rule CHANGE);
+ * a DRAFT cancel takes no date check (it moved no stock). The worker's April–March SCV_DATE_OUTSIDE_YEAR is retired
+ * (the guard's TXN_DATE_OUTSIDE_YEAR judges the fiscal_years row).
  */
 @Injectable()
 export class StockConversionService {
@@ -101,6 +116,8 @@ export class StockConversionService {
     private readonly cogs: StockCogsModeService,
     private readonly prices: StockConversionPrices,
     private readonly audit: AuditLogService,
+    /** Txn date rule (menu 43, 15-12) — the one date judge. */
+    private readonly txnDate: TxnDateService,
   ) {}
 
   private actor(): string {
@@ -124,8 +141,18 @@ export class StockConversionService {
         doc.deviceCode = stored.deviceCode;
       }
     }
+    // txn date rule: the body's date judged as /save would judge it (NEW), listed first after the header's own refusal
+    const dates = (
+      await this.dateRefusals(this.prisma, {
+        companyId: stored?.companyId ?? doc.companyId,
+        branchId: stored?.branchId ?? doc.branchId,
+        accYear: doc.accYear,
+        docDate: doc.docDate,
+        mode: 'NEW',
+      })
+    ).map(dateProblem);
     const work = await this.build(this.prisma, doc);
-    work.problems.unshift(...extra);
+    work.problems.unshift(...extra, ...dates);
     return presentWork(work, stored && !extra.length ? this.store.storedHeader(stored) : null, { problems: true });
   }
 
@@ -169,6 +196,16 @@ export class StockConversionService {
     } else {
       doc.deviceCode = await resolveDeviceCode(tx, doc.deviceId);
     }
+    // txn date rule: every save (a draft re-save too, plan §5.9 case 1) judges the date NEW, under the row lock, before
+    // the number is taken or anything is written; one 422 with every date refusal
+    await this.assertDate(tx, {
+      companyId: stored?.companyId ?? doc.companyId,
+      branchId: stored?.branchId ?? doc.branchId,
+      accYear: doc.accYear,
+      docDate: doc.docDate,
+      mode: 'NEW',
+      userId: actor,
+    });
     const before = stored ? await this.document(tx, stored.scvId, stored.accYear) : null;
     // the number at the FIRST save, per device, under an advisory lock (offline-safe, §16.1)
     let refno = stored?.refno ?? null;
@@ -312,6 +349,8 @@ export class StockConversionService {
     const named = (problems: ScvProblem[]) => (sent ? renameProblems(problems, sent) : problems);
     const h = (await this.store.header(tx, scvId, accYear, true))!;
     if (h.status !== 'DRAFT') refuse([notDraft(h)], {});
+    // txn date rule: the draft's STORED date judged NEW at the post too (saved on another day, or before the rule)
+    await this.assertDate(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, docDate: h.docDate, mode: 'NEW', userId: actor });
     const before = await this.document(tx, scvId, accYear);
     const c = await this.store.children(tx, scvId, accYear);
     const doc = this.store.toNormal(h, c, confirm);
@@ -597,6 +636,18 @@ export class StockConversionService {
       const h = await this.store.header(tx, dto.scvId, dto.accYear, true);
       if (!h || !sameScope(h, dto.companyId, dto.branchId)) refuse([notFound(dto.scvId)], {});
       if (h!.status === 'CANCELLED') refuse([notDraft(h!)], {});
+      // txn date rule: a POSTED entry is reversed on its own day — refused when that day is in locked books (rule CHANGE)
+      // or its year is not OPEN; judged on the stored company / branch / year. A DRAFT moved no stock: no date check.
+      if (h!.status === 'POSTED') {
+        await this.assertDate(tx, {
+          companyId: h!.companyId,
+          branchId: h!.branchId,
+          accYear: h!.accYear,
+          docDate: h!.docDate,
+          mode: 'CANCEL',
+          userId: actor,
+        });
+      }
       const before = await this.document(tx, h!.scvId, h!.accYear);
       const now = new Date();
       if (h!.status === 'POSTED') {
@@ -693,6 +744,42 @@ export class StockConversionService {
     return make
       ? this.prices.undo(tx, c.items.map((i) => ({ lineNo: i.scviLineNo, oldPrices: i.scviOldPrices })), { refno: h.refno, actor })
       : [];
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  //  the txn date rule
+  // ═══════════════════════════════════════════════════════════════════════
+
+  /**
+   * Every date refusal of this doc date (never throws; warnings — the clock rule in WARN mode — left out): kind OTHER,
+   * field header.docDate. NEW = a save / validate / post; CANCEL = the stored day of a posted entry (storedDate = it).
+   */
+  private async dateRefusals(
+    client: Tx | PrismaService,
+    c: { companyId: string; branchId: string; accYear: string; docDate: string; mode: Extract<TxnDateMode, 'NEW' | 'CANCEL'>; userId?: string },
+  ): Promise<TxnDateRefusal[]> {
+    const docDate = c.docDate.slice(0, 10);
+    const all = await this.txnDate.checkDocDate(client, {
+      companyId: c.companyId,
+      branchId: c.branchId,
+      accYear: c.accYear.trim(),
+      docDate,
+      field: SCV_DATE_FIELD,
+      userId: c.userId ?? this.actor(),
+      kind: 'OTHER',
+      mode: c.mode,
+      storedDate: c.mode === 'CANCEL' ? docDate : null,
+    });
+    return all.filter((r) => !r.warning);
+  }
+
+  /** The date refusals as one 422 (throwTxnDate); returns when there is none. */
+  private async assertDate(
+    tx: Tx,
+    c: { companyId: string; branchId: string; accYear: string; docDate: string; mode: Extract<TxnDateMode, 'NEW' | 'CANCEL'>; userId: string },
+  ): Promise<void> {
+    const refusals = await this.dateRefusals(tx, c);
+    if (refusals.length) throwTxnDate(refusals);
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -880,6 +967,20 @@ function defaultBatch(doc: NormalDoc): string | null {
 
 function sameScope(h: { companyId: string; branchId: string }, companyId: string, branchId: string): boolean {
   return h.companyId.toLowerCase() === companyId.toLowerCase() && h.branchId.toLowerCase() === branchId.toLowerCase();
+}
+
+/** A date refusal as a /validate problem: stage SAVE (a /save refuses it), status 422, no line. */
+function dateProblem(r: TxnDateRefusal): ScvProblem {
+  return {
+    code: r.code,
+    field: r.field,
+    line: null,
+    message: r.message,
+    params: r.params,
+    ...(r.rule ? { rule: r.rule } : {}),
+    status: 422,
+    stage: 'SAVE',
+  };
 }
 
 function notFound(scvId: string): ScvProblem {

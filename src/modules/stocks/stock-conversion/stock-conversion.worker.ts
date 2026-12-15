@@ -25,7 +25,6 @@ import {
   assignTakes,
   breakWork,
   canMake,
-  dateInAccYear,
   defaultActual,
   defaultBack,
   emptyBags,
@@ -319,8 +318,10 @@ export class StockConversionWorker {
   }
 
   /**
-   * Header facts both modes check: the date in the year, each godown of this branch, the packer's
-   * company (N5). NIT 6 (fix batch 2): each godown comes with the field it was named in —
+   * Header facts both modes check: each godown of this branch, the packer's company (N5). The date is
+   * not judged here any more: the txn date rule (menu 43, 15-12) judges it in the service — the guard's
+   * TXN_DATE_OUTSIDE_YEAR on the fiscal_years row retires the April–March SCV_DATE_OUTSIDE_YEAR, which
+   * only shadowed it. NIT 6 (fix batch 2): each godown comes with the field it was named in —
    * header.toGodownId, header.fromGodownId, inputs.N.fromGodownId, scrap.N.intoGodownId — and a
    * godown of another branch is refused once, at the first field naming it (the header first).
    */
@@ -330,17 +331,6 @@ export class StockConversionWorker {
       if (emp && otherCompany(emp.companyId, doc.companyId)) {
         problems.push(companyMismatch('header.packedByEmpId', null, 'packer', emp.name));
       }
-    }
-    if (!dateInAccYear(doc.docDate, doc.accYear)) {
-      problems.push({
-        code: ScvErrorCode.DATE_OUTSIDE_YEAR,
-        field: 'header.docDate',
-        line: null,
-        message: `${doc.docDate} is not in the accounting year ${doc.accYear}.`,
-        params: { date: dmy(doc.docDate), accYear: doc.accYear },
-        status: 422,
-        stage: 'SAVE',
-      });
     }
     const names = await this.gateway.names(client, { godowns: godowns.map((g) => g.id) });
     const seen = new Set<string>();

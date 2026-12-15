@@ -93,6 +93,8 @@ function service(over: Record<string, unknown> = {}) {
     cogs: { cogsMode: jest.fn(async () => 'PERPETUAL') },
     prices: { undo: jest.fn(async () => []) },
     audit: { logDocumentRevision: jest.fn() },
+    // txn date rule (15-12): no date refusal here; the rule itself is stock-conversion-dates.spec.ts
+    txnDate: { checkDocDate: jest.fn(async () => []) },
     ...over,
   };
   const svc = new StockConversionService(
@@ -106,6 +108,7 @@ function service(over: Record<string, unknown> = {}) {
     deps.cogs as never,
     deps.prices as never,
     deps.audit as never,
+    deps.txnDate as never,
   );
   return { svc, deps, tx };
 }

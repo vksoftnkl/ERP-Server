@@ -4,6 +4,7 @@ import { AuditLogModule } from 'src/modules/audit-log/audit-log.module';
 import { ItemPriceLogModule } from 'src/modules/Inventory/item-price-log/item-price-log.module';
 import { ItemRecipeModule } from 'src/modules/Inventory/item-recipe/item-recipe.module';
 import { AppSettingsModule } from 'src/modules/settings/appSettings/app-settings.module';
+import { TxnDateModule } from 'src/modules/txn-date/txn-date.module';
 import { StockCogsModeService } from '../posting/stock-cogs-mode.service';
 import { StockPostingModule } from '../posting/stock-posting.module';
 import { SellingPriceBulkModule } from '../selling-price-bulk/selling-price-bulk.module';
@@ -24,7 +25,8 @@ import { StockConversionWorker } from './stock-conversion.worker';
  * bulk godown, the empty-bag item, inventory.below_cost_price and accounts.cogs_mode (its own
  * StockCogsModeService: the posting module does not export it). ItemRecipeModule: the recipes,
  * their users and bulk godown rows (ItemRecipeGateway). SellingPriceBulkModule + ItemPriceLogModule:
- * Q4 prices through applyBucketPrice, N5's put-back. AuditLogModule: revisions.
+ * Q4 prices through applyBucketPrice, N5's put-back. AuditLogModule: revisions. TxnDateModule: the txn date
+ * rule (menu 43 wired 15-12, owner decision): save / validate / post judge the doc date, cancel of a posted entry its day.
  */
 @Module({
   imports: [
@@ -35,6 +37,7 @@ import { StockConversionWorker } from './stock-conversion.worker';
     SellingPriceBulkModule,
     ItemPriceLogModule,
     AuditLogModule,
+    TxnDateModule,
   ],
   controllers: [StockConversionController],
   providers: [
