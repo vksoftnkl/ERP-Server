@@ -43,6 +43,7 @@ function harness(over: Partial<World> = {}, findFirst: unknown = null) {
     if (t.includes('FROM purchase.pur_item_alloc a')) return w.mfg;
     if (t.includes('FROM purchase.pur_invoice WHERE pi_id') && t.includes('pi_supplier_inv_date')) return w.stored ? [w.stored] : [];
     if (t.includes('FOR UPDATE')) return [];
+    if (t.includes('br_name AS name')) return [{ name: 'ZT Branch' }];   // owner 16-12 (A): the stored branch a re-save from another one is told
     // the first read after the guard: prepare's supplier (save / validate), the bill rows' payment check (cancel)
     if (t.includes('FROM purchase.suppliers s') || t.includes('FROM accounts.acc_bill_balance')) throw PAST;
     throw new Error(`unexpected SQL: ${t.slice(0, 90)}`);
@@ -88,12 +89,19 @@ describe('PE /save — every save (the draft too, PE-A12) judges its dates first
     expect(await err(h.svc.save(dto({}, [{ grnItemId: GRI }])))).toEqual({ status: 422, tags: ['header.docDate:TXN_DATE_BEFORE_SOURCE'] });
   });
   it('a draft re-save: the row is locked, only a DRAFT goes on, judged under the STORED company / branch; transport omitted = the stored LR date', async () => {
-    const h = harness({ band: '2026-12-12' }, { piId: PI, piStatus: 'DRAFT', piCompanyId: CO2, piBranchId: BR, piRefno: 'PUR/1', piSlno: 1n });
-    expect(await err(h.svc.save(dto({ piId: PI })))).toEqual({ status: 422, tags: ['header.transport.lrDate:TXN_PARTY_DATE_AFTER_DOC'] });
+    // owner 16-12 (A): a re-save names the bill's own company / branch (another one is 409 PUR_DOC_OTHER_BRANCH, below); the
+    // request spells the same ids in upper case, so the stored row's (lower case) are seen to be the ones judged
+    const h = harness({ band: '2026-12-12' }, { piId: PI, piStatus: 'DRAFT', piCompanyId: CO, piBranchId: BR, piRefno: 'PUR/1', piSlno: 1n });
+    expect(await err(h.svc.save(dto({ piId: PI, companyId: CO.toUpperCase(), branchId: BR.toUpperCase() })))).toEqual({ status: 422, tags: ['header.transport.lrDate:TXN_PARTY_DATE_AFTER_DOC'] });
     expect(h.q.mock.calls.some(([a]) => sqlText(a).includes('FROM purchase.pur_invoice WHERE pi_id') && sqlText(a).includes('FOR UPDATE'))).toBe(true);
-    expect(h.scopes[0]).toEqual([CO2, BR, 'till.day_cutoff']);
+    expect(h.scopes[0]).toEqual([CO, BR, 'till.day_cutoff']);
     const posted = harness({}, { piId: PI, piStatus: 'POSTED', piCompanyId: CO, piBranchId: BR, piRefno: 'PUR/1' });
     expect(await err(posted.svc.save(dto({ piId: PI })))).toEqual({ status: 409, tags: ['piId:PUR_NOT_DRAFT'] });
+  });
+  it('owner 16-12 (A): a draft re-save from another company / branch → 409 PUR_DOC_OTHER_BRANCH, before any date read', async () => {
+    const h = harness({ band: '2026-12-12' }, { piId: PI, piStatus: 'DRAFT', piCompanyId: CO2, piBranchId: BR, piRefno: 'PUR/1', piSlno: 1n });
+    expect(await err(h.svc.save(dto({ piId: PI })))).toEqual({ status: 409, tags: ['request:PUR_DOC_OTHER_BRANCH'] });
+    expect(h.scopes).toEqual([]);
   });
 });
 

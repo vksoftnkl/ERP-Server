@@ -332,17 +332,30 @@ describe('NIT 8 / NIT 13 — the stored row\'s scope; /post locks the draft', ()
   const OTHER_BR = '019c8ea6-19e9-78a8-b15f-749e1cde72a2';
   const companyReads = (q: jest.Mock) => q.mock.calls.filter((c) => sqlText(c[0]).includes('FROM public.companys')).map((c) => c[1]);
   const cutoffScopes = (q: jest.Mock) => q.mock.calls.filter((c) => sqlText(c[0]).includes('fn_app_settings_effective')).map((c) => [c[1], c[2]]);
+  // owner 16-12 (A): a re-save names the GRN's own company / branch (another one is 409 PUR_DOC_OTHER_BRANCH, below); the request
+  // spells the same ids in upper case, so the stored row's (lower case) are seen to be the ones judged
+  const sameIdsUpper = { companyId: CO.toUpperCase(), branchId: BR.toUpperCase() };
   it('an amend is judged under the STORED company / branch, not the request\'s', async () => {
-    const { svc, q } = harness({}, { purGrn: { findFirst: jest.fn().mockResolvedValue(cur({ grnCompanyId: OTHER_CO, grnBranchId: OTHER_BR })) } });
-    expect(await run(svc.save(dto({ grnId: GRN, post: true, docDate: '2026-12-01' })))).toBe(PAST);
-    expect(companyReads(q)).toEqual([OTHER_CO]);
-    expect(cutoffScopes(q)).toEqual([[OTHER_CO, OTHER_BR]]);
+    const { svc, q } = harness({}, { purGrn: { findFirst: jest.fn().mockResolvedValue(cur()) } });
+    expect(await run(svc.save(dto({ grnId: GRN, post: true, docDate: '2026-12-01', ...sameIdsUpper })))).toBe(PAST);
+    expect(companyReads(q)).toEqual([CO]);
+    expect(cutoffScopes(q)).toEqual([[CO, BR]]);
   });
   it('a draft saved again: the same (stored scope)', async () => {
-    const { svc, q } = harness({}, { purGrn: { findFirst: jest.fn().mockResolvedValue(cur({ grnStatus: 'DRAFT', grnCompanyId: OTHER_CO, grnBranchId: OTHER_BR })) } });
-    expect(await run(svc.save(dto({ grnId: GRN, docDate: '2026-12-04' })))).toBe(PAST);
-    expect(companyReads(q)).toEqual([OTHER_CO]);
+    const { svc, q } = harness({}, { purGrn: { findFirst: jest.fn().mockResolvedValue(cur({ grnStatus: 'DRAFT' })) } });
+    expect(await run(svc.save(dto({ grnId: GRN, docDate: '2026-12-04', ...sameIdsUpper })))).toBe(PAST);
+    expect(companyReads(q)).toEqual([CO]);
   });
+  it.each([['an amend', 'POSTED', true], ['a draft saved again', 'DRAFT', false]])(
+    'owner 16-12 (A): %s from another company / branch → 409 PUR_DOC_OTHER_BRANCH, before any date read', async (_n, status, post) => {
+      const { svc, q } = harness({}, { purGrn: { findFirst: jest.fn().mockResolvedValue(cur({ grnStatus: status, grnCompanyId: OTHER_CO, grnBranchId: OTHER_BR })) } });
+      const e = await run(svc.save(dto({ grnId: GRN, post, docDate: '2026-12-04' }))) as HttpException;
+      expect(e).toBeInstanceOf(HttpException);
+      expect(e.getStatus()).toBe(409);
+      expect((e.getResponse() as { errors: { code: string }[] }).errors.map((x) => x.code)).toEqual(['PUR_DOC_OTHER_BRANCH']);
+      expect(companyReads(q)).toEqual([]);
+      expect(cutoffScopes(q)).toEqual([]);
+    });
   it('/post reads the draft FOR UPDATE inside the transaction postInTx runs in', async () => {
     const findFirst = jest.fn().mockRejectedValue(PAST);
     const h = harness({ stored: { status: 'DRAFT', doc_date: '2026-12-04', challan_date: null, ewb_date: null } }, { purGrn: { findFirst } });

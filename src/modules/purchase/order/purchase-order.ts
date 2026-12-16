@@ -18,7 +18,7 @@ import { pickableTermsId, termsOf } from '../terms/purchase-terms';
 import { isPresentField } from 'src/common/utils/module-shared.utils';
 import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
-  allocateDocNumber, refuseDocNumberClash, D, isInterState, isoDate, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
+  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, D, isInterState, isoDate, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
 } from '../common/purchase-doc.helpers';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
 import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
@@ -442,6 +442,9 @@ export class PurchaseOrderService {
       cur = await tx.purOrder.findFirst({ where: { poId, poAccYear: h.accYear, poIsDeleted: false } });
       if (!cur) purNotFound(`Purchase order ${poId} not found`);
       if (cur.poStatus === 'CANCELLED') purConflict(`${cur.poRefno} is cancelled.`, PUR.NOT_DRAFT, 'poId');
+      // owner 16-12 (A): a draft re-save / confirm / amend stays in the PO's own company / branch: another one is 409
+      // PUR_DOC_OTHER_BRANCH, never a move (clone / merge make a new PO and are not judged)
+      await refuseOtherBranchResave(tx, { companyId: cur.poCompanyId, branchId: cur.poBranchId, refno: cur.poRefno }, h);
       before = await this.getDoc(tx, poId, h.accYear);
       slno = cur.poSlno; refno = cur.poRefno;
     } else {

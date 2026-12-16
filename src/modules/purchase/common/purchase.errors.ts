@@ -77,6 +77,10 @@ export const PUR = {
   /** 409 request — a save met a unique clash on a document number (ux_*_refno / ux_*_device_slno of PUR / PO / GRN / PRN / SHR).
    *  The shared catalogue row (plan-branch-serial-numbering.md §7 names it as the ux_*_refno backstop): nothing was saved, save again. */
   NUMBER_TAKEN: 'SEQUENCE_NUMBER_TAKEN',
+  /** 409 request, params {doc, branch} (the number, the stored branch's name) — a re-save (draft edit, PO / GRN amend, save + post)
+   *  of a PI / PO / GRN / return / shortage receipt whose request names another company or branch than the stored row's: the
+   *  document stays where it is (owner 16-12, option A; refuseOtherBranchResave; catalogue 2026-12-16.3). */
+  DOC_OTHER_BRANCH: 'PUR_DOC_OTHER_BRANCH',
 } as const;
 
 export interface PurErrorDetail {

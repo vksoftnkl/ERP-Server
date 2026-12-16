@@ -63,7 +63,7 @@ describe('GRN S1 (D5) — another company\'s supplier', () => {
 describe('GRN save — which challan numbers S2 (D6) asks about, from the stored draft', () => {
   const holder = { grn_id: 'g7', acc_year: '2026-2027', refno: 'GRN/2026-2027/D14/00647', doc_date: '2026-11-25', status: 'POSTED', num: 'ZT-1' };
   const stored = { grnId: 'g1', grnAccYear: '2026-2027', grnRefno: 'GRN/2026-2027/D14/00700', grnStatus: 'DRAFT', grnSupplierId: 's1', grnChallanNo: 'ZT-1', grnSupplierInvNo: null,
-                   grnCompanyId: AMAZON, grnSlno: BigInt(700), grnReceivedAt: new Date(), grnDeviceId: 'd' };
+                   grnCompanyId: AMAZON, grnBranchId: 'b', grnSlno: BigInt(700), grnReceivedAt: new Date(), grnDeviceId: 'd' };
   /** A re-save of `stored`; the first write throws WRITE_REACHED (= the duplicate check let it through). */
   function resave(h: Partial<SaveGrnDto['header']>) {
     const queryRaw = db({ supCompany: AMAZON, dupRows: [holder] });

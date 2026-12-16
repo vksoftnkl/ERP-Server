@@ -19,7 +19,7 @@ import type { PurIssue } from '../invoice/purchase-invoice-checks';
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { RETURN_CLAIM_LOCK } from '../common/purchase-claim-locks';
 import {
-  allocateDocNumber, refuseDocNumberClash, assertBillsUnsettled, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
+  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, assertBillsUnsettled, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
   stockRules, TxnStatusDocType, TxnStatusEvent, unitNames, voucherTypeId, withdrawBillRows, ZERO,
 } from '../common/purchase-doc.helpers';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
@@ -705,6 +705,8 @@ export class PurchaseReturnService {
     const id = await this.prisma.$transaction(async (tx) => {
       // txn date rule P2-2: the edit's row read first and locked; every date refusal in ONE 422 before anything else
       const cur = h.prId ? await this.lockedDraft(tx, h.prId, h.accYear) : null;
+      // owner 16-12 (A): a re-save stays in the return's own company / branch: another one is 409 PUR_DOC_OTHER_BRANCH, never a move
+      if (cur) await refuseOtherBranchResave(tx, { companyId: cur.prCompanyId, branchId: cur.prBranchId, refno: cur.prRefno }, h);
       const dateRefusals = await this.saveDateRefusals(tx, dto, cur, actor);
       if (dateRefusals.length) throwTxnDate(dateRefusals);
       const p = await this.prepare(tx, dto);

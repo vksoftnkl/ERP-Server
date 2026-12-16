@@ -12,7 +12,7 @@ import { assignAutoBatchNumbers } from 'src/modules/stocks/stock-voucher/stock-v
 import { syncBatchDetails } from 'src/modules/stocks/batch-detail/batch-detail.helper';
 import type { StockVoucherTypeRules } from 'src/modules/stocks/stock-voucher/types/stock-voucher.types';
 import { isUniqueConstraintError, violatedConstraintOf } from 'src/common/utils/module-shared.utils';
-import { PUR, purConflict, purRefuse } from './purchase.errors';
+import { PUR, purConflict, purConflictMany, purRefuse } from './purchase.errors';
 
 /**
  * What every purchase document repeats (plan-purchase-backend.md §0): the
@@ -86,6 +86,32 @@ export function refuseDocNumberClash(error: unknown): never {
     purConflict('This document number is already on another document. Nothing was saved: save again.', PUR.NUMBER_TAKEN);
   }
   throw error;
+}
+
+/** Where a stored purchase document lives, and its number: what a re-save is compared with. */
+export interface StoredDocPlace { companyId: string; branchId: string; refno: string | null | undefined }
+
+const sameId = (a: string | null | undefined, b: string | null | undefined) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+
+/** True when a re-save names another company or branch than the stored row's (ids compared case-blind). */
+export function isOtherBranchResave(stored: StoredDocPlace, request: { companyId: string; branchId: string }): boolean {
+  return !sameId(stored.companyId, request.companyId) || !sameId(stored.branchId, request.branchId);
+}
+
+/**
+ * Owner 16-12 (option A): a purchase document saved again stays in its OWN company and branch. Until then a re-save wrote
+ * the request's company / branch, so saving another branch's draft (or amending its confirmed PO / posted GRN) from another
+ * branch moved the row there. Now such a re-save (draft edit, amend, save + post) is refused before anything is written:
+ * 409 PUR_DOC_OTHER_BRANCH, params {doc, branch} (the number, the stored branch's name). Call it right after the locked read
+ * of the stored row. New documents are not judged; /post carries no branch (it posts the stored row where it is).
+ */
+export async function refuseOtherBranchResave(db: Pick<Tx, '$queryRaw'>, stored: StoredDocPlace, request: { companyId: string; branchId: string }): Promise<void> {
+  if (!isOtherBranchResave(stored, request)) return;
+  const [b] = await db.$queryRaw<{ name: string | null }[]>`SELECT br_name AS name FROM public.branch_master WHERE br_id = ${stored.branchId}::uuid`;
+  const branch = b?.name?.trim() || 'another branch';
+  const doc = (stored.refno ?? '').trim() || 'This document';
+  const message = `${doc} belongs to ${branch}. Nothing was saved: open it in that branch to change it.`;
+  purConflictMany(message, [{ field: 'request', code: PUR.DOC_OTHER_BRANCH, message, params: { doc, branch } }]);
 }
 
 export interface UnitRow { iuc_id: string; iuc_item_id: string; iuc_to_base_factor: Prisma.Decimal; base_iuc_id: string; item_default_tax_id: string | null; item_hsn_code: string | null; item_name: string | null }

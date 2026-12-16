@@ -15,7 +15,7 @@ import { SHORTAGE_CLAIM_LOCK } from '../common/purchase-claim-locks';
 import { assertNotUnknownSupplier } from '../common/purchase-unknown-supplier';
 import { PurchaseAllocDto } from '../invoice/dto/save-purchase-invoice.dto';
 import {
-  allocateDocNumber, refuseDocNumberClash, assertBillsUnsettled, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
+  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, assertBillsUnsettled, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
   stockRules, TxnStatusDocType, TxnStatusEvent, unitNames, voucherTypeId, withdrawBillRows, ZERO,
 } from '../common/purchase-doc.helpers';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
@@ -388,6 +388,8 @@ export class PurchaseShortageService {
       await assertNotUnknownSupplier(tx, [{ id: h.supplierId, field: 'header.supplierId' }]);
       // txn date rule P2-2: the edit's row read first and locked; every date refusal in ONE 422 before anything is written
       const cur = h.psrId ? await this.lockedDraft(tx, h.psrId, h.accYear) : null;
+      // owner 16-12 (A): a re-save stays in the receipt's own company / branch: another one is 409 PUR_DOC_OTHER_BRANCH, never a move
+      if (cur) await refuseOtherBranchResave(tx, { companyId: cur.psrCompanyId, branchId: cur.psrBranchId, refno: cur.psrRefno }, h);
       const dateRefusals: TxnDateRefusal[] = await docDateRefusals(this.txnDate, tx, {
         companyId: cur?.psrCompanyId ?? h.companyId, branchId: cur?.psrBranchId ?? h.branchId, accYear: h.accYear, userId: actor,
         docDate: h.docDate.slice(0, 10), docField: SHR_DATE_FIELD.DOC, mode: 'NEW',

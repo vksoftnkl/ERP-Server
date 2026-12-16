@@ -115,6 +115,8 @@ export interface StoredGrnDates {
   companyId: string;
   branchId: string;
   accYear: string;
+  /** The GRN number (a re-save from another branch names it: PUR_DOC_OTHER_BRANCH). */
+  refno: string;
   docDate: string;
   challanDate: string | null;
   ewbDate: string | null;
@@ -122,15 +124,15 @@ export interface StoredGrnDates {
 
 /** `forUpdate`: the read takes the row lock (/grns/post: the guard and postInTx share the transaction — NIT 13). */
 export async function storedGrnDates(db: Db, grnId: string, accYear: string, forUpdate = false): Promise<StoredGrnDates | null> {
-  const [r] = await db.$queryRaw<{ status: string; company_id: string; branch_id: string; acc_year: string; doc_date: string;
+  const [r] = await db.$queryRaw<{ status: string; company_id: string; branch_id: string; acc_year: string; refno: string; doc_date: string;
                                    challan_date: string | null; ewb_date: string | null }[]>`
-    SELECT grn_status AS status, grn_company_id AS company_id, grn_branch_id AS branch_id, grn_acc_year AS acc_year,
+    SELECT grn_status AS status, grn_company_id AS company_id, grn_branch_id AS branch_id, grn_acc_year AS acc_year, grn_refno AS refno,
            to_char(grn_doc_date, 'YYYY-MM-DD') AS doc_date, to_char(grn_challan_date, 'YYYY-MM-DD') AS challan_date,
            to_char(grn_ewb_date, 'YYYY-MM-DD') AS ewb_date
       FROM purchase.pur_grn WHERE grn_id = ${grnId}::uuid AND grn_acc_year = ${accYear}::bpchar AND NOT grn_is_deleted
       ${forUpdate ? Prisma.sql`FOR UPDATE` : Prisma.empty}`;
   if (!r) return null;
-  return { status: r.status, companyId: r.company_id, branchId: r.branch_id, accYear: r.acc_year.trim(), docDate: r.doc_date,
+  return { status: r.status, companyId: r.company_id, branchId: r.branch_id, accYear: r.acc_year.trim(), refno: r.refno, docDate: r.doc_date,
            challanDate: r.challan_date, ewbDate: r.ewb_date };
 }
 

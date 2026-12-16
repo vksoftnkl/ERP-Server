@@ -32,7 +32,7 @@ import { loadPurchaseChargeMasters, purchaseChargeInput, type PurchaseChargeMast
 import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
   allocateDocNumber, assertBillsUnsettled, assertNoLiveReturns, assertShortagesUntouched, numberTextileBatches, payeeLedgers, raiseBillRow, writeTextileDetails, statusLog, voucherTypeId, withdrawBillRows,
-  shelfLifeIssues, refuseDocNumberClash,
+  shelfLifeIssues, refuseDocNumberClash, refuseOtherBranchResave,
 } from '../common/purchase-doc.helpers';
 import type { SavePurchaseInvoiceDto, PurchaseInvoiceLineDto, CancelPurchaseInvoiceDto, GrnLinesQueryDto, PurchaseInvoiceHoldDto, PurchaseTransportDto } from './dto/save-purchase-invoice.dto';
 import { checkLines, type LineCheck, type LineFact, type PurIssue } from './purchase-invoice-checks';
@@ -407,6 +407,8 @@ export class PurchaseInvoiceService {
         // txn date rule P2-2 (owner PE-A12): the edit's row read first and locked; the date refusals are ONE 422 on every
         // save, the draft included — before prepare and before the draft-lists-the-rest behaviour below
         const cur = h.piId ? await this.lockedDraft(tx, h.piId, h.accYear) : null;
+        // owner 16-12 (A): a re-save stays in the bill's own company / branch: another one is 409 PUR_DOC_OTHER_BRANCH, never a move
+        if (cur) await refuseOtherBranchResave(tx, { companyId: cur.piCompanyId, branchId: cur.piBranchId, refno: cur.piRefno }, h);
         const dateRefusals = await this.saveDateRefusals(tx, dto, cur, actor);
         if (dateRefusals.length) throwTxnDate(dateRefusals);
         const p = await this.prepare(tx, dto);

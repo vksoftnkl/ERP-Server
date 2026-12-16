@@ -17,7 +17,7 @@ import { loadPurchaseSettings } from '../common/purchase-settings';
 import { calcPurchase, type CalcChargeIn } from '../common/purchase-calc';
 import { PUR, purConflict, purConflictMany, purNotFound, purRefuse, purRefuseMany } from '../common/purchase.errors';
 import {
-  allocateDocNumber, refuseDocNumberClash, assertNoLiveReturns, payeeLedgers, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, loadUnits, unitNames, num2, postShadowStock, raiseBillRow, statusLog, stockRules,
+  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, assertNoLiveReturns, payeeLedgers, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, loadUnits, unitNames, num2, postShadowStock, raiseBillRow, statusLog, stockRules,
   assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, voucherTypeId, withdrawBillRows, ZERO, shelfLifeIssues,
 } from '../common/purchase-doc.helpers';
 import { PurchaseAllocDto, PurchaseChargeDto, PurchaseTransportDto } from '../invoice/dto/save-purchase-invoice.dto';
@@ -425,7 +425,10 @@ export class PurchaseGrnService {
       const pre = grnSentValueIssues(dto);
       if (pre.length) purRefuseMany(pre[0].message, pre.map((x) => ({ field: x.field, code: x.code, message: x.message, ...(x.params ? { params: x.params } : {}) })));
       // txn date rule P2-1: a date refusal comes before the question too (N6) — judged again under the row lock below
-      const before = await this.saveDateRefusals(this.prisma, dto, h.grnId ? await storedGrnDates(this.prisma as unknown as Prisma.TransactionClient, h.grnId, h.accYear) : null, actor);
+      const stored = h.grnId ? await storedGrnDates(this.prisma as unknown as Prisma.TransactionClient, h.grnId, h.accYear) : null;
+      // owner 16-12 (A): so does another branch's GRN (N6) — judged again under the row lock below
+      if (stored) await refuseOtherBranchResave(this.prisma as unknown as Prisma.TransactionClient, stored, h);
+      const before = await this.saveDateRefusals(this.prisma, dto, stored, actor);
       if (before.length) throwTxnDate(before);
       h.supplierId = await resolveBlankSupplier(this.prisma as unknown as Prisma.TransactionClient,
                                                 { companyId: h.companyId, branchId: h.branchId, confirmed: h.unknownSupplierConfirmed === true });
@@ -446,6 +449,8 @@ export class PurchaseGrnService {
         purConflict(cur.grnStatus === 'POSTED' ? `${cur.grnRefno} is POSTED — a posted GRN is amended with Post (post = true).` : `${cur.grnRefno} is ${cur.grnStatus} — only a draft can be edited.`,
                     PUR.NOT_DRAFT, 'grnId');
       }
+      // owner 16-12 (A): a draft re-save / amend stays in the GRN's own company / branch: another one is 409 PUR_DOC_OTHER_BRANCH, never a move
+      if (cur) await refuseOtherBranchResave(tx, { companyId: cur.grnCompanyId, branchId: cur.grnBranchId, refno: cur.grnRefno }, h);
       // txn date rule P2-1 (plan §5.8 row 1): the doc date — NEW (a draft is re-judged at every save), AMEND on a POSTED GRN
       // (B1: not out of / into locked books, a changed date needs the Change date tick, never another year) — and challan /
       // e-way bill / LR / mfg ≤ the doc date; every date refusal in one 422 before any write
