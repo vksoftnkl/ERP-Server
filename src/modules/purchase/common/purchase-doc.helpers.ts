@@ -11,13 +11,14 @@ import { nextStockVoucherSlno, resolveDeviceCode } from 'src/modules/stocks/stoc
 import { assignAutoBatchNumbers } from 'src/modules/stocks/stock-voucher/stock-voucher-batch-numbering.helper';
 import { syncBatchDetails } from 'src/modules/stocks/batch-detail/batch-detail.helper';
 import type { StockVoucherTypeRules } from 'src/modules/stocks/stock-voucher/types/stock-voucher.types';
-import { PUR, purRefuse } from './purchase.errors';
+import { isUniqueConstraintError, violatedConstraintOf } from 'src/common/utils/module-shared.utils';
+import { PUR, purConflict, purRefuse } from './purchase.errors';
 
 /**
  * What every purchase document repeats (plan-purchase-backend.md §0): the
  * device-series number, the shadow stock voucher, the bill-wise row, the status
- * log. The Purchase Invoice keeps its own (tested first) copy; GRN, PO, return
- * and shortage receipt use these.
+ * log. The Purchase Invoice, GRN, PO, return and shortage receipt all number
+ * through allocateDocNumber.
  */
 
 export type Tx = Prisma.TransactionClient;
@@ -31,6 +32,7 @@ export const SRC_MODULE = 'PURCHASE';
 
 /** The tables a purchase number is counted in — identifiers are fixed here, never from input. */
 const NUMBER_TABLES = {
+  PUR: { table: 'purchase.pur_invoice', p: 'pi' },
   PO: { table: 'purchase.pur_order', p: 'po' },
   GRN: { table: 'purchase.pur_grn', p: 'grn' },
   PRN: { table: 'purchase.pur_return', p: 'pr' },
@@ -38,18 +40,52 @@ const NUMBER_TABLES = {
 } as const;
 export type NumberKind = keyof typeof NUMBER_TABLES;
 
-/** `PO/2026-2027/D14/00001` — per device, under an advisory lock (offline-safe; R1 / D8). */
+/**
+ * `PO/2026-2027/D14/00001` — per device, under an advisory lock (offline-safe; R1 / D8).
+ *
+ * The next number is above BOTH what the device's own rows hold (ux_*_device_slno) and the highest number any row of
+ * the table carries in this device's refno series (ux_*_refno). Until 2026-12-16 a draft re-saved from another device
+ * took the row's device id along and left its number behind in the first device's series (PUR/2026-2027/D14/02490 on
+ * D8): MAX by device id came back one short and every next save on D14 hit ux_pi_refno (a 500). The saves now keep the
+ * device that numbered the row (as the GRN did); the refno side covers rows moved before that.
+ */
 export async function allocateDocNumber(tx: Tx, kind: NumberKind, companyId: string, branchId: string, accYear: string, deviceId: string) {
   const { table, p } = NUMBER_TABLES[kind];
   const devCode = await resolveDeviceCode(tx, deviceId);
+  const prefix = `${kind}/${accYear.trim()}/${devCode}/`;
   const lockKey = [kind, companyId, branchId, accYear, deviceId].join('|');
   await tx.$queryRaw`SELECT count(pg_advisory_xact_lock(hashtext('purchase_doc_no'), hashtext(${lockKey})))::int AS locked`;
+  const col = (name: string) => Prisma.raw(`${p}_${name}`);
+  const scope = Prisma.sql`${col('company_id')} = ${companyId}::uuid AND ${col('branch_id')} = ${branchId}::uuid AND ${col('acc_year')} = ${accYear}::bpchar`;
   const [r] = await tx.$queryRaw<{ n: bigint }[]>(Prisma.sql`
-    SELECT COALESCE(MAX(${Prisma.raw(`${p}_slno`)}), 0) + 1 AS n FROM ${Prisma.raw(table)}
-     WHERE ${Prisma.raw(`${p}_company_id`)} = ${companyId}::uuid AND ${Prisma.raw(`${p}_branch_id`)} = ${branchId}::uuid
-       AND ${Prisma.raw(`${p}_acc_year`)} = ${accYear}::bpchar AND ${Prisma.raw(`${p}_device_id`)} = ${deviceId}::uuid`);
+    SELECT GREATEST(
+             (SELECT COALESCE(MAX(${col('slno')}), 0) FROM ${Prisma.raw(table)} WHERE ${scope} AND ${col('device_id')} = ${deviceId}::uuid),
+             (SELECT COALESCE(MAX(substring(${col('refno')} FROM '[0-9]+$')::bigint), 0) FROM ${Prisma.raw(table)}
+               WHERE ${scope} AND left(${col('refno')}, ${prefix.length}::int) = ${prefix})
+           ) + 1 AS n`);
   const slno = BigInt(r.n);
-  return { slno, refno: [kind, accYear.trim(), devCode, slno.toString().padStart(5, '0')].join('/') };
+  return { slno, refno: `${prefix}${slno.toString().padStart(5, '0')}` };
+}
+
+/** The number columns of the purchase documents: a unique clash naming one of them is a number clash. */
+const NUMBER_COLUMNS = new Set<string>(Object.values(NUMBER_TABLES).flatMap(({ p }) => [`${p}_refno`, `${p}_slno`]));
+
+/** A unique violation (P2002, or a raw write's P2010 / 23505) on a purchase document number: ux_*_refno or ux_*_device_slno. */
+export function isDocNumberClash(error: unknown): boolean {
+  if (!isUniqueConstraintError(error)) return false;
+  return (violatedConstraintOf(error) ?? '').split(',').some((c) => NUMBER_COLUMNS.has(c.trim()));
+}
+
+/**
+ * `.catch()` of a purchase save's transaction: a number clash answers 409 SEQUENCE_NUMBER_TAKEN instead of a 500; any
+ * other error goes on unchanged. The transaction rolled back whole, so nothing was written and saving again draws a
+ * fresh number. The allocator should never clash; this is the backstop for a number made somewhere it cannot see.
+ */
+export function refuseDocNumberClash(error: unknown): never {
+  if (isDocNumberClash(error)) {
+    purConflict('This document number is already on another document. Nothing was saved: save again.', PUR.NUMBER_TAKEN);
+  }
+  throw error;
 }
 
 export interface UnitRow { iuc_id: string; iuc_item_id: string; iuc_to_base_factor: Prisma.Decimal; base_iuc_id: string; item_default_tax_id: string | null; item_hsn_code: string | null; item_name: string | null }

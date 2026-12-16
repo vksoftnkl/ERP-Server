@@ -1,4 +1,4 @@
--- Seed: audit.bug_check -- the bug capture rules (Rules v1, 26 rules).
+-- Seed: audit.bug_check -- the bug capture rules (Rules v1, 27 rules: T3 added 2026-12-16).
 --
 -- Plan of record: Shared/Prathap/admin/bug-capture/plan-bug-capture-2026-12-03.md (P1, Rules v1
 -- with D4 / D5 handed over by the date rule P2-1 on 04-12). The table is migration
@@ -1188,6 +1188,82 @@ SELECT d.company_id,
    AND d.created_on < now() - interval '1 day'
    AND NOT (p.skip_test AND (COALESCE(pl.led_name, '') ~* '^\s*(zt|e2e|zz)'
                              OR COALESCE(d.note, '') ~* '(^|[^a-z0-9])(zt|e2e)'))$rule$)
+    -- T3 (2026-12-16, purchase number fix): a purchase document numbered on one device must stay under that device.
+    -- Its device code is in the refno and the per-device series counts by device id, so a row moved to another
+    -- device left its number behind (PUR/2026-2027/D14/02490 on D8: every D14 bill then answered 500 on ux_pi_refno).
+    -- Saves keep the numbering device since 16-12. Five rows moved before the fix are known and left as they are
+    -- (the allocator steps over them), so the rule skips them by id:
+    --   PUR/2026-2027/D14/02490 on D8 POSTED, PO/2026-2027/D14/00698 on D1 CANCELLED,
+    --   PO/2026-2027/D14/00699 on D47 POSTED, PRN/2026-2027/D14/00331 on D47 POSTED,
+    --   PUR/2026-2027/D56/00001 on D57 CANCELLED, the ZT reproduction of the fix.
+    -- Skipping CANCELLED rows instead would not do: three of the five are POSTED.
+    ,('T3', 'Purchase document numbered on one device but saved under another', 'TXN', 'BUG', NULL, 120,
+$rule$WITH p AS (SELECT $1::timestamptz AS since, $2::boolean AS skip_test),
+d AS (
+  SELECT 'PURCHASE_BILL'::text AS doc_type, i.pi_id AS doc_id, i.pi_acc_year::text AS acc_year, i.pi_company_id AS company_id,
+         i.pi_branch_id AS branch_id, i.pi_refno::text AS doc_no, i.pi_device_id AS device_id, i.pi_status::text AS status,
+         CASE WHEN i.pi_created_by ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN i.pi_created_by::uuid END AS user_id,
+         i.pi_supplier_id AS party_id, COALESCE(i.pi_modified_on, i.pi_created_on) AS changed_on
+    FROM purchase.pur_invoice i
+   WHERE i.pi_is_deleted = false
+     AND COALESCE(i.pi_modified_on, i.pi_created_on) >= $1::timestamptz
+     AND i.pi_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
+  UNION ALL
+  SELECT 'PURCHASE_ORDER', o.po_id, o.po_acc_year::text, o.po_company_id, o.po_branch_id, o.po_refno::text, o.po_device_id, o.po_status::text,
+         CASE WHEN o.po_created_by ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN o.po_created_by::uuid END,
+         o.po_supplier_id, COALESCE(o.po_modified_on, o.po_created_on)
+    FROM purchase.pur_order o
+   WHERE o.po_is_deleted = false
+     AND COALESCE(o.po_modified_on, o.po_created_on) >= $1::timestamptz
+     AND o.po_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
+  UNION ALL
+  SELECT 'GRN', g.grn_id, g.grn_acc_year::text, g.grn_company_id, g.grn_branch_id, g.grn_refno::text, g.grn_device_id, g.grn_status::text,
+         CASE WHEN g.grn_created_by ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN g.grn_created_by::uuid END,
+         g.grn_supplier_id, COALESCE(g.grn_modified_on, g.grn_created_on)
+    FROM purchase.pur_grn g
+   WHERE g.grn_is_deleted = false
+     AND COALESCE(g.grn_modified_on, g.grn_created_on) >= $1::timestamptz
+     AND g.grn_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
+  UNION ALL
+  SELECT 'PURCHASE_RETURN', q.pr_id, q.pr_acc_year::text, q.pr_company_id, q.pr_branch_id, q.pr_refno::text, q.pr_device_id, q.pr_status::text,
+         CASE WHEN q.pr_created_by ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN q.pr_created_by::uuid END,
+         q.pr_supplier_id, COALESCE(q.pr_modified_on, q.pr_created_on)
+    FROM purchase.pur_return q
+   WHERE q.pr_is_deleted = false
+     AND COALESCE(q.pr_modified_on, q.pr_created_on) >= $1::timestamptz
+     AND q.pr_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
+  UNION ALL
+  SELECT 'SHORTAGE_RECEIPT', s.psr_id, s.psr_acc_year::text, s.psr_company_id, s.psr_branch_id, s.psr_refno::text, s.psr_device_id, s.psr_status::text,
+         CASE WHEN s.psr_created_by ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN s.psr_created_by::uuid END,
+         s.psr_supplier_id, COALESCE(s.psr_modified_on, s.psr_created_on)
+    FROM purchase.pur_shortage_receipt s
+   WHERE s.psr_is_deleted = false
+     AND COALESCE(s.psr_modified_on, s.psr_created_on) >= $1::timestamptz
+     AND s.psr_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
+)
+SELECT d.company_id,
+       d.branch_id,
+       d.doc_type,
+       d.doc_id::text AS doc_id,
+       d.acc_year AS doc_acc_year,
+       d.doc_no,
+       d.user_id,
+       format('%s %s was numbered on device %s but is saved under device %s.',
+              replace(initcap(lower(replace(d.doc_type, '_', ' '))), 'Grn', 'GRN'), d.doc_no,
+              split_part(d.doc_no, '/', 3), COALESCE(dm.dev_code::text, d.device_id::text)) AS message,
+       jsonb_build_object('number_device', split_part(d.doc_no, '/', 3), 'saved_device', dm.dev_code, 'saved_device_id', d.device_id,
+                          'status', d.status,
+                          'changed_on_ist', to_char(d.changed_on AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS')) AS detail
+  FROM d
+  CROSS JOIN p
+  LEFT JOIN fixed.device_master dm ON dm.dev_id = d.device_id
+  LEFT JOIN accounts.acc_ledger_master pl ON pl.led_id = d.party_id
+ WHERE d.doc_no ~ '^[A-Z]+/[0-9]{4}-[0-9]{4}/[^/]+/[0-9]+$'
+   AND upper(split_part(d.doc_no, '/', 3)) IS DISTINCT FROM upper(dm.dev_code::text)
+   AND d.doc_id NOT IN ('01a273bf-e523-771d-a0c9-575c5d5c883f'::uuid, '01a21113-b91f-7684-b4ae-a2c1b14a9b3b'::uuid,
+                        '01a21113-b9a5-7da0-922a-6a41ef02c260'::uuid, '01a268ae-226d-7487-a29a-3c10b53a9438'::uuid,
+                        '01a27d25-84e5-7e80-b6eb-65f74ddac531'::uuid)
+   AND NOT (p.skip_test AND COALESCE(pl.led_name, '') ~* '^\s*(zt|e2e|zz)')$rule$)
     ,('M1', 'Goods item with no HSN code', 'MASTER', 'BUG', 'ITEM', 210,
 $rule$WITH p AS (SELECT $1::timestamptz AS since, $2::boolean AS skip_test)
 SELECT i.item_company_id AS company_id,
@@ -1649,6 +1725,6 @@ ON CONFLICT (bc_code) DO UPDATE SET
         EXCLUDED.bc_sort, EXCLUDED.bc_sql);
 
 DELETE FROM audit.bug_check
- WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15');
+ WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15');
 
 COMMIT;

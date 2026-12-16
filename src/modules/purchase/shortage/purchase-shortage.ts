@@ -15,7 +15,7 @@ import { SHORTAGE_CLAIM_LOCK } from '../common/purchase-claim-locks';
 import { assertNotUnknownSupplier } from '../common/purchase-unknown-supplier';
 import { PurchaseAllocDto } from '../invoice/dto/save-purchase-invoice.dto';
 import {
-  allocateDocNumber, assertBillsUnsettled, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
+  allocateDocNumber, refuseDocNumberClash, assertBillsUnsettled, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
   stockRules, TxnStatusDocType, TxnStatusEvent, unitNames, voucherTypeId, withdrawBillRows, ZERO,
 } from '../common/purchase-doc.helpers';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
@@ -444,7 +444,8 @@ export class PurchaseShortageService {
       // the value a draft shows: qty × cost (the remainder rule applies at post)
       const total = dto.lines.reduce((s, l) => s.plus(r2(D(l.qty).times(facts.get(l.shortageId)!.costRate))), ZERO);
       const data = {
-        psrCompanyId: h.companyId, psrBranchId: h.branchId, psrAccYear: h.accYear, psrDeviceId: h.deviceId, psrSlno: slno, psrRefno: refno,
+        // the device stays the one that numbered it (its code is in the refno; ux_psr_device_slno is per device), as on the GRN
+        psrCompanyId: h.companyId, psrBranchId: h.branchId, psrAccYear: h.accYear, psrDeviceId: cur?.psrDeviceId ?? h.deviceId, psrSlno: slno, psrRefno: refno,
         psrDocDate: dateOf(h.docDate)!, psrSupplierId: h.supplierId, psrGodownId: h.godownId, psrReceivedAt: receivedAt, psrChallanNo: h.challanNo ?? null,
         psrReceivedBy: h.receivedBy ?? [], psrValue: total, psrRemarks: h.remarks ?? null, psrStatus: 'DRAFT',
         ...(h.supervisorId !== undefined ? { psrSupervisorId: h.supervisorId } : {}),
@@ -474,7 +475,7 @@ export class PurchaseShortageService {
       if (isNew) await statusLog(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, docType: TxnStatusDocType.SHORTAGE_RECEIPT, docId: psrId!, refno, event: TxnStatusEvent.CREATED, from: null, to: 'DRAFT', actor, deviceId: h.deviceId });
       if (h.post) await this.postInTx(tx, psrId!, h.accYear, actor);
       return psrId!;
-    }, { timeout: 60000, maxWait: 10000 });
+    }, { timeout: 60000, maxWait: 10000 }).catch(refuseDocNumberClash);   // a number clash = 409 SEQUENCE_NUMBER_TAKEN, never a 500
     return this.get(id, h.accYear);
   }
 

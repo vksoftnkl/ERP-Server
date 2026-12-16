@@ -21,7 +21,7 @@ import { isHqUserType } from 'src/modules/stocks/selling-price-bulk/types/sellin
 import { PRICE_MENU_ID } from 'src/modules/Inventory/item-price-log/types/price-change-log.types';
 import { loadRights } from 'src/common/posting/rights';
 import { StockVoucherSource } from 'src/modules/stocks/posting/stock-voucher.source';
-import { nextStockVoucherSlno, resolveDeviceCode } from 'src/modules/stocks/stock-voucher/stock-voucher-numbering.helper';
+import { nextStockVoucherSlno } from 'src/modules/stocks/stock-voucher/stock-voucher-numbering.helper';
 import type { StockVoucherTypeRules } from 'src/modules/stocks/stock-voucher/types/stock-voucher.types';
 import { revalueOnHand, reverseCostRevaluation, type CostRevaluationLine } from 'src/modules/stocks/stock-voucher/stock-voucher-posting.helper';
 import { recordSupplierItems } from '../supplier-item/purchase-supplier-item';
@@ -32,7 +32,7 @@ import { loadPurchaseChargeMasters, purchaseChargeInput, type PurchaseChargeMast
 import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
   allocateDocNumber, assertBillsUnsettled, assertNoLiveReturns, assertShortagesUntouched, numberTextileBatches, payeeLedgers, raiseBillRow, writeTextileDetails, statusLog, voucherTypeId, withdrawBillRows,
-  shelfLifeIssues,
+  shelfLifeIssues, refuseDocNumberClash,
 } from '../common/purchase-doc.helpers';
 import type { SavePurchaseInvoiceDto, PurchaseInvoiceLineDto, CancelPurchaseInvoiceDto, GrnLinesQueryDto, PurchaseInvoiceHoldDto, PurchaseTransportDto } from './dto/save-purchase-invoice.dto';
 import { checkLines, type LineCheck, type LineFact, type PurIssue } from './purchase-invoice-checks';
@@ -432,9 +432,10 @@ export class PurchaseInvoiceService {
           await tx.purInvoiceItem.deleteMany({ where: { piiPiId: id, piiAccYear: h.accYear } });
           await tx.$executeRaw`DELETE FROM public.txn_charge_detail WHERE cd_doc_type = ${DOC_TYPE} AND cd_doc_id = ${id}::uuid AND cd_acc_year = ${h.accYear}::bpchar`;
         } else {
-          ({ slno, refno } = await this.allocateNumber(tx, h.companyId, h.branchId, h.accYear, h.deviceId));
+          ({ slno, refno } = await allocateDocNumber(tx, 'PUR', h.companyId, h.branchId, h.accYear, h.deviceId));
         }
-        id = await this.writeDocument(tx, dto, p, id, slno, refno, actor);
+        // the device stays the one that numbered it (its code is in the refno; ux_pi_device_slno is per device), as on the GRN
+        id = await this.writeDocument(tx, dto, p, id, slno, refno, actor, cur?.piDeviceId ?? h.deviceId);
         if (!fromStatus) {
           await this.log(tx, dto, id, refno, TxnStatusEvent.CREATED, null, 'DRAFT', actor);
         }
@@ -452,7 +453,7 @@ export class PurchaseInvoiceService {
         return id;
       },
       { timeout: 60000, maxWait: 10000 },
-    );
+    ).catch(refuseDocNumberClash);   // a number clash = 409 SEQUENCE_NUMBER_TAKEN, never a 500
     // a WARN setting lets the bill through and says so; a draft lists what Post would refuse
     return { ...(await this.get(piId, h.accYear)), warnings, refusals: h.post ? [] : refusals };
   }
@@ -462,7 +463,7 @@ export class PurchaseInvoiceService {
     const notes = await this.prisma.$transaction(async (tx) => {
       await this.assertStoredDraftDates(tx, piId, accYear, actor);   // txn date rule P2-2
       return this.postInTx(tx, piId, accYear, actor, { override: !!opts.override, reason: opts.reason ?? null });
-    }, { timeout: 60000, maxWait: 10000 });
+    }, { timeout: 60000, maxWait: 10000 }).catch(refuseDocNumberClash);   // the rejected-goods debit note draws a PRN number
     return { ...(await this.get(piId, accYear)), warnings: notes.map((n) => this.issueOf(n, 'WARN', null)), refusals: [] as PurIssue[] };
   }
 
@@ -1318,23 +1319,13 @@ export class PurchaseInvoiceService {
     }
   }
 
-  private async allocateNumber(tx: Tx, companyId: string, branchId: string, accYear: string, deviceId: string) {
-    const devCode = await resolveDeviceCode(tx, deviceId);
-    const lockKey = ['PUR', companyId, branchId, accYear, deviceId].join('|');
-    await tx.$queryRaw`SELECT count(pg_advisory_xact_lock(hashtext('purchase_doc_no'), hashtext(${lockKey})))::int AS locked`;
-    const [r] = await tx.$queryRaw<{ n: bigint }[]>`
-      SELECT COALESCE(MAX(pi_slno), 0) + 1 AS n FROM purchase.pur_invoice
-       WHERE pi_company_id = ${companyId}::uuid AND pi_branch_id = ${branchId}::uuid AND pi_acc_year = ${accYear}::bpchar AND pi_device_id = ${deviceId}::uuid`;
-    const slno = BigInt(r.n);
-    return { slno, refno: ['PUR', accYear.trim(), devCode, slno.toString().padStart(5, '0')].join('/') };
-  }
-
-  private async writeDocument(tx: Tx, dto: SavePurchaseInvoiceDto, p: Prepared, id: string | null, slno: bigint, refno: string, actor: string): Promise<string> {
+  private async writeDocument(tx: Tx, dto: SavePurchaseInvoiceDto, p: Prepared, id: string | null, slno: bigint, refno: string, actor: string,
+                              deviceId: string): Promise<string> {
     const h = dto.header;
     const c = p.calc;
     const { creditDays, goodsReceivedOn, msmeDue, due } = this.dueDates(dto, p);
     const data = {
-      piCompanyId: h.companyId, piBranchId: h.branchId, piAccYear: h.accYear, piDeviceId: h.deviceId, piSessionId: h.sessionId ?? null,
+      piCompanyId: h.companyId, piBranchId: h.branchId, piAccYear: h.accYear, piDeviceId: deviceId, piSessionId: h.sessionId ?? null,
       piSlno: slno, piRefno: refno, piDocDate: new Date(`${h.docDate}T00:00:00Z`), piStatus: 'DRAFT',
       piSupplierId: h.supplierId, piSupplierGstin: p.billFrom.gstin || p.supplier.sup_gst_no, piSupplierGstType: p.taxMode,
       piSupplierInvNo: h.supplierInvNo.trim(), piSupplierInvDate: new Date(`${h.supplierInvDate}T00:00:00Z`),

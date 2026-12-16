@@ -17,7 +17,7 @@ import { loadPurchaseSettings } from '../common/purchase-settings';
 import { calcPurchase, type CalcChargeIn } from '../common/purchase-calc';
 import { PUR, purConflict, purConflictMany, purNotFound, purRefuse, purRefuseMany } from '../common/purchase.errors';
 import {
-  allocateDocNumber, assertNoLiveReturns, payeeLedgers, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, loadUnits, unitNames, num2, postShadowStock, raiseBillRow, statusLog, stockRules,
+  allocateDocNumber, refuseDocNumberClash, assertNoLiveReturns, payeeLedgers, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, loadUnits, unitNames, num2, postShadowStock, raiseBillRow, statusLog, stockRules,
   assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, voucherTypeId, withdrawBillRows, ZERO, shelfLifeIssues,
 } from '../common/purchase-doc.helpers';
 import { PurchaseAllocDto, PurchaseChargeDto, PurchaseTransportDto } from '../invoice/dto/save-purchase-invoice.dto';
@@ -546,7 +546,7 @@ export class PurchaseGrnService {
         warnings.push(...notes.filter((n) => n.code !== 'PUR_SHELF_LIFE' && n.code !== PUR.RATE_ABOVE_MRP).map((n) => ({ ...n, level: 'WARN' as const, lineNo: lineNoOf(dto, n.field), needsRight: null })));
       }
       return grnId!;
-    }, { timeout: 60000, maxWait: 10000 });
+    }, { timeout: 60000, maxWait: 10000 }).catch(refuseDocNumberClash);   // a number clash = 409 SEQUENCE_NUMBER_TAKEN, never a 500
     return { ...(await this.get(id, h.accYear)), warnings: warnings.filter((w) => w.level === 'WARN'), refusals: h.post ? [] : warnings.filter((w) => w.level === 'REFUSE') };
   }
 

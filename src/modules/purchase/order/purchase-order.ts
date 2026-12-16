@@ -18,7 +18,7 @@ import { pickableTermsId, termsOf } from '../terms/purchase-terms';
 import { isPresentField } from 'src/common/utils/module-shared.utils';
 import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
-  allocateDocNumber, D, isInterState, isoDate, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
+  allocateDocNumber, refuseDocNumberClash, D, isInterState, isoDate, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
 } from '../common/purchase-doc.helpers';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
 import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
@@ -416,7 +416,7 @@ export class PurchaseOrderService {
     // §5.1: the save's own refusals (B5 / B6 / B7 / A3), all at once, before any read or write
     const problems = poSaveProblems(dto);
     if (problems.length) purRefuseMany(problems[0].message, problems);
-    const id = await this.prisma.$transaction(async (tx) => this.saveIn(tx, dto, actor), { timeout: 60000, maxWait: 10000 });
+    const id = await this.prisma.$transaction(async (tx) => this.saveIn(tx, dto, actor), { timeout: 60000, maxWait: 10000 }).catch(refuseDocNumberClash);
     return this.get(id, dto.header.accYear);
   }
 
@@ -489,7 +489,8 @@ export class PurchaseOrderService {
     // the text: typed = that; a new pick with none typed = the row's text; else absent = keep (an edit) / none (a new PO)
     const termsText = isPresentField(h, 'termsText') ? (h.termsText ?? null) : terms && !keepTerms ? terms.text : cur ? undefined : null;
     const data = {
-      poCompanyId: h.companyId, poBranchId: h.branchId, poAccYear: h.accYear, poDeviceId: h.deviceId, poSlno: slno, poRefno: refno,
+      // the device stays the one that numbered it (its code is in the refno; ux_po_device_slno is per device), as on the GRN
+      poCompanyId: h.companyId, poBranchId: h.branchId, poAccYear: h.accYear, poDeviceId: cur?.poDeviceId ?? h.deviceId, poSlno: slno, poRefno: refno,
       poDocDate: new Date(`${h.docDate}T00:00:00Z`), poSupplierId: h.supplierId, poExpectedDate: h.expectedDate ? new Date(`${h.expectedDate}T00:00:00Z`) : null,
       poDeliverGodownId: h.godownId ?? null, poAgentId: agent?.id ?? null, poContact: h.contact ?? null, poCreditDays: h.creditDays ?? sup.sup_credit_days ?? null,
       ...(termsText !== undefined ? { poTermsText: termsText } : {}), ...(h.termsId !== undefined ? { poTermsId: h.termsId } : {}), poGrossAmt: calc.gross, poTaxableAmt: calc.taxable, poTaxAmt: tax, poChargesAmt: chargesEstimate, poNetAmt: net,
@@ -773,7 +774,8 @@ export class PurchaseOrderService {
         rate: Number(l.poiRate), discPct: Number(l.poiDiscPct ?? 0), schPct: Number(l.poiSchPct ?? 0), taxId: (l.poiTaxId as string | null) ?? undefined,
         mrp: l.poiMrp != null ? Number(l.poiMrp) : undefined, weight: l.poiWeight != null ? Number(l.poiWeight) : undefined, remarks: (l.poiRemarks as string | null) ?? undefined })),
     };
-    const id = await this.prisma.$transaction(async (tx) => this.saveIn(tx, save, actor, { auditNote: `Cloned from ${h.poRefno}` }), { timeout: 60000, maxWait: 10000 });
+    const id = await this.prisma.$transaction(async (tx) => this.saveIn(tx, save, actor, { auditNote: `Cloned from ${h.poRefno}` }), { timeout: 60000, maxWait: 10000 })
+      .catch(refuseDocNumberClash);
     return this.get(id, save.header.accYear);
   }
 
@@ -835,7 +837,7 @@ export class PurchaseOrderService {
           event: TxnStatusEvent.CLOSED, from: 'POSTED', to: 'POSTED', actor, deviceId: dto.deviceId, remarks: reason });
       }
       return newId;
-    }, { timeout: 60000, maxWait: 10000 });
+    }, { timeout: 60000, maxWait: 10000 }).catch(refuseDocNumberClash);   // a number clash = 409 SEQUENCE_NUMBER_TAKEN, never a 500
     return this.get(id, dto.accYear);
   }
 

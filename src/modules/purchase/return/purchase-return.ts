@@ -19,7 +19,7 @@ import type { PurIssue } from '../invoice/purchase-invoice-checks';
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { RETURN_CLAIM_LOCK } from '../common/purchase-claim-locks';
 import {
-  allocateDocNumber, assertBillsUnsettled, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
+  allocateDocNumber, refuseDocNumberClash, assertBillsUnsettled, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
   stockRules, TxnStatusDocType, TxnStatusEvent, unitNames, voucherTypeId, withdrawBillRows, ZERO,
 } from '../common/purchase-doc.helpers';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
@@ -724,7 +724,8 @@ export class PurchaseReturnService {
       }
 
       const data = {
-        prCompanyId: h.companyId, prBranchId: h.branchId, prAccYear: h.accYear, prDeviceId: h.deviceId, prSlno: slno, prRefno: refno,
+        // the device stays the one that numbered it (its code is in the refno; ux_pr_device_slno is per device), as on the GRN
+        prCompanyId: h.companyId, prBranchId: h.branchId, prAccYear: h.accYear, prDeviceId: cur?.prDeviceId ?? h.deviceId, prSlno: slno, prRefno: refno,
         prDocDate: dateOf(h.docDate)!, prKind: h.kind, prSrcDocId: src.id, prSrcAccYear: src.accYear, prSupplierId: src.supplierId,
         prGodownId: p.godownId, prPosStcd: p.posStcd, prSettlement: h.settlement ?? await this.defaultSettlement(tx, h.companyId, h.branchId),
         prSupplierCnNo: h.supplierCnNo ?? null, prSupplierCnDate: dateOf(h.supplierCnDate), prEwbNo: h.ewbNo ?? null, prEwbDate: dateOf(h.ewbDate),
@@ -777,7 +778,7 @@ export class PurchaseReturnService {
       if (isNew) await statusLog(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, docType: TxnStatusDocType.PURCHASE_RETURN, docId: prId!, refno, event: TxnStatusEvent.CREATED, from: null, to: 'DRAFT', actor, deviceId: h.deviceId });
       if (h.post) await this.postInTx(tx, prId!, h.accYear, actor);
       return prId!;
-    }, { timeout: 60000, maxWait: 10000 });
+    }, { timeout: 60000, maxWait: 10000 }).catch(refuseDocNumberClash);   // a number clash = 409 SEQUENCE_NUMBER_TAKEN, never a 500
     return this.get(id, h.accYear);
   }
 
