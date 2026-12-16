@@ -91,7 +91,9 @@ const JOB_PDF_NOTE =
   'The job is SENT; the counter reports PRINTED / FAILED through /jobs/status. Kit phase 1 B2: a ' +
   'PACK_LABEL design gets its legal checks (STICKER_PACK_FIELD_MISSING, STICKER_NETQTY_TOO_SMALL) ' +
   'only on /stickers/preview and the designer /print-render/preview, never on a job print, reprint ' +
-  'or resend (user 2026-12-09); the other render warnings stay.';
+  'or resend (user 2026-12-09); the other render warnings stay. E09 / E11 (2026-12-16): a barcode too wide ' +
+  'for its box at the design’s bar prints narrower, down to 0.25 mm (2 dots at 203 dpi), without a warning; ' +
+  'narrower than that it is refused (STICKER_BARCODE_TOO_WIDE), never printed cut.';
 
 /**
  * /stickers — Sticker Printing (menu 32, plan S-P1 §7.2). Own routes, own DTOs.
@@ -266,7 +268,8 @@ export class StickersController {
   @ApiUnprocessableEntityResponse({
     type: HttpErrorResponseDto,
     description:
-      'STICKER_DESIGN_NOT_PUBLISHED, STICKER_DESIGN_NOT_LABEL, STICKER_UNIT_NOT_OF_ITEM, STICKER_LOT_NOT_OF_ITEM',
+      'STICKER_DESIGN_NOT_PUBLISHED, STICKER_DESIGN_NOT_LABEL, STICKER_UNIT_NOT_OF_ITEM, STICKER_LOT_NOT_OF_ITEM, ' +
+      'STICKER_BARCODE_TOO_WIDE (params item, value, design, needed, available, dots)',
   })
   async preview(
     @Body() body: StickerPreviewDto,
@@ -306,7 +309,9 @@ export class StickersController {
       'STICKER_LABELS_INVALID, STICKER_TOO_MANY_LABELS, STICKER_BARCODE_TOO_LONG, STICKER_BATCH_TOO_LONG; ' +
       'S-P2: STICKER_DOC_TYPE_INVALID (rule=BREAK), STICKER_DOC_OTHER_BRANCH, STICKER_DOC_NOT_POSTED, ' +
       'STICKER_DOC_LINE_NOT_ON_DOC (rule=UNIT; a Make: rule=MAKE_UNIT), STICKER_DOC_OVER_LEFT (rule=LEFT; meta itemId, lotId, needed, ' +
-      'printed, carried, left). 404 STICKER_DOC_NOT_FOUND.',
+      'printed, carried, left). 404 STICKER_DOC_NOT_FOUND. E09 / E11: STICKER_BARCODE_TOO_WIDE (field barcode, line, ' +
+      'params item, value, design, needed, available, dots; meta neededMm, availableMm, moduleDots, designDots, dpi, …): ' +
+      'a barcode that does not fit its box and the label even at 0.25 mm bars — no job, no number.',
   })
   async print(
     @Body() body: StickerPrintDto,
@@ -354,7 +359,7 @@ export class StickersController {
     description:
       'STICKER_REASON_REQUIRED, STICKER_REASON_INVALID, STICKER_NOTE_REQUIRED, STICKER_REPRINT_NOT_PRINTED, ' +
       'STICKER_LINE_NOT_ON_JOB, STICKER_LABELS_INVALID, STICKER_NOTHING_TO_PRINT, STICKER_TOO_MANY_LABELS, ' +
-      'STICKER_NO_PRINTER',
+      'STICKER_NO_PRINTER, STICKER_BARCODE_TOO_WIDE (line, params as /jobs/print)',
   })
   async reprint(
     @Body() body: StickerReprintDto,
@@ -382,7 +387,7 @@ export class StickersController {
   @ApiConflictResponse({ type: HttpErrorResponseDto, description: 'STICKER_ALREADY_RESENT' })
   @ApiUnprocessableEntityResponse({
     type: HttpErrorResponseDto,
-    description: 'STICKER_RESEND_NOT_FAILED, STICKER_NO_PRINTER',
+    description: 'STICKER_RESEND_NOT_FAILED, STICKER_NO_PRINTER, STICKER_BARCODE_TOO_WIDE (line, params as /jobs/print)',
   })
   async resend(
     @Body() body: StickerResendDto,

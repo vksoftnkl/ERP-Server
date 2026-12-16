@@ -22,7 +22,8 @@ import {
   TextPrimitive,
 } from '../layout/layout-tree.types';
 import { mmToPoints } from '../units/units';
-import { layoutBars, snapMmToDot } from '../label/bar-snap';
+import { snapMmToDot } from '../label/bar-snap';
+import { DotBarcodeFit, fitDotBarcode } from '../label/barcode-fit';
 import { LabelRotate } from '../label/label-sheet';
 import { BarcodeFactory } from './barcode.factory';
 import { ImageCache } from './image.cache';
@@ -71,6 +72,15 @@ export interface LabelSheetDocument {
   readonly pages: readonly (readonly LabelSheetCell[])[];
   /** Layout warnings to carry into the result. */
   readonly warnings: readonly string[];
+}
+
+/** One vector barcode of a laid-out label, against its box and the label (E09 / E11). */
+export interface LabelBarcodeFit {
+  /** The text the bars encode. */
+  readonly value: string;
+  /** The symbology drawn (`auto` resolved: ean13 or code128). */
+  readonly symbology: string;
+  readonly fit: DotBarcodeFit;
 }
 
 /** The 2-D symbologies, which keep their PNG even on a label. */
@@ -258,7 +268,9 @@ export class PdfKitRenderer implements IRenderer {
         // Clip to the label's own rectangle (its w × h, before the turn), so
         // nothing drawn for this label — a barcode wider than its box, text
         // past the edge — ever lands on the next label or the gap (review
-        // SF3). The warnings below still tell the operator it was cut.
+        // SF3). The warnings below still tell the operator it was cut. A
+        // barcode is never cut (E09 / E11): it is narrowed to fit, or the
+        // run is refused before this (drawDotBarcode).
         document
           .rect(0, 0, mmToPoints(sheet.labelWidthMm), mmToPoints(sheet.labelHeightMm))
           .clip();
@@ -312,7 +324,7 @@ export class PdfKitRenderer implements IRenderer {
     label.primitives.forEach((primitive, index) => {
       this.reportOverflow(primitive, pageIndex, sheet.labelWidthMm, sheet.labelHeightMm, warnings);
       if (primitive.k === 'barcode' && isDotBarcode(primitive)) {
-        this.drawDotBarcode(document, primitive, sheet.dpi, warnings);
+        this.drawDotBarcode(document, primitive, sheet.dpi, sheet.labelWidthMm, warnings);
         return;
       }
       switch (primitive.k) {
@@ -344,31 +356,88 @@ export class PdfKitRenderer implements IRenderer {
   }
 
   /**
+   * E09 / E11 (2026-12-16): every vector barcode of one laid-out label, fitted
+   * to its box and the label the way `drawDotBarcode` will draw it
+   * (barcode-fit.ts). PrintRenderService checks a run with this BEFORE it
+   * draws, and refuses one that cannot fit (STICKER_BARCODE_TOO_WIDE), so
+   * the draw below never meets a barcode it would have to cut.
+   */
+  fitLabelBarcodes(label: LayoutPage, dpi: number, labelWidthMm: number): LabelBarcodeFit[] {
+    const fits: LabelBarcodeFit[] = [];
+    for (const primitive of label.primitives) {
+      if (primitive.k !== 'barcode' || !isDotBarcode(primitive)) {
+        continue;
+      }
+      const raw = this.barcodes.rawBars(primitive.symbology, primitive.value);
+      if (!raw) {
+        continue;
+      }
+      fits.push({
+        value: primitive.value.trim(),
+        symbology: raw.symbology,
+        fit: fitDotBarcode({
+          sbs: raw.sbs,
+          moduleDots: primitive.moduleDots ?? 2,
+          dpi,
+          xMm: primitive.x,
+          boxWidthMm: primitive.w,
+          labelWidthMm,
+        }),
+      });
+    }
+    return fits;
+  }
+
+  /**
+   * A refused run is never drawn, so nothing drains the barcode warnings its
+   * check raised (a bad EAN on another line): dropped, or the next render
+   * would carry them.
+   */
+  dropPendingBarcodeWarnings(): void {
+    this.barcodes.drainWarnings();
+  }
+
+  /**
    * A linear barcode as vector bars on whole dots (STK-06): the narrow bar is
    * `moduleDots` dots, the left edge is snapped to a dot, the digits sit
-   * centred under the bars when `showText`. A symbol wider than its box still
-   * prints, with a warning naming a narrower bar width.
+   * centred under the bars when `showText`.
+   *
+   * E09 / E11 (2026-12-16): a symbol too wide for its box or the label at the
+   * design's bar is drawn at a narrower one, down to 0.25 mm (2 dots at 203
+   * dpi; barcode-fit.ts). One that does not fit even then is NOT drawn — the
+   * label is clipped, and a Code 128 cut before its stop pattern does not
+   * scan. The label path refuses such a run before it gets here; this is the
+   * renderer's own guard, with a warning.
    */
   private drawDotBarcode(
     document: PDFKit.PDFDocument,
     primitive: BarcodePrimitive,
     dpi: number,
+    labelWidthMm: number,
     warnings: string[],
   ): void {
     const raw = this.barcodes.rawBars(primitive.symbology, primitive.value);
     if (!raw) {
       return;
     }
-    const moduleDots = primitive.moduleDots ?? 2;
-    const bars = layoutBars(raw.sbs, moduleDots, dpi, primitive.x);
-    if (bars.widthMm > primitive.w + 0.05) {
+    const fit = fitDotBarcode({
+      sbs: raw.sbs,
+      moduleDots: primitive.moduleDots ?? 2,
+      dpi,
+      xMm: primitive.x,
+      boxWidthMm: primitive.w,
+      labelWidthMm,
+    });
+    if (!fit.fits) {
       const message =
-        `Barcode wider than its box at ${moduleDots} dot${moduleDots === 1 ? '' : 's'}: ` +
-        (moduleDots > 1 ? `use ${moduleDots - 1} dot${moduleDots - 1 === 1 ? '' : 's'} or a wider box` : 'use a wider box');
+        `Barcode ${primitive.value.trim()} not printed: it needs ${fit.neededMm.toFixed(1)} mm at ` +
+        `${fit.moduleDots} dots and has ${Math.max(0, fit.availableMm).toFixed(1)} mm; a cut barcode does not scan`;
       if (!warnings.includes(message)) {
         warnings.push(message);
       }
+      return;
     }
+    const bars = fit.bars;
 
     // Digits: a small face that fits under the bars, 5-8 pt by the box height.
     const digitsPt = Math.min(8, Math.max(5, mmToPoints(primitive.h * 0.26)));

@@ -88,4 +88,12 @@ export enum PrintRenderErrorCode {
   LABEL_SHEET_MISSING = 'STICKER_DESIGN_NOT_LABEL',
   /** A label design whose engine lays out in character cells (field=ptvEngine wording). */
   LABEL_NOT_PAGE_DESIGN = 'PRINT_TEMPLATE_LABEL_SHEET_INVALID',
+  /**
+   * 422 (E09 / E11, 2026-12-16; the sticker module's word for it): a label's
+   * barcode does not fit its box and the label even at 0.25 mm bars (2 dots
+   * at 203 dpi), so it would be printed cut and would not scan. field
+   * `barcode`, `line` = the job line when there is one, params {item, value,
+   * design, needed, available, dots}, meta the figures.
+   */
+  LABEL_BARCODE_TOO_WIDE = 'STICKER_BARCODE_TOO_WIDE',
 }

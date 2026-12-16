@@ -1162,7 +1162,14 @@ export class StickerJobsService {
         const outcome = await this.render.renderLabels({
           versionId: draft.versionId,
           context: this.renderContext(draft.companyId, draft.branchId),
-          rows: rows.map((row, index): LabelRunRow => ({ row, labels: draft.lines[index].labels })),
+          // E09 / E11: the line a barcode refusal (STICKER_BARCODE_TOO_WIDE) names.
+          rows: rows.map(
+            (row, index): LabelRunRow => ({
+              row,
+              labels: draft.lines[index].labels,
+              lineNo: draft.lines[index].lineNo,
+            }),
+          ),
           startAt: draft.startAt,
           printDpi: draft.printerDpi,
         });

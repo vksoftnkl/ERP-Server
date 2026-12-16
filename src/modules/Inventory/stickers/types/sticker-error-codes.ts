@@ -50,6 +50,15 @@ export const STICKER_ERROR = {
   BARCODE_TOO_LONG: 'STICKER_BARCODE_TOO_LONG',
   /** The batch is longer than the job line keeps (60); worded in catalogue 2026-11-25.2. */
   BATCH_TOO_LONG: 'STICKER_BATCH_TOO_LONG',
+  /**
+   * 422 (E09 / E11, 2026-12-16): a line's barcode does not fit its box and
+   * the label even at 0.25 mm bars (2 dots at 203 dpi), so it would print cut
+   * and not scan. Raised by the label path (PrintRenderErrorCode
+   * LABEL_BARCODE_TOO_WIDE) on preview, print, reprint and resend; field
+   * `barcode`, `line` on a job, params {item, value, design, needed,
+   * available, dots}.
+   */
+  BARCODE_TOO_WIDE: 'STICKER_BARCODE_TOO_WIDE',
 
   // ── S-P2: stickers of a document (plan S-P2 §6.6 / §7, catalogue 2026-11-27.1) ──
   // The wording rows read `{doc}`, `{status}`, `{item}`, `{printed}`, `{needed}`,

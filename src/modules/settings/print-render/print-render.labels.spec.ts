@@ -318,22 +318,20 @@ describe('PrintRenderService — the label path (sticker printing S-P1)', () => 
     expect(outcome.warnings).toEqual([]);
   });
 
-  it('SF3: every cell is clipped to its own label; a barcode wider than its box warns', async () => {
+  it('SF3: every cell is clipped to its own label; a barcode too wide at 3 dots prints at 2, silently on a job', async () => {
     const { service } = buildService(
       labelVersion(fixture('sticker-sample-item-50x25.json'), ITEM_SHEET),
     );
-    // Auto picks Code 128 for a code with letters: ~178 modules × 3 dots ≈ 66.8 mm in a 36 mm box.
+    // Auto picks Code 128 for 11 digits: 112 modules × 3 dots = 42 mm in a 36 mm box → 2 dots = 28 mm.
     const [sugar] = stickerSampleRows();
     const outcome = await service.renderLabels({
       versionId: 'v',
       context,
-      rows: [{ row: { ...sugar, barcode: 'ITEM-ABC-1234' }, labels: 2 }],
+      rows: [{ row: { ...sugar, barcode: '25000012222' }, labels: 2 }],
       printDpi: 203,
     });
     expect(outcome.pageCount).toBe(1);
-    expect(outcome.warnings.map((warning) => warning.message)).toContain(
-      'Barcode wider than its box at 3 dots: use 2 dots or a wider box',
-    );
+    expect(outcome.warnings).toEqual([]);
     // Each of the 2 cells: "0 0 <w> <h> re" then "W n" (clip, no paint) before it draws.
     const content = pageContents(outcome.bytes).join('\n');
     const clips = [...content.matchAll(/0 0 ([\d.]+) ([\d.]+) re\s+W n/g)];
@@ -342,6 +340,138 @@ describe('PrintRenderService — the label path (sticker printing S-P1)', () => 
       expect(Number(clip[1])).toBeCloseTo((50 * 72) / 25.4, 2);
       expect(Number(clip[2])).toBeCloseTo((25 * 72) / 25.4, 2);
     }
+    // The preview says so (packChecks): set 2 dots in the design.
+    const preview = await service.renderLabels({
+      versionId: 'v',
+      context,
+      rows: [{ row: { ...sugar, barcode: '25000012222' }, labels: 1 }],
+      printDpi: 203,
+      singleLabel: true,
+      packChecks: true,
+    });
+    expect(preview.warnings).toEqual([
+      {
+        kind: 'barcode',
+        message:
+          "Barcode printed at 2 dots, not the design's 3, to fit its box: set 2 dots on the barcode in the Print Designer",
+      },
+    ]);
+  });
+
+  it('E09: a 13-char Code 128 in the old 36 mm item box is refused 422 STICKER_BARCODE_TOO_WIDE, never cut', async () => {
+    const { service } = buildService(
+      labelVersion(fixture('sticker-sample-item-50x25.json'), ITEM_SHEET),
+    );
+    const [sugar, rice] = stickerSampleRows();
+    const refused = service.renderLabels({
+      versionId: 'v',
+      context,
+      rows: [
+        { row: sugar, labels: 1, lineNo: 1 },
+        { row: { ...rice, item_name: 'ZT-STK-RICE', barcode: 'ZTSTK-RICE-01' }, labels: 2, lineNo: 2 },
+      ],
+      printDpi: 203,
+    });
+    await expect(refused).rejects.toBeInstanceOf(HttpException);
+    await expect(refused).rejects.toMatchObject({
+      status: 422,
+      response: {
+        errors: [
+          {
+            field: 'barcode',
+            code: 'STICKER_BARCODE_TOO_WIDE',
+            line: 2,
+            params: {
+              item: 'ZT-STK-RICE',
+              value: 'ZTSTK-RICE-01',
+              design: 'SAMPLE item 50 × 25',
+              needed: '44.5',
+              available: '36.0',
+              dots: 2,
+            },
+            meta: expect.objectContaining({ moduleDots: 2, designDots: 3, dpi: 203, neededMm: 44.54 }),
+          },
+        ],
+      },
+    });
+    // The designer's Preview (SAMPLE rows) and the sticker preview are refused the same way.
+    await expect(
+      service.renderLabels({
+        versionId: 'v',
+        context,
+        rows: [{ row: { ...rice, barcode: 'ZTSTK-RICE-01' }, labels: 1 }],
+        singleLabel: true,
+        packChecks: true,
+      }),
+    ).rejects.toMatchObject({ response: { errors: [expect.objectContaining({ code: 'STICKER_BARCODE_TOO_WIDE' })] } });
+  });
+
+  it('E09: the new SAMPLE item revision (45 mm box, 2 dots) prints the 13-char Code 128 whole', async () => {
+    const { service } = buildService(
+      labelVersion(fixture('sticker-sample-item-50x25.barcode-fit.json'), ITEM_SHEET),
+    );
+    const [, rice] = stickerSampleRows();
+    const outcome = await service.renderLabels({
+      versionId: 'v',
+      context,
+      rows: [{ row: { ...rice, barcode: 'ZTSTK-RICE-01' }, labels: 2, lineNo: 1 }],
+      printDpi: 203,
+    });
+    expect(outcome.pageCount).toBe(1);
+    expect(outcome.warnings).toEqual([]);
+  });
+
+  it('E11: the old SAMPLE pack box refuses ZTSTK-PCK-06 (41.8 mm in 35); the new revision prints it', async () => {
+    const old = buildService(labelVersion(fixture('sticker-sample-pack-75x50.json'), PACK_SHEET));
+    const [sugar] = stickerSampleRows();
+    const row = { ...sugar, item_name: 'ZT-STK-PACK-6PC', barcode: 'ZTSTK-PCK-06' };
+    await expect(
+      old.service.renderLabels({ versionId: 'v', context, rows: [{ row, labels: 1, lineNo: 1 }] }),
+    ).rejects.toMatchObject({
+      response: {
+        errors: [
+          expect.objectContaining({
+            code: 'STICKER_BARCODE_TOO_WIDE',
+            line: 1,
+            params: expect.objectContaining({ needed: '41.8', available: '35.0', dots: 2 }),
+          }),
+        ],
+      },
+    });
+    const fixed = buildService(
+      labelVersion(fixture('sticker-sample-pack-75x50.barcode-fit.json'), PACK_SHEET),
+    );
+    const outcome = await fixed.service.renderLabels({ versionId: 'v', context, rows: [{ row, labels: 1 }] });
+    expect(outcome.warnings).toEqual([]);
+    // An EAN-13 still fits the new pack box unchanged (2 dots, 23.8 mm), no note on the preview.
+    const ean = await fixed.service.renderLabels({
+      versionId: 'v',
+      context,
+      rows: [{ row: sugar, labels: 1 }],
+      singleLabel: true,
+      packChecks: true,
+    });
+    expect(ean.warnings).toEqual([]);
+  });
+
+  it('an EAN-13 that fits keeps the design’s 3 dots: no note on the preview', async () => {
+    const { service } = buildService(
+      labelVersion(fixture('sticker-sample-item-50x25.json'), ITEM_SHEET),
+    );
+    const [sugar] = stickerSampleRows();
+    const outcome = await service.renderLabels({
+      versionId: 'v',
+      context,
+      rows: [{ row: sugar, labels: 1 }],
+      printDpi: 203,
+      singleLabel: true,
+      packChecks: true,
+    });
+    expect(outcome.warnings).toEqual([]);
+    // 30 bars of 3 or more dots: the narrowest drawn bar is 3 dots = 3 × 72 / 203 pt.
+    const content = pageContents(outcome.bytes).join('\n');
+    const widths = [...content.matchAll(/[\d.]+ [\d.]+ ([\d.]+) [\d.]+ re\n/g)].map((m) => Number(m[1]));
+    expect(Math.min(...widths.filter((w) => w > 0.5 && w < 5))).toBeCloseTo((3 * 72) / 203, 2);
   });
 
   it('SHOULD-FIX 7 (user 2026-12-09): the pack-design checks run on the previews only, never on a job', async () => {

@@ -226,6 +226,19 @@ It
    translated and turned (0 / 90 / 180 / 270), and a linear BARCODE element with `moduleDots` is
    drawn as **vector bars** from `bwipjs.raw()` on whole dots (`engine/label/bar-snap.ts`).
 
+**A barcode is never printed cut (E09 / E11, 2026-12-16).** Each cell is clipped to its label, and
+a Code 128 that loses its stop pattern does not scan. So before step 4 every vector barcode is
+fitted to its box AND the label (`engine/label/barcode-fit.ts`, the same function the draw uses):
+at the design's `moduleDots`, else one dot narrower at a time down to 0.25 mm on whole dots and
+never under 2 dots (2 at 203 dpi, 3 at 300, 6 at 600; a design asking for less keeps its own).
+Still too wide → the whole run is refused, 422 `STICKER_BARCODE_TOO_WIDE` (field `barcode`, `line`
+= the sticker job line, params `item`, `value`, `design`, `needed`, `available`, `dots`, meta the
+figures), before anything is drawn — a job's number rolls back with it. A narrowed barcode is
+silent on a job; the previews (`packChecks`) carry a note "set N dots in the design". Test print
+(bands built in code) is not refused: its renderer leaves out a barcode that cannot fit, with a
+warning. At 2 dots / 203 dpi a 50 mm label's 45 mm box takes up to 13 characters of Code 128
+(35 + 11 × chars modules); an EAN-13 is 95 modules (23.8 mm at 2 dots, 35.6 mm at 3).
+
 Everything outside this path keeps today's PNG barcodes; `moduleDots` is ignored there. The
 symbology `auto` (EAN-13 when the value is a valid EAN-13, else Code 128) works on both paths.
 Nothing on the label path writes `print_log`: a sticker job (`inventory.label_job`) is its own log.

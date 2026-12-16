@@ -626,7 +626,8 @@ describe('B — VKPOS with View + Print on menu 32', () => {
     // SF3: no warning → X-Print-Warnings 0 and no X-Print-Warning-Texts.
     expect(preview.headers['x-print-warnings']).toBe('0');
     expect(preview.headers['x-print-warning-texts']).toBeUndefined();
-    // At 150 dpi the EAN at 3 dots (285 dots ≈ 48 mm) is wider than its 36 mm box: one warning,
+    // At 150 dpi the EAN at 3 dots (285 dots ≈ 48 mm) is wider than its 36 mm box: E09 / E11
+    // (2026-12-16) it prints at 2 dots (32 mm) instead, and the preview says so in one note,
     // its text in X-Print-Warning-Texts (standard base64 of the UTF-8 JSON array).
     const coarse = await post('/stickers/preview', {
       ...scope,
@@ -639,7 +640,9 @@ describe('B — VKPOS with View + Print on menu 32', () => {
     const texts = JSON.parse(
       Buffer.from(String(coarse.headers['x-print-warning-texts']), 'base64').toString('utf8'),
     ) as string[];
-    expect(texts).toEqual(['Barcode wider than its box at 3 dots: use 2 dots or a wider box']);
+    expect(texts).toEqual([
+      "Barcode printed at 2 dots, not the design's 3, to fit its box: set 2 dots on the barcode in the Print Designer",
+    ]);
     expect(coarse.headers['x-print-warnings']).toBe(String(texts.length));
     keep('preview-150dpi-headers', { headers: pdfHeaders(coarse), decoded: texts });
   });

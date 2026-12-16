@@ -73,8 +73,12 @@ Base route `/api/v1/stickers`. Rights: View on menu 32 for the reads, Print for 
   limit, so Printed jobs can mark an old SENT job ("Mark result…").
 - Every PDF answer sends `X-Print-Warnings` (the count) and, when there is one,
   `X-Print-Warning-Texts`: standard base64 of the UTF-8 JSON array of the warning strings (the
-  inspect answer's `warnings`), at most 20. Each cell is clipped to its own label, so a barcode
-  wider than its box is cut at the label edge (with its warning), never printed on the next one.
+  inspect answer's `warnings`), at most 20. Each cell is clipped to its own label, so nothing
+  drawn for one label lands on the next. A barcode is never cut (E09 / E11, 2026-12-16): too wide
+  for its box at the design's bar it prints narrower, down to 0.25 mm (2 dots at 203 dpi), without
+  a warning on a job; narrower than that the preview / print / reprint / resend is refused 422
+  `STICKER_BARCODE_TOO_WIDE` (field `barcode`, `line`, params item, value, design, needed,
+  available, dots) and no job or number is made (print-render README "Labels").
 - Jobs write no `print_log` and no audit revision; `/txn/adjacent` is not used.
 
 ## Documents (S-P2)

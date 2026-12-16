@@ -13,6 +13,7 @@ import {
   buildSettingsErrorResponse,
   throwSettingsBadRequest,
   throwSettingsNotFound,
+  throwUnprocessable,
 } from 'src/common/utils/module-service.utils';
 import { PrintTemplateAssignmentService } from '../print-template-assignment/print-template-assignment.service';
 import { DatasetRunError, DatasetRunnerService } from './data/dataset-runner.service';
@@ -28,10 +29,10 @@ import {
   STICKER_LABEL_PROVIDER_CODE,
   stickerSampleRows,
 } from './data/providers/sticker-label.provider';
-import { isUsableDpi } from './engine/label/bar-snap';
+import { isUsableDpi, moduleWidthMm } from './engine/label/bar-snap';
 import { LabelSheetSpec, cellTransform, impose } from './engine/label/label-sheet';
 import { LayoutPage } from './engine/layout/layout-tree.types';
-import { LabelSheetCell } from './engine/renderers/pdfkit.renderer';
+import { LabelBarcodeFit, LabelSheetCell } from './engine/renderers/pdfkit.renderer';
 import { OutputMode, TemplateDefinition } from './definition/template-definition.schema';
 import { LayoutEngine } from './engine/layout/layout.engine';
 import { LayoutTree } from './engine/layout/layout-tree.types';
@@ -87,6 +88,28 @@ import { PrintRenderErrorCode } from './types/print-render-error-codes';
  * were rendered; a client-side renderer would make that pointer a claim about
  * something the server never saw.
  */
+
+/** STICKER_BARCODE_TOO_WIDE's detail: the job line, the wording's params, the figures. */
+type BarcodeTooWideDetail = PrintRenderErrorDetail & {
+  line?: number;
+  params: Record<string, string | number>;
+  meta: Record<string, unknown>;
+};
+
+/** The symbology as a person names it, for a refusal's words. */
+const SYMBOLOGY_NAMES: Readonly<Record<string, string>> = {
+  code128: 'Code 128',
+  ean13: 'EAN-13',
+  ean8: 'EAN-8',
+  upca: 'UPC-A',
+  upce: 'UPC-E',
+  code39: 'Code 39',
+  code93: 'Code 93',
+  itf14: 'ITF-14',
+  interleaved2of5: 'Interleaved 2 of 5',
+  gs1_128: 'GS1-128',
+  codabar: 'Codabar',
+};
 
 /** WhatsApp decision 16: the design a WhatsApp PDF uses, tried in this order. */
 export const WHATSAPP_ASSIGNMENT_LADDER = ['WHATSAPP', 'PDF', 'PRINT'] as const;
@@ -161,6 +184,11 @@ export interface LabelRunRow {
   readonly row: Record<string, unknown>;
   /** How many of this label (1-9,999). */
   readonly labels: number;
+  /**
+   * The sticker job line this row prints (1-based), named on a refusal about
+   * it (STICKER_BARCODE_TOO_WIDE `line`). Left out by the previews.
+   */
+  readonly lineNo?: number;
 }
 
 export interface LabelRenderRequest {
@@ -185,6 +213,10 @@ export interface LabelRenderRequest {
    * — the designer's Preview and the sticker preview; a sticker job's print,
    * reprint and resend leave it out, so no counter is asked Continue / Stop
    * on every job. Never with `bands` (Test print).
+   *
+   * E09 / E11 (2026-12-16): the same previews also get a note when a
+   * barcode is printed at a narrower bar than its design asks, to fit its
+   * box ("set 2 dots in the design"); a job narrows it without a word.
    */
   readonly packChecks?: boolean;
 }
@@ -473,6 +505,23 @@ export class PrintRenderService {
     });
     const layoutMs = Date.now() - started;
 
+    // 2b. E09 / E11 (2026-12-16): every vector barcode fits its box and the
+    // label — at the design's bar, or narrower down to 0.25 mm — or the run
+    // is refused here, before anything is drawn (a job's number rolls back
+    // with it): a cut barcode does not scan. Test print's bands are a printer
+    // check built in code, not a design; its renderer leaves out a barcode
+    // that cannot fit, with a warning.
+    if (!request.bands) {
+      this.assertLabelBarcodesFit({
+        bundle,
+        rows,
+        layouts,
+        dpi,
+        labelWidthMm: stored.labelWidthMm,
+        note: request.packChecks === true ? note : null,
+      });
+    }
+
     // 3. Impose, on whole dots of the print dpi.
     const run = impose(
       sheet,
@@ -547,6 +596,92 @@ export class PrintRenderService {
       startAt: run.startAt,
       sheet,
     };
+  }
+
+  /**
+   * E09 / E11: each row's barcodes against their boxes and the label
+   * (barcode-fit.ts, through the renderer that will draw them). The first
+   * that cannot fit even at the narrowest bar refuses the run, naming the
+   * line, item, value and design and the millimetres needed and available;
+   * a narrowed one is a note on the previews only.
+   */
+  private assertLabelBarcodesFit(input: {
+    bundle: RevisionBundle;
+    rows: readonly LabelRunRow[];
+    layouts: readonly (readonly LayoutPage[])[];
+    dpi: number;
+    labelWidthMm: number;
+    note: ((kind: string, message: string) => void) | null;
+  }): void {
+    input.layouts.forEach((copies, rowIndex) => {
+      for (const page of copies) {
+        for (const barcode of this.pdfRenderer.fitLabelBarcodes(page, input.dpi, input.labelWidthMm)) {
+          if (!barcode.fit.fits) {
+            this.pdfRenderer.dropPendingBarcodeWarnings();
+            this.refuseBarcodeTooWide(input, input.rows[rowIndex], barcode);
+          }
+          if (input.note && barcode.fit.moduleDots < barcode.fit.designDots) {
+            input.note(
+              'barcode',
+              `Barcode printed at ${barcode.fit.moduleDots} dots, not the design's ` +
+                `${barcode.fit.designDots}, to fit its box: set ${barcode.fit.moduleDots} dots ` +
+                'on the barcode in the Print Designer',
+            );
+          }
+        }
+      }
+    });
+  }
+
+  /** 422 STICKER_BARCODE_TOO_WIDE for one label's barcode (field barcode, the job line if any). */
+  private refuseBarcodeTooWide(
+    input: { bundle: RevisionBundle; dpi: number; labelWidthMm: number },
+    entry: LabelRunRow | undefined,
+    barcode: LabelBarcodeFit,
+  ): never {
+    const { fit } = barcode;
+    const itemName = typeof entry?.row.item_name === 'string' ? entry.row.item_name.trim() : '';
+    const design = input.bundle.template.ptlName;
+    const revNo = input.bundle.version.ptvRevNo;
+    const needed = fit.neededMm.toFixed(1);
+    const available = Math.max(0, fit.availableMm).toFixed(1);
+    const kind = SYMBOLOGY_NAMES[barcode.symbology] ?? barcode.symbology;
+    const lineNo = entry?.lineNo;
+    const who = lineNo ? `Line ${lineNo}${itemName ? ` (${itemName})` : ''}: ` : itemName ? `${itemName}: ` : '';
+    const message =
+      `${who}the ${kind} barcode ${barcode.value} needs ${needed} mm even at ${fit.moduleDots} dots ` +
+      `(${moduleWidthMm(fit.moduleDots, input.dpi).toFixed(2)} mm bars), but ${design} rev ${revNo} ` +
+      `has ${available} mm for it; a cut barcode does not scan, so nothing is printed`;
+    throwUnprocessable<BarcodeTooWideDetail>('A barcode is too wide for its label', [
+      {
+        field: 'barcode',
+        code: PrintRenderErrorCode.LABEL_BARCODE_TOO_WIDE,
+        message,
+        ...(lineNo ? { line: lineNo } : {}),
+        params: {
+          ...(itemName ? { item: itemName } : {}),
+          value: barcode.value,
+          design,
+          needed,
+          available,
+          dots: fit.moduleDots,
+        },
+        meta: {
+          value: barcode.value,
+          symbology: barcode.symbology,
+          neededMm: Number(fit.neededMm.toFixed(2)),
+          availableMm: Number(Math.max(0, fit.availableMm).toFixed(2)),
+          moduleDots: fit.moduleDots,
+          designDots: fit.designDots,
+          dpi: input.dpi,
+          labelWidthMm: input.labelWidthMm,
+          templateId: input.bundle.template.ptlId,
+          templateCode: input.bundle.template.ptlCode,
+          versionId: input.bundle.version.ptvId,
+          revNo,
+        },
+      },
+    ]);
   }
 
   // ─── Print ─────────────────────────────────────────────────────────────

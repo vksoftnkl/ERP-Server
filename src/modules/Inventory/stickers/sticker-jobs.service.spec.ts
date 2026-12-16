@@ -434,6 +434,36 @@ describe('StickerJobsService.print (J1, J4)', () => {
     ]);
   });
 
+  it('E09 / E11: every rendered row names its job line, for a STICKER_BARCODE_TOO_WIDE refusal', async () => {
+    const lineNos = (render: PrintRenderService): unknown[] =>
+      (render.renderLabels as unknown as jest.Mock).mock.calls.flatMap(
+        ([request]: [{ rows: Array<{ lineNo?: number }> }]) => request.rows.map((row) => row.lineNo),
+      );
+    const printed = setup({ jobs: {}, lines: {} });
+    await printed.service.print(
+      printBody({ lines: [{ itemId: 'item-1', unitId: 'iuc-1', labels: 3, mrp: 1 }] }),
+    );
+    expect(lineNos(printed.render)).toEqual([1]);
+    const reprinted = setup({
+      jobs: { 'job-orig': jobRow() },
+      lines: { 'job-orig': [jobLine('line-1', 1), jobLine('line-2', 2)] },
+    });
+    await reprinted.service.reprint({
+      companyId: COMPANY,
+      branchId: BRANCH,
+      accYear: '2026-2027',
+      jobId: 'job-orig',
+      reasonCode: 'TORN',
+      printerName: 'TSC TE244',
+      lines: [
+        { lineId: 'line-2', labels: 2 },
+        { lineId: 'line-1', labels: 1 },
+      ],
+    });
+    // The new job's own lines, in the original's order.
+    expect(lineNos(reprinted.render)).toEqual([1, 2]);
+  });
+
   it('refuses in the §7.2 order', async () => {
     expect(
       await codeOf(
