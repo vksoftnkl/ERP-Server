@@ -20,6 +20,9 @@
 -- it: tokens icompany_id, ibranch_id, ifrom_date, ito_date, idevice_id, iuser_id, iitem_text,
 -- isrc_text (S-P2), every one always sent and compared as text; Printed at as IST 12-hour text;
 -- Source = lbj_src_refno, Manual when none; newest first. Its 20 columns are in Grid_Columns.sql.
+-- As 20261215233500_sticker_jobs_source_manual_filter leaves it (STK-C19, owner 16-12): the
+-- Source box (isrc_text) matches the Source as shown, COALESCE(lbj_src_refno, 'Manual'), so
+-- typing Manual lists the jobs printed by hand; a document number filters as before.
 --
 -- 224 POPUP - STICKER SOURCE DOCUMENTS (Sticker Printing, menu 32, Load from a document ·
 -- Ctrl+O) as migration 20261127100000_sticker_printing_sp2 inserts it: posted Purchase Entries
@@ -5687,7 +5690,7 @@ SELECT x.when_text,
    AND ('p_status' = '' OR l.wml_status = 'p_status')
    AND ('p_party_id' = '' OR l.wml_party_id::text = 'p_party_id')
  ORDER BY l.wml_created_on DESC, l.wml_try_no DESC$seed$)
-    ,(223, 'MAIN LIST - STICKER JOBS', 'Sticker Printing (menu 32) Printed jobs tab: one row per sticker job of this branch, newest first. Tokens (send every one): icompany_id, ibranch_id, ifrom_date, ito_date (yyyy-MM-dd on the IST print date; '''' = no bound), idevice_id ('''' = all counters), iuser_id ('''' = all users), iitem_text ('''' = all; else jobs with a line whose item name contains it), isrc_text ('''' = all; else jobs whose source document number contains it; an unsent isrc_text also reads as all, so a caller from before S-P2 still lists every job). Kind = Print or Reprint of <job no>; Source = the source document number (lbj_src_refno), Manual when none; Reason = the fixed reason words, then ": note". Hidden: lbj_id, lbj_acc_year, status_code, kind_code, lbj_device_id, lbj_src_doc_type, lbj_src_doc_id, lbj_src_acc_year.', 'lbj_id', 'Descending', 'Desktop', true , false, 'system', $seed$SELECT j.lbj_refno,
+    ,(223, 'MAIN LIST - STICKER JOBS', 'Sticker Printing (menu 32) Printed jobs tab: one row per sticker job of this branch, newest first. Tokens (send every one): icompany_id, ibranch_id, ifrom_date, ito_date (yyyy-MM-dd on the IST print date; '''' = no bound), idevice_id ('''' = all counters), iuser_id ('''' = all users), iitem_text ('''' = all; else jobs with a line whose item name contains it), isrc_text ('''' = all; else jobs whose Source as shown contains it: the source document number, or Manual for a job with none; an unsent isrc_text also reads as all, so a caller from before S-P2 still lists every job). Kind = Print or Reprint of <job no>; Source = the source document number (lbj_src_refno), Manual when none; Reason = the fixed reason words, then ": note". Hidden: lbj_id, lbj_acc_year, status_code, kind_code, lbj_device_id, lbj_src_doc_type, lbj_src_doc_id, lbj_src_acc_year.', 'lbj_id', 'Descending', 'Desktop', true , false, 'system', $seed$SELECT j.lbj_refno,
        to_char(j.lbj_printed_on AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI AM') AS printed_at,
        COALESCE(u.usr_login_name, '') AS by_name,
        COALESCE(NULLIF(d.dev_device_name, ''), d.dev_code, '') AS counter_name,
@@ -5737,7 +5740,7 @@ SELECT x.when_text,
                     WHERE l.lbjl_job_id = j.lbj_id
                       AND l.lbjl_acc_year = j.lbj_acc_year
                       AND i.item_name_en ILIKE '%' || 'iitem_text' || '%'))
-   AND ('isrc_text' IN ('', 'isrc' || '_text') OR COALESCE(j.lbj_src_refno, '') ILIKE '%' || 'isrc_text' || '%')
+   AND ('isrc_text' IN ('', 'isrc' || '_text') OR COALESCE(j.lbj_src_refno, 'Manual') ILIKE '%' || 'isrc_text' || '%')
  ORDER BY j.lbj_printed_on DESC, j.lbj_id DESC$seed$)
     ,(224, 'POPUP - STICKER SOURCE DOCUMENTS', 'Sticker Printing (menu 32) Load from a document picker (Ctrl+O): one row per posted Purchase Entry, Shortage Receipt or Stock Conversion Make of this branch, newest document date first, with the stickers it needs and those printed. Tokens (send every one; compared as text): icompany_id, ibranch_id, ifrom_date, ito_date (yyyy-MM-dd on the document date; '''' = no bound), idoc_type ('''' / PURCHASE_BILL / SHORTAGE_RECEIPT / STOCK_CONVERSION), isupplier_id ('''' = all; a Make has no supplier, so a supplier leaves Makes out), idoc_text ('''' = all; else part of the number), ishow (NOTPART = not printed + part printed, the default; NOT / PART / DONE / ALL), isticker_only (1 = items ticked Sticker only, and documents with nothing to print left out; 0 = every item). Per document + item + batch: Labels = saleable received + free in the item''s default unit, rounded down, at least 1 (1 when that unit has decimals); Printed = the labels of the document''s PRINT jobs that did not fail plus, for a bill made from a GRN, the labels of cancelled bills of the same GRN lines, at most Labels; a line that reprints another (a resend of a failed reprint) never counts. A Make (type Stock Conversion): Labels = the made line''s Stickers per item + lot made, one label per pack (the line''s own unit), whether or not the item is ticked Sticker (a typed count counts, so isticker_only never filters a Make''s lines), Printed = its PRINT jobs that did not fail (docType STOCK_CONVERSION). Lines = lines ticked Sticker of all lines (a Make''s line also counts when its Stickers > 0). Hidden: doc_type, doc_id, acc_year, state_code (NONE / NOT / PART / DONE), source_kind (NULL for a shortage receipt and a Make).', 'refno', 'Descending', 'Desktop', true , false, 'system', $seed$WITH docs AS (
     SELECT 'PURCHASE_BILL'::text AS doc_type,
