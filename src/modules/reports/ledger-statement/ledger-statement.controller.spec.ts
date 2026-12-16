@@ -62,4 +62,12 @@ describe('LedgerStatementController', () => {
 
     expect(service.daily).toHaveBeenCalledWith(range);
   });
+
+  it('hands /monthly its range and type filter unchanged (2026-12-15)', async () => {
+    const q = { ...range, voucherTypeIds: '3,12' };
+
+    await controller.monthly(q);
+
+    expect(service.monthly).toHaveBeenCalledWith(q);
+  });
 });

@@ -3,6 +3,7 @@ import { validateDto } from '../../../../common/utils/request-payload-validation
 import {
   LedgerStatementExportDto,
   LedgerStatementLedgersDto,
+  LedgerStatementMonthlyDto,
   LedgerStatementRangeDto,
   LedgerStatementScopeDto,
   LedgerStatementVoucherLegsDto,
@@ -173,6 +174,108 @@ describe('ledger statement query DTOs', () => {
         'voucherId',
         'ledgerId',
       ]);
+    });
+  });
+
+  // ── 2026-12-15 (plan-ledger-statement-2026-12-15 §5.2 / §5.3) ─────────────
+  describe('voucherTypeIds', () => {
+    it.each([
+      [LedgerStatementExportDto],
+      [LedgerStatementVouchersDto],
+      [LedgerStatementMonthlyDto],
+    ] as const)('takes "3,12,24" as text on %p', async (metatype) => {
+      const base = metatype === LedgerStatementMonthlyDto ? SCOPE : RANGE;
+      const dto = (await parse({ ...base, voucherTypeIds: '3,12,24' }, metatype)) as {
+        voucherTypeIds?: string;
+      };
+
+      expect(dto.voucherTypeIds).toBe('3,12,24');
+    });
+
+    it.each([
+      ['spaces', '3, 12'],
+      ['a trailing comma', '3,12,'],
+      ['a letter', '3,a'],
+      ['a negative id', '-3'],
+    ])('refuses %s, 400 on voucherTypeIds', async (_label, text) => {
+      await expect(
+        refusedFields({ ...RANGE, voucherTypeIds: text }, LedgerStatementVouchersDto),
+      ).resolves.toEqual(['voucherTypeIds']);
+    });
+
+    it('leaves it unset when absent or blank', async () => {
+      const absent = await parse(RANGE, LedgerStatementExportDto);
+      const blank = await parse({ ...RANGE, voucherTypeIds: '  ' }, LedgerStatementExportDto);
+
+      expect(absent.voucherTypeIds).toBeUndefined();
+      expect(blank.voucherTypeIds).toBeUndefined();
+    });
+  });
+
+  describe('LedgerStatementLedgersDto (2026-12-15)', () => {
+    it('takes withBalance and the year', async () => {
+      const dto = await parse(
+        { companyId: COMPANY_ID, withBalance: 'true', accYear: '2026-2027' },
+        LedgerStatementLedgersDto,
+      );
+
+      expect(dto).toMatchObject({ withBalance: true, accYear: '2026-2027' });
+    });
+
+    it('leaves the year to the service when withBalance comes without it', async () => {
+      await expect(
+        refusedFields({ companyId: COMPANY_ID, withBalance: 'true' }, LedgerStatementLedgersDto),
+      ).resolves.toEqual([]);
+    });
+
+    it('refuses a year that is not YYYY-YYYY', async () => {
+      await expect(
+        refusedFields({ companyId: COMPANY_ID, accYear: '2026-27' }, LedgerStatementLedgersDto),
+      ).resolves.toEqual(['accYear']);
+    });
+  });
+
+  describe('LedgerStatementMonthlyDto', () => {
+    it('takes the scope alone, as before', async () => {
+      await expect(refusedFields(SCOPE, LedgerStatementMonthlyDto)).resolves.toEqual([]);
+    });
+
+    it('takes both dates together', async () => {
+      const dto = await parse(
+        { ...SCOPE, fromDate: '2026-08-01', toDate: '2026-09-25' },
+        LedgerStatementMonthlyDto,
+      );
+
+      expect([dto.fromDate, dto.toDate]).toEqual(['2026-08-01', '2026-09-25']);
+    });
+
+    it.each([
+      ['fromDate alone', { fromDate: '2026-08-01' }, 'toDate'],
+      ['toDate alone', { toDate: '2026-09-25' }, 'fromDate'],
+    ])('refuses %s, on the missing one', async (_label, dates, field) => {
+      try {
+        await validateDto({ ...SCOPE, ...dates }, LedgerStatementMonthlyDto, { type: 'query' });
+        throw new Error('expected a refusal');
+      } catch (error) {
+        if (!(error instanceof HttpException)) throw error;
+        expect(
+          (error.getResponse() as { errors: { field: string; message: string }[] }).errors,
+        ).toEqual([
+          expect.objectContaining({
+            field,
+            message: 'Send fromDate and toDate together (YYYY-MM-DD), or neither.',
+          }),
+        ]);
+      }
+    });
+
+    it('refuses a date in another format', async () => {
+      await expect(
+        refusedFields(
+          { ...SCOPE, fromDate: '01-08-2026', toDate: '2026-09-25' },
+          LedgerStatementMonthlyDto,
+        ),
+      ).resolves.toEqual(['fromDate']);
     });
   });
 });

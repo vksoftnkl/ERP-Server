@@ -247,9 +247,13 @@ VALUES
     -- Qt phase shows them. Verbs below.
     ,( 308,    6, 'Payment Reminders'                    , NULL                  , false,   7.60, NULL, NULL, NULL, true , false)
     ,( 309,    6, 'WhatsApp Log'                         , NULL                  , false,  25.00, NULL, NULL, NULL, true , false)
-    ,( 258,  137, 'Ledger Statement'                     , NULL                  , false,   0.50, NULL, NULL, NULL, true , false)
+    -- 258 Ledger Statement: visible since 2026-12-15 (owner; 20261215233000_show_ledger_statement_menus,
+    -- with the Ledger Statement redesign). Verbs below.
+    ,( 258,  137, 'Ledger Statement'                     , NULL                  , true ,   0.50, NULL, NULL, NULL, true , false)
     ,( 284,  137, 'Day Book by Tender'                   , NULL                  , true ,  10.00, NULL, NULL, NULL, true , false)
-    ,( 144,  137, 'Ledger Monthly Summary'               , NULL                  , false,   5.00, NULL, NULL, NULL, true , false)
+    -- 144 Ledger Monthly Summary: visible since 2026-12-15 (owner). The new Ledger Statement screen opens
+    -- on its Month-wise view under 144's rights, right after 258 Ledger Statement.
+    ,( 144,  137, 'Ledger Monthly Summary'               , NULL                  , true ,   5.00, NULL, NULL, NULL, true , false)
     ,( 181,  137, 'Day Book Detail'                      , NULL                  , false,   7.00, NULL, NULL, NULL, true , false)
     -- ============ &7 Settings (menu 7, 24 rows) ============
     ,(   7, NULL, '&7 Settings'                          , NULL                  , true ,  70.00, '0', NULL, NULL, true , false)
@@ -315,6 +319,15 @@ ON CONFLICT (menu_id) DO NOTHING;
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,PRINT,EXPORT}'
  WHERE menu_id = 258
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- 144 Ledger Monthly Summary opens the same report on its Month-wise view
+-- (20261215233000_show_ledger_statement_menus): view, print, export, like 258.
+-- The migration sets the same list on a database that already has the row; this
+-- catches a fresh one. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,PRINT,EXPORT}'
+ WHERE menu_id = 144
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- The Voucher Register's screens (20260925160000_voucher_register): 101-104 (Debit

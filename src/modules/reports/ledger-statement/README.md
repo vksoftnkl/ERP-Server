@@ -87,3 +87,65 @@ routes, the picker included. Grant through the user-rights screen — remember a
 - Opening-balance `closingByLedger` and carry-forward's P&L now count CANCELLED
   headers as well as POSTED, so the year-end closing and the carried opening
   agree with this report.
+
+## Redesign keys (2026-12-15)
+
+Plan `Shared/Prathap/accounts/ledger-statement/plan-ledger-statement-2026-12-15.md`
+§5 (LS-02 … LS-10). Every key is **additive**: the keys above keep their names
+and meaning, so the print datasets and the old Qt screen read the same answer.
+
+| Route | New query keys | New answer keys |
+| --- | --- | --- |
+| `ledgers` | `withBalance` (default false), `accYear` (needed with `withBalance`, else 400 `YEAR_UNKNOWN`); `search` also matches `cus_code` | per item `code`, `area` (customers only), `mobile`; `balance` only with `withBalance` |
+| `header` | — | `ledger.code / area / groupParentName / whatsappNo / waLang / waOff`; `closingPctOfLimit`; `bills` (null unless bill by bill); `typesInPeriod` |
+| `vouchers`, `export` | `voucherTypeIds` (`"3,12,24"`) | `hiddenRows`, `shownTotals {debit, credit}`; per row `mainLedger`, `moreLedgers`, `open`, `filterTypeId` (2026-12-16) |
+| `voucher-legs` | — | `head`, `items`, `bill`, `settles`; `ratesHidden`, `ratesHiddenReason` (2026-12-16) |
+| `monthly` | `fromDate` + `toDate` (both or neither), `voucherTypeIds` | — (months clipped to the range) |
+
+- **Type filter (decision 7):** the running balance is taken over every row,
+  then the rows of other types are dropped, so a shown row keeps the ledger's
+  true balance. `hiddenRows` = rows before the filter − rows after it.
+  An id not in `accounts.acc_voucher_types` → 422 `VOUCHER_TYPE_UNKNOWN`
+  (field `voucherTypeIds`, catalogue row in `prisma/seed/Error_Messages.json`).
+  Day-wise ignores it (N3).
+- **A cancelled pair filters together (2026-12-16, owner, review SF-1 option a):**
+  a REVERSAL row is filtered, counted (`hiddenRows`, `shownTotals`, `/monthly`
+  debit / credit) and grouped (`typesInPeriod`) under the type of the voucher it
+  reverses (`ftype_id` in the kind CTEs; per row `filterTypeId`). `voucherTypeId`
+  stays the row's own type (23 Reversal, or 12 / 33 for receipt / payment
+  mirrors). Reversal is no `typesInPeriod` entry of its own (every type-23
+  voucher on dev mirrors an original). With no filter nothing changes.
+- **`mainLedger`:** the other ledger with the largest total on the side
+  opposite this ledger's net in the voucher (ties: lowest `av_row_no`; a net of
+  zero looks at both sides); `moreLedgers` = other ledgers − 1, never below 0.
+- **`open`:** the row's voucher, or for a REVERSAL row the voucher it reverses.
+  `baseTypeCode / baseMenuId / baseInRegister` come from the root of the type's
+  `vchr_parent_id` chain (ZT-Retail → `Bil`).
+- **`bills` (PENDING BILLS tile):** Party Outstanding's `billsWith` (imported
+  read-only from `../party-outstanding/party-outstanding.sql`), as on `toDate`,
+  one party, the statement's branch scope, on-account in, PDC not deducted,
+  aged by due date with the default edges. Side: customer RECEIVABLE, supplier
+  PAYABLE, both → the closing's side, neither → Assets / Expenses RECEIVABLE,
+  Liabilities / Income PAYABLE. `differenceFromClosing` = the closing signed to
+  the owed side − `pendingAmount` (signed text).
+- **`closingPctOfLimit`:** closing ÷ credit limit × 100, half up, no decimals;
+  null without a limit above 0 or when the closing is a credit.
+- **`waLang`:** `led_wa_lang`, else the company's `whatsapp.default_language`,
+  else `en` (Price List's rule). `whatsappNo` = `led_whatsapp_no`, else `led_phone1`.
+- **`/voucher-legs` items** are read in
+  [ledger-statement.items.sql.ts](ledger-statement.items.sql.ts) (no sales or
+  purchase file changes): sale bill (`ix_sbi_bill`), sale return, delivery
+  challan, DC return, purchase bill, purchase return; `[]` for anything else.
+- **Purchase item rates (2026-12-16, owner):** for a purchase-side document
+  (`PURCHASE_SIDE_DOC_TYPES`: PURCHASE_BILL, PURCHASE_RETURN, GRN) each item's
+  `rate` and `amount` are null unless the caller has View on menu 24 (Purchase
+  Entry), read with the house `loadRights` (no SUPER ADMIN bypass). The answer
+  carries `ratesHidden` (bool) and `ratesHiddenReason` (`NO_PURCHASE_VIEW` |
+  null). Item name, qty, unit and every leg amount stay. Sales documents unchanged.
+- **Net of retracted rows** (`bill.settledBy`, `settles`): a reversal row
+  (`abj_reversal_of_id`) is summed with the row it retracts, whichever voucher
+  carries it, so a cancelled or amended receipt drops out. A NOTE / ADVANCE
+  adjustment with no voucher is credited to the voucher of the bill it was set
+  against (the return, the advance). `settles` leaves out the voucher's own
+  bill (a counter tender is an ALLOCATION of the bill's own voucher; `bill.settledBy`
+  shows it).
