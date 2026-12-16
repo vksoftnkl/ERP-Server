@@ -742,6 +742,129 @@ describe('derive — the other types', () => {
     expect(d.legs.every((l) => l.oppLedgerId === null)).toBe(true);
   });
 
+  describe('one raised bill per party per voucher (2026-12-16, ux_abl_doc_refno)', () => {
+    const NON_BB = ledger('l-walkin', 'Walk-in Debtor', [
+      [G.CUSTOMERS, 'Customers'],
+      [G.SUNDRY_DEBTORS, 'Sundry Debtors'],
+      [G.CURRENT_ASSETS, 'Current Assets'],
+    ]);
+    const ledgers = new Map([...LEDGERS, [NON_BB.ledId, NON_BB]]);
+    const ravisBill = (id: string, side: 'DR' | 'CR', amount: number): BillFacts => ({
+      ...bill(id, L.RAVI, amount),
+      side,
+    });
+
+    it('a bill-wise party debited and credited is refused at its second line, naming the party', () => {
+      const i = input({
+        type: JRL,
+        lines: [line(1, 'DR', L.RAVI, 100), line(2, 'CR', L.RAVI, 100)],
+      });
+      derive(i);
+      expect(i.ctx.refusals).toEqual([
+        {
+          code: 'VCH_JOURNAL_PARTY_BOTH_SIDES',
+          message: expect.stringContaining('Ravi Traders is debited and credited in this journal'),
+          field: 'lines.2.ledgerId',
+          line: 2,
+          params: { party: 'Ravi Traders' },
+        },
+      ]);
+    });
+
+    it('is refused on /post (dryRun false) the same way — derive refuses, the service throws before any write', () => {
+      const i = input({
+        type: JRL,
+        lines: [
+          line(1, 'CR', L.RAVI, 40),
+          line(3, 'DR', L.KRISHNA, 60),
+          line(2, 'DR', L.RAVI, 40),
+          line(4, 'CR', L.KRISHNA, 60),
+        ],
+        ctx: newGuardContext({ dryRun: false, overrides: [], canOverride: true }),
+      });
+      derive(i);
+      // one refusal per party, each at that party's second line in row order
+      expect(refusalsOf(i)).toEqual([
+        ['VCH_JOURNAL_PARTY_BOTH_SIDES', 2],
+        ['VCH_JOURNAL_PARTY_BOTH_SIDES', 4],
+      ]);
+    });
+
+    it('lines set against two different bills still collide — each line raises its own bill', () => {
+      const i = input({
+        type: JRL,
+        lines: [line(1, 'DR', L.RAVI, 50), line(2, 'CR', L.RAVI, 50)],
+        allocations: [
+          { index: 0, lineRowNo: 1, billId: 'b-cr', billAccYear: '2026-2027', amount: D(50) },
+          { index: 1, lineRowNo: 2, billId: 'b-dr', billAccYear: '2026-2027', amount: D(50) },
+        ],
+        bills: new Map([
+          ['b-cr|2026-2027', ravisBill('b-cr', 'CR', 50)],
+          ['b-dr|2026-2027', ravisBill('b-dr', 'DR', 100)],
+        ]),
+      });
+      derive(i);
+      expect(codes(i)).toEqual(['VCH_JOURNAL_PARTY_BOTH_SIDES']);
+    });
+
+    it('the same bill-wise party twice on one side is refused with its own code', () => {
+      const i = input({
+        type: JRL,
+        lines: [
+          line(1, 'DR', L.RAVI, 60),
+          line(2, 'DR', L.RAVI, 40),
+          line(3, 'CR', L.KRISHNA, 100),
+        ],
+      });
+      derive(i);
+      expect(refusalsOf(i)).toEqual([['VCH_JOURNAL_PARTY_TWICE', 2]]);
+      expect(i.ctx.refusals[0]).toMatchObject({
+        field: 'lines.2.ledgerId',
+        params: { party: 'Ravi Traders' },
+      });
+      expect(i.ctx.refusals[0].message).toContain('two debit lines');
+    });
+
+    it('a party that is NOT bill-by-bill may stand on both sides: no bill, no refusal', () => {
+      const i = input({
+        type: JRL,
+        ledgers,
+        lines: [line(1, 'DR', NON_BB, 100), line(2, 'CR', NON_BB, 100)],
+      });
+      const d = derive(i);
+      expect(codes(i)).toEqual([]);
+      expect(d.bills).toEqual([]);
+    });
+
+    it('two different bill-wise parties, one each side, still post — one bill each', () => {
+      const i = input({
+        type: JRL,
+        lines: [line(1, 'DR', L.RAVI, 70), line(2, 'CR', L.KRISHNA, 70)],
+      });
+      const d = derive(i);
+      expect(codes(i)).toEqual([]);
+      expect(d.bills).toHaveLength(2);
+    });
+
+    it('a Receipt Voucher (DEMAND) is not judged by it: two lines of one customer keep two advances', () => {
+      const i = input({
+        type: RCPV,
+        tenders: TENDERS,
+        lines: [
+          line(1, 'CR', L.RAVI, 100, { instrument: paidBy(T.CASH.tndId) }),
+          line(2, 'CR', L.RAVI, 50, { instrument: paidBy(T.CASH.tndId) }),
+        ],
+      });
+      const d = derive(i);
+      expect(codes(i)).toEqual([]);
+      // the post path gives the second advance a "/<row>" refno suffix
+      expect(d.bills.map((b) => [b.lineRowNo, b.billType])).toEqual([
+        [1, 'ADVANCE'],
+        [2, 'ADVANCE'],
+      ]);
+    });
+  });
+
   it('#2 · a zero or negative amount is refused', () => {
     const i = input({ type: JRL, lines: [line(1, 'DR', L.RAVI, 0), line(2, 'CR', L.KRISHNA, 0)] });
     derive(i);

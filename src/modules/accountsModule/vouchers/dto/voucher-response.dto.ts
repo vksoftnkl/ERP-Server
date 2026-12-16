@@ -10,6 +10,14 @@ export class VoucherErrorDetailDto {
   @ApiProperty() message!: string;
   @ApiProperty({ example: 'VCH_UNBALANCED' }) code!: string;
   @ApiProperty({ required: false }) line?: number;
+  @ApiProperty({
+    required: false,
+    type: Object,
+    additionalProperties: { type: 'string' },
+    example: { party: 'Ravi Traders' },
+    description: 'Values for the wording placeholders, e.g. {party}',
+  })
+  params?: Record<string, string>;
 }
 
 export class VoucherErrorResponseDto {

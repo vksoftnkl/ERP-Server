@@ -95,6 +95,15 @@ export const VCH = {
   NO_TENDER_FOR_LEDGER: 'VCH_NO_TENDER_FOR_LEDGER',
   /** §6 — a Journal, Debit / Credit Note or Purchase / Sales (Accounting) has no money side. */
   MONEY_LEDGER_NOT_ALLOWED: 'VCH_MONEY_LEDGER_NOT_ALLOWED',
+
+  // 2026-12-16 (owner: "refuse journal with clear message") — on a multi-party
+  // type that raises a bill per party line (the Journal), every bill-wise
+  // party line raises one bill numbered by the voucher, so a second line of
+  // the SAME party would raise the same bill again (ux_abl_doc_refno, a 500).
+  /** The same bill-wise party is debited on one line and credited on another. */
+  JOURNAL_PARTY_BOTH_SIDES: 'VCH_JOURNAL_PARTY_BOTH_SIDES',
+  /** The same bill-wise party is on two lines of the same side. */
+  JOURNAL_PARTY_TWICE: 'VCH_JOURNAL_PARTY_TWICE',
 } as const;
 
 export type VoucherErrorCode = (typeof VCH)[keyof typeof VCH];
@@ -105,6 +114,8 @@ export interface VoucherErrorDetail extends AccountsErrorDetail {
   code: string;
   /** The typed line the refusal is about (its `rowNo`), when it is about one. */
   line?: number;
+  /** Values for the catalogue wording's `{name}` placeholders (fixed.error_message). */
+  params?: Record<string, string>;
 }
 
 export interface VoucherRefusal {
@@ -112,6 +123,8 @@ export interface VoucherRefusal {
   message: string;
   field?: string;
   line?: number;
+  /** Values for the catalogue wording's `{name}` placeholders, e.g. `{ party }`. */
+  params?: Record<string, string>;
 }
 
 /** INFO is shown and never blocks; WARN may be overridden; REFUSE never may. */
@@ -155,9 +168,15 @@ export function refuse(
   ctx: VoucherGuardContext,
   code: string,
   message: string,
-  opts: { field?: string; line?: number } = {},
+  opts: { field?: string; line?: number; params?: Record<string, string> } = {},
 ): void {
-  ctx.refusals.push({ code, message, field: opts.field, line: opts.line });
+  ctx.refusals.push({
+    code,
+    message,
+    field: opts.field,
+    line: opts.line,
+    ...(opts.params ? { params: opts.params } : {}),
+  });
 }
 
 /** Raise a WARN: overridden → INFO; on a dry run → WARN; else → a refusal. */
@@ -192,6 +211,7 @@ export function throwRefusals(message: string, refusals: readonly VoucherRefusal
       message: r.message,
       code: r.code,
       ...(r.line === undefined ? {} : { line: r.line }),
+      ...(r.params ? { params: r.params } : {}),
     })),
   );
 }

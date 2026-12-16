@@ -1258,6 +1258,7 @@ export function derive(input: DeriveInput): DerivedInternal {
       });
     }
   } else {
+    refuseRepeatedBillParty(ctx, type, partyLegs);
     const moneyMode = settlementModeOf(typed, partyLedgerIds);
     const perBill = new Map<string, Prisma.Decimal>();
     for (const a of input.allocations) {
@@ -1474,6 +1475,76 @@ export function derive(input: DeriveInput): DerivedInternal {
     allocations,
     postDated,
   };
+}
+
+/**
+ * 2026-12-16 (owner: "refuse journal with clear message") — ONE raised bill per
+ * party per voucher.
+ *
+ * On a type that raises a bill on each party line (RAISE, or OPTIONAL on a
+ * bill-by-bill ledger) every line's bill takes the same number — the party's
+ * document number, else the voucher's refno (`raiseBill`) — so a second line
+ * of the SAME party raises the same bill again and `ux_abl_doc_refno`
+ * (company, party, bill type, year, doc refno) refused it at the post: a 500.
+ * Only a multi-party type gets here (a ONE-party type raises on the header
+ * party alone; a DEMAND type raises only an ADVANCE, and a second one on a
+ * party takes a `/<row>` suffix), so today it is the Journal.
+ *
+ * The allocations do not key the bills apart: each line raises its own bill
+ * for the full line amount and pairs its allocations with it, so a line set
+ * against one bill and another set against a different bill collide the same
+ * way. A party that is NOT bill-by-bill raises no bill on a Journal and may
+ * stand on both sides.
+ *
+ * Refused before any write (derive runs on /validate and on /post alike), at
+ * the party's SECOND line in row order:
+ *   · debited on one line, credited on another → VCH_JOURNAL_PARTY_BOTH_SIDES
+ *   · two lines on the same side             → VCH_JOURNAL_PARTY_TWICE
+ */
+function refuseRepeatedBillParty(
+  ctx: VoucherGuardContext,
+  type: VoucherTypeRules,
+  partyLegs: readonly { lineRowNo: number; ledger: LedgerFacts; side: DrCr }[],
+): void {
+  if ((type.billwiseMode !== 'RAISE' && type.billwiseMode !== 'OPTIONAL') || !type.raiseBillType) {
+    return;
+  }
+  const byParty = new Map<string, { lineRowNo: number; ledger: LedgerFacts; side: DrCr }[]>();
+  for (const leg of partyLegs) {
+    // the same test the bills loop below raises on
+    if (type.billwiseMode === 'OPTIONAL' && !leg.ledger.isBillByBill) {
+      continue;
+    }
+    byParty.set(leg.ledger.ledId, [...(byParty.get(leg.ledger.ledId) ?? []), leg]);
+  }
+  const doc = type.typeName.toLowerCase();
+  for (const legs of byParty.values()) {
+    if (legs.length < 2) {
+      continue;
+    }
+    const [first, second] = [...legs].sort((a, b) => a.lineRowNo - b.lineRowNo);
+    const party = first.ledger.name;
+    const opts = {
+      field: `lines.${second.lineRowNo}.ledgerId`,
+      line: second.lineRowNo,
+      params: { party },
+    };
+    if (legs.some((l) => l.side !== first.side)) {
+      refuse(
+        ctx,
+        VCH.JOURNAL_PARTY_BOTH_SIDES,
+        `Row ${second.lineRowNo}: ${party} is debited and credited in this ${doc} against the same bill — net the two amounts into one line, or post them as two ${doc}s`,
+        opts,
+      );
+    } else {
+      refuse(
+        ctx,
+        VCH.JOURNAL_PARTY_TWICE,
+        `Row ${second.lineRowNo}: ${party} is on two ${first.side === 'DR' ? 'debit' : 'credit'} lines of this ${doc}, and both would raise the same bill — put the two amounts in one line`,
+        opts,
+      );
+    }
+  }
 }
 
 /**
