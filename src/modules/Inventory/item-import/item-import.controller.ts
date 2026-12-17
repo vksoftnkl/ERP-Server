@@ -61,7 +61,8 @@ interface Envelope<T> {
 
 const FILE_REFUSALS =
   'Refusals: 400 ITEM_IMPORT_FILE_MISSING; 422 ITEM_IMPORT_FILE_TOO_BIG / _FILE_TYPE / _FILE_UNREADABLE / ' +
-  '_CSV_NOT_UTF8 / _SHEET_NOT_FOUND / _NO_NAME_COLUMN / _HEADER_TWICE / _TOO_MANY_ROWS (5,000); ' +
+  '_CSV_NOT_UTF8 / _SHEET_NOT_FOUND / _NO_NAME_COLUMN / _HEADER_TWICE / _TOO_MANY_ROWS (5,000) / ' +
+  '_OLD_TEMPLATE (rev 3: a file of the 14-12 template; params column, sheet; no sheets list: another sheet cannot mend it); ' +
   '403 AUTH_COMPANY_NOT_ALLOWED / AUTH_BRANCH_NOT_ALLOWED.';
 
 /**
@@ -85,10 +86,11 @@ export class ItemImportController {
   @ApiOperation({
     summary: 'The .xlsx template for this company / branch. Menu 316 VIEW',
     description:
-      'Sheets "Items" (header only: the must-haves, units, barcodes, prices per switched-on level, reorder, then ' +
-      'the Item card\'s other fields, as its Visibility Settings show them), "How to fill" and "Lists" (units, ' +
-      'groups, brands, categories, sections, taxes, Tracked as, suppliers, this branch\'s godowns, Yes / No, ' +
-      'reorder types, food types, ITC, stock policy). ' +
+      'Sheets "Items" (rev 3: row 1 a band naming each block — ITEM, UNIT 1, UNIT 2, UNIT 3, MORE (optional); ' +
+      'row 2 the column names; rows 1-2 and Item name frozen; units biggest first, the last filled = the base; ' +
+      'MORE grouped and collapsed behind Excel\'s [+]; no data rows), "How to fill" (8 steps, then one line per ' +
+      'column) and "Lists" (units, groups, brands, categories, sections, taxes, Tracked as, suppliers, this ' +
+      'branch\'s godowns, Yes / No, reorder types, food types, ITC). ' +
       '403 ITEM_IMPORT_RIGHT_VIEW / AUTH_COMPANY_NOT_ALLOWED / AUTH_BRANCH_NOT_ALLOWED.',
   })
   @ApiProduces(XLSX_CONTENT_TYPE)
@@ -111,11 +113,12 @@ export class ItemImportController {
       'data: { fileName, fileHash, sheet, sheets[], columns[{key, header, required, inFile, frozen, kind}], ' +
       'notes[problem], defaults[{key, header, value, display, source}], priceLevels[{slot, id, name, short}], ' +
       'counts{all, ready, warning, duplicate, error, renamed, looksSame}, rows[{rowNo, status, ticked, values{}, ' +
-      'filled{}, marks{}, problems[]}] }. Keys: the item save\'s own (item_name_en …) and u1_unit, u1_weight, ' +
-      'u2_unit, u2_holds, u2_weight, u3_unit, u3_holds, u3_weight, default_unit, big_unit, u1_barcode, ' +
-      'u1_barcodes, u2_barcodes, u3_barcodes, uN_cost, uN_cost_wot, uN_price_<slot>, uN_price_<slot>_wot, uN_mrp, ' +
-      'uN_min, ro_godown, ro_min, ro_max, ro_level, ro_qty, ro_type. filled = DEFAULT | GROUP | CATEGORY | CARD | ' +
-      'TAX | RULE. A problem is {severity, code, field, column, params?, title, line, todo}. ' +
+      'filled{}, marks{}, tips{}, problems[]}] }. Keys (rev 3): the item save\'s own (item_name_en …) and ' +
+      'price_with_tax, cost_with_tax, u1_unit, u1_weight, u1_barcode, u2_unit, u2_count, u2_barcode, u2_weight, ' +
+      'u3_unit, u3_count, u3_barcode, u3_weight, default_unit, big_unit, uN_cost, uN_price_<slot>, uN_mrp, uN_min, ' +
+      'ro_godown, ro_min, ro_max, ro_level, ro_qty, ro_type (uN_barcode = a comma list). tips = column key → ' +
+      'tooltip line(s) (a worked-out cost, a figure\'s other figure at the tax). filled = DEFAULT | GROUP | CATEGORY | CARD | ' +
+      'RULE. A problem is {severity, code, field, column, params?, title, line, todo}. ' +
       `${FILE_REFUSALS} 422 ITEM_IMPORT_NO_ROWS; 403 ITEM_IMPORT_RIGHT_VIEW.`,
   })
   @ApiOkResponse({ description: 'The check answer (plan rev 1 §4.2).' })

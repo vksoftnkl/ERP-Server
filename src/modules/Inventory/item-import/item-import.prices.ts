@@ -1,14 +1,15 @@
 import { Prisma } from '@prisma/client';
 
 /**
- * Item Import plan rev 2 decisions 5–8 — the price pairs of the file, worked out as the Item card's
- * price grid does (NexERP item_price_rule.h, ItemPriceRule::withTax / withoutTax), in Decimal:
+ * Item Import plan rev 2 decisions 5–8, rev 3 R3-3 / R3-5 — the figures of the file, worked out as
+ * the Item card's price grid does (NexERP item_price_rule.h, ItemPriceRule::withTax / withoutTax),
+ * in Decimal:
  *
  *   withTax(wot)  = wot + wot × (GST% + cess%) / 100 + cess per unit
  *   withoutTax(v) = (v − cess per unit) / (1 + (GST% + cess%) / 100)
  *
  * cess% = tax_cess_perc + tax_acess_perc; cess per unit = tax_cess_per_unit + tax_acess_per_unit.
- * A worked-out twin is rounded to 2 places (half up); both cells filled must agree within 0.01.
+ * A worked-out twin is rounded to 2 places (half up).
  */
 export interface PriceTax {
   gst: Prisma.Decimal;
@@ -17,7 +18,6 @@ export interface PriceTax {
 }
 
 const HUNDRED = new Prisma.Decimal(100);
-const PAISA = new Prisma.Decimal('0.01');
 const ZERO = new Prisma.Decimal(0);
 
 export function round2(value: Prisma.Decimal): Prisma.Decimal {
@@ -33,46 +33,52 @@ export function withoutTax(value: Prisma.Decimal, tax: PriceTax): Prisma.Decimal
   return divisor.isZero() ? ZERO : value.minus(tax.cessQty).div(divisor);
 }
 
-/** One price pair as the file gave it, and what the import saves. */
-export type PairOutcome =
-  | { kind: 'BLANK' }
-  | { kind: 'OK'; price: Prisma.Decimal; wot: Prisma.Decimal; worked: 'PRICE' | 'WOT' | null }
-  | { kind: 'DIFFER'; price: Prisma.Decimal; wot: Prisma.Decimal }
+/** One figure as the import saves it: with tax and without, and whether the twin was worked out. */
+export type FigureOutcome =
+  | { kind: 'OK'; price: Prisma.Decimal; wot: Prisma.Decimal; twinWorked: boolean }
   | { kind: 'BELOW_CESS'; price: Prisma.Decimal; wot: Prisma.Decimal; cess: Prisma.Decimal };
 
 /**
- * A price (with tax) and its "w/o tax" twin: either one fills the other (`worked` says which was
- * worked out); both filled must agree within a paisa either way; neither = BLANK. With no tax
- * known (`tax` null), a lone cell cannot be worked out: the twin is left 0 and nothing is judged.
- * Review fix 1: a w/o tax figure below 0 (a price with tax below the tax's cess per unit, e.g. 3.00
- * at "GST 12% + cess Rs 5 a unit" = -1.79) is BELOW_CESS: the price table refuses a figure below 0
- * (chk_ipm_nonnegative), so the check says so first.
+ * R3-5 (replaces the twin columns of decisions 5 / 8) — a cost or price typed WITH tax or WITHOUT
+ * tax, as its switch says ("Prices with tax?", "Cost with tax?"); the other figure (the twin) is
+ * worked out at the item's tax and rounded to 2 places, as the card's price grid does. With no tax
+ * known (`tax` null) the twin cannot be worked out: it is left 0 and nothing is judged. Review fix 1
+ * stays: a w/o tax figure below 0 (a figure with tax below the tax's cess per unit, e.g. 3.00 at
+ * "GST 12% + cess Rs 5 a unit" = -1.79) is BELOW_CESS, typed or worked out (chk_ipm_nonnegative).
  */
-export function pairOf(price: Prisma.Decimal | null, wot: Prisma.Decimal | null, tax: PriceTax | null): PairOutcome {
-  if (price === null && wot === null) {
-    return { kind: 'BLANK' };
+export function figureOf(value: Prisma.Decimal, typedWithTax: boolean, tax: PriceTax | null): FigureOutcome {
+  if (!tax) {
+    return typedWithTax
+      ? { kind: 'OK', price: value, wot: ZERO, twinWorked: false }
+      : { kind: 'OK', price: ZERO, wot: value, twinWorked: false };
   }
-  if (price !== null && wot !== null) {
-    if (!tax) {
-      return { kind: 'OK', price, wot, worked: null };
-    }
-    const agrees =
-      withTax(wot, tax).minus(price).abs().lessThanOrEqualTo(PAISA) ||
-      withoutTax(price, tax).minus(wot).abs().lessThanOrEqualTo(PAISA);
-    return agrees ? belowCessOr({ kind: 'OK', price, wot, worked: null }, tax) : { kind: 'DIFFER', price, wot };
+  const out = typedWithTax
+    ? { price: value, wot: round2(withoutTax(value, tax)) }
+    : { price: round2(withTax(value, tax)), wot: value };
+  if (out.wot.lessThan(0)) {
+    return { kind: 'BELOW_CESS', ...out, cess: tax.cessQty };
   }
-  if (price !== null) {
-    return belowCessOr({ kind: 'OK', price, wot: tax ? round2(withoutTax(price, tax)) : ZERO, worked: tax ? 'WOT' : null }, tax);
-  }
-  return belowCessOr({ kind: 'OK', price: tax ? round2(withTax(wot!, tax)) : ZERO, wot: wot!, worked: tax ? 'PRICE' : null }, tax);
+  return { kind: 'OK', ...out, twinWorked: true };
 }
 
-/** A pair whose w/o tax figure (typed or worked out) is below 0 = BELOW_CESS; any other as it is. */
-function belowCessOr(pair: Extract<PairOutcome, { kind: 'OK' }>, tax: PriceTax | null): PairOutcome {
-  if (pair.wot.lessThan(0)) {
-    return { kind: 'BELOW_CESS', price: pair.price, wot: pair.wot, cess: tax?.cessQty ?? ZERO };
-  }
-  return pair;
+/**
+ * R3-3 (owner, 17-12: "calculate only cost when user enter uom text") — a named unit's blank COST
+ * as its share of another unit's typed cost: value × (its base units) ÷ (the other unit's base
+ * units), from the typed figure (never from a rounded middle unit), to the paisa. Going down to a
+ * smaller unit is a division by the counts between (60.00 ÷ 10 = 6.00), going up a multiplication.
+ * `count` is the ratio of the two units (10, 120, 12) for the tip.
+ */
+export function shareOf(
+  value: Prisma.Decimal,
+  fromHolds: Prisma.Decimal,
+  toHolds: Prisma.Decimal,
+): { value: Prisma.Decimal; op: '÷' | '×'; count: Prisma.Decimal } {
+  const down = fromHolds.greaterThan(toHolds);
+  return {
+    value: round2(value.times(toHolds).div(fromHolds)),
+    op: down ? '÷' : '×',
+    count: down ? fromHolds.div(toHolds) : toHolds.div(fromHolds),
+  };
 }
 
 /** What the card's checks read of one unit's price line (all with tax). */

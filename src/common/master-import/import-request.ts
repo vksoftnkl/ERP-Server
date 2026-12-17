@@ -175,8 +175,9 @@ export function assertSameFile(
 }
 
 /**
- * The reader's `isDataSheet` for a master (II-C07, 14-12): row 1 holds its name column, read the
- * way `matchOrRefuse` reads it.
+ * The reader's `isDataSheet` for a master (II-C07, 14-12): the row holds its name column, read the
+ * way `matchOrRefuse` reads it. Item Import rev 3 (R3-9): the reader asks it of row 1 and, with two
+ * header rows, of row 2 too (the names under the band).
  */
 export function hasNameColumn(
   specs: readonly ImportColumnSpec[],
@@ -218,7 +219,8 @@ export function matchOrRefuse(
       {
         field: 'file',
         code: `${name.codePrefix}_NO_NAME_COLUMN`,
-        message: `Row 1 has no ${name.header} column`,
+        // Item Import rev 3 (R3-9): a two-header-row read looked at rows 1 and 2.
+        message: sheet.headerRow === undefined ? `Row 1 has no ${name.header} column` : `Rows 1 and 2 have no ${name.header} column`,
         params: sheetParams(sheet),
       },
     ]);

@@ -1,8 +1,10 @@
 /**
  * Item Import (menu 316) — plan rev 2 §4.5 (rev 1 §4.4 a / b / c). Every whole-request refusal
  * carries one of these as `errors[].code`; every row problem one as `problems[].code`. Wording rows
- * live in fixed.error_message (prisma/seed/Error_Messages.json, catalogue 2026-12-14.2). One
+ * live in fixed.error_message (prisma/seed/Error_Messages.json, catalogue 2026-12-17.3 for rev 3 + its fix batch). One
  * meaning per code. The card's own ITEM_HSN_NOT_IN_LIST / ITEM_HSN_TOO_SHORT are reused as they are.
+ * Rev 3 (17-12) retired UNIT3_NOT_BIGGER, PRICE_PAIR_DIFFER, BARCODE_ONE_ONLY and MORE_UNITS: no
+ * check raises them any more; their catalogue rows stay.
  */
 export const ITEM_IMPORT_RIGHT_PREFIX = 'ITEM_IMPORT';
 
@@ -28,6 +30,13 @@ export enum ItemImportErrorCode {
   BATCH_TOO_BIG = 'ITEM_IMPORT_BATCH_TOO_BIG',
   FILE_CHANGED = 'ITEM_IMPORT_FILE_CHANGED',
   PROBLEMS_INVALID = 'ITEM_IMPORT_PROBLEMS_INVALID',
+  /**
+   * 422: rev 3 (R3-10) — the file (or a problem file) was made from the 14-12 template: it has one of
+   * its headers (Base unit, Unit 2 holds, Unit 3 holds, Base weight kg, More barcodes, any "… w/o
+   * tax"); its numbers would be read the other way round (params column, sheet). Fix batch 5
+   * (17-12): no `sheets` — another sheet cannot mend an old file, so the screen offers none.
+   */
+  OLD_TEMPLATE = 'ITEM_IMPORT_OLD_TEMPLATE',
 
   // b · column notes (NOTE, in notes[])
   COLUMN_HIDDEN = 'ITEM_IMPORT_COLUMN_HIDDEN',
@@ -46,7 +55,7 @@ export enum ItemImportErrorCode {
   /** DUPLICATE: the main barcode scans as another item (params holder). */
   LOOKS_SAME_BARCODE = 'ITEM_IMPORT_LOOKS_SAME_BARCODE',
   BARCODE_TAKEN = 'ITEM_IMPORT_BARCODE_TAKEN',
-  /** The main Barcode cell holds a comma or semicolon: one code only (params value, more). Review fix 4. */
+  /** Retired in rev 3 (one barcode cell per unit takes a comma list). Review fix 4. */
   BARCODE_ONE_ONLY = 'ITEM_IMPORT_BARCODE_ONE_ONLY',
   /** Twice in one row (params value). */
   BARCODE_TWICE = 'ITEM_IMPORT_BARCODE_TWICE',
@@ -61,14 +70,25 @@ export enum ItemImportErrorCode {
   NO_DEFAULT = 'ITEM_IMPORT_NO_DEFAULT',
   DEFAULT_GONE = 'ITEM_IMPORT_DEFAULT_GONE',
   HSN_INVALID = 'ITEM_IMPORT_HSN_INVALID',
+  /** A Unit 2 / Unit 3 column filled with its unit blank; Unit 3 without Unit 2; Unit 2 / 3 with Unit 1 blank. */
   UNIT_BLANK = 'ITEM_IMPORT_UNIT_BLANK',
+  /** Rev 3: a Unit 2 / Unit 3 named with its count ("Unit 2 in one Unit 1") blank (params unitColumn, unit, above). */
   HOLDS_MISSING = 'ITEM_IMPORT_HOLDS_MISSING',
+  /** Rev 3: a count of 1 or less (params unit, above). */
   HOLDS_TOO_SMALL = 'ITEM_IMPORT_HOLDS_TOO_SMALL',
+  /** Retired in rev 3 (units biggest first: a count > 1 is always smaller). */
   UNIT3_NOT_BIGGER = 'ITEM_IMPORT_UNIT3_NOT_BIGGER',
-  /** WARNING: a neighbour step of the chain is not a whole number. */
+  /** WARNING: a count with decimals, 1 {u3name} = {ratio} {u2name} (u3name = the unit above). */
   UNIT_NOT_WHOLE = 'ITEM_IMPORT_UNIT_NOT_WHOLE',
   UNIT_TWICE = 'ITEM_IMPORT_UNIT_TWICE',
   UNIT_NOT_OF_ITEM = 'ITEM_IMPORT_UNIT_NOT_OF_ITEM',
+  /**
+   * WARNING on u1_unit (fix batch B, owner 17-12): Unit 1 is blank, the default template has 2+
+   * units, and a Unit 1 figure, barcode or reorder figure is typed — it goes on the template's
+   * first (biggest) unit (params unit).
+   */
+  UNIT1_FROM_TEMPLATE = 'ITEM_IMPORT_UNIT1_FROM_TEMPLATE',
+  /** Retired in rev 3 (no "w/o tax" twin columns). */
   PRICE_PAIR_DIFFER = 'ITEM_IMPORT_PRICE_PAIR_DIFFER',
   /** A price with tax below the tax's cess per unit: its w/o tax works out below 0 (params value, cess). Review fix 1. */
   PRICE_BELOW_CESS = 'ITEM_IMPORT_PRICE_BELOW_CESS',
@@ -84,7 +104,7 @@ export enum ItemImportErrorCode {
   REORDER_NO_GODOWN = 'ITEM_IMPORT_REORDER_NO_GODOWN',
   REORDER_MIN_MAX = 'ITEM_IMPORT_REORDER_MIN_MAX',
   REORDER_LEVEL = 'ITEM_IMPORT_REORDER_LEVEL',
-  /** NOTE: the row's Unit 2 / Unit 3, shown beside the Base unit in the grid. */
+  /** Retired in rev 3 (the units are in the grid lead). */
   MORE_UNITS = 'ITEM_IMPORT_MORE_UNITS',
   NOT_IN_LIST = 'ITEM_IMPORT_NOT_IN_LIST',
   YES_NO = 'ITEM_IMPORT_YES_NO',
@@ -96,4 +116,13 @@ export enum ItemImportErrorCode {
   NOT_CONFIRMED = 'ITEM_IMPORT_NOT_CONFIRMED',
   /** Import only: the save failed for a reason that is not a refusal (message = the server's). */
   ROW_FAILED = 'ITEM_IMPORT_ROW_FAILED',
+
+  // d · tips (rev 3, R3-14): words of rows[].tips{}, never a problem
+  /**
+   * A named unit's blank cost worked out (params column, value, op ÷ / ×, count). Variant
+   * side=without (fix batch A): split from the cost WITHOUT tax, under a tax with a cess per unit.
+   */
+  TIP_FROM_UNIT = 'ITEM_IMPORT_TIP_FROM_UNIT',
+  /** A figure's other figure at the item's tax (variant side=with / side=without; params value, tax). */
+  TIP_TWIN = 'ITEM_IMPORT_TIP_TWIN',
 }

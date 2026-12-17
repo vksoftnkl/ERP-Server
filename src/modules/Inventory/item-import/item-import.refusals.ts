@@ -8,7 +8,7 @@ import type { SaveItemCompositeDto } from '../items-master/dto/save-item-composi
 import { ItemErrorCode } from '../items-master/types/item-error-codes';
 import { ItemEanErrorCode } from '../items-ean-code-master/types/item-ean-error-codes';
 import { ItemPriceErrorCode } from '../items-price-master/types/item-price-error-codes';
-import { MAIN_BARCODE_KEY, PRICE_KEYS, UNIT_KEYS } from './item-import.columns';
+import { PRICE_KEYS, UNIT_KEYS } from './item-import.columns';
 import type { ItemImportHolders, TaxEntry } from './item-import.lookups';
 import { money } from './item-import.prices';
 import { barcodesOf } from './item-import.rows';
@@ -17,8 +17,9 @@ import { ItemImportErrorCode as Code } from './types/item-import-error-codes';
 /**
  * Item Import rev 1 §4.3 — a refused composite save as row problems, moved out of the service
  * (review fix batch 14-12) so it can be tested alone: a name / barcode / code / SKU taken since the
- * check in the import's own words (with who holds it), a More / Unit 2 / Unit 3 barcode taken
- * (ITEM_EAN_CODE_TAKEN, fix 2), a price below the cess (ITEM_PRICE_NEGATIVE_FIGURE, the backstop of
+ * check in the import's own words (with who holds it), any unit's barcode taken (ITEM_EAN_CODE_TAKEN,
+ * fix 2; rev 3: on the Unit n barcode column it was typed in), a price below the cess
+ * (ITEM_PRICE_NEGATIVE_FIGURE, the backstop of
  * fix 1), the card's HSN codes as they are, anything else ITEM_IMPORT_ROW_FAILED with the server's
  * message. `refusalProblems` never throws (fix 5): a failure while reading the refusal is
  * ROW_FAILED, so one row cannot lose the whole batch answer.
@@ -76,13 +77,12 @@ function barcodesOfDto(dto: SaveItemCompositeDto): string[] {
   return out;
 }
 
-/** UPPER(barcode) → the column key it was typed in (the main Barcode, More / Unit 2 / Unit 3 barcodes). */
+/** UPPER(barcode) → the column key it was typed in (rev 3: Unit 1 / 2 / 3 barcode, comma lists). */
 function barcodeKeys(values: Readonly<Record<string, string>>): Map<string, string> {
   const out = new Map<string, string>();
-  for (const key of [MAIN_BARCODE_KEY, UNIT_KEYS.barcodes(1), UNIT_KEYS.barcodes(2), UNIT_KEYS.barcodes(3)]) {
-    const shown = values[key] ?? '';
-    const codes = key === MAIN_BARCODE_KEY ? (shown.trim() ? [shown.trim()] : []) : barcodesOf(shown);
-    for (const code of codes) {
+  for (const n of [1, 2, 3] as const) {
+    const key = UNIT_KEYS.barcode(n);
+    for (const code of barcodesOf(values[key] ?? '')) {
       if (!out.has(code.toUpperCase())) out.set(code.toUpperCase(), key);
     }
   }
@@ -97,16 +97,18 @@ const dec = (value: unknown): Prisma.Decimal => {
   }
 };
 
-/** The unit number (1 = base, 2, 3 by holds) of each unit of the save. */
+/**
+ * The unit number of each unit of the save (rev 3): Unit 1 = the first (biggest) row, then 2, 3 in
+ * the order saved (iuc_unit_slno, else as listed), as the file's blocks are.
+ */
 function unitNumbers(dto: SaveItemCompositeDto): Map<string, 1 | 2 | 3> {
   const out = new Map<string, 1 | 2 | 3>();
-  const baseId = dto.item_base_unit_id ?? null;
-  if (baseId) out.set(baseId, 1);
-  const others = (dto.unit_conversions ?? [])
-    .filter((row) => row.iuc_unit_id && row.iuc_unit_id !== baseId)
-    .sort((a, b) => dec(a.iuc_to_base_factor).comparedTo(dec(b.iuc_to_base_factor)));
-  others.forEach((row, index) => {
-    if (index < 2) out.set(row.iuc_unit_id, (index + 2) as 2 | 3);
+  const rows = [...(dto.unit_conversions ?? [])]
+    .map((row, index) => ({ row, index }))
+    .filter(({ row }) => row.iuc_unit_id)
+    .sort((a, b) => (Number(a.row.iuc_unit_slno ?? 0) || a.index + 1) - (Number(b.row.iuc_unit_slno ?? 0) || b.index + 1));
+  rows.forEach(({ row }, index) => {
+    if (index < 3) out.set(row.iuc_unit_id, (index + 1) as 1 | 2 | 3);
   });
   return out;
 }
@@ -179,12 +181,14 @@ export async function problemsOfRefusal(error: HttpException, row: RefusedRow, c
       }
       case ItemErrorCode.BARCODE_TAKEN: {
         const main = dto.item_default_barcode ?? '';
+        // Rev 3: the main code sits in its unit's barcode cell (the base's, else the next unit up's).
+        const mainKey = barcodeKeys(row.values).get(main.trim().toUpperCase()) ?? UNIT_KEYS.barcode(1);
         return [
           wordedProblem({
             severity: 'ERROR',
             code: Code.BARCODE_TAKEN,
-            field: MAIN_BARCODE_KEY,
-            column: column(MAIN_BARCODE_KEY),
+            field: mainKey,
+            column: column(mainKey),
             params: {
               value: main,
               holder: holders?.barcodes.get(main.trim().toUpperCase()) ?? holders?.barcodes.values().next().value ?? '',
@@ -193,15 +197,15 @@ export async function problemsOfRefusal(error: HttpException, row: RefusedRow, c
         ];
       }
       case ItemEanErrorCode.CODE_TAKEN: {
-        // Review fix 2: a More / Unit 2 / Unit 3 barcode put on another item between the check and
-        // the save — each one now held, on the column it was typed in.
+        // Review fix 2: a unit's barcode put on another item between the check and the save — each
+        // one now held, on the column it was typed in.
         const keys = barcodeKeys(row.values);
         const taken = allBarcodes.filter((barcode) => holders?.barcodes.has(barcode.toUpperCase()));
         if (taken.length === 0) {
           return [rowFailed(code, message)];
         }
         return taken.map((barcode) => {
-          const key = keys.get(barcode.toUpperCase()) ?? UNIT_KEYS.barcodes(1);
+          const key = keys.get(barcode.toUpperCase()) ?? UNIT_KEYS.barcode(1);
           return wordedProblem({
             severity: 'ERROR',
             code: Code.BARCODE_TAKEN,

@@ -149,6 +149,10 @@ describe('master import request parts (Supplier Import plan rev 1 §5.0)', () =>
     expect(bodyOf(() => matchOrRefuse(sheetOf(['City']), SPECS, name)).body).toMatchObject({
       errors: [{ field: 'file', code: 'SUPPLIER_IMPORT_NO_NAME_COLUMN', message: 'Row 1 has no Supplier name column' }],
     });
+    // Item Import rev 3: a sheet read with two header rows names both rows.
+    expect(bodyOf(() => matchOrRefuse({ ...sheetOf(['City']), headerRow: 1 }, SPECS, name)).body).toMatchObject({
+      errors: [{ field: 'file', code: 'SUPPLIER_IMPORT_NO_NAME_COLUMN', message: 'Rows 1 and 2 have no Supplier name column' }],
+    });
   });
 
   it('II-C07: the refusals after the read carry the sheet read and every sheet of the file', () => {

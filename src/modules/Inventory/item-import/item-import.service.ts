@@ -2,6 +2,7 @@ import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { matchHeaders, type HeaderMatch, type ImportColumnSpec } from 'src/common/master-import/import-columns';
 import { readFormDefaults } from 'src/common/master-import/import-defaults';
 import { readImportFile } from 'src/common/master-import/import-file.reader';
+import { throwUnprocessable } from 'src/common/utils/module-shared.utils';
 import { countRows, wordedProblem } from 'src/common/master-import/import-problems';
 import {
   assertBatch,
@@ -20,6 +21,7 @@ import {
   PROBLEM_FILE_LEAD,
   problemFileRows,
   writeImportWorkbook,
+  type WorkbookBand,
   type WorkbookColumn,
 } from 'src/common/master-import/import-workbook.writer';
 import type { MenuRight } from 'src/common/posting/rights';
@@ -31,17 +33,22 @@ import { SaveItemCompositeDto } from '../items-master/dto/save-item-composite.dt
 import { ItemHsnCheckService, type HsnCheckRule } from '../items-master/item-hsn-check.service';
 import { ItemsMasterService } from '../items-master/items-master.service';
 import {
+  BIG_UNIT_KEY,
+  DEFAULT_UNIT_KEY,
   FOOD_TYPE_WORDS,
   gridColumns,
   ITC_WORDS,
+  itemColumnBlocks,
   itemColumns,
   mrpOffKeys,
   offLevelKeys,
+  oldTemplateMarker,
   PRICE_KEYS,
   REORDER_KEYS,
   REORDER_TYPE_WORDS,
-  STOCK_POLICY_WORDS,
+  SWITCH_KEYS,
   UNIT_KEYS,
+  type ItemColumnBlock,
 } from './item-import.columns';
 import {
   defaultsList,
@@ -106,8 +113,6 @@ interface ImportContext {
   levels: (ItemImportPriceLevel & { on: boolean })[];
   skipMrp: boolean;
   belowCost: BelowCostAction;
-  /** sales.default_price_level's slot when it is switched on, else the first switched-on one. */
-  defaultSlot: string | null;
   hsnRule: HsnCheckRule;
 }
 
@@ -127,47 +132,124 @@ const LIST = {
   REORDER_TYPES: 'Reorder types',
   FOOD: 'Food types',
   ITC: 'ITC',
-  POLICY: 'Stock policy',
 };
+
+/** How to fill (R3-15): the 8 short steps above the column table. */
+const HOW_TO_STEPS: readonly string[] = [
+  '1  One row per item. Fill the columns you need; everything under MORE (optional), behind the [+] above the columns, may stay empty.',
+  '2  Units BIGGEST first: Unit 1 = the unit you buy in. The LAST unit you fill is the base: stock is counted in it.',
+  '3  Unit 2 in one Unit 1 = how many Unit 2 make one Unit 1 (10 DZ in a BOX). Unit 3 in one Unit 2 the same (12 PCS in a DZ).',
+  '4  Weight: type it once, on Unit 1. The other units get their share (BOX 50 kg -> DZ 5 kg -> PCS 0.416667 kg).',
+  '5  Cost: type it on one unit; a unit you name with a blank cost gets its share (BOX 60 -> DZ 6.00 -> PCS 0.50). Selling prices and MRP: type them on each unit you sell in; a blank one stays blank.',
+  '6  Prices with tax? Yes or blank = your Cost and prices include GST; No = without GST. MRP is always with GST.',
+  '7  Barcode: the code of that unit\'s pack; two or more: commas between them.',
+  '8  Do not change rows 1 and 2. Lists come from the Lists sheet: create a missing unit, group or brand first.',
+];
+
+/** Fix batch C (owner 17-12): the unit of the reorder figures (How to fill). */
+const REORDER_UNIT_WORDS = 'A number in Unit 1 (the biggest unit), e.g. boxes.';
 
 /** "What to type" of the How to fill sheet, by key. */
 const WHAT_TO_TYPE: Record<string, string> = {
-  item_name_en: 'The item name, as it should appear on bills.',
-  item_default_tax_id: 'A tax from the Lists sheet (its name), or its rate when only one tax has it (e.g. 18).',
+  item_name_en: 'As it should read on bills. A name already an item: skipped.',
+  item_default_tax_id: 'A tax from the list, or its rate when only one tax has it (e.g. 18).',
   item_hsn_code: 'The HSN / SAC code in digits, up to 8, e.g. 19053100.',
-  item_group_id: 'An item group from the Lists sheet.',
-  item_brand_id: 'A brand from the Lists sheet.',
-  [UNIT_KEYS.unit(1)]: 'The smallest unit: stock is counted in it (e.g. PCS).',
-  [UNIT_KEYS.weight(1)]: 'Weight in kg of one base unit, e.g. 0.075.',
-  [UNIT_KEYS.unit(2)]: 'A bigger unit, e.g. Packet.',
-  [UNIT_KEYS.holds(2)]: 'How many BASE units one Unit 2 holds, more than 1 (e.g. 24).',
-  [UNIT_KEYS.weight(2)]: 'Weight in kg of one Unit 2.',
-  [UNIT_KEYS.unit(3)]: 'A unit bigger than Unit 2, e.g. BOX.',
-  [UNIT_KEYS.holds(3)]: 'How many BASE units one Unit 3 holds, more than Unit 2 holds (e.g. 288, not 12).',
-  [UNIT_KEYS.weight(3)]: 'Weight in kg of one Unit 3.',
-  default_unit: 'One of this row\'s units: the unit bills start in.',
-  big_unit: 'One of this row\'s units: the item\'s big unit.',
-  u1_barcode: 'The main barcode (the base unit\'s).',
-  [UNIT_KEYS.barcodes(1)]: 'More barcodes of the base unit, commas between them.',
-  [UNIT_KEYS.barcodes(2)]: 'Barcodes of Unit 2, commas between them.',
-  [UNIT_KEYS.barcodes(3)]: 'Barcodes of Unit 3, commas between them.',
-  [REORDER_KEYS.godown]: 'A godown of this branch from the Lists sheet.',
+  item_group_id: 'An item group from the list.',
+  item_brand_id: 'A brand from the list.',
+  [SWITCH_KEYS.prices]: 'Yes or No: are the Cost and prices of this row typed with GST?',
+  [UNIT_KEYS.unit(1)]: 'The biggest unit (BOX), or the only one (PCS).',
+  [UNIT_KEYS.weight(1)]: 'Weight of one Unit 1 in kg, e.g. 50. The other units get their share.',
+  [UNIT_KEYS.unit(2)]: 'A smaller unit inside Unit 1 (DZ).',
+  [UNIT_KEYS.count(2)]: 'How many Unit 2 make one Unit 1: a count above 1 (10).',
+  [UNIT_KEYS.unit(3)]: 'A smaller unit inside Unit 2 (PCS).',
+  [UNIT_KEYS.count(3)]: 'How many Unit 3 make one Unit 2: a count above 1 (12).',
+  // Fix batch 4 (17-12): the unit's NAME, never the words "Unit 2".
+  [DEFAULT_UNIT_KEY]: 'The unit bills start in. Type the name of one of this row\'s units, e.g. DZ, or leave it blank.',
+  [BIG_UNIT_KEY]: 'The item\'s big unit. Type the name of one of this row\'s units, e.g. BOX, or leave it blank.',
+  [UNIT_KEYS.weight(2)]: 'Weight of one Unit 2 in kg, when it is not its share of Unit 1 (packing).',
+  [UNIT_KEYS.weight(3)]: 'Weight of one Unit 3 in kg, when it is not its share.',
+  [SWITCH_KEYS.cost]: 'Yes or No: is the Cost typed with GST (e.g. No for costs from bills without GST)?',
+  [REORDER_KEYS.godown]: 'A godown of this branch from the list.',
+  // Fix batch C (owner 17-12): reorder figures are in Unit 1.
+  [REORDER_KEYS.min]: `${REORDER_UNIT_WORDS} The least stock to keep: 5 = 5 boxes.`,
+  [REORDER_KEYS.max]: `${REORDER_UNIT_WORDS} The most stock to keep.`,
+  [REORDER_KEYS.level]: `${REORDER_UNIT_WORDS} Order again when stock falls to this.`,
+  [REORDER_KEYS.qty]: `${REORDER_UNIT_WORDS} How much to order each time.`,
   [REORDER_KEYS.type]: 'Purchase or Production.',
-  item_track_preset_id: 'How stock is kept: a Tracked as from the Lists sheet (e.g. Plain stock, Batch + expiry).',
+  item_track_preset_id: 'How stock is kept: a Tracked as from the list (e.g. Plain stock, Batch + expiry).',
   item_itc_class: 'Eligible, Ineligible or Blocked 17(5).',
   item_food_type: 'Veg, Non-veg or Not food.',
-  item_stock_policy: 'Normal (an imported item has no Made from inputs).',
   item_min_shelf_life_pct: 'A number from 0 to 100.',
   item_shortage_pct: 'A number from 0 to 100.',
 };
+/** "What to type" of a unit's barcode, cost, level price, MRP and Min price columns (R3-5 / R3-6). */
+function unitWhatToType(key: string): string | null {
+  const m = /^u([123])_(barcode|cost|price_[a-d]|mrp|min)$/.exec(key);
+  if (!m) return null;
+  const unit = `one Unit ${m[1]}`;
+  switch (m[2]) {
+    case 'barcode':
+      return `The barcode on ${unit}; two or more: commas between them.`;
+    case 'cost':
+      return `The cost of ${unit}, with or without GST as "Cost with tax?" says.`;
+    case 'mrp':
+      return `The MRP of ${unit}, with GST.`;
+    case 'min':
+      return `The lowest price ${unit} may be sold at, with GST.`;
+    default:
+      return `This price of ${unit}, with or without GST as "Prices with tax?" says.`;
+  }
+}
 const WHAT_BY_KIND: Record<string, string> = {
   TEXT: 'Text.',
   DIGITS: 'Digits only.',
-  LOOKUP: 'A value from the Lists sheet.',
+  LOOKUP: 'A value from the list.',
   YESNO: 'Yes or No.',
   INT: 'A whole number of 0 or more.',
   DECIMAL: 'A number of 0 or more.',
 };
+
+/** The band row (R3-9) and the header tint of each block (mockup v3 colours). */
+const BLOCK_LOOK: Record<ItemColumnBlock, { title: string; band: string; tint: string; ink: string }> = {
+  ITEM: { title: 'ITEM', band: 'FFD9DEE6', tint: 'FFEEF1F5', ink: 'FF334155' },
+  U1: { title: 'UNIT 1 · the BIGGEST unit (a one-unit item: its only unit)', band: 'FFBFE3CB', tint: 'FFE7F5EC', ink: 'FF166534' },
+  U2: { title: 'UNIT 2 · inside Unit 1 (optional)', band: 'FFC9D6F5', tint: 'FFE8EEFC', ink: 'FF1E40AF' },
+  U3: { title: 'UNIT 3 · inside Unit 2 (optional)', band: 'FFF3D7A6', tint: 'FFFDF3E3', ink: 'FF92400E' },
+  MORE: { title: 'MORE (optional)', band: 'FFE2E4E8', tint: 'FFF3F4F6', ink: 'FF4B5563' },
+};
+const REQUIRED_TINT = 'FFFCE7E7';
+
+/** Column widths of the blocks in view (headers wrap on 2–3 lines, R3-9). */
+function widthOf(key: string, header: string, block: ItemColumnBlock): number {
+  if (key === 'item_name_en') return 30;
+  if (key === 'item_group_id') return 18;
+  if (key === 'item_brand_id') return 14;
+  if (/_barcode$/.test(key)) return 18;
+  if (block === 'MORE') return Math.min(24, Math.max(12, header.length + 2));
+  return 11;
+}
+
+/**
+ * R3-10 — a file made from the 14-12 template (base unit first, counts in base units, "w/o tax"
+ * twins), or a problem file saved from an old check, is refused before any row is read: 422
+ * ITEM_IMPORT_OLD_TEMPLATE {column, sheet}. Its numbers would be read the other way round.
+ */
+export function assertNotOldTemplate(sheet: ImportSheet): void {
+  const marker = oldTemplateMarker(sheet.headers);
+  if (marker === null) {
+    return;
+  }
+  throwUnprocessable('Import file refused', [
+    {
+      field: 'file',
+      code: Code.OLD_TEMPLATE,
+      message: `The file was made from the 14-12 template (it has "${marker}"); units now go biggest first`,
+      // Fix batch 5 (17-12): no `sheets` — another sheet cannot mend an old file, and a sheets list
+      // makes the screen offer its Sheet box (master_import_dialog.cpp offerSheets).
+      params: { column: marker, sheet: sheet.sheet },
+    },
+  ]);
+}
 
 /** Item Import's own reading of a setting: the effective value, else the definition's default. */
 function settingOf(items: readonly AppSettingEffectiveItem[], key: string): string | null {
@@ -213,7 +295,7 @@ export class ItemImportService {
       fileHash: read.fileHash,
       sheet: read.sheet.sheet,
       sheets: read.sheet.sheets,
-      columns: gridColumns(ctx.specs, inFile, ctx.defaultSlot),
+      columns: gridColumns(ctx.specs, inFile, ctx.levels.filter((level) => level.on).map((level) => level.slot)),
       notes: this.notesOf(match, ctx),
       defaults: defaultsList(ctx.defaults, ctx.specs),
       priceLevels: ctx.levels.filter((level) => level.on).map(({ on: _on, ...level }) => level),
@@ -308,22 +390,27 @@ export class ItemImportService {
     });
     const skipMrp = (settingOf(settings, 'inventory.skip_mrp') ?? '').trim().toLowerCase() === 'true';
     const belowCost = belowCostActionOf(settingOf(settings, 'inventory.below_cost_price'));
-    const defaultId = Number.parseInt(settingOf(settings, 'sales.default_price_level') ?? '1', 10);
-    const defaultSlot = (levels.find((level) => level.on && level.id === defaultId) ?? levels.find((level) => level.on))?.slot ?? null;
     const template = readFormDefaults(settings, ITEM_TEMPLATE_SETTING_KEY);
     const defaults = resolveItemDefaults({ json: template.json, source: template.source, masters });
     const specs = itemColumns({ formFields, levels, skipMrp });
-    return { companyId, branchId, specs, masters, defaults, levels, skipMrp, belowCost, defaultSlot, hsnRule };
+    return { companyId, branchId, specs, masters, defaults, levels, skipMrp, belowCost, hsnRule };
   }
 
-  private readFile(upload: ImportUpload | undefined, sheet: string | undefined, specs: readonly ImportColumnSpec[]) {
-    return readImportFile(upload, {
+  /**
+   * The file read with two header rows (R3-9: the names in row 2 under the band, else in row 1),
+   * then refused when it was made from the 14-12 template (R3-10), before any column or row is read.
+   */
+  private async readFile(upload: ImportUpload | undefined, sheet: string | undefined, specs: readonly ImportColumnSpec[]) {
+    const read = await readImportFile(upload, {
       codePrefix: ITEM_IMPORT_RIGHT_PREFIX,
       sheet,
       defaultSheet: ITEM_IMPORT_SHEET,
       maxRows: ITEM_IMPORT_MAX_ROWS,
       isDataSheet: hasNameColumn(specs, 'item_name_en'),
+      headerRows: 2,
     });
+    assertNotOldTemplate(read.sheet);
+    return read;
   }
 
   /** The header row matched; a header twice, or no Item name column, refuses the file. */
@@ -472,19 +559,26 @@ export class ItemImportService {
     return row;
   }
 
-  /** The template (rows null) or the problem file: the data sheet, How to fill, Lists. */
+  /**
+   * The template (rows null) or the problem file: the Items sheet (rev 3: a band row 1 naming each
+   * block, the names in row 2, MORE (optional) grouped and collapsed, rows 1–2 and Item name
+   * frozen), How to fill (8 steps, then one line per column), Lists. The problem file has the
+   * same bands, shifted right by its Problem and Row columns.
+   */
   private async writeWorkbook(
     ctx: ImportContext,
     problemRows: { lead: string[]; rows: RawCell[][] } | null,
   ): Promise<Buffer> {
     const visible = ctx.specs.filter((spec) => !spec.hidden);
+    const blocks = itemColumnBlocks(ctx.levels);
+    const blockOf = (spec: ImportColumnSpec): ItemColumnBlock => blocks.get(spec.key) ?? 'MORE';
     const listOf = (spec: ImportColumnSpec): string | null => {
       switch (spec.key) {
         case UNIT_KEYS.unit(1):
         case UNIT_KEYS.unit(2):
         case UNIT_KEYS.unit(3):
-        case 'default_unit':
-        case 'big_unit':
+        case DEFAULT_UNIT_KEY:
+        case BIG_UNIT_KEY:
           return LIST.UNITS;
         case 'item_group_id':
           return LIST.GROUPS;
@@ -508,70 +602,79 @@ export class ItemImportService {
           return LIST.FOOD;
         case 'item_itc_class':
           return LIST.ITC;
-        case 'item_stock_policy':
-          return LIST.POLICY;
         default:
           return spec.kind === 'YESNO' ? LIST.YESNO : null;
       }
     };
-    const textKeys = new Set(['item_hsn_code', 'item_code', 'item_sku', 'u1_barcode', ...[1, 2, 3].map((n) => `u${n}_barcodes`)]);
+    const textKeys = new Set(['item_hsn_code', 'item_code', 'item_sku', ...([1, 2, 3] as const).map((n) => UNIT_KEYS.barcode(n))]);
     const columns: WorkbookColumn[] = visible.map((spec) => ({
       header: spec.header,
       shaded: spec.required,
+      fill: spec.required ? REQUIRED_TINT : BLOCK_LOOK[blockOf(spec)].tint,
+      width: widthOf(spec.key, spec.header, blockOf(spec)),
       // Codes, barcodes and HSN keep their leading zeros.
       textFormat: textKeys.has(spec.key),
       listName: listOf(spec),
     }));
+    // R3-9: one band per run of columns of a block (the blocks are contiguous, in file order).
+    const bands: WorkbookBand[] = [];
+    let current: ItemColumnBlock | null = null;
+    visible.forEach((spec, index) => {
+      const block = blockOf(spec);
+      if (block === current) {
+        bands[bands.length - 1].to = index;
+        return;
+      }
+      current = block;
+      const look = BLOCK_LOOK[block];
+      bands.push({ title: look.title, from: index, to: index, fill: look.band, color: look.ink });
+    });
+    const more = bands.find((band) => band.title === BLOCK_LOOK.MORE.title) ?? null;
+
     const defaults = new Map(defaultsList(ctx.defaults, ctx.specs).map((entry) => [entry.key, entry] as const));
-    const howToRows = visible.map((spec) => {
+    const howToRow = (spec: ImportColumnSpec): string[] => {
       const entry = defaults.get(spec.key);
       const plain = spec.header.replace(/\s*\*$/, '');
-      const mustFill = spec.mustType ? 'Yes' : spec.required ? (entry?.display ? 'Yes*' : 'Yes') : 'No';
-      let blank: string;
-      if (spec.key === 'item_name_en') {
-        blank = 'Not allowed: the row is an error.';
-      } else if (spec.key === 'item_default_tax_id' || spec.key === 'item_hsn_code') {
-        blank = entry?.display ? `${entry.display}` : "The item group's, else the category's; else an error.";
-      } else if (spec.key === UNIT_KEYS.unit(1)) {
-        blank = entry?.display ? `${entry.display}` : "The item group's unit, else the category's; else an error.";
-      } else if (spec.key === 'item_track_preset_id') {
-        blank = entry?.display ? `${entry.display}` : "The item group's, else Plain stock.";
-      } else if (spec.key === PRICE_KEYS.cost(2) || spec.key === PRICE_KEYS.cost(3)) {
-        blank = 'The base Cost × holds.';
-      } else if (/_wot$/.test(spec.key)) {
-        blank = 'Worked out from its twin at the item\'s tax.';
-      } else if (/^u[123]_price_[a-d]$/.test(spec.key)) {
-        blank = 'Worked out from its w/o tax twin; both blank = not priced.';
-      } else if (spec.key === REORDER_KEYS.godown) {
-        blank =
-          ctx.masters.godowns.length === 1
-            ? `${ctx.masters.godowns[0].name} (this branch's only godown).`
-            : ctx.masters.godowns.length === 0
-              ? 'An error when a reorder figure is filled (this branch has no godown).'
-              : 'An error when a reorder figure is filled (this branch has more than one godown).';
-      } else if (spec.key === 'default_unit') {
-        blank = 'The base unit.';
-      } else if (entry?.display) {
-        blank = entry.display;
-      } else {
-        blank = spec.required ? 'An error: the default template has none.' : 'Left empty.';
-      }
-      const what = WHAT_TO_TYPE[spec.key] ?? WHAT_BY_KIND[spec.kind] ?? '';
+      const mustFill = spec.mustType
+        ? 'Yes'
+        : spec.required
+          ? entry?.display
+            ? 'Yes*'
+            : 'Yes'
+          : spec.key === UNIT_KEYS.count(2) || spec.key === UNIT_KEYS.count(3)
+            ? 'If its unit'
+            : 'No';
+      const what = WHAT_TO_TYPE[spec.key] ?? unitWhatToType(spec.key) ?? WHAT_BY_KIND[spec.kind] ?? '';
       const limit = spec.maxLength && spec.kind === 'TEXT' ? ` Up to ${spec.maxLength} letters.` : '';
-      return [plain, mustFill, `${what}${limit}`, blank];
-    });
+      return [plain, mustFill, `${what}${limit}`, this.blankTakes(spec, entry?.display ?? '', ctx)];
+    };
+    const inView = visible.filter((spec) => blockOf(spec) !== 'MORE');
+    const inMore = visible.filter((spec) => blockOf(spec) === 'MORE');
     const godownNames = ctx.masters.godowns.map((g) => g.name);
     return writeImportWorkbook({
       sheetName: ITEM_IMPORT_SHEET,
       columns,
+      bands,
+      ...(more ? { collapsed: { from: more.from, to: more.to, note: `[+] above: MORE (optional), ${more.to - more.from + 1} columns` } } : {}),
+      freezeColumns: 1,
       howTo: {
         sheetName: 'How to fill',
+        intro: [...HOW_TO_STEPS],
         headers: ['Column', 'Must fill?', 'What to type', 'A blank cell takes'],
         rows: [
-          ...howToRows,
-          ['', '', 'Yes* = the default template (or the group) fills a blank cell.', ''],
-          ['', '', 'One row per item. Unit 2 / Unit 3 holds = how many BASE units one of it holds.', ''],
-          ['', '', 'A price: fill it WITH tax or WITHOUT tax ("w/o tax"); the other is worked out. MRP and Min price are with tax.', ''],
+          ...inView.map(howToRow),
+          ...(inMore.length > 0
+            ? [
+                [
+                  'MORE (optional)',
+                  '',
+                  'Behind the [+] above the Items columns. Blank = the default template, else the card\'s start. One line each:',
+                  '',
+                ],
+                ...inMore.map(howToRow),
+              ]
+            : []),
+          ['', '', 'Yes* = needed, but a blank cell is filled for you (the default template, then the group).', ''],
         ],
       },
       lists: {
@@ -590,11 +693,53 @@ export class ItemImportService {
           { name: LIST.REORDER_TYPES, values: [...REORDER_TYPE_WORDS] },
           { name: LIST.FOOD, values: FOOD_TYPE_WORDS.map((w) => w.word) },
           { name: LIST.ITC, values: ITC_WORDS.map((w) => w.word) },
-          { name: LIST.POLICY, values: STOCK_POLICY_WORDS.map((w) => w.word) },
         ],
       },
       dataRows: ITEM_IMPORT_MAX_ROWS,
       ...(problemRows ? { lead: problemRows.lead, rows: problemRows.rows } : {}),
     });
+  }
+
+  /** How to fill's "A blank cell takes" of one column: this branch's real defaults (R3-15). */
+  private blankTakes(spec: ImportColumnSpec, display: string, ctx: ImportContext): string {
+    const key = spec.key;
+    const n = /^u([123])_/.exec(key)?.[1];
+    if (key === 'item_name_en') return 'Not allowed: the row is an error.';
+    if (key === 'item_default_tax_id' || key === 'item_hsn_code') {
+      return display || "The item group's, else the category's; else an error.";
+    }
+    if (key === 'item_group_id' || key === 'item_brand_id') {
+      return display ? `${display} (template)` : 'An error: the default template has none.';
+    }
+    if (key === SWITCH_KEYS.prices) return 'Yes.';
+    if (key === SWITCH_KEYS.cost) return 'The same as Prices with tax?.';
+    if (key === UNIT_KEYS.unit(1)) {
+      if (ctx.defaults.units && ctx.defaults.units.length > 1) {
+        return `The template's units: ${display}; the Unit 1 columns and the reorder figures go on ${ctx.defaults.units[0].name}.`;
+      }
+      return display || "The item group's unit, else the category's; else an error.";
+    }
+    if (key === UNIT_KEYS.unit(2) || key === UNIT_KEYS.unit(3)) return 'None: the item has no such unit.';
+    if (key === UNIT_KEYS.count(2) || key === UNIT_KEYS.count(3)) return 'An error when its unit is filled.';
+    if (key === UNIT_KEYS.weight(1)) return 'None (0 kg).';
+    if (key === UNIT_KEYS.weight(2) || key === UNIT_KEYS.weight(3)) return 'Its share of the weight typed (Unit 1 kg).';
+    if (/^u[123]_barcode$/.test(key)) return 'None.';
+    if (n && key === PRICE_KEYS.cost(Number(n))) {
+      return 'When its unit is filled: its share of the nearest unit\'s cost (by the counts); else none.';
+    }
+    if (n && /^u[123]_price_[a-d]$/.test(key)) return 'None: this unit has no such price (nothing is worked out).';
+    if (n && (key === PRICE_KEYS.mrp(Number(n)) || key === PRICE_KEYS.min(Number(n)))) return 'None.';
+    if (key === DEFAULT_UNIT_KEY) return 'The base unit (the last unit filled).';
+    if (key === BIG_UNIT_KEY) return 'None.';
+    if (key === 'item_track_preset_id') return display || "The item group's, else Plain stock.";
+    if (key === REORDER_KEYS.godown) {
+      return ctx.masters.godowns.length === 1
+        ? `${ctx.masters.godowns[0].name} (this branch's only godown).`
+        : ctx.masters.godowns.length === 0
+          ? 'An error when a reorder figure is filled (this branch has no godown).'
+          : 'An error when a reorder figure is filled (this branch has more than one godown).';
+    }
+    if (display) return display;
+    return spec.required ? 'An error: the default template has none.' : 'Left empty.';
   }
 }

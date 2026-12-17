@@ -70,9 +70,14 @@ export interface ImportSheet {
   /** Every sheet of the workbook, in order; a CSV has one, named after the file. */
   sheets: string[];
   sheet: string;
-  /** Row 1, as typed (trimmed), by 0-based column index. */
+  /** The header row, as typed (trimmed), by 0-based column index (row 1 unless `headerRow` says 2). */
   headers: string[];
   rows: ImportSheetRow[];
+  /**
+   * Item Import rev 3 (R3-9): the sheet row the column names were read from, 1 or 2. Set only when
+   * the reader was asked for `headerRows: 2` (a band row above the names); absent for one header row.
+   */
+  headerRow?: 1 | 2;
 }
 
 /** The uploaded file, as multer gives it. */
@@ -135,4 +140,9 @@ export interface ImportCheckRow {
   problems: ImportProblem[];
   /** A renamed row: the name as typed in the file (values[nameKey] is the new name). */
   nameInFile?: string;
+  /**
+   * Item Import rev 3 (R3-14): column key → a sentence the screen appends to that cell's tooltip
+   * (how a blank cell was worked out, a price's other figure). Customer / Supplier send none.
+   */
+  tips?: Record<string, string>;
 }

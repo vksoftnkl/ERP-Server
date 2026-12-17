@@ -9,6 +9,7 @@ import {
   readYesNo,
   type CellResult,
 } from 'src/common/master-import/import-cells';
+import { wordingFor } from 'src/common/error-wording/error-wording';
 import {
   addedOnText,
   applyDtoRefusal as engineApplyDtoRefusal,
@@ -30,12 +31,10 @@ import {
   DEFAULT_UNIT_KEY,
   FOOD_TYPE_WORDS,
   ITC_WORDS,
-  MAIN_BARCODE_KEY,
   PRICE_KEYS,
   REORDER_KEYS,
   REORDER_TYPE_WORDS,
-  STOCK_POLICY_ALL_WORDS,
-  STOCK_POLICY_WORDS,
+  SWITCH_KEYS,
   UNIT_KEYS,
   YESNO_ATTRIBUTES,
 } from './item-import.columns';
@@ -52,16 +51,29 @@ import {
   type TaxEntry,
   type UnitEntry,
 } from './item-import.lookups';
-import { markupOf, money, pairOf, priceFindings, round2, type BelowCostAction, type PriceTax } from './item-import.prices';
-import { isWhole, ratioText, templateWeights, unitChain, unitWeights, type ChainUnit } from './item-import.units';
+import {
+  figureOf,
+  markupOf,
+  money,
+  priceFindings,
+  round2,
+  shareOf,
+  withoutTax,
+  type BelowCostAction,
+  type PriceTax,
+} from './item-import.prices';
+import { chainOf, isWhole, ratioText, templateWeights, unitChain, unitWeights, type ChainUnit } from './item-import.units';
 import type { ItemImportPriceLevel } from './types/item-import-api.types';
 import { ItemImportErrorCode as Code } from './types/item-import-error-codes';
 
 /**
- * Item Import plan rev 1 §5.2 / §5.3 — one item row checked, and the composite DTO it saves as.
- * Pure: every master, holder and setting comes in `ItemRowContext`, read once per call. Order:
- * name → duplicate name → lookups → defaults (template, group, category, card) → HSN → units →
- * barcodes → code / SKU → prices → reorder → Yes/No, numbers, lengths. Status = the worst severity.
+ * Item Import plan rev 1 §5.2 / §5.3, rev 3 (addendum 1, 17-12) — one item row checked, and the
+ * composite DTO it saves as. Pure: every master, holder and setting comes in `ItemRowContext`, read
+ * once per call. Order: name → duplicate name → lookups → defaults (template, group, category,
+ * card) → HSN → units (biggest first, the last = the base) → barcodes (one comma list per unit) →
+ * code / SKU → prices (one switch; a named unit's blank cost worked out, owner 17-12 Q42) →
+ * reorder → Yes/No, numbers, lengths. Status = the worst severity. Each row also carries `tips`:
+ * how a blank cost was worked out, and each figure's other figure at the item's tax (R3-14).
  */
 
 export interface ItemRowContext {
@@ -93,6 +105,8 @@ export function newRowMemory(): ItemRowMemory {
 }
 
 export interface ItemRowOutcome extends ImportCheckRow {
+  /** Column key → the tooltip line(s) of that cell (R3-14); {} when none. */
+  tips: Record<string, string>;
   /** The composite save's object (READY / WARNING rows); null otherwise. */
   dto: Record<string, unknown> | null;
   /** The main barcode scans as another item. */
@@ -161,8 +175,8 @@ export function holderInputsOf(rows: readonly ImportSheetRow[], cellIndex: Reado
     if (code) out.codes.push(code);
     const sku = cellShown(at(row, 'item_sku'));
     if (sku) out.skus.push(sku);
-    for (const key of [MAIN_BARCODE_KEY, UNIT_KEYS.barcodes(1), UNIT_KEYS.barcodes(2), UNIT_KEYS.barcodes(3)]) {
-      out.barcodes.push(...barcodesOf(at(row, key)));
+    for (const n of [1, 2, 3] as const) {
+      out.barcodes.push(...barcodesOf(at(row, UNIT_KEYS.barcode(n))));
     }
   }
   return out;
@@ -196,6 +210,58 @@ export function priceTaxOf(tax: TaxEntry): PriceTax {
 
 type Mark = 'ERROR' | 'WARNING';
 
+/**
+ * A tip's words: the catalogue's line (R3-14), else these (a catalogue not loaded yet). A `side`
+ * asks for that variant row; a catalogue that has only the plain row of the code (an older
+ * catalogue, before TIP_FROM_UNIT side=without) gets these words too, never the plain line.
+ */
+export function tipText(code: string, params: Record<string, string>, side?: 'with' | 'without'): string {
+  const words = wordingFor({ code, params, ...(side ? { side } : {}) });
+  const plainOnly = side !== undefined && words?.line !== undefined && wordingFor({ code, params })?.line === words.line;
+  if (words?.line && !plainOnly) {
+    return words.line;
+  }
+  if (code === Code.TIP_TWIN) {
+    return `${side === 'with' ? 'With' : 'Without'} tax ${params.value} at ${params.tax}.`;
+  }
+  if (side === 'without') {
+    return `Blank in the file: worked out from ${params.column} without tax ${params.value} ${params.op} ${params.count}.`;
+  }
+  return `Blank in the file: worked out from ${params.column} ${params.value} ${params.op} ${params.count}.`;
+}
+
+/**
+ * Rev 3 fix batch B (owner 17-12) — the words of ITEM_IMPORT_UNIT1_FROM_TEMPLATE when the catalogue
+ * has no row for it yet (catalogue 2026-12-17.3 carries it).
+ */
+const UNIT1_FROM_TEMPLATE_WORDS = {
+  title: 'Unit 1 from the template',
+  line: 'Unit 1 is blank, so these figures go on {unit} (from the default item template).',
+  todo: 'Type Unit 1 yourself if they are for another unit.',
+};
+
+/** A cost or price as saved: with tax and without. */
+interface Figure {
+  price: Prisma.Decimal;
+  wot: Prisma.Decimal;
+}
+
+/**
+ * Follow-up to fix batch A (17-12) — the source figure a worked-out cost's tip names, when the
+ * split ran on an unrounded w/o tax figure: the paisa figure when it gives the same answer
+ * (102.68 ÷ 10 = 10.27), else the fewest places that do (0.892857 × 120 = 107.14, where 0.89 × 120
+ * would read 106.80). The tip always adds up to the figure in the cell.
+ */
+export function sourceShown(exact: Prisma.Decimal, fromHolds: Prisma.Decimal, toHolds: Prisma.Decimal, worked: Prisma.Decimal): string {
+  for (const places of [2, 4, 6, 8]) {
+    const shown = exact.toDecimalPlaces(places, Prisma.Decimal.ROUND_HALF_UP);
+    if (round2(shown.times(toHolds).div(fromHolds)).equals(worked)) {
+      return places === 2 ? shown.toFixed(2) : shown.toFixed(places).replace(/0+$/, '').replace(/\.$/, '');
+    }
+  }
+  return exact.toDecimalPlaces(10, Prisma.Decimal.ROUND_HALF_UP).toFixed(10).replace(/0+$/, '').replace(/\.$/, '');
+}
+
 /** One item row: its problems, what it shows, and the save's object. */
 export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: ItemRowMemory): ItemRowOutcome {
   const specByKey = new Map(ctx.specs.map((spec) => [spec.key, spec] as const));
@@ -211,6 +277,7 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   const values: Record<string, string> = {};
   const filled: Record<string, ImportFilled> = {};
   const marks: Record<string, Mark> = {};
+  const tips: Record<string, string> = {};
   const problems: ImportProblem[] = [];
   let duplicate: ImportProblem | null = null;
   let looksSame = false;
@@ -234,6 +301,11 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
       filled[key] = kind;
     }
   };
+  const addTip = (key: string, text: string) => {
+    if (visible(key)) {
+      tips[key] = tips[key] ? `${tips[key]}\n${text}` : text;
+    }
+  };
   const missing = (key: string) =>
     add('ERROR', ctx.defaults.gone.includes(key) ? Code.DEFAULT_GONE : Code.NO_DEFAULT, key);
   /** Barcodes, code and SKU of a row that would be imported: a later row with one of them is told. */
@@ -255,6 +327,7 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
       filled,
       marks,
       problems,
+      tips,
       dto: status === 'READY' || status === 'WARNING' ? dto : null,
       looksSame,
       hsnWarning,
@@ -427,11 +500,14 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     }
   }
 
-  // ── 5. units ─────────────────────────────────────────────────────────────────────────────
+  // ── 5. units (rev 3, R3-1 / R3-2 / R3-12) ────────────────────────────────────────────────
+  // Unit 1 = the biggest; "Unit 2 in one Unit 1" / "Unit 3 in one Unit 2" = how many of it make one
+  // of the unit before (the card's iuc_unit_factor); the last unit filled is the base.
   const unitRead = (n: 1 | 2 | 3) => lookup<UnitEntry>(UNIT_KEYS.unit(n), ctx.masters.units, 'units');
-  const base0 = unitRead(1);
+  const u1 = unitRead(1);
   const u2 = unitRead(2);
   const u3 = unitRead(3);
+  const unitReads = { 1: u1, 2: u2, 3: u3 } as const;
   const numberCell = (key: string, places: number): Prisma.Decimal | null => {
     const read = readNumber(raw(key), places);
     if (read.kind === 'INVALID') {
@@ -441,20 +517,18 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     return read.kind === 'OK' ? read.value : null;
   };
   const filledCell = (key: string) => readText(raw(key)).kind !== 'BLANK';
-  /** Unit n's own columns (holds, weight, barcodes, prices) typed with no unit = UNIT_BLANK. */
+  /** Unit n's own columns (count, kg, barcode, prices) typed with no unit = UNIT_BLANK. */
   const unitColumnsOf = (n: 2 | 3): string[] => [
-    UNIT_KEYS.holds(n),
+    UNIT_KEYS.count(n),
     UNIT_KEYS.weight(n),
-    UNIT_KEYS.barcodes(n),
+    UNIT_KEYS.barcode(n),
     PRICE_KEYS.cost(n),
-    PRICE_KEYS.costWot(n),
-    ...ctx.levels.flatMap((level) => [PRICE_KEYS.price(n, level.slot), PRICE_KEYS.priceWot(n, level.slot)]),
+    ...ctx.levels.map((level) => PRICE_KEYS.price(n, level.slot)),
     PRICE_KEYS.mrp(n),
     PRICE_KEYS.min(n),
   ];
   for (const n of [2, 3] as const) {
-    const read = n === 2 ? u2 : u3;
-    if (read.kind === 'BLANK') {
+    if (unitReads[n].kind === 'BLANK') {
       for (const key of unitColumnsOf(n)) {
         if (filledCell(key)) add('ERROR', Code.UNIT_BLANK, key, { unitColumn: columnOf(UNIT_KEYS.unit(n)) });
       }
@@ -463,19 +537,90 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   if (u3.kind !== 'BLANK' && u2.kind === 'BLANK') {
     add('ERROR', Code.UNIT_BLANK, UNIT_KEYS.unit(3), { unitColumn: columnOf(UNIT_KEYS.unit(2)) });
   }
+  // Q51: with the biggest unit first, a lone Unit 2 (or 3) has no unit to sit inside.
+  if (u1.kind === 'BLANK' && u2.kind !== 'BLANK') {
+    add('ERROR', Code.UNIT_BLANK, UNIT_KEYS.unit(2), { unitColumn: columnOf(UNIT_KEYS.unit(1)) });
+  }
+  const typedExtra = u2.kind !== 'BLANK' || u3.kind !== 'BLANK';
+  const weightOf = {
+    1: numberCell(UNIT_KEYS.weight(1), 6),
+    2: numberCell(UNIT_KEYS.weight(2), 6),
+    3: numberCell(UNIT_KEYS.weight(3), 6),
+  } as const;
+  /** A unit's name as the check words it: the unit, else what was typed, else its column. */
+  const unitWord = (n: 1 | 2 | 3) => {
+    const read = unitReads[n];
+    if (read.kind === 'OK') return read.entry.name;
+    const typed = readText(raw(UNIT_KEYS.unit(n)));
+    return typed.kind === 'OK' ? typed.value : columnOf(UNIT_KEYS.unit(n));
+  };
 
   let base: UnitEntry | null = null;
   let templateRows: TemplateUnitRow[] | null = null;
-  const typedExtra = u2.kind !== 'BLANK' || u3.kind !== 'BLANK';
-  if (base0.kind === 'OK') {
-    base = base0.entry;
-  } else if (base0.kind === 'BLANK') {
+  /** The units of a typed (or single default) chain, biggest first, with each one's unit number. */
+  let chain: ChainUnit[] = [];
+  let numbers: (1 | 2 | 3)[] = [];
+  let unitsOk = true;
+  const liveUnit = (id: string | null | undefined) => (id ? (ctx.masters.units.find((u) => u.id === id) ?? null) : null);
+  /** One unit (a one-row template, the group's or the category's): Unit 1, the base. */
+  const singleChain = (unit: UnitEntry) => chainOf([{ unitId: unit.id, name: unit.name, count: null, weight: weightOf[1] }]);
+
+  // The counts are checked whenever a Unit 2 / Unit 3 is named (Unit 1 typed or not).
+  const entries: { n: 1 | 2 | 3; entry: UnitEntry; count: Prisma.Decimal | null }[] = [];
+  if (u1.kind === 'OK') entries.push({ n: 1, entry: u1.entry, count: null });
+  for (const n of [2, 3] as const) {
+    const read = unitReads[n];
+    if (read.kind !== 'OK') {
+      if (read.kind === 'BAD') unitsOk = false;
+      continue;
+    }
+    if (n === 3 && u2.kind !== 'OK') {
+      unitsOk = false;
+      continue;
+    }
+    if (entries.some((entry) => entry.entry.id === read.entry.id)) {
+      add('ERROR', Code.UNIT_TWICE, UNIT_KEYS.unit(n), { unit: read.entry.name });
+      unitsOk = false;
+      continue;
+    }
+    const countKey = UNIT_KEYS.count(n);
+    const above = unitWord((n - 1) as 1 | 2);
+    const count = numberCell(countKey, 6);
+    if (count === null) {
+      if (!filledCell(countKey)) {
+        add('ERROR', Code.HOLDS_MISSING, countKey, { unitColumn: columnOf(UNIT_KEYS.unit(n)), unit: read.entry.name, above });
+      }
+      unitsOk = false;
+      continue;
+    }
+    if (!count.greaterThan(1)) {
+      add('ERROR', Code.HOLDS_TOO_SMALL, countKey, { unit: read.entry.name, above });
+      unitsOk = false;
+      continue;
+    }
+    if (!isWhole(count)) {
+      add('WARNING', Code.UNIT_NOT_WHOLE, countKey, { u3name: above, ratio: ratioText(count), u2name: read.entry.name });
+    }
+    entries.push({ n, entry: read.entry, count });
+  }
+
+  if (u1.kind === 'OK') {
+    chain = chainOf(entries.map((e) => ({ unitId: e.entry.id, name: e.entry.name, count: e.count, weight: weightOf[e.n] })));
+    numbers = entries.map((e) => e.n);
+    base = entries[entries.length - 1].entry;
+  } else if (u1.kind === 'BAD') {
+    unitsOk = false;
+  } else if (typedExtra) {
+    unitsOk = false; // UNIT_BLANK above
+  } else {
+    // Unit 1 blank (R3-12): the template's units, else the group's / category's one unit.
     const rows = ctx.defaults.units;
-    const liveUnit = (id: string | null | undefined) => (id ? (ctx.masters.units.find((u) => u.id === id) ?? null) : null);
     if (rows && rows.length > 0) {
       const baseRow = rows.find((r) => r.isBase) ?? rows[rows.length - 1];
       base = liveUnit(baseRow.unitId);
-      if (typedExtra || rows.length === 1) {
+      if (rows.length === 1 && base) {
+        chain = singleChain(base);
+        numbers = [1];
         fill(UNIT_KEYS.unit(1), baseRow.name, 'DEFAULT');
       } else {
         templateRows = rows;
@@ -483,84 +628,28 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
       }
     } else if (liveUnit(group?.unitId)) {
       base = liveUnit(group?.unitId);
+      chain = singleChain(base!);
+      numbers = [1];
       fill(UNIT_KEYS.unit(1), base!.name, 'GROUP');
     } else if (liveUnit(category?.unitId)) {
       base = liveUnit(category?.unitId);
+      chain = singleChain(base!);
+      numbers = [1];
       fill(UNIT_KEYS.unit(1), base!.name, 'CATEGORY');
     } else if (!groupBad) {
       missing(UNIT_KEYS.unit(1));
     }
   }
-
-  const holds2 = u2.kind === 'OK' ? numberCell(UNIT_KEYS.holds(2), 6) : null;
-  const holds3 = u3.kind === 'OK' ? numberCell(UNIT_KEYS.holds(3), 6) : null;
-  const weights = ([1, 2, 3] as const).map((n) => numberCell(UNIT_KEYS.weight(n), 6));
-  const chain: ChainUnit[] = [];
-  let unitsOk = base !== null;
-  if (base) {
-    chain.push({ unitId: base.id, name: base.name, holds: new Prisma.Decimal(1), weight: weights[0] });
+  if (!unitsOk) {
+    chain = [];
+    numbers = [];
   }
-  for (const n of [2, 3] as const) {
-    const read = n === 2 ? u2 : u3;
-    if (read.kind !== 'OK') {
-      if (read.kind === 'BAD') unitsOk = false;
-      continue;
-    }
-    const holdsKey = UNIT_KEYS.holds(n);
-    const holds = n === 2 ? holds2 : holds3;
-    if (chain.some((unit) => unit.unitId === read.entry.id)) {
-      add('ERROR', Code.UNIT_TWICE, UNIT_KEYS.unit(n), { unit: read.entry.name });
-      unitsOk = false;
-      continue;
-    }
-    if (holds === null) {
-      if (!filledCell(holdsKey)) {
-        add('ERROR', Code.HOLDS_MISSING, holdsKey, {
-          unitColumn: columnOf(UNIT_KEYS.unit(n)),
-          unit: read.entry.name,
-          base: base?.name ?? columnOf(UNIT_KEYS.unit(1)),
-        });
-      }
-      unitsOk = false;
-      continue;
-    }
-    if (!holds.greaterThan(1)) {
-      add('ERROR', Code.HOLDS_TOO_SMALL, holdsKey);
-      unitsOk = false;
-      continue;
-    }
-    chain.push({ unitId: read.entry.id, name: read.entry.name, holds, weight: weights[n - 1] });
-  }
-  const c2 = chain.find((unit) => u2.kind === 'OK' && unit.unitId === u2.entry.id) ?? null;
-  const c3 = chain.find((unit) => u3.kind === 'OK' && unit.unitId === u3.entry.id) ?? null;
-  if (c2 && c3 && !c3.holds.greaterThan(c2.holds)) {
-    add('ERROR', Code.UNIT3_NOT_BIGGER, UNIT_KEYS.holds(3), { u3: c3.holds.toString(), u2: c2.holds.toString() });
-    unitsOk = false;
-  } else {
-    if (c2 && base && !isWhole(c2.holds)) {
-      add('WARNING', Code.UNIT_NOT_WHOLE, UNIT_KEYS.holds(2), { u3name: c2.name, ratio: ratioText(c2.holds), u2name: base.name });
-    }
-    if (c3) {
-      const below = c2 ?? chain[0];
-      const ratio = c3.holds.div(below.holds);
-      if (!isWhole(ratio)) {
-        add('WARNING', Code.UNIT_NOT_WHOLE, UNIT_KEYS.holds(3), { u3name: c3.name, ratio: ratioText(ratio), u2name: below.name });
-      }
-    }
-  }
-  if (chain.length > 1) {
-    add('NOTE', Code.MORE_UNITS, UNIT_KEYS.unit(1), {
-      units: chain
-        .slice(1)
-        .map((unit) => `${unit.name} (${unit.holds.toString()})`)
-        .join(', '),
-    });
+  // R3-2: the weight typed once (Unit 1 kg, else the biggest unit with one) is split by the base
+  // units; a typed Unit 2 kg / Unit 3 kg is kept (Q41).
+  if (chain.length > 0) {
     const { weights: worked, worked: isWorked } = unitWeights(chain);
-    chain.forEach((unit, index) => {
-      if (isWorked[index]) {
-        const n = index === 0 ? 1 : unit === c2 ? 2 : 3;
-        fill(UNIT_KEYS.weight(n as 1 | 2 | 3), worked[index].toString(), 'RULE');
-      }
+    chain.forEach((_unit, index) => {
+      if (isWorked[index]) fill(UNIT_KEYS.weight(numbers[index]), worked[index].toString(), 'RULE');
     });
   }
 
@@ -576,18 +665,22 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     add('ERROR', Code.UNIT_NOT_OF_ITEM, key, { value: read.value });
     return 'BAD';
   };
-  const defaultUnit = pickRowUnit(DEFAULT_UNIT_KEY);
-  const bigUnit = pickRowUnit(BIG_UNIT_KEY);
-  if (defaultUnit === null && base && !templateRows) fill(DEFAULT_UNIT_KEY, base.name, 'CARD');
+  // Fix batch 2 (17-12): units that failed have no row units to pick from, and no base to show —
+  // the Default / Big unit cells are not judged (no extra UNIT_NOT_OF_ITEM) nor filled.
+  const defaultUnit = unitsOk ? pickRowUnit(DEFAULT_UNIT_KEY) : null;
+  const bigUnit = unitsOk ? pickRowUnit(BIG_UNIT_KEY) : null;
+  // R3-4: a blank Default unit is the base (the last unit).
+  if (unitsOk && defaultUnit === null && base && !templateRows) fill(DEFAULT_UNIT_KEY, base.name, 'CARD');
 
   let unitConversions: Record<string, unknown>[] = [];
-  if (unitsOk && base && defaultUnit !== 'BAD' && bigUnit !== 'BAD') {
+  const baseUnit = base;
+  if (unitsOk && baseUnit && defaultUnit !== 'BAD' && bigUnit !== 'BAD') {
     if (templateRows) {
-      // Review fix 3: a typed Base weight goes on the template's base row, and the other rows'
-      // weights are worked out from it as for typed units (unitWeights: base kg × holds).
-      const reworked = weights[0] === null ? null : templateWeights(templateRows, weights[0]);
+      // R3-12: a typed Unit 1 kg goes on the template's first (biggest) row, and the other rows'
+      // weights are worked out from it (kg of one base unit × the row's base units).
+      const reworked = weightOf[1] === null ? null : templateWeights(templateRows, weightOf[1]);
       unitConversions = templateRows.map((r, index) => {
-        const out: Record<string, unknown> = { ...r.row, iuc_base_unit_id: base!.id };
+        const out: Record<string, unknown> = { ...r.row, iuc_base_unit_id: baseUnit.id };
         if (reworked && reworked[index] !== null) out.iuc_uom_weight = Number(reworked[index]!.toFixed(6));
         if (defaultUnit) out.iuc_is_default_unit = r.unitId === defaultUnit;
         if (bigUnit) out.iuc_is_big_unit = r.unitId === bigUnit;
@@ -598,45 +691,69 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     }
   }
 
-  // ── 6. barcodes ──────────────────────────────────────────────────────────────────────────
-  const barcodeUnit: Record<string, ChainUnit | null> = {
-    [MAIN_BARCODE_KEY]: chain[0] ?? null,
-    [UNIT_KEYS.barcodes(1)]: chain[0] ?? null,
-    [UNIT_KEYS.barcodes(2)]: c2,
-    [UNIT_KEYS.barcodes(3)]: c3,
-  };
+  /**
+   * The unit each Unit n block saves on (its barcodes, its price line): the typed chain's units; on
+   * template units, Unit 1 = the template's first (biggest) row (R3-12).
+   */
+  const blockUnits: { n: 1 | 2 | 3; unitId: string; holds: Prisma.Decimal | null }[] = templateRows
+    ? [{ n: 1, unitId: templateRows[0].unitId, holds: null }]
+    : chain.map((unit, index) => ({ n: numbers[index], unitId: unit.unitId, holds: unit.holds }));
+
+  // Fix batch B (owner 17-12): Unit 1 blank and the template's 2+ units — a Unit 1 figure, barcode or
+  // reorder figure typed goes on the template's FIRST (biggest) unit, as built; the row says so (a
+  // WARNING on the Unit 1 column), since a per-piece figure would land on the box.
+  if (templateRows && templateRows.length > 1) {
+    const unit1Keys = [
+      UNIT_KEYS.weight(1),
+      UNIT_KEYS.barcode(1),
+      PRICE_KEYS.cost(1),
+      ...ctx.levels.map((level) => PRICE_KEYS.price(1, level.slot)),
+      PRICE_KEYS.mrp(1),
+      PRICE_KEYS.min(1),
+      REORDER_KEYS.min,
+      REORDER_KEYS.max,
+      REORDER_KEYS.level,
+      REORDER_KEYS.qty,
+    ];
+    if (unit1Keys.some(filledCell)) {
+      const unit = templateRows[0].name;
+      const problem = add('WARNING', Code.UNIT1_FROM_TEMPLATE, UNIT_KEYS.unit(1), { unit });
+      if (!problem.line) {
+        problem.title = UNIT1_FROM_TEMPLATE_WORDS.title;
+        problem.line = UNIT1_FROM_TEMPLATE_WORDS.line.replace('{unit}', unit);
+        problem.todo = UNIT1_FROM_TEMPLATE_WORDS.todo;
+      }
+    }
+  }
+
+  // ── 6. barcodes (R3-6: one comma list per unit) ──────────────────────────────────────────
+  const codesOf = (n: 1 | 2 | 3) => barcodesOf(raw(UNIT_KEYS.barcode(n)));
+  // The item's main barcode = the base unit's first code, else the next unit up's (Q45).
+  const namedUnits: (1 | 2 | 3)[] = blockUnits.length > 0 ? blockUnits.map((u) => u.n) : ([1, 2, 3] as const).filter((n) => unitReads[n].kind === 'OK');
+  const mainN = [...namedUnits].reverse().find((n) => codesOf(n).length > 0) ?? null;
   const eanCodes: Record<string, unknown>[] = [];
   const seenInRow = new Set<string>();
   let mainBarcode: string | null = null;
-  for (const key of [MAIN_BARCODE_KEY, UNIT_KEYS.barcodes(1), UNIT_KEYS.barcodes(2), UNIT_KEYS.barcodes(3)]) {
-    let codes: string[];
-    if (key === MAIN_BARCODE_KEY) {
-      const shown = cellShown(raw(key));
-      if (/[,;]/.test(shown)) {
-        // Review fix 4: the main barcode is one code; a list belongs in More barcodes.
-        add('ERROR', Code.BARCODE_ONE_ONLY, key, { value: shown, more: columnOf(UNIT_KEYS.barcodes(1)) });
-        continue;
-      }
-      codes = shown ? [shown] : [];
-    } else {
-      codes = barcodesOf(raw(key));
-    }
-    for (const code of codes) {
+  for (const n of [1, 2, 3] as const) {
+    const key = UNIT_KEYS.barcode(n);
+    const unit = blockUnits.find((u) => u.n === n) ?? null;
+    codesOf(n).forEach((code, index) => {
+      const isMain = n === mainN && index === 0;
       const upper = code.toUpperCase();
       if (code.length > BARCODE_MAX) {
         add('ERROR', Code.TOO_LONG, key, { max: String(BARCODE_MAX) });
-        continue;
+        return;
       }
       if (seenInRow.has(upper)) {
         add('ERROR', Code.BARCODE_TWICE, key, { value: code });
-        continue;
+        return;
       }
       seenInRow.add(upper);
       register.barcodes.push(upper);
       const earlier = memory.barcodes.get(upper);
       const holder = ctx.holders.barcodes.get(upper);
       if (holder !== undefined) {
-        if (key === MAIN_BARCODE_KEY) {
+        if (isMain) {
           looksSame = true;
           duplicate = add('DUPLICATE', Code.LOOKS_SAME_BARCODE, key, { holder });
         } else {
@@ -645,19 +762,17 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
       } else if (earlier !== undefined) {
         add('ERROR', Code.BARCODE_TWICE_IN_FILE, key, { value: code, row: String(earlier) });
       }
-      if (key === MAIN_BARCODE_KEY) mainBarcode = code;
-      const unit = barcodeUnit[key];
+      if (isMain) mainBarcode = code;
       if (unit) {
-        eanCodes.push({
-          ean_unit_id: unit.unitId,
-          ean_code: code,
-          ean_sl_no: eanCodes.length + 1,
-          ean_is_default: eanCodes.length === 0,
-          ean_is_active: true,
-        });
+        eanCodes.push({ ean_unit_id: unit.unitId, ean_code: code, ean_is_default: isMain, ean_is_active: true });
       }
-    }
+    });
   }
+  // The main code first (the card's default row), then the others in unit order.
+  eanCodes.sort((a, b) => Number(b.ean_is_default) - Number(a.ean_is_default));
+  eanCodes.forEach((ean, index) => {
+    ean.ean_sl_no = index + 1;
+  });
 
   // ── 7. item code, SKU ────────────────────────────────────────────────────────────────────
   const uniqueText = (key: 'item_code' | 'item_sku', max: number, taken: Map<string, string>, seen: Map<string, number>) => {
@@ -682,7 +797,7 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   register.code = itemCode?.toLowerCase() ?? null;
   register.sku = itemSku?.toLowerCase() ?? null;
 
-  // ── 8. prices ────────────────────────────────────────────────────────────────────────────
+  // ── 8. prices (rev 3: R3-3 owner 17-12, R3-5, R3-7) ──────────────────────────────────────
   const priceTax = tax ? priceTaxOf(tax) : null;
   const moneyCell = (key: string): Prisma.Decimal | null => {
     const read = readDecimal(raw(key));
@@ -692,56 +807,153 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     }
     return read.kind === 'OK' ? new Prisma.Decimal(read.value) : null;
   };
-  /** A price pair: the twin worked out (filled TAX), PRICE_PAIR_DIFFER, or PRICE_BELOW_CESS. */
-  const pair = (priceKey: string, wotKey: string) => {
-    const result = pairOf(moneyCell(priceKey), moneyCell(wotKey), priceTax);
-    if (result.kind === 'BLANK') return null;
-    if (result.kind === 'DIFFER') {
-      add('ERROR', Code.PRICE_PAIR_DIFFER, priceKey, { twin: columnOf(wotKey), tax: tax?.name ?? '' });
-      marks[wotKey] = 'ERROR';
-      return null;
-    }
-    if (result.kind === 'BELOW_CESS') {
-      // Review fix 1: w/o tax would be below 0; the price table refuses it (chk_ipm_nonnegative).
-      add('ERROR', Code.PRICE_BELOW_CESS, priceKey, { value: money(result.price), cess: money(result.cess) });
-      return null;
-    }
-    if (result.worked === 'WOT') fill(wotKey, money(result.wot), 'TAX');
-    if (result.worked === 'PRICE') fill(priceKey, money(result.price), 'TAX');
-    return { price: result.price, wot: result.wot };
+  /** A switch (R3-5): Yes / No as typed; blank = `blank` (filled RULE); not Yes / No = YES_NO. */
+  const switchOf = (key: string, blank: boolean): boolean => {
+    const read = readYesNo(raw(key));
+    if (read.kind === 'OK') return read.value;
+    if (read.kind === 'INVALID') add('ERROR', Code.YES_NO, key, { value: read.shown });
+    else fill(key, blank ? 'Yes' : 'No', 'RULE');
+    return blank;
   };
-  const prices: Record<string, unknown>[] = [];
-  let baseCost: { price: Prisma.Decimal; wot: Prisma.Decimal } | null = null;
-  const pricedUnits = templateRows ? [chain[0]].filter(Boolean) : chain;
-  pricedUnits.forEach((unit, index) => {
-    const n = index === 0 ? 1 : unit === c2 ? 2 : 3;
-    let cost = pair(PRICE_KEYS.cost(n), PRICE_KEYS.costWot(n));
-    if (n === 1) {
-      baseCost = cost;
-    } else if (!cost && baseCost && !filledCell(PRICE_KEYS.cost(n)) && !filledCell(PRICE_KEYS.costWot(n))) {
-      // Decision 6: a blank Unit 2 / 3 cost = the base cost × holds.
-      const from: { price: Prisma.Decimal; wot: Prisma.Decimal } = baseCost;
-      cost = { price: round2(from.price.times(unit.holds)), wot: round2(from.wot.times(unit.holds)) };
-      fill(PRICE_KEYS.cost(n), money(cost.price), 'RULE');
-      fill(PRICE_KEYS.costWot(n), money(cost.wot), 'RULE');
+  const pricesWithTax = switchOf(SWITCH_KEYS.prices, true);
+  const costWithTax = switchOf(SWITCH_KEYS.cost, pricesWithTax);
+  /** The tip with a figure's other figure at the item's tax (Q44). */
+  const twinTip = (key: string, figure: Figure, typedWithTax: boolean) => {
+    if (!tax) return;
+    addTip(
+      key,
+      typedWithTax
+        ? tipText(Code.TIP_TWIN, { value: money(figure.wot), tax: tax.name }, 'without')
+        : tipText(Code.TIP_TWIN, { value: money(figure.price), tax: tax.name }, 'with'),
+    );
+  };
+  const zero = new Prisma.Decimal(0);
+  /**
+   * A figure through its switch: the twin worked out (and its tip unless `tip` is false), or
+   * PRICE_BELOW_CESS. A 0 is "not set" (decision 7): never judged, no twin, no tip.
+   */
+  const figureAt = (key: string, value: Prisma.Decimal, typedWithTax: boolean, tip = true): Figure | 'BAD' => {
+    if (value.isZero()) {
+      return { price: zero, wot: zero };
     }
-    const levels = ctx.levels.map((level) => ({
-      slot: level.slot,
-      key: PRICE_KEYS.price(n, level.slot),
-      pair: pair(PRICE_KEYS.price(n, level.slot), PRICE_KEYS.priceWot(n, level.slot)),
-    }));
-    const mrp = ctx.skipMrp ? null : moneyCell(PRICE_KEYS.mrp(n));
-    const min = moneyCell(PRICE_KEYS.min(n));
-    if (!cost && levels.every((level) => !level.pair) && !mrp && !min) {
+    const out = figureOf(value, typedWithTax, priceTax);
+    if (out.kind === 'BELOW_CESS') {
+      // Review fix 1: w/o tax would be below 0; the price table refuses it (chk_ipm_nonnegative).
+      add('ERROR', Code.PRICE_BELOW_CESS, key, { value: money(out.price), cess: money(out.cess) });
+      return 'BAD';
+    }
+    const result = { price: out.price, wot: out.wot };
+    if (tip && out.twinWorked) twinTip(key, result, typedWithTax);
+    return result;
+  };
+  /** A figure that is set: not 0 (decision 7). */
+  const isSet = (value: Prisma.Decimal | null | undefined): boolean => value !== null && value !== undefined && !value.isZero();
+  /** A typed cost / price cell: null = blank, 'BAD' = refused (its problem added). */
+  const typedFigure = (key: string, typedWithTax: boolean): Figure | null | 'BAD' => {
+    const value = moneyCell(key);
+    if (value === null) return filledCell(key) ? 'BAD' : null;
+    return figureAt(key, value, typedWithTax);
+  };
+
+  // The cost of each unit as typed; then (Q42, owner 17-12) a NAMED unit's blank (or 0) cost = its
+  // share of the nearest unit with a typed cost — above first (÷ the counts), else below (× the
+  // counts), from the typed figure, to the paisa. Selling prices, MRP and Min are never worked out.
+  const typedCost = new Map<number, Figure | null | 'BAD'>();
+  const typedValue = new Map<number, Prisma.Decimal>();
+  for (const unit of blockUnits) {
+    const value = moneyCell(PRICE_KEYS.cost(unit.n));
+    if (value === null) {
+      typedCost.set(unit.n, filledCell(PRICE_KEYS.cost(unit.n)) ? 'BAD' : null);
+      continue;
+    }
+    typedValue.set(unit.n, value);
+    typedCost.set(unit.n, figureAt(PRICE_KEYS.cost(unit.n), value, costWithTax));
+  }
+  // Fix batch A (owner 17-12): a per-unit cess is a flat sum on EVERY unit, so a cost typed WITH
+  // tax under such a tax is split WITHOUT tax (BOX w/o 102.68 → DZ 10.27, PCS 0.86, to the paisa),
+  // and each unit's with-tax figure is worked out by the card's per-line formula (rate % + cess
+  // per unit). A tax of rates only splits the typed figure as before (the same rule, no paisa drift).
+  // Follow-up (17-12): the split starts from the UNROUNDED w/o figure of the typed cost and is
+  // rounded to the paisa once, at the end, for each unit — going up never multiplies a rounded
+  // figure (PCS 6.00 with tax → BOX w/o 0.892857… × 120 = 107.14, not 0.89 × 120 = 106.80).
+  const splitWithoutTax = priceTax !== null && costWithTax && priceTax.cessQty.greaterThan(0);
+  const costOf = new Map<number, Figure | null>();
+  blockUnits.forEach((unit, index) => {
+    const own = typedCost.get(unit.n) ?? null;
+    // Owner 17-12 ~14:10: a typed 0 COST is a blank cell — worked out from the nearest typed cost
+    // like one (BOX 60, DZ 0 → DZ 6.00); with no cost to work from it stays "not set" (no cost).
+    const typedZero = own !== null && own !== 'BAD' && !isSet(typedValue.get(unit.n));
+    if (own !== null && !typedZero) {
+      costOf.set(unit.n, own === 'BAD' ? null : own);
       return;
     }
-    const zero = new Prisma.Decimal(0);
+    if (!unit.holds) {
+      costOf.set(unit.n, null);
+      return;
+    }
+    // Fix batch 3: a typed 0 is "not set" (decision 7) and is no source.
+    const hasTyped = (u: (typeof blockUnits)[number]) =>
+      u.holds !== null && isSet(typedValue.get(u.n)) && typedCost.get(u.n) !== 'BAD';
+    const above = blockUnits.slice(0, index).reverse().find(hasTyped);
+    const source = above ?? blockUnits.slice(index + 1).find(hasTyped);
+    if (!source) {
+      costOf.set(unit.n, null);
+      return;
+    }
+    const from = splitWithoutTax ? withoutTax(typedValue.get(source.n)!, priceTax!) : typedValue.get(source.n)!;
+    const share = shareOf(from, source.holds!, unit.holds);
+    const key = PRICE_KEYS.cost(unit.n);
+    const worked = splitWithoutTax ? figureAt(key, share.value, false, false) : figureAt(key, share.value, costWithTax, false);
+    // Fix batch 1: the cell shows the worked figure and says where it came from even when it is
+    // refused (BELOW_CESS), so the error never sits on an empty cell. The cell is in the switch's
+    // terms: with tax under "Cost with tax? Yes".
+    const shown = splitWithoutTax && worked !== 'BAD' ? worked.price : share.value;
+    fill(key, money(shown), 'RULE');
+    // The "worked out" line goes first, the twin's after it.
+    addTip(
+      key,
+      tipText(
+        Code.TIP_FROM_UNIT,
+        {
+          column: columnOf(PRICE_KEYS.cost(source.n)),
+          value: splitWithoutTax ? sourceShown(from, source.holds!, unit.holds, share.value) : money(from),
+          op: share.op,
+          count: ratioText(share.count),
+        },
+        splitWithoutTax ? 'without' : undefined,
+      ),
+    );
+    if (worked === 'BAD') {
+      costOf.set(unit.n, null);
+      return;
+    }
+    if (isSet(worked.price) || isSet(worked.wot)) twinTip(key, worked, costWithTax);
+    costOf.set(unit.n, worked);
+  });
+
+  const prices: Record<string, unknown>[] = [];
+  for (const unit of blockUnits) {
+    const n = unit.n;
+    const cost = costOf.get(n) ?? null;
+    const levels = ctx.levels.map((level) => {
+      const read = typedFigure(PRICE_KEYS.price(n, level.slot), pricesWithTax);
+      return { slot: level.slot, figure: read === 'BAD' ? null : read };
+    });
+    // MRP and Min price are always with tax (R3-5).
+    const mrp = ctx.skipMrp ? null : moneyCell(PRICE_KEYS.mrp(n));
+    const min = moneyCell(PRICE_KEYS.min(n));
+    // Fix batch 3: a 0 is "not set" (decision 7) — a unit whose figures are all 0 or blank gets no
+    // price line (a Decimal 0 is an object: `!mrp` never caught it).
+    const figureSet = (figure: Figure | null | undefined) => !!figure && (isSet(figure.price) || isSet(figure.wot));
+    if (!figureSet(cost) && !levels.some((level) => figureSet(level.figure)) && !isSet(mrp) && !isSet(min)) {
+      continue;
+    }
     const findings = priceFindings(
       {
         cost: cost?.price ?? zero,
         mrp: mrp ?? zero,
         min: min ?? zero,
-        levels: levels.map((level) => ({ slot: level.slot, price: level.pair?.price ?? zero })),
+        levels: levels.map((level) => ({ slot: level.slot, price: level.figure?.price ?? zero })),
       },
       { skipMrp: ctx.skipMrp, belowCost: ctx.belowCost },
     );
@@ -788,16 +1000,16 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
       ipm_is_active: true,
     };
     for (const level of levels) {
-      line[`ipm_sales_price_${level.slot}`] = (level.pair?.price ?? zero).toNumber();
-      line[`ipm_price_${level.slot}_wot`] = (level.pair?.wot ?? zero).toNumber();
+      line[`ipm_sales_price_${level.slot}`] = (level.figure?.price ?? zero).toNumber();
+      line[`ipm_price_${level.slot}_wot`] = (level.figure?.wot ?? zero).toNumber();
       line[`ipm_price_${level.slot}_markup_perc`] = markupOf(
-        level.pair?.price ?? zero,
-        level.pair?.wot ?? zero,
+        level.figure?.price ?? zero,
+        level.figure?.wot ?? zero,
         cost?.wot ?? zero,
       ).toNumber();
     }
     prices.push(line);
-  });
+  }
 
   // ── 9. reorder ───────────────────────────────────────────────────────────────────────────
   const reorders: Record<string, unknown>[] = [];
@@ -842,10 +1054,15 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     } else if (level.greaterThan(0) && (level.lessThan(min) || (max.greaterThan(0) && level.greaterThan(max)))) {
       add('ERROR', Code.REORDER_LEVEL, REORDER_KEYS.level, { level: level.toString() });
     }
-    if (base) {
+    // Fix batch C (owner 17-12): the file's Min / Max / Reorder level / Reorder qty are in Unit 1 (the
+    // biggest unit, the one bought in; on template units its first row), and the row is saved on
+    // that unit as the card's Reorder tab does (any unit of the item): Reorder → PO, the PO line
+    // and the AI stock view read ir_uc_unit_id with its to-base factor.
+    const reorderUnitId = blockUnits.find((unit) => unit.n === 1)?.unitId ?? null;
+    if (baseUnit && reorderUnitId) {
       reorders.push({
         ir_branch_id: ctx.branchId,
-        ir_unit_id: base.id,
+        ir_unit_id: reorderUnitId,
         ir_godown_id: godownId,
         ir_sl_no: 1,
         ir_min_level: min.toNumber(),
@@ -922,14 +1139,7 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
       plain.item_food_type = own.value;
     }
   } else if (food) plain.item_food_type = food.value;
-  // Stock policy: only Normal (an imported item has no recipe; coordinator 14-12).
-  const policy = word('item_stock_policy', STOCK_POLICY_WORDS, (text) =>
-    STOCK_POLICY_WORDS.find((w) => w.value === text.trim().toUpperCase()),
-  );
-  if (policy === undefined) {
-    if (ctx.defaults.policyNotNormal) fill('item_stock_policy', STOCK_POLICY_ALL_WORDS.NORMAL, 'RULE');
-    else templateOr('item_stock_policy');
-  }
+  // Stock policy: no column (R3-8); always Normal (an imported item has no recipe; coordinator 14-12).
   plain.item_stock_policy = 'NORMAL';
 
   const text = (key: string, max: number) => {
@@ -944,7 +1154,7 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   text('item_label_note', 500);
 
   // ── 11. the save's object ────────────────────────────────────────────────────────────────
-  if (!group || !brand || !tax || !hsn || !base) {
+  if (!group || !brand || !tax || !hsn || !baseUnit) {
     return outcome(null);
   }
   const dto: Record<string, unknown> = {
@@ -961,7 +1171,7 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     item_default_tax_id: tax.id,
     item_hsn_code: hsn,
     item_track_preset_id: presetId,
-    item_base_unit_id: base.id,
+    item_base_unit_id: baseUnit.id,
     ...plain,
     item_default_barcode: mainBarcode ?? (eanCodes[0]?.ean_code as string | undefined) ?? null,
     unit_conversions: unitConversions,

@@ -5,6 +5,7 @@ import {
   FOOD_TYPE_WORDS,
   ITC_WORDS,
   STOCK_POLICY_ALL_WORDS,
+  SWITCH_KEYS,
   UNIT_KEYS,
   YESNO_ATTRIBUTES,
 } from './item-import.columns';
@@ -223,7 +224,7 @@ export function templateHeaderOf(specs: readonly ImportColumnSpec[]) {
 /**
  * The check answer's `defaults[]`: every visible column but the name, in file order, with what a
  * blank cell takes (the template's, else the card's start, else nothing), then the two template
- * values with no column (Inclusive of tax; Stock policy when it has no column).
+ * values with no column (Inclusive of tax; Stock policy, which has no column since rev 3).
  */
 export function defaultsList(defaults: ItemImportDefaults, specs: readonly ImportColumnSpec[]): ImportDefaultEntry[] {
   const out: ImportDefaultEntry[] = [];
@@ -250,6 +251,13 @@ export function defaultsList(defaults: ItemImportDefaults, specs: readonly Impor
     const card = cardStartDisplay(key);
     if (card) {
       return { key, header, value: card.value, display: card.display, source: 'CARD' };
+    }
+    // Rev 3 (R3-5): a blank "Prices with tax?" is Yes; a blank "Cost with tax?" follows it.
+    if (key === SWITCH_KEYS.prices) {
+      return { key, header, value: true, display: 'Yes', source: 'CARD' };
+    }
+    if (key === SWITCH_KEYS.cost) {
+      return { key, header, value: null, display: 'As Prices with tax?', source: 'CARD' };
     }
     if (key === 'ro_type') {
       return { key, header, value: 'Purchase', display: 'Purchase', source: 'CARD' };

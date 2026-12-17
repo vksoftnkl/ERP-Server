@@ -1,4 +1,6 @@
+import { HttpException } from '@nestjs/common';
 import { ItemImportController } from './item-import.controller';
+import { assertNotOldTemplate } from './item-import.service';
 
 const SCOPE = { companyId: '019c8ea6-19e9-78a8-b15f-749e1cde7292', branchId: '019c8ea7-b0f5-72d5-96a5-1abfc80cc8ab' };
 const FILE = { buffer: Buffer.from('Item name\nA'), originalname: 'items.csv' };
@@ -54,5 +56,20 @@ describe('ItemImportController (plan rev 2 §4.1)', () => {
     response.setHeader.mockClear();
     await controller.problemFile({ ...SCOPE, fileHash: 'a'.repeat(64), problems: '[]' }, response as never, FILE);
     expect(response.setHeader).toHaveBeenCalledWith('Content-Disposition', 'attachment; filename="my-file-1--problems.xlsx"');
+  });
+
+  it('fix batch 5: OLD_TEMPLATE names the column and the sheet, never a sheets list (no Sheet box to offer)', () => {
+    const sheet = { sheet: 'Items', sheets: ['Items', 'How to fill', 'Lists'], headers: ['Item name *', 'Base unit *'], rows: [] };
+    let caught: unknown = null;
+    try {
+      assertNotOldTemplate(sheet as never);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(HttpException);
+    const body = (caught as HttpException).getResponse() as { errors: { code: string; params: Record<string, unknown> }[] };
+    expect(body.errors[0]).toMatchObject({ code: 'ITEM_IMPORT_OLD_TEMPLATE', params: { column: 'Base unit *', sheet: 'Items' } });
+    expect(body.errors[0].params).not.toHaveProperty('sheets');
+    expect(() => assertNotOldTemplate({ ...sheet, headers: ['Item name *', 'Unit 1 *'] } as never)).not.toThrow();
   });
 });

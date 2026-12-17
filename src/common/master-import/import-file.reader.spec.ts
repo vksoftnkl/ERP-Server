@@ -225,3 +225,66 @@ describe('import file reader (Customer Import plan rev 3 §5.1)', () => {
     expect(read.sheet.rows).toHaveLength(1);
   });
 });
+
+describe('import file reader: two header rows (Item Import rev 3 R3-9, opt-in)', () => {
+  const TWO = { ...OPTIONS, defaultSheet: 'Items', isDataSheet: (headers: readonly string[]) => headers.includes('Item name'), headerRows: 2 as const };
+
+  it('a band in row 1 and the names in row 2: the names are read, data from row 3, headerRow 2', async () => {
+    const buffer = await xlsx((wb) => {
+      const ws = wb.addWorksheet('Items');
+      ws.addRow(['ITEM', null, 'UNIT 1']);
+      ws.addRow(['Item name', 'Item group', 'Unit 1']);
+      ws.addRow(['ZT Dal', 'Pulses', 'BAG']);
+      ws.addRow([]);
+      ws.addRow(['ZT Rice', null, 'KG']);
+    });
+    const read = await readImportFile({ buffer, originalname: 'i.xlsx' }, TWO);
+    expect(read.sheet.headerRow).toBe(2);
+    expect(read.sheet.headers).toEqual(['Item name', 'Item group', 'Unit 1']);
+    expect(read.sheet.rows.map((r) => [r.rowNo, r.cells.get(0)])).toEqual([
+      [3, 'ZT Dal'],
+      [5, 'ZT Rice'],
+    ]);
+  });
+
+  it('names typed in row 1 (no band) are still read, headerRow 1', async () => {
+    const buffer = await xlsx((wb) => {
+      const ws = wb.addWorksheet('Items');
+      ws.addRow(['Item name', 'Unit 1']);
+      ws.addRow(['ZT Dal', 'BAG']);
+    });
+    const read = await readImportFile({ buffer, originalname: 'i.xlsx' }, TWO);
+    expect(read.sheet.headerRow).toBe(1);
+    expect(read.sheet.headers).toEqual(['Item name', 'Unit 1']);
+    expect(read.sheet.rows.map((r) => r.rowNo)).toEqual([2]);
+  });
+
+  it('a CSV with a band line, and a workbook whose banded sheet has another name (found by row 2)', async () => {
+    const csv = Buffer.from('ITEM,,UNIT 1\nItem name,Item group,Unit 1\nZT Dal,Pulses,BAG\n', 'utf8');
+    const read = await readImportFile({ buffer: csv, originalname: 'i.csv' }, TWO);
+    expect(read.sheet.headerRow).toBe(2);
+    expect(read.sheet.headers).toEqual(['Item name', 'Item group', 'Unit 1']);
+    expect(read.sheet.rows.map((r) => [r.rowNo, r.cells.get(2)])).toEqual([[3, 'BAG']]);
+    const renamed = await xlsx((wb) => {
+      wb.addWorksheet('Notes').addRow(['x']);
+      const ws = wb.addWorksheet('My items');
+      ws.addRow(['ITEM']);
+      ws.addRow(['Item name']);
+      ws.addRow(['ZT Dal']);
+    });
+    const found = await readImportFile({ buffer: renamed, originalname: 'i.xlsx' }, TWO);
+    expect([found.sheet.sheet, found.sheet.headerRow, found.sheet.rows.length]).toEqual(['My items', 2, 1]);
+  });
+
+  it('without the option nothing changes: row 1 is the header and no headerRow key is set', async () => {
+    const buffer = await xlsx((wb) => {
+      const ws = wb.addWorksheet('Customers');
+      ws.addRow(['BAND']);
+      ws.addRow(['Customer name']);
+    });
+    const read = await readImportFile({ buffer, originalname: 'c.xlsx' }, OPTIONS);
+    expect(read.sheet.headers).toEqual(['BAND']);
+    expect(read.sheet.rows.map((r) => r.rowNo)).toEqual([2]);
+    expect('headerRow' in read.sheet).toBe(false);
+  });
+});

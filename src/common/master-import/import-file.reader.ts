@@ -36,6 +36,24 @@ export interface ImportReadOptions {
    * from a "Notes" sheet in front of it.
    */
   isDataSheet?: (headers: readonly string[]) => boolean;
+  /**
+   * Item Import rev 3 (R3-9), opt-in: 2 = the template has a band row above the column names. The
+   * names are then read from row 2 when `isDataSheet(row 2)`, else from row 1 (a .csv, a file whose
+   * band row was deleted, a file from other software); the data starts on the row after them. The
+   * sheet fallback looks at rows 1 and 2. Absent / 1 = one header row, row 1 (Customer, Supplier).
+   */
+  headerRows?: 1 | 2;
+}
+
+/**
+ * Which row holds the column names (1 or 2), from the first two rows of a sheet. Row 2 only when
+ * two header rows are asked for and row 2 really is the header row (`isDataSheet`).
+ */
+export function headerRowOf(
+  options: Pick<ImportReadOptions, 'headerRows' | 'isDataSheet'>,
+  row2: () => readonly string[],
+): 1 | 2 {
+  return options.headerRows === 2 && options.isDataSheet !== undefined && options.isDataSheet(row2()) ? 2 : 1;
 }
 
 /** sha256 of the bytes, hex: ties row numbers to the file that was checked. */
@@ -251,10 +269,10 @@ function capRows(rows: ImportSheetRow[], options: ImportReadOptions, sheet: stri
   }
 }
 
-/** Row 1 of a sheet, as typed (trimmed), by 0-based column index; a gap is ''. */
-function headersOf(worksheet: ExcelJS.Worksheet): string[] {
+/** Row 1 (or `rowNumber`) of a sheet, as typed (trimmed), by 0-based column index; a gap is ''. */
+function headersOf(worksheet: ExcelJS.Worksheet, rowNumber = 1): string[] {
   const headers: string[] = [];
-  worksheet.getRow(1).eachCell({ includeEmpty: false }, (cell, colNumber) => {
+  worksheet.getRow(rowNumber).eachCell({ includeEmpty: false }, (cell, colNumber) => {
     headers[colNumber - 1] = headerText(rawOfExcelValue(cell.value));
   });
   for (let i = 0; i < headers.length; i += 1) {
@@ -292,15 +310,20 @@ async function readXlsx(buffer: Buffer, options: ImportReadOptions): Promise<Imp
     }
   } else {
     const isDataSheet = options.isDataSheet;
+    // Rev 3 (R3-9): with two header rows the names may sit in row 2, under the band.
+    const looksLikeData = (ws: ExcelJS.Worksheet) =>
+      isDataSheet !== undefined && (isDataSheet(headersOf(ws)) || (options.headerRows === 2 && isDataSheet(headersOf(ws, 2))));
     worksheet =
       workbook.worksheets.find((ws) => ws.name.trim().toLowerCase() === options.defaultSheet.toLowerCase()) ??
-      (isDataSheet ? workbook.worksheets.find((ws) => isDataSheet(headersOf(ws))) : undefined) ??
+      (isDataSheet ? workbook.worksheets.find(looksLikeData) : undefined) ??
       workbook.worksheets[0];
   }
-  const headers = headersOf(worksheet);
+  const picked = worksheet;
+  const headerRow = headerRowOf(options, () => headersOf(picked, 2));
+  const headers = headersOf(worksheet, headerRow);
   const rows: ImportSheetRow[] = [];
   worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-    if (rowNumber === 1) {
+    if (rowNumber <= headerRow) {
       return;
     }
     const cells = new Map<number, RawCell>();
@@ -315,7 +338,14 @@ async function readXlsx(buffer: Buffer, options: ImportReadOptions): Promise<Imp
     }
   });
   capRows(rows, options, worksheet.name, sheets);
-  return { fileType: 'XLSX', sheets, sheet: worksheet.name, headers, rows };
+  return {
+    fileType: 'XLSX',
+    sheets,
+    sheet: worksheet.name,
+    headers,
+    rows,
+    ...(options.headerRows === 2 ? { headerRow } : {}),
+  };
 }
 
 function readCsvFile(buffer: Buffer, fileName: string, options: ImportReadOptions): ImportSheet {
@@ -327,9 +357,11 @@ function readCsvFile(buffer: Buffer, fileName: string, options: ImportReadOption
     refuse(422, `${options.codePrefix}_CSV_NOT_UTF8`, 'The CSV file is not UTF-8');
   }
   const records = parseCsv(text);
-  const headers = (records[0] ?? []).map((cell) => cell.trim());
+  // Rev 3 (R3-9): the same rule as a workbook, names in record 2 when it is the header row.
+  const headerRow = headerRowOf(options, () => (records[1] ?? []).map((cell) => cell.trim()));
+  const headers = (records[headerRow - 1] ?? []).map((cell) => cell.trim());
   const rows: ImportSheetRow[] = [];
-  for (let i = 1; i < records.length; i += 1) {
+  for (let i = headerRow; i < records.length; i += 1) {
     const cells = new Map<number, RawCell>();
     records[i].forEach((cell, index) => {
       if (cell.trim() !== '') {
@@ -344,7 +376,7 @@ function readCsvFile(buffer: Buffer, fileName: string, options: ImportReadOption
   // answered under (the file's base name) is cut to the DTO's 255 so the screen can send it back.
   const sheet = (fileName.replace(/\.[^.]*$/, '') || 'CSV').slice(0, 255);
   capRows(rows, options, sheet, [sheet]);
-  return { fileType: 'CSV', sheets: [sheet], sheet, headers, rows };
+  return { fileType: 'CSV', sheets: [sheet], sheet, headers, rows, ...(options.headerRows === 2 ? { headerRow } : {}) };
 }
 
 /** Reads the upload into one sheet, or refuses the whole request. */

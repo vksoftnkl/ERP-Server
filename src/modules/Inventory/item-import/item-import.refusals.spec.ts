@@ -34,15 +34,16 @@ const dto = (over: Record<string, unknown> = {}) =>
     item_base_unit_id: 'u-pcs',
     item_default_barcode: 'M100',
     unit_conversions: [
-      { iuc_unit_id: 'u-case', iuc_to_base_factor: 288 },
-      { iuc_unit_id: 'u-box', iuc_to_base_factor: 24 },
-      { iuc_unit_id: 'u-pcs', iuc_to_base_factor: 1, iuc_is_base_unit: true },
+      { iuc_unit_id: 'u-case', iuc_unit_slno: 1, iuc_to_base_factor: 288 },
+      { iuc_unit_id: 'u-box', iuc_unit_slno: 2, iuc_to_base_factor: 24 },
+      { iuc_unit_id: 'u-pcs', iuc_unit_slno: 3, iuc_to_base_factor: 1, iuc_is_base_unit: true },
     ],
     ean_codes: [{ ean_code: 'M100' }, { ean_code: 'X200' }, { ean_code: 'b300' }],
     prices: [],
     ...over,
   }) as unknown as SaveItemCompositeDto;
-const values = { u1_barcode: 'M100', u1_barcodes: 'X200', u2_barcodes: 'B300, C400' };
+// Rev 3: one comma list per unit (R3-6), Unit 1 = the biggest (CASE), Unit 3 = the base (PCS).
+const values = { u1_barcode: 'X200', u2_barcode: 'B300, C400', u3_barcode: 'M100' };
 
 describe('Item Import: a refused save as row problems (review fix batch 14-12)', () => {
   beforeAll(() => setErrorWording([], null));
@@ -59,9 +60,9 @@ describe('Item Import: a refused save as row problems (review fix batch 14-12)',
       {
         severity: 'ERROR',
         code: 'ITEM_IMPORT_BARCODE_TAKEN',
-        field: 'u2_barcodes',
-        column: 'Unit 2 barcodes',
-        params: { column: 'Unit 2 barcodes', value: 'b300', holder: 'ZT-II Other' },
+        field: 'u2_barcode',
+        column: 'Unit 2 barcode',
+        params: { column: 'Unit 2 barcode', value: 'b300', holder: 'ZT-II Other' },
       },
     ]);
     // Nobody holds any code now (taken and freed again): ROW_FAILED with the server's words.
@@ -75,7 +76,7 @@ describe('Item Import: a refused save as row problems (review fix batch 14-12)',
     ]);
   });
 
-  it('the taken name / main barcode / code keep their mapping, the holder read by its own key', async () => {
+  it('the taken name / main barcode (on the cell it was typed in) / code keep their mapping, the holder read by its own key', async () => {
     const holders = holdersOf({
       names: new Map([['zt-ii refused', { name: 'ZT-II Refused', createdOn: new Date('2026-12-01T06:00:00Z') }]]),
       barcodes: new Map([
@@ -96,7 +97,7 @@ describe('Item Import: a refused save as row problems (review fix batch 14-12)',
     );
     expect(problems.map((p) => [p.code, p.severity, p.field, p.params])).toEqual([
       ['ITEM_IMPORT_ALREADY_ITEM', 'DUPLICATE', 'item_name_en', { column: 'Item name', addedOn: '01/12/2026' }],
-      ['ITEM_IMPORT_BARCODE_TAKEN', 'ERROR', 'u1_barcode', { column: 'Barcode', value: 'M100', holder: 'ZT-II Holder' }],
+      ['ITEM_IMPORT_BARCODE_TAKEN', 'ERROR', 'u3_barcode', { column: 'Unit 3 barcode', value: 'M100', holder: 'ZT-II Holder' }],
       ['ITEM_IMPORT_VALUE_TAKEN', 'ERROR', 'item_code', { column: 'Item code', value: 'C-1', holder: 'ZT-II Coded' }],
     ]);
   });
@@ -108,7 +109,7 @@ describe('Item Import: a refused save as row problems (review fix batch 14-12)',
       {
         dto: dto({
           prices: [
-            { ipm_uc_unit_id: 'u-pcs', ipm_cost_price: 3, ipm_cost_wot: -1.79, ipm_sales_price_a: 10, ipm_price_a_wot: 4.46 },
+            { ipm_uc_unit_id: 'u-case', ipm_cost_price: 3, ipm_cost_wot: -1.79, ipm_sales_price_a: 10, ipm_price_a_wot: 4.46 },
             { ipm_uc_unit_id: 'u-box', ipm_cost_price: 72, ipm_cost_wot: 59.82, ipm_sales_price_b: 4.5, ipm_price_b_wot: -0.45 },
           ],
         }),
@@ -118,8 +119,8 @@ describe('Item Import: a refused save as row problems (review fix batch 14-12)',
     );
     expect(loadHolders).not.toHaveBeenCalled();
     expect(problems.map((p) => [p.code, p.field, p.params])).toEqual([
-      ['ITEM_IMPORT_PRICE_BELOW_CESS', 'u1_cost', { column: 'Cost', value: '3.00', cess: '5.00' }],
-      ['ITEM_IMPORT_PRICE_BELOW_CESS', 'u2_price_b', { column: 'Unit 2 Retail price', value: '4.50', cess: '5.00' }],
+      ['ITEM_IMPORT_PRICE_BELOW_CESS', 'u1_cost', { column: 'Unit 1 cost', value: '3.00', cess: '5.00' }],
+      ['ITEM_IMPORT_PRICE_BELOW_CESS', 'u2_price_b', { column: 'Unit 2 Retail', value: '4.50', cess: '5.00' }],
     ]);
     // Nothing below 0 to point at: ROW_FAILED with the server's words, as before.
     const unknown = await problemsOfRefusal(
