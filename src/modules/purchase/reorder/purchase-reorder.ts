@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Injectable, Post, Query, Version } from '@nestjs/common';
 import { businessTodayFor } from '../../txn-date/business-day';
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ArrayMinSize, IsArray, IsBoolean, IsDateString, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, ValidateNested } from 'class-validator';
 import { Prisma } from '@prisma/client';
 import { API_VERSION } from 'src/common/constants/api-version';
@@ -27,12 +27,22 @@ import { PURCHASE_ORDER_MENU_ID, PurchaseOrderService, type SavePurchaseOrderDto
  */
 export const REORDER_MENU_ID = 296;
 
+/** Query-string boolean read from the RAW value ("false" must not become true). Missing / empty → undefined. */
+export function queryBool(raw: unknown): boolean | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw === 'boolean') return raw;
+  const t = String(raw).trim().toLowerCase();
+  if (t === 'false' || t === '0') return false;
+  if (t === 'true' || t === '1') return true;
+  return raw as never; // anything else: left for @IsBoolean to refuse
+}
+
 export class ReorderQueryDto {
   @ApiProperty() @IsUUID() companyId!: string;
   @ApiProperty() @IsUUID() branchId!: string;
   @ApiPropertyOptional({ description: 'Only the items this supplier is the suggested one for.' }) @IsOptional() @IsUUID() supplierId?: string;
   @ApiPropertyOptional({ description: 'true (default): only items at / below their level. false: every reorder row.' })
-  @IsOptional() @Type(() => Boolean) @IsBoolean() belowOnly?: boolean;
+  @IsOptional() @Transform(({ obj }: { obj: Record<string, unknown> }) => queryBool(obj.belowOnly)) @IsBoolean() belowOnly?: boolean;
 }
 export class ReorderRowDto {
   @ApiProperty() @IsUUID() itemId!: string;
@@ -56,7 +66,7 @@ export class PurchaseReorderService {
   constructor(private readonly prisma: PrismaService, private readonly orders: PurchaseOrderService) {}
 
   async suggestions(q: ReorderQueryDto) {
-    const belowOnly = q.belowOnly !== false && String(q.belowOnly) !== 'false';
+    const belowOnly = q.belowOnly !== false;
     const rows = await this.prisma.$queryRaw<Record<string, unknown>[]>`
       WITH used AS (
         SELECT gri.gri_src_item_id AS id, SUM((gri.gri_received_qty + gri.gri_damaged_qty) * gri.gri_to_base_factor) AS q
