@@ -32,7 +32,7 @@ import { loadPurchaseChargeMasters, purchaseChargeInput, type PurchaseChargeMast
 import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
   allocateDocNumber, assertBillsUnsettled, assertNoLiveReturns, assertShortagesUntouched, numberTextileBatches, payeeLedgers, raiseBillRow, writeTextileDetails, statusLog, voucherTypeId, withdrawBillRows,
-  shelfLifeIssues, refuseDocNumberClash, refuseOtherBranchResave,
+  shelfLifeIssues, refuseDocNumberClash, refuseOtherBranchResave, otherBranchRefusals,
 } from '../common/purchase-doc.helpers';
 import type { SavePurchaseInvoiceDto, PurchaseInvoiceLineDto, CancelPurchaseInvoiceDto, GrnLinesQueryDto, PurchaseInvoiceHoldDto, PurchaseTransportDto } from './dto/save-purchase-invoice.dto';
 import { checkLines, type LineCheck, type LineFact, type PurIssue } from './purchase-invoice-checks';
@@ -348,13 +348,15 @@ export class PurchaseInvoiceService {
     const db = this.prisma as unknown as Tx;
     // txn date rule P2-2: the date refusals of a save are LISTED (never thrown), first in refusals[]; before prepare (it drops GRN lines' allocs)
     const stored = dto.header.piId
-      ? await db.purInvoice.findFirst({ where: { piId: dto.header.piId, piAccYear: dto.header.accYear, piIsDeleted: false }, select: { piCompanyId: true, piBranchId: true } })
+      ? await db.purInvoice.findFirst({ where: { piId: dto.header.piId, piAccYear: dto.header.accYear, piIsDeleted: false }, select: { piCompanyId: true, piBranchId: true, piRefno: true } })
       : null;
+    // owner 16-12 (A): another company's / branch's bill is the save's 409 PUR_DOC_OTHER_BRANCH — listed here, first
+    const otherBranch = await otherBranchRefusals(db, stored && { companyId: stored.piCompanyId, branchId: stored.piBranchId, refno: stored.piRefno }, dto.header);
     const dates = this.dateIssues(await this.saveDateRefusals(db, dto, stored, this.requestContext.getUserId() ?? ''), dto);
     const p = await this.prepare(db, dto);
     p.settings = await loadPurchaseSettings(db, dto.header.companyId, dto.header.branchId);
     const { issues, checks } = await this.collectIssues(db, dto, p, p.settings);
-    return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: [...dates, ...issues.filter((x) => x.level === 'REFUSE')],
+    return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: [...otherBranch, ...dates, ...issues.filter((x) => x.level === 'REFUSE')],
              // Pending GRNs S-D: the GRNs the post will move from SUPPLIER NOT KNOWN to this supplier (the Post confirm names them)
              repointGrns: repointGrnsOf(p.grn.values(), p.placeholder?.id, dto.header.supplierId) };
   }

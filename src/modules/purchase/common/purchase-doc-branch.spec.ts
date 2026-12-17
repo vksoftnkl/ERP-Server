@@ -1,6 +1,6 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { isOtherBranchResave, refuseOtherBranchResave } from './purchase-doc.helpers';
+import { isOtherBranchResave, otherBranchRefusals, otherBranchResaveProblem, refuseOtherBranchResave } from './purchase-doc.helpers';
 import { PUR } from './purchase.errors';
 import { PurchaseInvoiceService } from '../invoice/purchase-invoice.service';
 import { PurchaseOrderService } from '../order/purchase-order';
@@ -212,5 +212,174 @@ describe('GRN post with no supplier from another branch', () => {
                                lines: [{ lineNo: 1, itemId: 'i', uomId: 'u', receivedQty: 1, rate: 10 }] } as never).catch((x: unknown) => x) as HttpException;
     expect((e.getResponse() as { errors: { code: string }[] }).errors[0].code).toBe('PUR_DOC_OTHER_BRANCH');
     expect(db.transactions).not.toHaveBeenCalled();
+  });
+});
+
+// ── /validate lists it (the dry check the screens call before Save / Post) ────────────────────────────────────────────────
+// Owner 16-12 (A), follow-up: a validate request naming a STORED document of another company / branch lists the save's
+// PUR_DOC_OTHER_BRANCH as ONE REFUSE entry of refusals[] (first: the save refuses it before anything else), never thrown;
+// nothing is written; new documents are not judged.
+
+describe('otherBranchResaveProblem / otherBranchRefusals (the non-throwing side)', () => {
+  const db = () => ({ $queryRaw: jest.fn(async () => [{ name: BRANCH_NAME }]) });
+  const stored = { companyId: CO, branchId: BR, refno: ' PO/2026-2027/D14/00007' };
+  const message = `PO/2026-2027/D14/00007 belongs to ${BRANCH_NAME}. Nothing was saved: open it in that branch to change it.`;
+
+  it('its own company / branch (any case): null / [], nothing read', async () => {
+    const d = db();
+    await expect(otherBranchResaveProblem(d as never, stored, { companyId: CO.toUpperCase(), branchId: BR.toUpperCase() })).resolves.toBeNull();
+    await expect(otherBranchRefusals(d as never, stored, { companyId: CO, branchId: BR })).resolves.toEqual([]);
+    expect(d.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('a new document (no stored row): [], nothing read', async () => {
+    const d = db();
+    await expect(otherBranchRefusals(d as never, null, { companyId: CO2, branchId: BR2 })).resolves.toEqual([]);
+    expect(d.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('another branch: the save\'s detail (same wording) and ONE REFUSE strip entry, lineNo null, needsRight null', async () => {
+    await expect(otherBranchResaveProblem(db() as never, stored, { companyId: CO, branchId: BR2 })).resolves
+      .toEqual({ field: 'request', code: 'PUR_DOC_OTHER_BRANCH', message, params: { doc: 'PO/2026-2027/D14/00007', branch: BRANCH_NAME } });
+    await expect(otherBranchRefusals(db() as never, stored, { companyId: CO2, branchId: BR })).resolves
+      .toEqual([{ code: 'PUR_DOC_OTHER_BRANCH', level: 'REFUSE', lineNo: null, field: 'request', message, needsRight: null,
+                  params: { doc: 'PO/2026-2027/D14/00007', branch: BRANCH_NAME } }]);
+  });
+
+  it('the save throws exactly what validate lists (one wording)', async () => {
+    const e = await refuseOtherBranchResave(db() as never, stored, { companyId: CO, branchId: BR2 }).catch((x: unknown) => x) as HttpException;
+    const listed = await otherBranchResaveProblem(db() as never, stored, { companyId: CO, branchId: BR2 });
+    expect(e.getResponse()).toEqual({ success: false, message, errors: [listed] });
+  });
+});
+
+type Refusal = { code: string; level: string; lineNo: number | null; field: string; message: string; needsRight: string | null; params?: Record<string, unknown> };
+interface ValidateHarness { run: (request: { companyId: string; branchId: string }, isNew?: boolean) => Promise<{ refusals: Refusal[] } & Record<string, unknown>>;
+                            writes: jest.Mock[]; branchReads: () => number; storedReads: () => number; locks: () => number; rest: string }
+
+/**
+ * A fake database for /validate: the stored row (in BR of CO) by findFirst or (GRN) storedGrnDates, the branch name, and the
+ * PO's figures (compute runs for real). The steps after the guard (dates, prepare, the strip) are stubbed clean, so refusals[]
+ * holds only what the guard adds. Every write is a spy that fails the test if reached.
+ */
+function validateDb(rowModel: string, stored: Record<string, unknown>, grnRefno?: string) {
+  let branchReads = 0, grnReads = 0, locks = 0;
+  const $queryRaw: jest.Mock = jest.fn(async (a: unknown, ...values: unknown[]) => {
+    const text = textOf(a);
+    if (text.includes('FOR UPDATE') || values.some((v) => (v as { sql?: string } | null)?.sql === 'FOR UPDATE')) locks++;
+    if (text.includes('br_name AS name')) { branchReads++; return [{ name: BRANCH_NAME }]; }
+    if (text.includes('FROM purchase.pur_grn WHERE grn_id')) {
+      grnReads++;
+      return [{ status: 'DRAFT', company_id: CO, branch_id: BR, acc_year: YR, refno: grnRefno, doc_date: '2026-12-16', challan_date: null, ewb_date: null }];
+    }
+    if (text.includes('FROM purchase.suppliers')) return [{ sup_id: 's', sup_name: 'ZT-PUR Supplier', sup_state_code: '33', sup_gst_type: 'REGULAR', sup_gst_no: null, sup_credit_days: 0, sup_company_id: null }];
+    if (text.includes('FROM public.branch_master')) return [{ state: '33' }];
+    if (text.includes('FROM inventory.item_unit_conversion iuc')) return [{ iuc_id: 'u', iuc_item_id: 'i', iuc_to_base_factor: new Prisma.Decimal(1), base_iuc_id: 'u', item_default_tax_id: null, item_hsn_code: null, item_name: 'x' }];
+    return [];
+  });
+  const fail = () => jest.fn().mockRejectedValue(new Error('WRITE_REACHED'));
+  const row = { findFirst: jest.fn().mockResolvedValue(stored), create: fail(), update: fail(), upsert: fail(), deleteMany: fail() };
+  const prisma = { $queryRaw, $executeRaw: fail(), $transaction: fail(), [rowModel]: row };
+  return { prisma, writes: [row.create, row.update, row.upsert, row.deleteMany, prisma.$executeRaw, prisma.$transaction],
+           branchReads: () => branchReads, storedReads: () => row.findFirst.mock.calls.length + grnReads, locks: () => locks };
+}
+
+/** Stub a (private) step of a service: what the guard's tests do not judge. */
+const stub = (svc: object, method: string, value: unknown) =>
+  jest.spyOn(svc as unknown as Record<string, (...a: unknown[]) => unknown>, method).mockImplementation(() => value);
+const asyncStub = (svc: object, method: string, value: unknown) => stub(svc, method, Promise.resolve(value));
+const Z = new Prisma.Decimal(0);
+
+const validateKinds: [string, string, () => ValidateHarness][] = [
+  ['Purchase Invoice /invoices/validate', 'PUR/2026-2027/D14/00011', () => {
+    const db = validateDb('purInvoice', { piCompanyId: CO, piBranchId: BR, piRefno: 'PUR/2026-2027/D14/00011' });
+    const svc = new PurchaseInvoiceService(db.prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, {} as never, noDates);
+    asyncStub(svc, 'saveDateRefusals', []);
+    asyncStub(svc, 'prepare', { grn: new Map(), placeholder: null });
+    asyncStub(svc, 'collectIssues', { issues: [], checks: new Map() });
+    stub(svc, 'calcPayload', { header: {}, lines: [], totals: {} });
+    return { ...db, rest: 'totals',
+             run: (r, isNew) => svc.preview({ header: { ...head(r), ...(isNew ? {} : { piId: DOC }), supplierId: 's', supplierInvNo: 'INV-1', supplierInvDate: '2026-12-16' }, lines: [], charges: [] } as never) as never };
+  }],
+  ['Purchase Order /orders/validate', 'PO/2026-2027/D14/00011', () => {
+    const db = validateDb('purOrder', { poCompanyId: CO, poBranchId: BR, poRefno: 'PO/2026-2027/D14/00011' });
+    const svc = new PurchaseOrderService(db.prisma as never, ctx, {} as never, noDates);
+    return { ...db, rest: 'totals',
+             run: (r, isNew) => svc.preview({ header: { ...head(r), ...(isNew ? {} : { poId: DOC }), supplierId: 's' }, lines: [{ lineNo: 1, itemId: 'i', uomId: 'u', qty: 6, rate: 50 }] } as never) as never };
+  }],
+  ['GRN /grns/validate', 'GRN/2026-2027/D14/00011', () => {
+    const db = validateDb('purGrn', {}, 'GRN/2026-2027/D14/00011');
+    const svc = new PurchaseGrnService(db.prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, noDates);
+    asyncStub(svc, 'saveDateRefusals', []);
+    asyncStub(svc, 'prepare', { problems: [], warnings: [], issues: [], checks: new Map(), calc: null, excessOf: [], units: new Map(), sup: null });
+    return { ...db, rest: 'lines',
+             run: (r, isNew) => svc.validate({ header: { ...head(r), ...(isNew ? {} : { grnId: DOC }), godownId: 'g', supplierId: 's' },
+                                               lines: [{ lineNo: 1, itemId: 'i', uomId: 'u', receivedQty: 1, rate: 10 }] } as never) as never };
+  }],
+  ['Purchase Return /returns/validate', 'PRN/2026-2027/D14/00011', () => {
+    const db = validateDb('purReturn', { prCompanyId: CO, prBranchId: BR, prRefno: 'PRN/2026-2027/D14/00011' });
+    const svc = new PurchaseReturnService(db.prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, noDates);
+    asyncStub(svc, 'saveDateRefusals', []);
+    asyncStub(svc, 'prepare', { src: { supplierId: 's', refno: 'PUR/2026-2027/D14/00001', docDate: '2026-12-01', amount: Z, supplierInvNo: null, posStcd: null },
+                                lines: new Map(), returned: new Map(), rows: [], problems: [], returnValue: Z, claimValue: Z, itcDestroyed: Z, itcReversed: Z,
+                                itcOnReplace: Z, replaceBase: Z, goodsValue: Z, godownId: null, posStcd: null });
+    return { ...db, rest: 'totals',
+             run: (r, isNew) => svc.validate({ header: { ...head(r), ...(isNew ? {} : { prId: DOC }), kind: 'AGAINST_INVOICE', srcDocId: SH, srcAccYear: YR }, lines: [] } as never) as never };
+  }],
+];
+
+describe.each(validateKinds)('%s', (_label, refno, make) => {
+  const expectNothingWritten = (h: ValidateHarness) => {
+    for (const w of h.writes) expect(w).not.toHaveBeenCalled();
+    expect(h.locks()).toBe(0);   // a dry check takes no row lock
+  };
+
+  it('its own company and branch: nothing new in refusals[] (no branch read), the answer as before, nothing written', async () => {
+    const h = make();
+    const out = await h.run({ companyId: CO, branchId: BR });
+    expect(out.refusals).toEqual([]);
+    expect(out).toHaveProperty(h.rest);
+    expect(h.storedReads()).toBe(1);
+    expect(h.branchReads()).toBe(0);
+    expectNothingWritten(h);
+  });
+
+  it('the same ids in upper case: still its own branch', async () => {
+    const h = make();
+    const out = await h.run({ companyId: CO.toUpperCase(), branchId: ` ${BR.toUpperCase()} ` });
+    expect(out.refusals.map((x) => x.code)).not.toContain('PUR_DOC_OTHER_BRANCH');
+    expect(h.branchReads()).toBe(0);
+  });
+
+  it.each([
+    ['another branch', { companyId: CO, branchId: BR2 }],
+    ['another company', { companyId: CO2, branchId: BR }],
+  ])('from %s: refusals[] lists PUR_DOC_OTHER_BRANCH once, first, as the save words it; never thrown; nothing written', async (_l, request) => {
+    const h = make();
+    const out = await h.run(request);
+    expect(out.refusals).toEqual([
+      { code: 'PUR_DOC_OTHER_BRANCH', level: 'REFUSE', lineNo: null, field: 'request', needsRight: null,
+        message: `${refno} belongs to ${BRANCH_NAME}. Nothing was saved: open it in that branch to change it.`, params: { doc: refno, branch: BRANCH_NAME } },
+    ]);
+    expect(out).toHaveProperty(h.rest);   // the rest of the answer is still built
+    expect(h.branchReads()).toBe(1);
+    expectNothingWritten(h);
+  });
+
+  it('a NEW document from any branch is not judged: no stored read, no entry', async () => {
+    const h = make();
+    const out = await h.run({ companyId: CO2, branchId: BR2 }, true);
+    expect(out.refusals).toEqual([]);
+    expect(h.storedReads()).toBe(0);
+    expect(h.branchReads()).toBe(0);
+    expectNothingWritten(h);
+  });
+});
+
+describe('Shortage Receipt has no /validate route (only receipt/save · post · get · cancel): nothing to list', () => {
+  it('the service has no validate / preview', () => {
+    const proto = PurchaseShortageService.prototype as unknown as Record<string, unknown>;
+    expect(proto.validate).toBeUndefined();
+    expect(proto.preview).toBeUndefined();
   });
 });

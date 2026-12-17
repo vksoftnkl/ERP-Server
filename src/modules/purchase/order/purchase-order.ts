@@ -18,7 +18,7 @@ import { pickableTermsId, termsOf } from '../terms/purchase-terms';
 import { isPresentField } from 'src/common/utils/module-shared.utils';
 import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
-  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, D, isInterState, isoDate, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
+  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, otherBranchRefusals, D, isInterState, isoDate, jsonSafe, r2, unitNames, loadTaxRates, loadUnits, statusLog, assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, ZERO,
 } from '../common/purchase-doc.helpers';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
 import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
@@ -392,6 +392,15 @@ export class PurchaseOrderService {
   }
 
   async preview(dto: SavePurchaseOrderDto) {
+    const h = dto.header;
+    // owner 16-12 (A): a stored PO of another company / branch is the save's 409 PUR_DOC_OTHER_BRANCH — the one refusal
+    // /validate lists (refusals[]: REFUSE entries, field "request", params {doc, branch}); empty for a new PO and for its own branch.
+    // The §5.1 checks stay save-only (the screen checks them before it sends).
+    const stored = h.poId
+      ? await this.prisma.purOrder.findFirst({ where: { poId: h.poId, poAccYear: h.accYear, poIsDeleted: false }, select: { poCompanyId: true, poBranchId: true, poRefno: true } })
+      : null;
+    const refusals = await otherBranchRefusals(this.prisma as unknown as Prisma.TransactionClient,
+                                               stored && { companyId: stored.poCompanyId, branchId: stored.poBranchId, refno: stored.poRefno }, h);
     const { figures, charges, agent, taxMode } = await this.compute(this.prisma, dto);
     const t = figures.totals;
     return jsonSafe({
@@ -408,6 +417,7 @@ export class PurchaseOrderService {
                 lines: dto.lines.length, orderedValue: t.net.toFixed(2), chargesEstimate: t.chargesEstimate.toFixed(2), poTotal: t.poTotal.toFixed(2),
                 netGross: t.netGross.toFixed(2), chrgBeforeTax: t.chrgBeforeTax.toFixed(2), chrgAfterTax: t.chrgAfterTax.toFixed(2), chargeTax: t.chargeTax.toFixed(2),
                 offbill: t.offbill.toFixed(2), chargesTotal: t.chargesTotal.toFixed(2), amount: t.amount.toFixed(2), landedValue: t.landedValue.toFixed(2) },
+      refusals,
     });
   }
 
@@ -917,7 +927,7 @@ export class PurchaseOrderController {
     return { success: true, message: `Purchase order ${data.header.poRefno} ${dto.header.post ? 'confirmed' : 'saved'}`, data };
   }
 
-  @Post('validate') @Version(API_VERSION) @ApiOperation({ summary: 'The server\'s figures for a PO being keyed — per line taxable / tax / total with the charges spread on it (before / after tax, off-bill), amount and landed cost (without / with GST, per the line\'s unit); the charge estimate rows and the totals. Writes nothing.', description: 'Refuses none of the save\'s §5.1 checks (it answers figures while the operator types). header.taxMode = REGULAR / COMPOSITION / UNREGISTERED (B17: no GST for the last two); totals.cgst / sgst / igst / cess = the lines\' GST split (Σ = totals.tax).' })
+  @Post('validate') @Version(API_VERSION) @ApiOperation({ summary: 'The server\'s figures for a PO being keyed — per line taxable / tax / total with the charges spread on it (before / after tax, off-bill), amount and landed cost (without / with GST, per the line\'s unit); the charge estimate rows and the totals. Writes nothing.', description: 'Refuses none of the save\'s §5.1 checks (it answers figures while the operator types). refusals[] (code, level REFUSE, lineNo null, field, message, needsRight null, params) lists one entry only: PUR_DOC_OTHER_BRANCH (field request, params doc, branch) when header.poId names a PO stored in another company / branch (owner 16-12 A: the save refuses it 409) — empty otherwise. header.taxMode = REGULAR / COMPOSITION / UNREGISTERED (B17: no GST for the last two); totals.cgst / sgst / igst / cess = the lines\' GST split (Σ = totals.tax).' })
   async validate(@Body() dto: SavePurchaseOrderDto) {
     await this.right('view', 'check a purchase order');
     return { success: true, message: 'Purchase order calculated', data: await this.service.preview(dto) };

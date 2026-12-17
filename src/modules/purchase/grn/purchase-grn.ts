@@ -17,7 +17,7 @@ import { loadPurchaseSettings } from '../common/purchase-settings';
 import { calcPurchase, type CalcChargeIn } from '../common/purchase-calc';
 import { PUR, purConflict, purConflictMany, purNotFound, purRefuse, purRefuseMany } from '../common/purchase.errors';
 import {
-  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, assertNoLiveReturns, payeeLedgers, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, loadUnits, unitNames, num2, postShadowStock, raiseBillRow, statusLog, stockRules,
+  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, otherBranchRefusals, assertNoLiveReturns, payeeLedgers, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, loadUnits, unitNames, num2, postShadowStock, raiseBillRow, statusLog, stockRules,
   assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, voucherTypeId, withdrawBillRows, ZERO, shelfLifeIssues,
 } from '../common/purchase-doc.helpers';
 import { PurchaseAllocDto, PurchaseChargeDto, PurchaseTransportDto } from '../invoice/dto/save-purchase-invoice.dto';
@@ -337,9 +337,12 @@ export class PurchaseGrnService {
   async validate(dto: SaveGrnDto) {
     // txn date rule P2-1: the date refusals are collected (checkDocDate), never thrown; an edit of a POSTED GRN is judged as its amend
     const stored = dto.header.grnId ? await storedGrnDates(this.prisma as unknown as Prisma.TransactionClient, dto.header.grnId, dto.header.accYear) : null;
+    // owner 16-12 (A): another company's / branch's GRN is the save's 409 PUR_DOC_OTHER_BRANCH — listed here, first
+    const otherBranch = await otherBranchRefusals(this.prisma as unknown as Prisma.TransactionClient, stored, dto.header);
     const dates = await this.saveDateRefusals(this.prisma, dto, stored, this.ctx.getUserId() ?? '');
     const p = await this.prepare(this.prisma, dto);
     const issues: PurIssue[] = [
+      ...otherBranch,
       ...dates.map((x) => ({ code: x.code, level: 'REFUSE' as const, lineNo: lineNoOf(dto, x.field), field: x.field, message: x.message, needsRight: null,
                              params: x.params, ...(x.rule ? { rule: x.rule } : {}) })),
       ...p.problems.map((x) => ({ ...x, level: 'REFUSE' as const, lineNo: lineNoOf(dto, x.field), needsRight: null })),
@@ -1099,7 +1102,7 @@ export class PurchaseGrnController {
   }
   @Post('validate') @Version(API_VERSION)
   @ApiOperation({ summary: 'The server\'s figures for a GRN being keyed — line value / off-bill share / excess, the charges, the six totals, the WARN / REFUSE strip (warnings[] / refusals[]: code, level, lineNo, field, message, needsRight) and lines[].check (chips, shelf life %, serials). Writes nothing.',
-    description: 'Txn date rule (P2-1): the date refusals of a save (docDate; an edit of a POSTED GRN as its amend; challanDate / ewbDate / transport.lrDate / lines.{i}.allocs.{k}.mfgDate ≤ docDate) are listed in refusals[] (level REFUSE, params, rule), never thrown.' })
+    description: 'Txn date rule (P2-1): the date refusals of a save (docDate; an edit of a POSTED GRN as its amend; challanDate / ewbDate / transport.lrDate / lines.{i}.allocs.{k}.mfgDate ≤ docDate) are listed in refusals[] (level REFUSE, params, rule), never thrown. Owner 16-12 (A): header.grnId naming a GRN stored in another company / branch lists the save\'s 409 PUR_DOC_OTHER_BRANCH FIRST (field request, lineNo null, params doc, branch).' })
   async validate(@Body() dto: SaveGrnDto) {
     await this.right('view', 'check a GRN');
     return { success: true, message: 'GRN checked', data: await this.service.validate(dto) };

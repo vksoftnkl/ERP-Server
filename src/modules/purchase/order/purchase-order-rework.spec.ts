@@ -176,6 +176,8 @@ describe('PurchaseOrderService (Prisma mocked)', () => {
     const out = await service.preview({ header: header(), lines: [line({ qty: 10, rate: 100 })] } as SavePurchaseOrderDto) as unknown as { header: Record<string, unknown>; totals: Record<string, unknown> };
     expect(out.header.taxMode).toBe('REGULAR');
     expect([out.totals.cgst, out.totals.sgst, out.totals.igst, out.totals.cess, String(out.totals.tax)]).toEqual(['90.00', '90.00', '0.00', '0.00', '180']);
+    // owner 16-12 (A): refusals[] carries only PUR_DOC_OTHER_BRANCH (a stored PO of another branch) — a new PO: empty, no PO read
+    expect((out as unknown as { refusals: unknown[] }).refusals).toEqual([]);
   });
 
   it('pending-lines: the six new keys are in the SELECT; pendingQty keeps its expression; rows with nothing pending dropped', async () => {

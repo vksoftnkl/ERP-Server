@@ -13,6 +13,7 @@ import { syncBatchDetails } from 'src/modules/stocks/batch-detail/batch-detail.h
 import type { StockVoucherTypeRules } from 'src/modules/stocks/stock-voucher/types/stock-voucher.types';
 import { isUniqueConstraintError, violatedConstraintOf } from 'src/common/utils/module-shared.utils';
 import { PUR, purConflict, purConflictMany, purRefuse } from './purchase.errors';
+import type { PurIssue } from '../invoice/purchase-invoice-checks';
 
 /**
  * What every purchase document repeats (plan-purchase-backend.md §0): the
@@ -98,6 +99,23 @@ export function isOtherBranchResave(stored: StoredDocPlace, request: { companyId
   return !sameId(stored.companyId, request.companyId) || !sameId(stored.branchId, request.branchId);
 }
 
+/** The PUR_DOC_OTHER_BRANCH problem (a PurErrorDetail): field "request", params {doc, branch} (the number, the stored branch's name). */
+export type OtherBranchProblem = { field: string; code: string; message: string; params: { doc: string; branch: string } };
+
+/**
+ * The problem of a re-save from another company or branch than the stored row's (ids compared case-blind), or null on its
+ * own company / branch (nothing read then). Never throws: the save throws it (refuseOtherBranchResave), /validate lists it
+ * (otherBranchRefusals) — one wording for both.
+ */
+export async function otherBranchResaveProblem(db: Pick<Tx, '$queryRaw'>, stored: StoredDocPlace, request: { companyId: string; branchId: string }): Promise<OtherBranchProblem | null> {
+  if (!isOtherBranchResave(stored, request)) return null;
+  const [b] = await db.$queryRaw<{ name: string | null }[]>`SELECT br_name AS name FROM public.branch_master WHERE br_id = ${stored.branchId}::uuid`;
+  const branch = b?.name?.trim() || 'another branch';
+  const doc = (stored.refno ?? '').trim() || 'This document';
+  const message = `${doc} belongs to ${branch}. Nothing was saved: open it in that branch to change it.`;
+  return { field: 'request', code: PUR.DOC_OTHER_BRANCH, message, params: { doc, branch } };
+}
+
 /**
  * Owner 16-12 (option A): a purchase document saved again stays in its OWN company and branch. Until then a re-save wrote
  * the request's company / branch, so saving another branch's draft (or amending its confirmed PO / posted GRN) from another
@@ -106,12 +124,18 @@ export function isOtherBranchResave(stored: StoredDocPlace, request: { companyId
  * of the stored row. New documents are not judged; /post carries no branch (it posts the stored row where it is).
  */
 export async function refuseOtherBranchResave(db: Pick<Tx, '$queryRaw'>, stored: StoredDocPlace, request: { companyId: string; branchId: string }): Promise<void> {
-  if (!isOtherBranchResave(stored, request)) return;
-  const [b] = await db.$queryRaw<{ name: string | null }[]>`SELECT br_name AS name FROM public.branch_master WHERE br_id = ${stored.branchId}::uuid`;
-  const branch = b?.name?.trim() || 'another branch';
-  const doc = (stored.refno ?? '').trim() || 'This document';
-  const message = `${doc} belongs to ${branch}. Nothing was saved: open it in that branch to change it.`;
-  purConflictMany(message, [{ field: 'request', code: PUR.DOC_OTHER_BRANCH, message, params: { doc, branch } }]);
+  const problem = await otherBranchResaveProblem(db, stored, request);
+  if (problem) purConflictMany(problem.message, [problem]);
+}
+
+/**
+ * /validate's side of the guard (owner 16-12, A): a request naming a STORED document (null = a new one: not judged) of another
+ * company / branch gets the save's PUR_DOC_OTHER_BRANCH as ONE REFUSE entry of refusals[] (field "request", lineNo null,
+ * params {doc, branch}) — listed, never thrown; nothing is written. Put it first: the save refuses it before anything else.
+ */
+export async function otherBranchRefusals(db: Pick<Tx, '$queryRaw'>, stored: StoredDocPlace | null, request: { companyId: string; branchId: string }): Promise<PurIssue[]> {
+  const problem = stored ? await otherBranchResaveProblem(db, stored, request) : null;
+  return problem ? [{ code: problem.code, level: 'REFUSE', lineNo: null, field: problem.field, message: problem.message, needsRight: null, params: problem.params }] : [];
 }
 
 export interface UnitRow { iuc_id: string; iuc_item_id: string; iuc_to_base_factor: Prisma.Decimal; base_iuc_id: string; item_default_tax_id: string | null; item_hsn_code: string | null; item_name: string | null }

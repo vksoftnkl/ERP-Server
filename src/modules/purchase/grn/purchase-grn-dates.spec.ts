@@ -30,7 +30,7 @@ interface World {
   tick: boolean;
   days: number | null;
   /** What storedGrnDates reads (null = no live row). */
-  stored: { status: string; doc_date: string; challan_date: string | null; ewb_date: string | null } | null;
+  stored: { status: string; doc_date: string; challan_date: string | null; ewb_date: string | null; refno?: string } | null;
   band: string | null;
   mfg: { line_no: number; row_no: number; d: string }[];
   /** true: the first read of prepare() throws PAST (the guard let the save through). */
@@ -61,6 +61,7 @@ function harness(over: Partial<World> = {}, tx: Record<string, unknown> = {}) {
       if (values.some((v) => typeof v === 'object' && v !== null && (v as { sql?: string }).sql === 'FOR UPDATE')) locked.push(String(values[0]));
       return w.stored ? [{ ...w.stored, company_id: CO, branch_id: BR, acc_year: YEAR, status: w.stored.status }] : [];
     }
+    if (t.includes('br_name AS name')) return [{ name: 'Coimbatore' }];   // the stored branch's name (PUR_DOC_OTHER_BRANCH)
     if (t.includes('FROM public.txn_transport_detail')) return w.band ? [{ d: w.band }] : [];
     if (t.includes('pia_mfg_date IS NOT NULL')) return w.mfg;
     if (t.includes("FILTER (WHERE p.pi_status = 'DRAFT')") || t.includes('FROM purchase.pur_invoice_item pii')) throw PAST;   // amendBlockOf / cancel's billed check
@@ -259,6 +260,22 @@ describe('GRN /validate — the date refusals are collected, never thrown', () =
     const { svc } = harness({ stopAtPrepare: false, tick: false, stored: { status: 'POSTED', doc_date: '2026-12-01', challan_date: null, ewb_date: null } });
     const out = await svc.validate(dto({ grnId: GRN, docDate: '2026-12-02' })) as unknown as { refusals: Record<string, unknown>[] };
     expect(out.refusals.filter((r) => String(r.code).startsWith('TXN_'))).toEqual([expect.objectContaining({ code: 'TXN_DATE_NO_RIGHT', rule: 'CHANGE', field: 'docDate' })]);
+  });
+  it('owner 16-12 (A): a GRN stored in another branch lists the save\'s PUR_DOC_OTHER_BRANCH FIRST, its date refusals after it (judged under the stored branch)', async () => {
+    const { svc, q } = harness({ stopAtPrepare: false, stored: { status: 'DRAFT', doc_date: '2026-12-04', challan_date: null, ewb_date: null, refno: 'GRN/2026-2027/D14/00009' } });
+    const out = await svc.validate(dto({ grnId: GRN, branchId: '019c8ea6-19e9-78a8-b15f-749e1cde72ff', docDate: '2026-12-05' })) as unknown as { refusals: Record<string, unknown>[]; lines: unknown[] };
+    expect(out.refusals.map((r) => r.code).slice(0, 2)).toEqual(['PUR_DOC_OTHER_BRANCH', 'TXN_DATE_FUTURE']);
+    expect(out.refusals[0]).toEqual({ code: 'PUR_DOC_OTHER_BRANCH', level: 'REFUSE', lineNo: null, field: 'request', needsRight: null,
+      message: 'GRN/2026-2027/D14/00009 belongs to Coimbatore. Nothing was saved: open it in that branch to change it.', params: { doc: 'GRN/2026-2027/D14/00009', branch: 'Coimbatore' } });
+    expect(out.lines).toHaveLength(2);
+    // the stored branch is named (bound value), never the request's
+    expect(q.mock.calls.filter(([a]) => sqlText(a).includes('br_name AS name')).map((c) => c.slice(1))).toEqual([[BR]]);
+  });
+  it('the same GRN from its own branch: no PUR_DOC_OTHER_BRANCH (and no branch read)', async () => {
+    const { svc, q } = harness({ stopAtPrepare: false, stored: { status: 'DRAFT', doc_date: '2026-12-04', challan_date: null, ewb_date: null, refno: 'GRN/2026-2027/D14/00009' } });
+    const out = await svc.validate(dto({ grnId: GRN, companyId: CO.toUpperCase() })) as unknown as { refusals: { code: string }[] };
+    expect(out.refusals.map((r) => r.code)).not.toContain('PUR_DOC_OTHER_BRANCH');
+    expect(q.mock.calls.some(([a]) => sqlText(a).includes('br_name AS name'))).toBe(false);
   });
 });
 

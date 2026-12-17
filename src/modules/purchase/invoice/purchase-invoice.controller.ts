@@ -36,7 +36,7 @@ export class PurchaseInvoiceController {
   @Post('validate')
   @Version(API_VERSION)
   @ApiOperation({ summary: 'The server calculation of a bill (lines, charges, ITC, short, landed cost, net payable) — nothing is written. Also the WARN / REFUSE strip (warnings[], refusals[]: code, level, lineNo, field, message, needsRight), the per-line check{} and the derived header (bill from, place of supply, reverse charge, agent, due dates).',
-    description: 'Txn date rule (P2-2): the date refusals of a save are listed FIRST in refusals[] (level REFUSE, field, params, rule?), never thrown — the codes and fields of /save.' })
+    description: 'Txn date rule (P2-2): the date refusals of a save are listed in refusals[] (level REFUSE, field, params, rule?), never thrown — the codes and fields of /save; first, after PUR_DOC_OTHER_BRANCH (owner 16-12 A: header.piId naming a bill stored in another company / branch; field request, lineNo null, params doc, branch — the save refuses it 409).' })
   async validate(@Body() dto: SavePurchaseInvoiceDto) {
     await this.right('view', 'calculate a purchase invoice');
     return { success: true, message: 'Purchase invoice calculated', data: await this.service.preview(dto) };

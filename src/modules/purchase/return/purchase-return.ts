@@ -19,7 +19,7 @@ import type { PurIssue } from '../invoice/purchase-invoice-checks';
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { RETURN_CLAIM_LOCK } from '../common/purchase-claim-locks';
 import {
-  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, assertBillsUnsettled, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
+  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, otherBranchRefusals, assertBillsUnsettled, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, num2, postShadowStock, r2, raiseBillRow, statusLog,
   stockRules, TxnStatusDocType, TxnStatusEvent, unitNames, voucherTypeId, withdrawBillRows, ZERO,
 } from '../common/purchase-doc.helpers';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
@@ -619,12 +619,15 @@ export class PurchaseReturnService {
   async validate(dto: SaveReturnDto) {
     const h = dto.header;
     // txn date rule P2-2: the date refusals of a save, listed first in refusals[] (never thrown)
-    const stored = h.prId ? await this.prisma.purReturn.findFirst({ where: { prId: h.prId, prAccYear: h.accYear, prIsDeleted: false }, select: { prCompanyId: true, prBranchId: true } }) : null;
+    const stored = h.prId ? await this.prisma.purReturn.findFirst({ where: { prId: h.prId, prAccYear: h.accYear, prIsDeleted: false }, select: { prCompanyId: true, prBranchId: true, prRefno: true } }) : null;
+    // owner 16-12 (A): another company's / branch's return is the save's 409 PUR_DOC_OTHER_BRANCH — listed here, first
+    const otherBranch = await otherBranchRefusals(this.prisma as unknown as Tx, stored && { companyId: stored.prCompanyId, branchId: stored.prBranchId, refno: stored.prRefno }, h);
     const dates = await this.saveDateRefusals(this.prisma, dto, stored, this.ctx.getUserId() ?? '');
     const p = await this.prepare(this.prisma, dto);
     const parties = await this.partyNames(this.prisma, [p.src.supplierId, ...p.rows.map((r) => r.claimParty).filter((x): x is string => !!x)]);
     const balance = await this.supplierBalance(this.prisma, h.companyId, p.src.supplierId);
     const issues: PurIssue[] = [
+      ...otherBranch,
       ...dates.map((x) => ({ code: x.code, level: 'REFUSE' as const, lineNo: lineNoOf(dto, x.field), field: x.field, message: x.message, needsRight: null,
                              params: x.params, ...(x.rule ? { rule: x.rule } : {}) })),
       ...p.problems.map((x) => ({ ...x, level: 'REFUSE' as const, lineNo: lineNoOf(dto, x.field), needsRight: null })),
@@ -1256,7 +1259,7 @@ export class PurchaseReturnController {
   }
   @Post('returns/validate') @Version(API_VERSION)
   @ApiOperation({ summary: 'The server\'s figures for a return being keyed — per row money, Credit to / Writes, billed / returned / returnable, barcode / weight / godown + lot stock / Pur. cost (costRate, costValue) / Return cost (returnRate) / remarks; the six totals (ITC reversed over every outcome, supplier balance now) and the strip (warnings[] / refusals[]). Writes nothing.',
-    description: 'Txn date rule (P2-2): the date refusals of /returns/save are listed FIRST in refusals[] (level REFUSE, field, params, rule?), never thrown.' })
+    description: 'Txn date rule (P2-2): the date refusals of /returns/save are listed in refusals[] (level REFUSE, field, params, rule?), never thrown — first, after PUR_DOC_OTHER_BRANCH (owner 16-12 A: header.prId naming a return stored in another company / branch; field request, lineNo null, params doc, branch — the save refuses it 409).' })
   async validate(@Body() dto: SaveReturnDto) {
     await this.right('view', 'check a purchase return');
     return { success: true, message: 'Return checked', data: await this.service.validate(dto) };
