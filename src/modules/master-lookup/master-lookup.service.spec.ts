@@ -984,6 +984,254 @@ describe('MasterLookupService', () => {
         ).toHaveLength(1);
       });
     });
+    // Sales Bill rework R2 (addendum §5.2 S2 / S3).
+    describe('R2: the godown of another branch (C8 a), batch_lots, last_sale', () => {
+      const CBE = 'BRANCH-CBE';
+      const godowns: Record<string, { gdlId: string; gdlBranchId: string; gdlName: string }> = {
+        'G-CBE-MAIN': { gdlId: 'G-CBE-MAIN', gdlBranchId: CBE, gdlName: 'Main' },
+        'G-CBE-2': { gdlId: 'G-CBE-2', gdlBranchId: CBE, gdlName: 'Back store' },
+        'G-CHN': { gdlId: 'G-CHN', gdlBranchId: 'BRANCH-CHN', gdlName: 'Chennai' },
+      };
+      type RawCall = [readonly string[], ...unknown[]];
+      let raw: (sql: string, args: unknown[]) => unknown[];
+      const setUp = (rowGodown: string | null) => {
+        mockItemPricePrisma(itemRow(), [{ ...priceRow('IPM-1', 1, 115), ipmGodownId: rowGodown }]);
+        const p = prisma as unknown as Record<string, unknown>;
+        p.godownLocation = {
+          findMany: jest.fn(({ where }: { where: { gdlId: { in: string[] } } }) =>
+            Promise.resolve(where.gdlId.in.map((id) => godowns[id]).filter(Boolean)),
+          ),
+          findFirst: jest.fn(({ where }: { where: { gdlId: string } }) =>
+            Promise.resolve(godowns[where.gdlId] ?? null),
+          ),
+        };
+        p.branchMaster = {
+          findFirst: jest.fn().mockResolvedValue({ brDefaultGodownId: 'G-CBE-MAIN' }),
+        };
+        raw = () => [{ qty: null }];
+        p.$queryRaw = jest.fn((sql: readonly string[], ...args: unknown[]) =>
+          Promise.resolve(raw(sql.join('?'), args)),
+        );
+      };
+      const rawCalls = () =>
+        ((prisma as unknown as { $queryRaw: jest.Mock }).$queryRaw.mock.calls as RawCall[]).map(
+          ([sql, ...args]) => ({ sql: sql.join('?'), args }),
+        );
+      const ask = (over: Record<string, unknown> = {}) =>
+        service.getItemPriceLookup({ item_id: ITEM_ID, price_level: 1, ...over });
+
+      it('A2: godown_id of another branch → this branch default', async () => {
+        setUp(null);
+        const r = await ask({ branch_id: CBE, godown_id: 'G-CHN' });
+        expect(r.godown_id).toBe('G-CBE-MAIN');
+        expect(r.godown_name).toBe('Main');
+      });
+
+      it('A1: the price row godown of another branch → this branch default', async () => {
+        setUp('G-CHN');
+        expect((await ask({ branch_id: CBE })).godown_id).toBe('G-CBE-MAIN');
+      });
+
+      it("a foreign godown_id skips to the price row's own-branch godown, in the old order", async () => {
+        setUp('G-CBE-2');
+        expect((await ask({ branch_id: CBE, godown_id: 'G-CHN' })).godown_id).toBe('G-CBE-2');
+      });
+
+      it('a godown of this branch stands, explicit first', async () => {
+        setUp('G-CBE-MAIN');
+        expect((await ask({ branch_id: CBE, godown_id: 'G-CBE-2' })).godown_id).toBe('G-CBE-2');
+      });
+
+      it('without branch_id the rule is as before (no branch read)', async () => {
+        setUp('G-CHN');
+        const r = await ask({ godown_id: 'G-CHN' });
+        expect(r.godown_id).toBe('G-CHN');
+        const gl = (prisma as unknown as { godownLocation: { findMany: jest.Mock } })
+          .godownLocation;
+        expect(gl.findMany).not.toHaveBeenCalled();
+      });
+
+      it('A3: batch_lots counts the grid 248 rows at the branch; 0 and no read without branch_id', async () => {
+        setUp(null);
+        raw = (sql) => (sql.includes('slt_key_batch') ? [{ n: 2 }] : [{ qty: null }]);
+        expect((await ask({ branch_id: CBE, company_id: 'COMP-1' })).batch_lots).toBe(2);
+        const lots = rawCalls().find((c) => c.sql.includes('slt_key_batch'));
+        expect(lots?.sql).toContain("s.sbl_bucket = 'SALEABLE'");
+        expect(lots?.sql).toContain('HAVING SUM(s.sbl_available_qty) > 0');
+        expect(lots?.sql).toContain('g.gdl_branch_id = ?::uuid');
+        setUp(null);
+        raw = (sql) => (sql.includes('slt_key_batch') ? [{ n: 9 }] : [{ qty: null }]);
+        expect((await ask({ company_id: 'COMP-1' })).batch_lots).toBe(0);
+        expect(rawCalls().some((c) => c.sql.includes('slt_key_batch'))).toBe(false);
+      });
+
+      it('last_sale is not sent unless asked', async () => {
+        setUp(null);
+        const r = await ask({ branch_id: CBE, company_id: 'COMP-1', customer_id: 'CUST-1' });
+        expect('last_sale' in r).toBe(false);
+      });
+
+      it('A4: last_sale=true without a customer (or a company) → null, no read', async () => {
+        setUp(null);
+        expect((await ask({ company_id: 'COMP-1', last_sale: true })).last_sale).toBeNull();
+        expect((await ask({ customer_id: 'CUST-1', last_sale: true })).last_sale).toBeNull();
+        expect(rawCalls().some((c) => c.sql.includes('sbi_is_free'))).toBe(false);
+      });
+
+      it('A4: last_sale=true → the newest posted sale, figures as numbers', async () => {
+        setUp(null);
+        raw = (sql) =>
+          sql.includes('sbi_is_free')
+            ? [
+                {
+                  bill_id: 'SB-1',
+                  bill_acc_year: '2026-2027',
+                  bill_refno: 'bil05661',
+                  bill_date: '2026-12-18',
+                  rate: new Prisma.Decimal('118.00'),
+                  qty: new Prisma.Decimal('2.000'),
+                  unit_id: 'IUC-1',
+                  unit_name: 'PCS',
+                  disc_perc: new Prisma.Decimal('0'),
+                },
+              ]
+            : [{ qty: null }];
+        const r = await ask({ company_id: 'COMP-1', customer_id: 'CUST-1', last_sale: true });
+        expect(r.last_sale).toEqual({
+          bill_id: 'SB-1',
+          bill_acc_year: '2026-2027',
+          bill_refno: 'bil05661',
+          bill_date: '2026-12-18',
+          rate: 118,
+          qty: 2,
+          unit_id: 'IUC-1',
+          unit_name: 'PCS',
+          disc_perc: 0,
+        });
+        const q = rawCalls().find((c) => c.sql.includes('sbi_is_free'));
+        expect(q?.sql).toContain("b.sb_status = 'POSTED'");
+        expect(q?.sql).toContain('ORDER BY b.sb_bill_date DESC, b.sb_bill_slno DESC NULLS LAST');
+        expect(q?.args).toEqual(['COMP-1', 'CUST-1', ITEM_ID]);
+      });
+
+      it('A4: last_sale=true with no such bill → null', async () => {
+        setUp(null);
+        raw = (sql) => (sql.includes('sbi_is_free') ? [] : [{ qty: null }]);
+        expect(
+          (await ask({ company_id: 'COMP-1', customer_id: 'CUST-1', last_sale: true })).last_sale,
+        ).toBeNull();
+      });
+
+      // R2 A5b: the textile lot CBE26-00301 on dev — MRP 550 / sale price 450 on stock_lot,
+      // its item priced only by a 0 headline (no bucket row).
+      describe('A5b: a held lot whose bucket has no price row', () => {
+        const LOT = 'LOT-550-450';
+        const lotSetUp = () => {
+          setUp(null);
+          const p = prisma as unknown as Record<string, unknown>;
+          p.stockLot = {
+            findFirst: jest.fn().mockResolvedValue({
+              sltMrp: new Prisma.Decimal(550),
+              sltSalePrice: new Prisma.Decimal(450),
+            }),
+          };
+          // the item's policy tracks MRP and sale price (signature BMS)
+          raw = (sql) =>
+            sql.includes('stp_track_mrp')
+              ? [{ ord: BigInt(1), trackMrp: true, trackSalePrice: true }]
+              : sql.includes('sbl_mrp')
+                ? [{ mrp: new Prisma.Decimal(550), salePrice: new Prisma.Decimal(450), qty: 20 }]
+                : [{ qty: null }];
+        };
+
+        it("answers the lot's MRP and its sale price (LOT), and lists no buckets", async () => {
+          lotSetUp();
+          const r = await ask({ branch_id: CBE, company_id: 'COMP-1', lot_id: LOT });
+          expect(r).toMatchObject({
+            sales_price: 450,
+            max_price: 550,
+            price_source: 'LOT',
+            price_row_id: 'IPM-1',
+            buckets: [],
+          });
+          // the bucket list's stock read is skipped for a lot line
+          expect(rawCalls().some((c) => c.sql.includes('GROUP BY b.sbl_mrp'))).toBe(false);
+        });
+
+        it('levels B–D take the lot’s sale price too (owner 19-12); 5 its MRP; 6 / 7 the headline’s', async () => {
+          lotSetUp();
+          const at = (price_level: number) =>
+            ask({ branch_id: CBE, company_id: 'COMP-1', lot_id: LOT, price_level });
+          for (const level of [2, 3, 4]) {
+            expect(await at(level)).toMatchObject({
+              sales_price: 450,
+              max_price: 550,
+              price_source: 'LOT',
+            });
+          }
+          expect(await at(5)).toMatchObject({ sales_price: 550, price_source: 'LOT' });
+          expect(await at(6)).toMatchObject({
+            sales_price: 0,
+            max_price: 550,
+            price_source: 'MASTER',
+          });
+        });
+
+        it('without a lot the line still lists the buckets and prices off the headline', async () => {
+          lotSetUp();
+          const r = await ask({ branch_id: CBE, company_id: 'COMP-1' });
+          expect(r).toMatchObject({ sales_price: 115, max_price: 0, price_source: 'MASTER' });
+          expect(r.buckets).toHaveLength(1);
+        });
+
+        it('R2 review m2 / m3: a LOT answer has min_price 0 and no qty slab; without the lot both stand', async () => {
+          lotSetUp();
+          const p = prisma as unknown as Record<string, unknown>;
+          p.itemPriceMaster = {
+            findMany: jest
+              .fn()
+              .mockResolvedValue([{ ...priceRow('IPM-1', 1, 115), ipmMinPrice: 100 }]),
+          };
+          const slab = {
+            iqpId: 'S-ALL',
+            iqpCompanyId: null,
+            iqpBranchId: null,
+            iqpPartyId: null,
+            iqpPriceLevel: null,
+            iqpFromQty: new Prisma.Decimal(10),
+            iqpToQty: null,
+            iqpPriceMode: 'P',
+            iqpDiscPct: new Prisma.Decimal(2),
+            iqpFlatOff: null,
+            iqpPrice: null,
+            iqpIsTaxIncl: false,
+            iqpEffectiveFrom: new Date('2026-01-01T00:00:00Z'),
+            iqpEffectiveTo: null,
+            iqpIsActive: true,
+            iqpModifiedOn: new Date('2026-01-01T00:00:00Z'),
+          };
+          const slabRead = jest.fn().mockResolvedValue([slab]);
+          p.itemQtyPrice = { findMany: slabRead };
+          const lot = await ask({ branch_id: CBE, company_id: 'COMP-1', lot_id: LOT });
+          expect(lot).toMatchObject({ sales_price: 450, price_source: 'LOT', min_price: 0 });
+          expect(lot.qty_slabs).toEqual([]);
+          expect(slabRead).not.toHaveBeenCalled();
+          // the same item without the lot: the headline's minimum and the slab
+          const plain = await ask({ branch_id: CBE, company_id: 'COMP-1', doc_date: '2026-12-19' });
+          expect(plain).toMatchObject({ sales_price: 115, price_source: 'MASTER', min_price: 100 });
+          expect(plain.qty_slabs.map((s) => s.iqp_id)).toEqual(['S-ALL']);
+        });
+
+        it('R2 review m7: allow_sales is the item’s item_allow_sales', async () => {
+          lotSetUp();
+          const p = prisma as unknown as { itemMaster: Record<string, unknown> };
+          p.itemMaster.findFirst = jest.fn().mockResolvedValue(itemRow({ itemAllowSales: false }));
+          expect((await ask({ branch_id: CBE })).allow_sales).toBe(false);
+          p.itemMaster.findFirst = jest.fn().mockResolvedValue(itemRow({ itemAllowSales: true }));
+          expect((await ask({ branch_id: CBE })).allow_sales).toBe(true);
+        });
+      });
+    });
     describe('loading charge resolution', () => {
       const COMPANY_ID = 'COMP-1';
       const BRANCH_ID = 'BRANCH-1';

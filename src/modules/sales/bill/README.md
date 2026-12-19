@@ -123,6 +123,11 @@ field is ignored.
   `deviceCode`, so all counters share the default `MAIN` series, and voucher type 22 resets
   `YEARLY`, so `periodKey` is the accounting year. `sbBillDate` is passed as the document date, so
   a back-dated bill draws from its own period's bucket rather than today's.
+  (Since then: `billSeriesDeviceCode` in `bill-voucher-type.helper.ts` picks the counter. A POS bill
+  of type 3 numbers per device only with `sales.pos_series_per_device` on, which R2 turned off by
+  default; a type whose prefix / suffix prints `{DV}` keeps its per-device series whenever the
+  bill names a device, base 3 or a child, so a type saved with `{DV}` before R2 C2 refused it
+  still saves (R2 review m10).)
 - The sequence row is created on first use, seeded from the voucher type's format;
   `prisma/seed/Acc_Voucher_Seq_Sale_Bill.sql` pre-creates it for a known company/branch/year.
   A row that has been deactivated (`seq_is_active = false` / `seq_is_deleted = true`) makes the
@@ -130,10 +135,13 @@ field is ignored.
 - Concurrency: the helper takes a transaction-scoped advisory lock on the counter and increments
   with a relative `{ increment: 1 }`, so two simultaneous saves in the same scope cannot draw the
   same number. The document insert commits in the same transaction as the number it consumed.
-- `sale_bill` defines **no unique index** on `(company, branch, accYear, billRefno)` or `billSlno`;
-  the sequence's own scope constraint is what keeps numbers unique. If you want belt-and-braces,
-  add that partial unique index and extend `describeDuplicate` in `bill.service.ts` to name it,
-  the same way `ux_sq_quote_no` / `ux_sq_slno` are named in the quotation module.
+- Since R2 (migration `20261218200000_sales_bill_r2_lines`) `sale_bill` has the partial unique index
+  `ux_sb_bill_refno` on `(company, branch, accYear, billRefno)` for live, numbered bills (each partition
+  carries a child index with a generated name). A clash on it answers **409 `SALE_BILL_BILL_NO_TAKEN`**
+  (field `sbBillRefno`, `params.refno`) through `throwIfDuplicate` → `isBillNoClash` in
+  `bill-duplicate.helper.ts`, which knows the clash by the reported columns, by the index name (the parent
+  through `pg_inherits`, or the child-name pattern), and otherwise by re-reading the attempted number.
+  The sequence's advisory lock is still what keeps numbers unique in normal use.
 - **Create only.** `allocateVoucherNumber` is called from `createBill` and nowhere else, and both
   fields are excluded from `BILL_OPTIONAL_FIELDS`, so an **update never renumbers** a bill and
   never consumes a number from the sequence — a `sbBillSlno` / `sbBillRefno` sent on an update is
@@ -200,6 +208,32 @@ extra fields required for a new line:
 - Scope keys (`sbiBillId`, `sbiCompanyId`, `sbiBranchId`, `sbiTenantId`, `sbiAccYear`,
   `sbiPriceLevel`) are inherited from the parent bill; any values sent on the item default to the
   parent scope.
+- `sbiQtyPriceId` (R2 S1, the qty slab the screen priced the line with) is **stored unchecked**:
+  no foreign key, no check that the slab exists, belongs to the item or holds the line's qty.
+  Nothing computes money from it (the rate lock re-reads the slabs itself); it is a record of
+  what the screen chose, and must stay so unless that check is added first.
+- A **new** line whose item is not for sale (`item_allow_sales` off) is refused on the draft save,
+  `/validate`, `/post` and `/amend`: **422 `SALE_BILL_ITEM_NOT_FOR_SALE`**, field `sbiItemId`,
+  `line`, `params.item` (`bill-line-sale-item.rule.ts`, R2 review m7). Owner, 19-12 ("new lines
+  only"): a line already on the stored bill (the saved draft, or the posted bill an amend changes)
+  with the same item, and a line carried from a sales order or a delivery challan, are not judged,
+  so an item turned off later never blocks editing, posting or amending a bill that holds it. A
+  line naming its stored `sbiId` is new when its item changed; a line without one (the Qt bill
+  sends none) is matched by item: it is new when the stored bill has no live line of that item.
+  A free line a promotion scheme gave (`sbiIsFree` with `sbiSchemeId`, the screen's promotion
+  binder mark) is not judged either (owner, 19-12: a gift item is often not sold on its own); the
+  scheme id is taken as sent, as the rate lock takes it.
+- Rate lock, a kept slab rate (R2 re-review #9, owner 19-12 "back to card rate"): for a user
+  without the rate right, a line that keeps its rate while its qty changed is judged on its rate
+  at the new qty. When the kept rate is none of the rates the item gives at the new qty but one of
+  the qty-slab rates the old qty reached, it is refused: **403 `SALES_RATE_CHANGE_NOT_ALLOWED`**
+  `{line}`. A kept rate that was no slab's (a user with the right typed it) stays; the same qty
+  keeps any rate it had. It judges qty, not `sbiQtyPriceId` (which the screen clears on a loaded
+  line).
+- A line priced from its held lot's own sticker (item-price `price_source` `LOT`) has **no minimum**
+  and **no qty slab** (owner, 19-12): item-price answers `min_price` 0 and `qty_slabs` [], the
+  `RATE_BELOW_MIN` guard re-asks the shared resolver before refusing such a line, and the rate lock
+  takes no slab rate for it (R2 review m2 / m3).
 - Returned line items are sorted by `sbiLineNo` ascending.
 
 ### Converting a sale order
@@ -407,11 +441,10 @@ deleted`) via the `BILL_TENDER_AUDIT` argument.
   on `sbiLineNo`) — enforced in application code only; see [Partitioning](#partitioning) above.
 - `cdSlno` on a charge line likewise defaults to its 1-based position, and a duplicate within one
   payload raises a conflict on `cdSlno`.
-- Because `sale_bill` has no unique index on `sbId` alone (only the composite PK), a P2002 in
-  practice can only come from that PK — which should not happen given `sbId` / `sbiId` are
-  uuidv7-generated. `describeDuplicate` in `bill.service.ts` therefore returns a generic "Bill
-  already exists" conflict rather than guessing at a specific field, unlike the quotation module's
-  `describeDuplicate`, which resolves the actual offending index by name.
+- Apart from the bill-number clash above (409 `SALE_BILL_BILL_NO_TAKEN`), a P2002 can only come from
+  the composite PK or `ux_sb_client_uuid` — which should not happen given `sbId` / `sbiId` are
+  uuidv7-generated. For those, `describeDuplicate` in `bill.service.ts` returns a generic "Bill
+  already exists" conflict rather than guessing at a specific field.
 
 ### `POST /delete` — cancelling the order behind the bill
 

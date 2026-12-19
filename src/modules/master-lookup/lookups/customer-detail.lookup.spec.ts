@@ -57,8 +57,12 @@ describe('CustomerDetailLookup (F12 / R2)', () => {
   };
   let lookup: CustomerDetailLookup;
   const query = { cus_id: CUS_ID, company_id: COMPANY_ID, branch_id: BRANCH_ID };
+  let billedRows: unknown[];
+  let lastBillRows: unknown[];
 
   beforeEach(() => {
+    billedRows = [{ d: null, n: 0 }];
+    lastBillRows = [];
     prisma = {
       customer: { findFirst: jest.fn().mockResolvedValue(customerRow()) },
       company: {
@@ -66,8 +70,11 @@ describe('CustomerDetailLookup (F12 / R2)', () => {
       },
       accLedgerMaster: { findFirst: jest.fn().mockResolvedValue({ ledIsTcsApplicable: false }) },
       employeeMaster: { findFirst: jest.fn().mockResolvedValue(null) },
-      // Party rules D3: the last POSTED bill (none here).
-      $queryRaw: jest.fn().mockResolvedValue([{ d: null, n: 0 }]),
+      // Party rules D3: the last POSTED bill (none here). R2 S4's last_bill
+      // query (it reads sb_bill_amt) answers no bill unless a test says so.
+      $queryRaw: jest.fn((sql: readonly string[]) =>
+        Promise.resolve(sql.join('').includes('sb_bill_amt') ? lastBillRows : billedRows),
+      ),
     };
     lookup = new CustomerDetailLookup(prisma as unknown as PrismaService);
   });
@@ -166,10 +173,47 @@ describe('CustomerDetailLookup (F12 / R2)', () => {
   });
 
   it('words billed_date from the last POSTED bill, not the stored column (D3)', async () => {
-    prisma.$queryRaw.mockResolvedValue([{ d: new Date('2026-10-01T00:00:00Z'), n: 2 }]);
+    billedRows = [{ d: new Date('2026-10-01T00:00:00Z'), n: 2 }];
 
     const detail = await lookup.getCustomerDetail(query);
 
     expect(detail.billed_date).toMatch(/ days : 01\/10\/26$/);
+  });
+
+  // Sales Bill rework R2, S4 (addendum §5.2, A1-10).
+  it('last_bill is null when the customer has no posted bill in the company', async () => {
+    expect((await lookup.getCustomerDetail(query)).last_bill).toBeNull();
+  });
+
+  it('last_bill: the newest posted bill of this company, its date and amount together', async () => {
+    lastBillRows = [
+      {
+        sb_id: '019c6f6c-be87-7a11-8905-36092c46b1aa',
+        acc_year: '2026-2027',
+        refno: 'bil05661',
+        date: '2026-12-18',
+        amount: new Prisma.Decimal('656.00'),
+      },
+    ];
+
+    const detail = await lookup.getCustomerDetail(query);
+
+    expect(detail.last_bill).toEqual({
+      sb_id: '019c6f6c-be87-7a11-8905-36092c46b1aa',
+      acc_year: '2026-2027',
+      refno: 'bil05661',
+      date: '2026-12-18',
+      amount: 656,
+    });
+    const sql = (prisma.$queryRaw.mock.calls as [readonly string[], ...unknown[]][]).find((c) =>
+      c[0].join('').includes('sb_bill_amt'),
+    );
+    expect(sql).toBeDefined();
+    const text = sql![0].join('');
+    expect(text).toContain("b.sb_status = 'POSTED'");
+    expect(text).toContain('b.sb_is_deleted = false');
+    expect(text).toContain('ORDER BY b.sb_bill_date DESC, b.sb_bill_slno DESC NULLS LAST');
+    // company and customer are bound, never pasted in
+    expect(sql!.slice(1)).toEqual([COMPANY_ID, CUS_ID]);
   });
 });

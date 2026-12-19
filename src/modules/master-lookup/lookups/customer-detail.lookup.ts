@@ -5,7 +5,8 @@ import {
 } from '../../../common/utils/module-service.utils';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { CustomerDetailQueryDto } from '../dto/customer-detail-query.dto';
-import { CustomerDetail } from '../types/master-lookup-api.types';
+import { CustomerDetail, CustomerLastBillPayload } from '../types/master-lookup-api.types';
+import { Prisma } from '@prisma/client';
 import { formatBilledDate } from '../utils/lookup-option.utils';
 import { MasterLookupErrorCode } from '../types/master-lookup-error-codes';
 import { lastBilledOf } from '../../../common/party/party-billed';
@@ -30,6 +31,8 @@ import { lastBilledOf } from '../../../common/party/party-billed';
  *    than answered as an inter-state sale.
  *  - `billed_date`: "<n> days : dd/MM/yy" of the customer's last POSTED sale bill
  *    (party rules D3, read from the bills; cus_billed_date is no longer used).
+ *  - `last_bill` (Sales Bill rework R2, S4): that bill's id, year, number, date
+ *    and amount, in THIS company only, by ix_sb_cust_posted; null with none.
  *
  * Schema divergences from the legacy query:
  *  - the legacy debit_* credit-control fields are the current cus_credit_*
@@ -62,7 +65,7 @@ export class CustomerDetailLookup {
     }
     // Company (legacy INNER JOIN companys ON comp_id = icompany_id) and the
     // salesman (legacy default_salesman[1] ⋈ employee_master).
-    const [company, ledger, salesman, billed] = await Promise.all([
+    const [company, ledger, salesman, billed, lastBill] = await Promise.all([
       this.prisma.company.findFirst({
         where: { compId: company_id, compIsDeleted: false },
         select: { compTcsApplicable: true, compStateCode: true },
@@ -79,6 +82,7 @@ export class CustomerDetailLookup {
         : Promise.resolve(null),
       // Party rules D3 (Q9 = B): the last POSTED sale bill, read now.
       lastBilledOf(this.prisma, customer.cusId),
+      this.lastBillOf(customer.cusId, company_id),
     ]);
     if (!company) {
       throwMasterNotFound<MasterErrorDetail>(
@@ -143,6 +147,38 @@ export class CustomerDetailLookup {
       local_sales: customer.cusStateCode === company.compStateCode,
       cust_points: null,
       billed_date: formatBilledDate(billed.date),
+      last_bill: lastBill,
+    };
+  }
+
+  /**
+   * R2 S4 (addendum §5.2, A1-10): the customer's newest POSTED, live bill in
+   * the company (by bill date, then serial), so the rail's date and amount are
+   * the same bill's. Read by ix_sb_cust_posted (sb_cust_id, sb_bill_date DESC).
+   */
+  private async lastBillOf(
+    customerId: string,
+    companyId: string,
+  ): Promise<CustomerLastBillPayload | null> {
+    const [row] = await this.prisma.$queryRaw<
+      { sb_id: string; acc_year: string; refno: string; date: string; amount: Prisma.Decimal | null }[]
+    >`
+      SELECT b.sb_id::text AS sb_id, b.sb_acc_year::text AS acc_year, b.sb_bill_refno AS refno,
+             to_char(b.sb_bill_date, 'YYYY-MM-DD') AS date, b.sb_bill_amt AS amount
+        FROM sales.sale_bill b
+       WHERE b.sb_company_id = ${companyId}::uuid AND b.sb_cust_id = ${customerId}::uuid
+         AND b.sb_status = 'POSTED' AND b.sb_is_deleted = false
+       ORDER BY b.sb_bill_date DESC, b.sb_bill_slno DESC NULLS LAST
+       LIMIT 1`;
+    if (!row) {
+      return null;
+    }
+    return {
+      sb_id: row.sb_id,
+      acc_year: row.acc_year.trim(),
+      refno: row.refno,
+      date: row.date,
+      amount: toNumber(row.amount ?? 0),
     };
   }
 }

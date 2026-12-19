@@ -1,9 +1,11 @@
 -- Sales Bill ("Sales Bill", menu 12) — its Desktop widget-master config, the R1
 -- screen's hide tree: the same rows migration 20261218100000_sales_bill_r1_widgets
 -- writes (plan Shared/Prathap/sales/sales-bill-rework-2026-12-18/
--- plan-sales-bill-rework-2026-12-18.md §4.2 step 5, §4.4.6).
+-- plan-sales-bill-rework-2026-12-18.md §4.2 step 5, §4.4.6), with the 7 R2 quick
+-- buttons and their positions as migration 20261218200000_sales_bill_r2_lines writes them
+-- (addendum-1-r2-line-filling-2026-12-18.md §4.2 D4).
 --
--- 9 fixed.form_section rows (platform Desktop) and the 42 fixed.form_field rows
+-- 9 fixed.form_section rows (platform Desktop) and the 49 fixed.form_field rows
 -- under them: what the Qt screen's right-click "Visibility Settings" and menu 243
 -- "Widgets" edit, and what NexDialog reads (/widget-masters/config?menu_id=12&
 -- platform=Desktop) to hide a widget whose .ui fieldKey / sectionKey matches.
@@ -21,7 +23,9 @@
 --                 col.delivered, col.batch (off), col.chargeLine (off),
 --                 col.taxDetail (off)
 --   quick         q.fromQuote, q.fromOrder, q.fromChallan, q.hold,
---                 q.discountAll, q.raiseRates, q.cost, q.addCustomer,
+--                 q.discountAll, q.raiseRates, q.lastRates (R2), q.checkPrice
+--                 (R2), q.cost, q.addCustomer, q.custHistory (R2), q.ledger
+--                 (R2), q.receipt (R2), q.returns (R2), q.splitStock (R2),
 --                 q.eInvoice, q.eWay, q.whatsapp, q.prevNext, q.history
 --
 -- field_name is the save payload's key (godown, otherCharges, col.* and q.* are
@@ -129,13 +133,20 @@ SELECT sec.section_id, v.fname, v.gui, v.pos, v.vis, 'system'
     ('quick', 'q.hold', 'Hold · Pick held', 4, true),
     ('quick', 'q.discountAll', 'Discount all', 5, true),
     ('quick', 'q.raiseRates', 'Raise / lower rates', 6, true),
-    ('quick', 'q.cost', 'Cost', 7, true),
-    ('quick', 'q.addCustomer', 'Quick add customer', 8, true),
-    ('quick', 'q.eInvoice', 'E-invoice', 9, true),
-    ('quick', 'q.eWay', 'E-way', 10, true),
-    ('quick', 'q.whatsapp', 'WhatsApp', 11, true),
-    ('quick', 'q.prevNext', 'Previous · Next', 12, true),
-    ('quick', 'q.history', 'History', 13, true)
+    ('quick', 'q.lastRates', 'Last rates', 7, true),
+    ('quick', 'q.checkPrice', 'Check price', 8, true),
+    ('quick', 'q.cost', 'Cost', 9, true),
+    ('quick', 'q.addCustomer', 'Quick add customer', 10, true),
+    ('quick', 'q.custHistory', 'Customer history', 11, true),
+    ('quick', 'q.ledger', 'Ledger', 12, true),
+    ('quick', 'q.receipt', 'Receipt', 13, true),
+    ('quick', 'q.returns', 'Returns', 14, true),
+    ('quick', 'q.splitStock', 'Split stock', 15, true),
+    ('quick', 'q.eInvoice', 'E-invoice', 16, true),
+    ('quick', 'q.eWay', 'E-way', 17, true),
+    ('quick', 'q.whatsapp', 'WhatsApp', 18, true),
+    ('quick', 'q.prevNext', 'Previous · Next', 19, true),
+    ('quick', 'q.history', 'History', 20, true)
        ) AS v(sname, fname, gui, pos, vis)
   JOIN sec ON sec.sname = v.sname
  WHERE NOT EXISTS (SELECT 1

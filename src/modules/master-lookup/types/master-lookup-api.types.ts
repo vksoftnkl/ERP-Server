@@ -97,6 +97,39 @@ export interface CustomerDetail {
   local_sales: boolean;
   cust_points: number | null;
   billed_date: string | null;
+  /**
+   * Sales Bill rework R2 (addendum §5.2 S4, A1-10): the customer's newest POSTED,
+   * live bill in this company; null when there is none. Date and amount are the
+   * same bill's. `billed_date` above stays as it is for the other screens.
+   */
+  last_bill: CustomerLastBillPayload | null;
+}
+/** R2 S4: the newest posted bill of a customer (customer-detail `last_bill`). */
+export interface CustomerLastBillPayload {
+  sb_id: string;
+  acc_year: string;
+  refno: string;
+  /** `YYYY-MM-DD`. */
+  date: string;
+  /** sale_bill.sb_bill_amt. */
+  amount: number;
+}
+/**
+ * R2 S3 (addendum §5.2, A1-10): the newest POSTED sale of this item to this
+ * customer in this company, any unit, not free; item-price `last_sale`.
+ */
+export interface ItemLastSalePayload {
+  bill_id: string;
+  bill_acc_year: string;
+  bill_refno: string;
+  /** `YYYY-MM-DD`. */
+  bill_date: string;
+  rate: number;
+  qty: number;
+  /** sbi_item_unit_id: the conversion (iuc_id) the line was billed in. */
+  unit_id: string | null;
+  unit_name: string | null;
+  disc_perc: number;
 }
 /**
  * Barcode-resolution row (legacy `iflag = 10`): a scanned EAN code resolved to
@@ -197,6 +230,8 @@ export interface ItemPriceLookupPayload {
   item_com_code: string | null;
   barcode: string | null;
   // Item flags
+  /** item_allow_sales (R2 review m7): false = not for sale; the bill save refuses it on a NEW line. */
+  allow_sales: boolean;
   allow_promo: boolean;
   add_freight: boolean;
   item_group_id: string;
@@ -213,26 +248,31 @@ export interface ItemPriceLookupPayload {
   sales_price: number;
   cost_price: number;
   cost_wot: number;
+  /** ipm_min_price; 0 on a LOT answer (owner, 19-12: a lot-priced line has no minimum). */
   min_price: number;
   /**
    * The MRP on the line: the bucket's MRP on a BUCKET answer, the headline's
-   * ipm_max_price on a MASTER one.
+   * ipm_max_price on a MASTER one. A line holding a lot whose bucket has no
+   * price row: the lot's own MRP (R2 A5b).
    */
   max_price: number;
   /**
    * BUCKET = the row for the line's exact (MRP, sale price) answered; MASTER =
    * the headline did. A line with no MRP on an item priced ONLY per MRP (no
    * headline) gets the dearest bucket, provisionally, as BUCKET — buckets[]
-   * lists the rest (notes 71 B2).
+   * lists the rest (notes 71 B2). LOT (R2 A5b) = the line holds a lot whose
+   * bucket has no price row, and sales_price is the lot's own sale price (levels
+   * 1–4) or MRP (level 5); every other figure is the headline's.
    */
-  price_source: 'BUCKET' | 'MASTER';
+  price_source: 'BUCKET' | 'MASTER' | 'LOT';
   /** BRANCH = the answering row is this branch's override; CHAIN = it prices every branch. */
   price_scope: 'BRANCH' | 'CHAIN';
   /** item_price_master.ipm_id of the answering row. */
   price_row_id: string;
   /**
    * Every live bucket at this branch that has stock, each with its resolved
-   * prices — ONLY for items whose policy tracks MRP or sale price; [] otherwise.
+   * prices — ONLY for items whose policy tracks MRP or sale price; [] otherwise,
+   * and [] when lot_id is sent: the line is priced for its lot (R2 A5b).
    * With NO stock at all it lists every PRICED bucket instead, at quantity 0
    * (notes 71 B2), so an item priced but not yet received can still be sold.
    * One entry: the line takes it. Several: the screen opens its bucket picker
@@ -242,8 +282,9 @@ export interface ItemPriceLookupPayload {
   /**
    * Plan 2026-11-05 §4.4 — the qty slabs that can price this line (unit =
    * item_uc_id, doc_date, scope, level 1–4), ranked most specific first. []
-   * when sales.apply_qty_prices is off. Additive: a client that ignores it
-   * gets today's answer.
+   * when sales.apply_qty_prices is off, and [] on a LOT answer (owner, 19-12:
+   * no slabs on lot lines). Additive: a client that ignores it gets today's
+   * answer.
    */
   qty_slabs: ItemQtySlabPayload[];
   disc_perc: number;
@@ -297,6 +338,15 @@ export interface ItemPriceLookupPayload {
   cgst_output_ledger_id: string | null;
   igst_output_ledger_id: string | null;
   cess_output_ledger_id: string | null;
+  /**
+   * Sales Bill rework R2 (addendum §5.2 S3, A1-3): how many rows grid 248 lists
+   * for this item at branch_id: batch lots (slt_key_batch <> '~') x godown of
+   * this branch, SALEABLE, available qty > 0. 0 when no branch_id. The bill asks
+   * grid 248 only when this is 1 or more.
+   */
+  batch_lots: number;
+  /** R2 S3: only when asked (`last_sale=true`); null without customer_id / company_id or with no such bill. */
+  last_sale?: ItemLastSalePayload | null;
 }
 /**
  * A single unit option for an item, resolved from `item_unit_conversion` joined

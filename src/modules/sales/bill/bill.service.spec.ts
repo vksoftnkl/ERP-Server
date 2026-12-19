@@ -523,7 +523,7 @@ type PrismaMock = {
   // switch it contributes.
   godownLocation: {
     findMany: jest.Mock<
-      Promise<{ gdlId: string; gdlName: string; gdlNegativeStock: boolean }[]>,
+      Promise<{ gdlId: string; gdlName: string; gdlNegativeStock: boolean; gdlBranchId?: string }[]>,
       unknown[]
     >;
   };
@@ -742,8 +742,11 @@ const makePrismaMock = (): PrismaMock => {
       findFirst: jest.fn(() => Promise.resolve({ brCode: 'BR001' })),
     },
     godownLocation: {
+      // gdlBranchId: the bill's branch, so R2 C8's godown rule passes by default.
       findMany: jest.fn(() =>
-        Promise.resolve([{ gdlId: GODOWN_ID, gdlName: 'Main Godown', gdlNegativeStock: true }]),
+        Promise.resolve([
+          { gdlId: GODOWN_ID, gdlName: 'Main Godown', gdlNegativeStock: true, gdlBranchId: BRANCH_ID },
+        ]),
       ),
     },
     accVoucherHeader: {
@@ -1251,6 +1254,172 @@ describe('BillService', () => {
     });
   });
 
+  // Sales Bill rework R2, C1 (addendum §5.2 S6): ux_sb_bill_refno.
+  describe('bill number clash (R2 C1)', () => {
+    const clash = (target?: unknown) =>
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: '6.19.2',
+        meta: target === undefined ? {} : { target },
+      });
+    const refusal = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+      try {
+        await service.save(baseDto());
+      } catch (e) {
+        const err = e as ConflictException;
+        return { status: err.getStatus(), body: err.getResponse() as Record<string, unknown> };
+      }
+      throw new Error('save did not refuse');
+    };
+
+    it('answers 409 SALE_BILL_BILL_NO_TAKEN with the number tried (columns shape)', async () => {
+      prisma.saleBill.create.mockRejectedValueOnce(
+        clash(['sb_company_id', 'sb_branch_id', 'sb_acc_year', 'sb_bill_refno']),
+      );
+      const { status, body } = await refusal();
+      expect(status).toBe(409);
+      expect(body.errors).toEqual([
+        expect.objectContaining({
+          code: 'SALE_BILL_BILL_NO_TAKEN',
+          field: 'sbBillRefno',
+          params: { refno: BILL_REFNO },
+        }),
+      ]);
+    });
+
+    it('re-reads sale_bill when the target cannot be read: a live row → BILL_NO_TAKEN', async () => {
+      prisma.saleBill.create.mockRejectedValueOnce(clash());
+      prisma.saleBill.findFirst.mockResolvedValueOnce(makeBill());
+      const { body } = await refusal();
+      expect(body.errors).toEqual([expect.objectContaining({ code: 'SALE_BILL_BILL_NO_TAKEN' })]);
+      expect(prisma.saleBill.findFirst).toHaveBeenCalledWith({
+        where: {
+          sbCompanyId: COMPANY_ID,
+          sbBranchId: BRANCH_ID,
+          sbAccYear: ACC_YEAR,
+          sbBillRefno: BILL_REFNO,
+          sbIsDeleted: false,
+        },
+        select: { sbId: true },
+      });
+    });
+
+    it('no readable target and no live row → SALE_BILL_DUPLICATE as before', async () => {
+      prisma.saleBill.create.mockRejectedValueOnce(clash());
+      prisma.saleBill.findFirst.mockResolvedValueOnce(null as unknown as SaleBill);
+      const { status, body } = await refusal();
+      expect(status).toBe(409);
+      expect(body.errors).toEqual([expect.objectContaining({ code: 'SALE_BILL_DUPLICATE' })]);
+    });
+
+    it("R2 C8: a draft save with a line on another branch's godown → 422, one entry per line", async () => {
+      prisma.godownLocation.findMany.mockResolvedValue([
+        { gdlId: GODOWN_ID, gdlName: 'Chennai Godown', gdlNegativeStock: true, gdlBranchId: 'other' },
+      ]);
+      prisma.branchMaster.findFirst.mockResolvedValue({ brName: 'Coimbatore' } as never);
+      let caught: { getStatus(): number; getResponse(): unknown } | null = null;
+      const items = [
+        {
+          sbiItemId: ITEM_MASTER_ID,
+          sbiItemUnitId: ITEM_UNIT_ID,
+          sbiGodownId: GODOWN_ID,
+          sbiStockId: STOCK_ID,
+          sbiPriceLevel: 0,
+        },
+      ] as SaveBillDto['items'];
+      await service
+        .save(baseDto({ items }))
+        .catch((e: { getStatus(): number; getResponse(): unknown }) => {
+          caught = e;
+        });
+      expect(caught).not.toBeNull();
+      expect(caught!.getStatus()).toBe(422);
+      expect((caught!.getResponse() as { errors: unknown[] }).errors).toEqual([
+        expect.objectContaining({
+          code: 'SALE_BILL_GODOWN_NOT_IN_BRANCH',
+          field: 'sbiGodownId',
+          line: 1,
+          params: { godown: 'Chennai Godown', branch: 'Coimbatore' },
+        }),
+      ]);
+      // refused before the tenders / audit are written
+      expect(auditLogService.logEntityChange).not.toHaveBeenCalledWith(
+        expect.objectContaining({ tableName: 'sale_bill', action: 'New' }),
+        expect.anything(),
+      );
+    });
+
+    it('R2 review m7: a draft save with a not-for-sale item → 422 SALE_BILL_ITEM_NOT_FOR_SALE', async () => {
+      // only the not-for-sale read (where itemAllowSales: false) finds the item
+      prisma.itemMaster.findMany.mockImplementation(((args: {
+        where: { itemAllowSales?: boolean };
+      }) =>
+        Promise.resolve(
+          args.where.itemAllowSales === false
+            ? [{ itemId: ITEM_MASTER_ID, itemNameEn: 'Oreo biscuit', itemAllowSales: false }]
+            : [],
+        )) as never);
+      let caught: { getStatus(): number; getResponse(): unknown } | null = null;
+      const items = [
+        {
+          sbiItemId: ITEM_MASTER_ID,
+          sbiItemUnitId: ITEM_UNIT_ID,
+          sbiGodownId: GODOWN_ID,
+          sbiStockId: STOCK_ID,
+          sbiPriceLevel: 0,
+        },
+      ] as SaveBillDto['items'];
+      await service
+        .save(baseDto({ items }))
+        .catch((e: { getStatus(): number; getResponse(): unknown }) => {
+          caught = e;
+        });
+      expect(caught).not.toBeNull();
+      expect(caught!.getStatus()).toBe(422);
+      expect((caught!.getResponse() as { errors: unknown[] }).errors).toEqual([
+        expect.objectContaining({
+          code: 'SALE_BILL_ITEM_NOT_FOR_SALE',
+          field: 'sbiItemId',
+          line: 1,
+          params: { item: 'Oreo biscuit' },
+        }),
+      ]);
+    });
+
+    it('R2 re-review MAJOR 1 (owner 19-12): a scheme free line of a not-for-sale item saves', async () => {
+      prisma.itemMaster.findMany.mockImplementation(((args: {
+        where: { itemAllowSales?: boolean };
+      }) =>
+        Promise.resolve(
+          args.where.itemAllowSales === false
+            ? [{ itemId: ITEM_MASTER_ID, itemNameEn: 'Gift mug', itemAllowSales: false }]
+            : [],
+        )) as never);
+      const items = [
+        {
+          sbiItemId: ITEM_MASTER_ID,
+          sbiItemUnitId: ITEM_UNIT_ID,
+          sbiGodownId: GODOWN_ID,
+          sbiStockId: STOCK_ID,
+          sbiPriceLevel: 0,
+          sbiIsFree: true,
+          sbiSchemeId: '019c8ea6-0000-7000-8000-00000000f4ee',
+        },
+      ] as SaveBillDto['items'];
+      await expect(service.save(baseDto({ items }))).resolves.toBeDefined();
+      // the not-for-sale read never ran: the only line is the scheme's
+      expect(prisma.itemMaster.findMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ itemAllowSales: false }) }),
+      );
+    });
+
+    it('the primary key stays SALE_BILL_DUPLICATE', async () => {
+      prisma.saleBill.create.mockRejectedValueOnce(clash(['sb_id', 'sb_acc_year']));
+      const { body } = await refusal();
+      expect(body.errors).toEqual([expect.objectContaining({ code: 'SALE_BILL_DUPLICATE' })]);
+    });
+  });
+
   describe('update', () => {
     it('updates a line carrying sbiId, creates one without, and soft deletes the omitted rest', async () => {
       prisma.saleBillItem.findMany.mockResolvedValue([
@@ -1295,6 +1464,51 @@ describe('BillService', () => {
           data: containing({ sbiIsDeleted: true }),
         }),
       );
+    });
+
+    it('R2 review m7 (owner 19-12 "new lines only"): a stored line of an item turned off later is kept; a new one is refused', async () => {
+      const NEW_ITEM = '019c6f6c-be87-7a11-8905-36092c46f6ff';
+      prisma.saleBillItem.findMany.mockResolvedValue([makeItem()]);
+      // both items are not for sale now
+      prisma.itemMaster.findMany.mockImplementation(((args: {
+        where: { itemAllowSales?: boolean; itemId?: { in: string[] } };
+      }) =>
+        Promise.resolve(
+          args.where.itemAllowSales === false
+            ? (args.where.itemId?.in ?? []).map((itemId) => ({
+                itemId,
+                itemNameEn: itemId === NEW_ITEM ? 'Oreo biscuit' : 'Old item',
+                itemAllowSales: false,
+              }))
+            : [],
+        )) as never);
+      const kept = {
+        sbiItemId: ITEM_MASTER_ID,
+        sbiItemUnitId: ITEM_UNIT_ID,
+        sbiGodownId: GODOWN_ID,
+        sbiStockId: STOCK_ID,
+      };
+      // re-sent without its id (as the Qt bill does): the stored bill holds the item
+      await expect(service.save(baseDto({ sbId: BILL_ID, items: [kept] }))).resolves.toBeDefined();
+      let caught: { getStatus(): number; getResponse(): unknown } | null = null;
+      await service
+        .save(
+          baseDto({
+            sbId: BILL_ID,
+            items: [kept, { ...kept, sbiItemId: NEW_ITEM, sbiLineNo: 2 }] as SaveBillDto['items'],
+          }),
+        )
+        .catch((e: { getStatus(): number; getResponse(): unknown }) => {
+          caught = e;
+        });
+      expect(caught!.getStatus()).toBe(422);
+      expect((caught!.getResponse() as { errors: unknown[] }).errors).toEqual([
+        expect.objectContaining({
+          code: 'SALE_BILL_ITEM_NOT_FOR_SALE',
+          line: 2,
+          params: { item: 'Oreo biscuit' },
+        }),
+      ]);
     });
 
     it('leaves existing lines untouched when the items property is omitted', async () => {

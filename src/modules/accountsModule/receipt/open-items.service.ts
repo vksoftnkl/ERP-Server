@@ -326,6 +326,7 @@ export class OpenItemsService {
         // R-B8 / R-B7. Null when the bill has no invoice behind it to read
         // them off — an OPENING balance has no lines and no customer reference.
         usrRefno: source?.usrRefno ?? null,
+        srcDocId: bill.ablSrcDocId,
         billProfit: toNullableAmount(source?.profit ?? null),
         billProfitPreTax: toNullableAmount(source?.profitPreTax ?? null),
         docDate: toDateString(bill.ablDocDate)!,

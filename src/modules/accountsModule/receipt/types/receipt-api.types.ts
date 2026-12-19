@@ -60,6 +60,13 @@ export interface OpenBill {
    * invoice was corrected.
    */
   usrRefno: string | null;
+  /**
+   * The id of the document that raised the bill (`abl_src_doc_id`): a Sales
+   * Bill's `sb_id` on a SALES row, so a screen holding that bill (the Sales
+   * Bill's Ctrl+F8 receipt) finds its row exactly. Null when nothing raised it
+   * (an OPENING balance).
+   */
+  srcDocId: string | null;
   docDate: string;
   dueDate: string | null;
   billAmount: number;

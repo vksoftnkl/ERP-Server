@@ -34,6 +34,12 @@ export interface BillSnapshotItem {
   itemUnitId: string;
   godownId: string;
   lotId: string | null;
+  /**
+   * The line's price level (sbi_price_level; a body line with none or 0 takes the bill's).
+   * Read by the RATE_BELOW_MIN guard to know a lot-priced line (R2 review m2). Optional:
+   * a snapshot built without it judges every line's minimum as before.
+   */
+  priceLevel?: number | null;
   bucket: string;
   qty: number;
   isFree: boolean;
@@ -257,6 +263,7 @@ export function snapshotFromRows(
       itemUnitId: i.sbiItemUnitId,
       godownId: i.sbiGodownId,
       lotId: i.sbiLotId,
+      priceLevel: i.sbiPriceLevel,
       bucket: i.sbiBucket ?? 'SALEABLE',
       qty: num(i.sbiBillQty),
       isFree: i.sbiIsFree,
@@ -442,6 +449,7 @@ export function snapshotFromDto(
       itemUnitId: i.sbiItemUnitId,
       godownId: i.sbiGodownId,
       lotId: i.sbiLotId ?? null,
+      priceLevel: i.sbiPriceLevel ? i.sbiPriceLevel : (dto.sbPriceLevel ?? null),
       bucket: i.sbiBucket ?? 'SALEABLE',
       qty: num(i.sbiBillQty),
       isFree: i.sbiIsFree ?? false,

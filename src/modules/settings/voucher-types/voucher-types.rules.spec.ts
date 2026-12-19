@@ -17,6 +17,7 @@ import {
   effectiveDeliveryMode,
   hasDeliveryMode,
   isGstDocNo,
+  isSalesBillType,
   MIRROR_FIELDS,
 } from './voucher-types.rules';
 
@@ -364,6 +365,60 @@ describe('checkNumbering for GST document types: the challan 19 / return 20 (cha
     expect(isGstDocNo({ vchrGstDocNo: false })).toBe(false);
     expect(isGstDocNo({})).toBe(false);
     expect(MIRROR_FIELDS).toContain('vchrGstDocNo');
+  });
+});
+
+describe('checkNumbering: {DV} on a Sales Bill type (Sales Bill rework R2, C2)', () => {
+  it('refuses {DV} in the prefix of a Sales Bill type: VT_DV_SALES_BILL on vchrNoPrefix', () => {
+    const v = checkNumbering(
+      draft({ prefix: 'ZT{BR}{DV}' }),
+      facts({ salesBill: true, deviceCode: 'D14' }),
+    );
+    expect(v.errors).toEqual([
+      expect.objectContaining({ code: 'VT_DV_SALES_BILL', field: 'vchrNoPrefix' }),
+    ]);
+  });
+
+  it('names vchrNoSuffix when only the suffix holds {DV}', () => {
+    const v = checkNumbering(
+      draft({ prefix: 'ZT{BR}', suffix: '/{DV}' }),
+      facts({ salesBill: true, deviceCode: 'D14' }),
+    );
+    expect(v.errors).toEqual([
+      expect.objectContaining({ code: 'VT_DV_SALES_BILL', field: 'vchrNoSuffix' }),
+    ]);
+  });
+
+  it('refuses it also with no live device code (the preview still shows {DV})', () => {
+    const v = checkNumbering(
+      draft({ prefix: 'ZT{BR}{DV}' }),
+      facts({ salesBill: true, deviceCode: null }),
+    );
+    expect(codes(v)).toEqual(['VT_DV_SALES_BILL']);
+  });
+
+  it('leaves another type with {DV} as today (no VT_DV_SALES_BILL)', () => {
+    const challan = facts({ gstOutward: false, gstDocNo: true, deviceCode: 'D14', salesBill: false });
+    expect(codes(checkNumbering(draft({ prefix: 'DC{FYC}{DV}-', width: 5 }), challan))).toEqual([]);
+    // salesBill left out = false
+    const { salesBill: _omit, ...noFact } = challan;
+    expect(codes(checkNumbering(draft({ prefix: 'DC{FYC}{DV}-', width: 5 }), noFact))).toEqual([]);
+  });
+
+  it('passes a Sales Bill type without {DV}', () => {
+    expect(codes(checkNumbering(draft(), facts({ salesBill: true })))).toEqual([]);
+  });
+
+  it('isSalesBillType: base 3 (code Bil), a child of it; not another base or its rows', () => {
+    expect(isSalesBillType({ vchrTypeCode: 'Bil', vchrParentId: null }, null)).toBe(true);
+    expect(isSalesBillType({ vchrTypeCode: 'Bil-RM', vchrParentId: 3 }, { vchrTypeCode: 'Bil' })).toBe(
+      true,
+    );
+    expect(isSalesBillType({ vchrTypeCode: 'Dc', vchrParentId: null }, null)).toBe(false);
+    expect(isSalesBillType({ vchrTypeCode: 'X', vchrParentId: 19 }, { vchrTypeCode: 'Dc' })).toBe(
+      false,
+    );
+    expect(isSalesBillType(null, null)).toBe(false);
   });
 });
 

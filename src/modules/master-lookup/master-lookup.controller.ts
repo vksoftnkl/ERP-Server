@@ -300,6 +300,13 @@ export class MasterLookupController {
     description: '1=A, 2=B, 3=C, 4=D, 5=MRP/max, 6=min, 7=cost (defaults to 1)',
     schema: { type: 'integer', minimum: 1, maximum: 7, default: 1 },
   })
+  @ApiQuery({
+    name: 'last_sale',
+    required: false,
+    description:
+      'Sales Bill rework R2: when true, the answer carries last_sale (the newest POSTED sale of this item to customer_id in company_id); left out = the key is not sent.',
+    schema: { type: 'boolean', default: false },
+  })
   @ApiOkResponse({ type: ItemPriceLookupSuccessDto })
   @ApiBadRequestResponse({ type: HttpErrorResponseDto })
   @ApiNotFoundResponse({ type: HttpErrorResponseDto })

@@ -112,7 +112,7 @@ export class ItemPriceLookupQueryDto {
   @ApiPropertyOptional({
     format: 'uuid',
     description:
-      'The lot the line already holds (a picked lot, or a loaded line). Its slt_mrp / slt_sale_price ARE the bucket key; mrp and sale_price are then ignored.',
+      "The lot the line already holds (a picked lot, or a loaded line). Its slt_mrp / slt_sale_price ARE the bucket key; mrp and sale_price are then ignored. When no price row prices that bucket, the lot's own MRP is max_price and its sale price is sales_price at levels 1–4 (price_source LOT); buckets is [] with a lot.",
   })
   @OptionalUuid()
   lot_id?: string;
@@ -123,4 +123,11 @@ export class ItemPriceLookupQueryDto {
   })
   @OptionalDateString()
   doc_date?: string;
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Sales Bill rework R2: when true, the answer carries `last_sale`, the newest POSTED sale of this item to customer_id in company_id (any unit, not free); null without customer_id / company_id or with no such bill. Left out = false: the key is not sent.',
+  })
+  @OptionalQueryBoolean()
+  last_sale?: boolean;
 }

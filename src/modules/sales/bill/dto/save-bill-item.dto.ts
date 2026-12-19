@@ -96,6 +96,17 @@ export class SaveBillItemDto {
   })
   @NullableUuid()
   sbiLotId?: string | null;
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description:
+      'Sales Bill rework R2 (S1): the qty slab (inventory.item_qty_price.iqp_id) the client priced ' +
+      'this line with, as /master-lookups/item-price answered it in qty_slabs[]. Stored as sent; the ' +
+      'server does no price logic with it (the Sales Order rule). null clears it on an edit; omitted ' +
+      'keeps the stored value.',
+  })
+  @NullableUuid()
+  sbiQtyPriceId?: string | null;
   @ApiPropertyOptional({ format: 'uuid', nullable: true })
   @NullableUuid()
   sbiPromoUsageId?: string | null;

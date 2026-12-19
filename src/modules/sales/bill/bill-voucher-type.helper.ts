@@ -10,6 +10,7 @@ import {
   PRINT_DESIGN_LIVE_RULE,
   printDesignRuleSql,
 } from '../../settings/print-template-assignment/print-design-usable.sql';
+import { formatHasDeviceToken } from '../../../common/Sequence/voucher-sequence.helper';
 import { SALES_VOUCHER_TYPE } from '../posting/sales-doc.utils';
 import type { BillErrorDetail } from './types/bill-api.types';
 
@@ -70,6 +71,8 @@ export interface OfferedBillType {
   vchrTypeShort: string | null;
   vchrParentId: number | null;
   vchrNoPrefix: string | null;
+  /** R2 re-review N3: with the prefix, whether the number prints {DV} (`formatHasDeviceToken`). */
+  vchrNoSuffix: string | null;
   vchrSortOrder: number;
   /** Delivery tracking (Q3): the type's own mode; null on a child = the base's. */
   vchrDeliveryMode: string | null;
@@ -122,6 +125,14 @@ export function billVoucherTypeOf(bill: { sbVchrTypeId?: number | null }): numbe
  * sales.pos_series_per_device on and a device named; anything else — WHOLESALE,
  * every child type (decision 34), no device — the branch counter (null = 'MAIN').
  *
+ * R2 review m10: a bill type whose prefix / suffix prints {DV} (the device
+ * code) keeps its per-device series whenever a device is named — base 3 or a
+ * child, any mode, whatever the setting. R2 C2 turned the setting off by
+ * default and refuses {DV} on a Sales Bill type from now on, but a type saved
+ * with {DV} before then would otherwise draw the shared MAIN counter, which
+ * cannot print a device code (SEQUENCE_FORMAT_TOKEN_UNKNOWN), and stop saving.
+ * Its numbers stay unique per branch: each carries its device's code.
+ *
  * `posSeriesPerDevice` is the setting as the SAVE reads it: at company / branch
  * scope, `SalesContextService.settings(companyId, branchId)` with no device
  * (its max scope is COMPANY). createBillInTx and /bills/voucher-type-choices
@@ -132,14 +143,39 @@ export function billSeriesDeviceCode(p: {
   billMode: string | null | undefined;
   posSeriesPerDevice: boolean;
   deviceId: string | null | undefined;
+  /** The type's prefix / suffix prints {DV} (`billTypePrintsDevice`). Left out = false. */
+  formatPrintsDevice?: boolean;
 }): string | null {
   const deviceId = p.deviceId?.trim() || null;
+  if (!deviceId) {
+    return null;
+  }
+  if (p.formatPrintsDevice) {
+    return deviceId;
+  }
   return p.vchrTypeId === BILL_BASE_VCHR_TYPE_ID &&
     (p.billMode ?? 'WHOLESALE') === 'POS' &&
-    p.posSeriesPerDevice &&
-    deviceId
+    p.posSeriesPerDevice
     ? deviceId
     : null;
+}
+
+/**
+ * R2 review m10: whether the bill type's number format prints {DV}
+ * (`billSeriesDeviceCode`), for the save (one type). The choices list reads it off the
+ * offered rows (`vchrNoPrefix` / `vchrNoSuffix`, no query per type: re-review N3).
+ */
+export async function billTypePrintsDevice(
+  client: RawClient,
+  vchrTypeId: number,
+): Promise<boolean> {
+  const [row] = await client.$queryRaw<
+    { vchr_no_prefix: string | null; vchr_no_suffix: string | null }[]
+  >`
+    SELECT vchr_no_prefix, vchr_no_suffix
+      FROM accounts.acc_voucher_types
+     WHERE vchr_type_id = ${vchrTypeId}::int`;
+  return !!row && formatHasDeviceToken(row.vchr_no_prefix, row.vchr_no_suffix);
 }
 
 /** How many active child types of 3 the company has. 0 = it bills as before. */
@@ -173,10 +209,11 @@ export async function offeredBillTypes(
       vchr_no_prefix: string | null;
       vchr_sort_order: number;
       vchr_delivery_mode: string | null;
+      vchr_no_suffix: string | null;
     }[]
   >`
     SELECT vchr_type_id, vchr_type_code, vchr_type_name, vchr_type_short, vchr_parent_id,
-           vchr_no_prefix, vchr_sort_order, vchr_delivery_mode
+           vchr_no_prefix, vchr_sort_order, vchr_delivery_mode, vchr_no_suffix
       FROM accounts.acc_voucher_types
      WHERE (vchr_parent_id = ${BILL_BASE_VCHR_TYPE_ID}::int AND vchr_company_id = ${companyId}::uuid
             AND vchr_is_active = true)
@@ -189,6 +226,7 @@ export async function offeredBillTypes(
     vchrTypeShort: r.vchr_type_short,
     vchrParentId: r.vchr_parent_id,
     vchrNoPrefix: r.vchr_no_prefix,
+    vchrNoSuffix: r.vchr_no_suffix ?? null,
     vchrSortOrder: r.vchr_sort_order,
     vchrDeliveryMode: r.vchr_delivery_mode ?? null,
   }));

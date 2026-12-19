@@ -15,6 +15,7 @@ import { ItemPriceLookupQueryDto } from '../dto/item-price-lookup-query.dto';
 import { ItemPriceRefreshQueryDto } from '../dto/item-price-refresh-query.dto';
 import { DEFAULT_FREIGHT_TYPE, DEFAULT_LOADING_TYPE } from '../master-lookup.constants';
 import {
+  ItemLastSalePayload,
   ItemPriceBucketPayload,
   ItemPriceLookupPayload,
   ItemQtySlabPayload,
@@ -515,10 +516,13 @@ export class ItemPriceLookup {
     // Legacy `isale_no`: an explicit sale godown overrides the rate's own godown.
     // A rate with no godown falls back to the branch default — the same rule
     // /quotations/get stamps its lines with (notes 51, sale-line-godown.utils).
-    const godownId =
-      query.godown_id ??
-      rate.ipmGodownId ??
-      (branch_id ? await branchDefaultGodownId(this.prisma, branch_id) : null);
+    // Sales Bill rework R2, C8 (a): with branch_id, a candidate of ANOTHER branch
+    // is skipped, so the line never gets another branch's godown.
+    const godownId = await this.resolveSaleGodownId(
+      query.godown_id ?? null,
+      rate.ipmGodownId ?? null,
+      branch_id ?? null,
+    );
     // 3. Everything that hangs off the chosen item / rate (legacy lateral joins).
     // The rate's unit now arrives with the row, via its conversion.
     const unit = rate.itemUnitConversion.unit;
@@ -564,11 +568,24 @@ export class ItemPriceLookup {
       this.resolveLoadingCharge(query, rate),
     ]);
     const taxLedgers = await this.resolveTaxLedgers(tax?.taxId ?? null, query);
+    // A line that holds a lot is priced for that lot: no bucket to choose (R2 A5b), so none
+    // is listed and the stock read is skipped.
     const buckets =
-      policy.trackMrp || policy.trackSalePrice
+      !query.lot_id && (policy.trackMrp || policy.trackSalePrice)
         ? await this.resolveStockBuckets(query, policy, unitRows, docDate, caller)
         : [];
-    const qtySlabs = await this.resolveQtySlabs(query, rate.itemUnitConversion.iucId, docDate);
+    // A lot-priced line takes no qty slab (owner, 19-12): the slabs are set for the item's
+    // normal price, not the lot's sticker. The rate lock skips them the same way.
+    const qtySlabs = answer.priceFromLot
+      ? []
+      : await this.resolveQtySlabs(query, rate.itemUnitConversion.iucId, docDate);
+    // R2 S3: the lot count (always) and the last sale (only when asked).
+    const [batchLots, lastSale] = await Promise.all([
+      this.countBatchLots(item_id, company_id ?? null, branch_id ?? null),
+      query.last_sale === true
+        ? this.resolveLastSale(item_id, company_id ?? null, customer_id ?? null)
+        : Promise.resolve(undefined),
+    ]);
     // 4. Derived values.
     // Without a company there is nothing to switch GST off, so the item's own
     // tax block stands; a supplied company still decides as before.
@@ -602,6 +619,9 @@ export class ItemPriceLookup {
       item_name: itemName,
       item_com_code: itemRecord.itemSku,
       barcode: itemRecord.itemDefaultBarcode,
+      // R2 review m7: item_allow_sales, so a screen can refuse a not-for-sale item on every
+      // path (EAN, lot sticker, Check price, name pick); the bill save refuses it too.
+      allow_sales: itemRecord.itemAllowSales,
       allow_promo: itemRecord.itemAllowPromo,
       add_freight: itemRecord.itemAllowFreight,
       item_group_id: itemRecord.itemGroupId,
@@ -616,10 +636,13 @@ export class ItemPriceLookup {
       sales_price: salesPrice,
       cost_price: toNumber(rate.ipmCostPrice),
       cost_wot: toNumber(rate.ipmCostWot),
-      min_price: toNumber(rate.ipmMinPrice),
-      // ck_ipm_bucket_mrp_is_max: on a BUCKET answer this IS the bucket's MRP.
-      max_price: toNumber(rate.ipmMaxPrice),
-      price_source: resolved.source,
+      // 0 on a lot-priced line (owner, 19-12: no minimum); the bill's RATE_BELOW_MIN guard agrees.
+      min_price: answer.minPrice,
+      // ck_ipm_bucket_mrp_is_max: on a BUCKET answer this IS the bucket's MRP; for a held
+      // lot whose bucket has no row, the lot's own MRP (R2 A5b).
+      max_price: answer.maxPrice,
+      // LOT: sales_price is the held lot's own figure (its bucket has no price row).
+      price_source: answer.priceFromLot ? 'LOT' : resolved.source,
       price_scope: resolved.scope,
       price_row_id: rate.ipmId,
       buckets,
@@ -662,6 +685,127 @@ export class ItemPriceLookup {
       cgst_perc: gstApplicable && tax ? toNumber(tax.taxCgstPerc ?? 0) : 0,
       igst_perc: gstApplicable && tax ? toNumber(tax.taxIgstPerc ?? 0) : 0,
       ...taxLedgers,
+      batch_lots: batchLots,
+      ...(lastSale === undefined ? {} : { last_sale: lastSale }),
+    };
+  }
+
+  /**
+   * Sales Bill rework R2, C8 (a) (addendum §5.2 S2): the sale godown. The
+   * explicit godown_id, then the price row's godown, then the branch default
+   * (notes 51). When branch_id is sent, a candidate whose gdl_branch_id is
+   * ANOTHER branch is skipped (dev had Coimbatore bills on Chennai's godown,
+   * e.g. bil00054). Without branch_id the rule is as before.
+   */
+  private async resolveSaleGodownId(
+    explicit: string | null,
+    priceRowGodown: string | null,
+    branchId: string | null,
+  ): Promise<string | null> {
+    const candidates = [explicit, priceRowGodown].filter((g): g is string => !!g);
+    if (!branchId) {
+      return candidates[0] ?? null;
+    }
+    if (candidates.length) {
+      const rows = await this.prisma.godownLocation.findMany({
+        where: { gdlId: { in: candidates } },
+        select: { gdlId: true, gdlBranchId: true },
+      });
+      const otherBranch = new Set(
+        rows.filter((r) => r.gdlBranchId !== branchId).map((r) => r.gdlId),
+      );
+      const own = candidates.find((g) => !otherBranch.has(g));
+      if (own) {
+        return own;
+      }
+    }
+    return branchDefaultGodownId(this.prisma, branchId);
+  }
+
+  /**
+   * R2 S3 `batch_lots` (A1-3): the rows grid 248 would list for this item at
+   * the branch — batch lots (slt_key_batch <> '~', live) x a godown OF THIS
+   * BRANCH, SALEABLE, active, available qty > 0. 0 without branch_id. Read by
+   * ix_sbl_lookup (company, branch, item …).
+   */
+  private async countBatchLots(
+    itemId: string,
+    companyId: string | null,
+    branchId: string | null,
+  ): Promise<number> {
+    if (!branchId) {
+      return 0;
+    }
+    const [row] = await this.prisma.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM (
+        SELECT s.sbl_lot_id, s.sbl_godown_id
+          FROM stock.stock_balance s
+          JOIN stock.stock_lot l ON l.slt_id = s.sbl_lot_id AND l.slt_item_id = s.sbl_item_id
+          JOIN inventory.godown_locations g ON g.gdl_id = s.sbl_godown_id AND g.gdl_branch_id = ${branchId}::uuid
+         WHERE s.sbl_item_id = ${itemId}::uuid
+           AND s.sbl_branch_id = ${branchId}::uuid
+           AND (${companyId}::uuid IS NULL OR s.sbl_company_id = ${companyId}::uuid)
+           AND s.sbl_bucket = 'SALEABLE' AND s.sbl_is_deleted = false AND s.sbl_is_active = true
+           AND l.slt_is_deleted = false AND l.slt_key_batch <> '~'
+         GROUP BY s.sbl_lot_id, s.sbl_godown_id
+        HAVING SUM(s.sbl_available_qty) > 0) h`;
+    return typeof row?.n === 'number' ? row.n : 0;
+  }
+
+  /**
+   * R2 S3 `last_sale` (A1-10): the newest POSTED, live sale of the item to the
+   * customer in the company, any unit, not free; newest by bill date, then
+   * serial, then line. Null without company / customer, or with no such bill.
+   * The shape db-schema EXPLAINed (ix_sb_cust_posted + ix_sbi_item_bill).
+   */
+  private async resolveLastSale(
+    itemId: string,
+    companyId: string | null,
+    customerId: string | null,
+  ): Promise<ItemLastSalePayload | null> {
+    if (!companyId || !customerId) {
+      return null;
+    }
+    const [row] = await this.prisma.$queryRaw<
+      {
+        bill_id: string;
+        bill_acc_year: string;
+        bill_refno: string;
+        bill_date: string;
+        rate: Prisma.Decimal | null;
+        qty: Prisma.Decimal | null;
+        unit_id: string | null;
+        unit_name: string | null;
+        disc_perc: Prisma.Decimal | null;
+      }[]
+    >`
+      SELECT b.sb_id::text AS bill_id, b.sb_acc_year::text AS bill_acc_year,
+             b.sb_bill_refno AS bill_refno, to_char(b.sb_bill_date, 'YYYY-MM-DD') AS bill_date,
+             i.sbi_rate AS rate, i.sbi_bill_qty AS qty, i.sbi_item_unit_id::text AS unit_id,
+             um.unit_name AS unit_name, i.sbi_item_disc_perc AS disc_perc
+        FROM sales.sale_bill b
+        JOIN sales.sale_bill_item i ON i.sbi_bill_id = b.sb_id AND i.sbi_acc_year = b.sb_acc_year
+        LEFT JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = i.sbi_item_unit_id
+        LEFT JOIN inventory.item_unit_master um ON um.unit_id = iuc.iuc_unit_id
+       WHERE b.sb_company_id = ${companyId}::uuid AND b.sb_cust_id = ${customerId}::uuid
+         AND i.sbi_item_id = ${itemId}::uuid
+         AND b.sb_status = 'POSTED' AND b.sb_is_deleted = false
+         AND i.sbi_is_deleted = false AND i.sbi_is_free = false
+       ORDER BY b.sb_bill_date DESC, b.sb_bill_slno DESC NULLS LAST, i.sbi_line_no
+       LIMIT 1`;
+    if (!row) {
+      return null;
+    }
+    return {
+      bill_id: row.bill_id,
+      bill_acc_year: row.bill_acc_year.trim(),
+      bill_refno: row.bill_refno,
+      bill_date: row.bill_date,
+      rate: toNumber(row.rate ?? 0),
+      qty: toNumber(row.qty ?? 0),
+      unit_id: row.unit_id,
+      unit_name: row.unit_name,
+      disc_perc: toNumber(row.disc_perc ?? 0),
     };
   }
 }

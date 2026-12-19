@@ -72,6 +72,7 @@ import {
   assertBillTypeAtSite,
   assertBillTypeUnchanged,
   billSeriesDeviceCode,
+  billTypePrintsDevice,
   resolveBillVoucherType,
 } from './bill-voucher-type.helper';
 // deleteBillPosting is deliberately NOT imported any more: POST /bills/delete
@@ -82,9 +83,17 @@ import { SaveBillAdjustmentDto } from './dto/save-bill-adjustment.dto';
 import { SalesContextService } from '../posting/sales-context.service';
 import { SalesDocBlocksService } from '../posting/sales-doc-blocks.service';
 import { TransportBandService, type TransportBandInput } from '../posting/transport-band.service';
-import { throwSalesLocked } from '../posting/sales.errors';
+import { throwSalesLocked, throwSalesRefusals } from '../posting/sales.errors';
+import { billLineGodownRefusals } from './bill-line-godown.rule';
+import { billLineNotForSaleRefusals, priorLinesOf } from './bill-line-sale-item.rule';
 import { SALES_ERROR_CODES, type SalesRefusal } from '../posting/types/posting.types';
 import { SaleBillErrorCode } from './types/sale-bill-error-codes';
+import {
+  billNoAttemptOf,
+  isBillNoClash,
+  recordBillNoAttempt,
+  type BillDuplicateLookups,
+} from './bill-duplicate.helper';
 import { num, TENDER_TYPE } from '../posting/sales-doc.utils';
 import { BillReadService } from './bill-read.service';
 import {
@@ -295,6 +304,8 @@ const BILL_ITEM_OPTIONAL_FIELDS = [
   'sbiSrcItemId',
   'sbiBucket',
   'sbiLotId',
+  // R2 S1: stored as sent; null clears, omitted keeps.
+  'sbiQtyPriceId',
   'sbiPromoUsageId',
   'sbiSrcDocType',
   'sbiSrcDocId',
@@ -548,9 +559,22 @@ export class BillService {
   /**
    * Re-throws a unique-index clash as the 409 `/bills/create` answers; any
    * other error passes through untouched. For a caller that owns the
-   * transaction `createBillInTx` / `updateBillInTx` run in.
+   * transaction `createBillInTx` / `updateBillInTx` run in. Call it AFTER that
+   * transaction has rolled back: the bill-number check (R2, C1) reads outside it.
+   *
+   * A clash on ux_sb_bill_refno → 409 SALE_BILL_BILL_NO_TAKEN (field
+   * sbBillRefno, params { refno }); any other → SALE_BILL_DUPLICATE as before.
    */
-  throwIfDuplicate(error: unknown): void {
+  async throwIfDuplicate(error: unknown): Promise<void> {
+    if (await isBillNoClash(error, this.duplicateLookups)) {
+      const refno = billNoAttemptOf(error)?.refno ?? '';
+      throwSalesLocked(
+        `Bill number ${refno} is already used in this branch this year.`,
+        SaleBillErrorCode.BILL_NO_TAKEN,
+        'sbBillRefno',
+        { params: { refno } },
+      );
+    }
     const duplicate = this.describeDuplicate(error);
     throwOnUniqueConstraintError<BillErrorDetail, BillErrorResponse>(
       error,
@@ -835,7 +859,7 @@ export class BillService {
     try {
       return await this.prisma.$transaction((tx) => this.createBillInTx(tx, saveBillDto));
     } catch (error: unknown) {
-      this.throwIfDuplicate(error);
+      await this.throwIfDuplicate(error);
       throw error;
     }
   }
@@ -885,6 +909,8 @@ export class BillService {
         billMode: saveBillDto.sbBillMode,
         posSeriesPerDevice: settings.posSeriesPerDevice,
         deviceId: saveBillDto.sbDeviceId,
+        // R2 review m10: a type printing {DV} keeps its per-device series.
+        formatPrintsDevice: await billTypePrintsDevice(tx, vchrTypeId),
       }),
       documentDate: billDate,
     });
@@ -925,9 +951,24 @@ export class BillService {
       items: saveBillDto.items,
     });
     await this.applyCustomerSnapshot(tx, data, saveBillDto, settings.defaultCustomerId);
-    const created = await tx.saleBill.create({ data });
+    // R2 C1: a clash on ux_sb_bill_refno names no refno; keep the one tried, so
+    // throwIfDuplicate can say which number (and re-read it) after the rollback.
+    const created = await tx.saleBill.create({ data }).catch((error: unknown) => {
+      recordBillNoAttempt(error, {
+        companyId: data.sbCompanyId,
+        branchId: data.sbBranchId,
+        accYear: data.sbAccYear,
+        refno: billNumber.refno,
+      });
+      throw error;
+    });
     const scope = this.toScope(created);
     const items = await this.syncItems(tx, scope, saveBillDto.items, createdBy);
+    // R2 C8 (b): a line on another branch's godown; the refusal rolls the number back.
+    await this.assertLineGodownsInBranch(tx, created.sbBranchId, items);
+    // R2 review m7: a line whose item is not for sale, the same way (a new bill:
+    // every line is new but those carried from an order / challan).
+    await this.assertLineItemsForSale(tx, items, []);
     await this.fillChargeTypes(tx, saveBillDto.charges);
     const charges = await this.chargeDetailService.syncDocumentCharges(
       tx,
@@ -996,7 +1037,7 @@ export class BillService {
     try {
       return await this.prisma.$transaction((tx) => this.updateBillInTx(tx, saveBillDto));
     } catch (error: unknown) {
-      this.throwIfDuplicate(error);
+      await this.throwIfDuplicate(error);
       throw error;
     }
   }
@@ -1098,6 +1139,12 @@ export class BillService {
     const lockUser = await this.rateLockUserOf(tx);
     const priorCharges = lockUser ? await this.storedCharges(tx, existing.sbId) : [];
     const items = await this.syncItems(tx, scope, saveBillDto.items, modifiedBy);
+    // R2 C8 (b): a draft edit (and an amend, which saves through here) must fix
+    // a line on another branch's godown, sent or stored (owner answer 5).
+    await this.assertLineGodownsInBranch(tx, updated.sbBranchId, items);
+    // R2 review m7: and a NEW line whose item is not for sale (owner 19-12: the
+    // lines stored before this save, an amend's posted ones, are compared with).
+    await this.assertLineItemsForSale(tx, items, priorItems);
     await this.fillChargeTypes(tx, saveBillDto.charges);
     const charges = await this.chargeDetailService.syncDocumentCharges(
       tx,
@@ -1732,12 +1779,88 @@ export class BillService {
       );
     }
   }
-  // Names the duplicate a P2002 actually is. Unlike sale_quotation, sale_bill
-  // defines no unique index on (company, branch, accYear, billRefno/billSlno) —
-  // the numbers now come from the voucher sequence, whose own scope constraint
-  // and advisory lock keep them unique (see the README) — so the only realistic
-  // P2002 source is the partition-aware primary key itself, which should not
-  // happen given sbId / sbiId are uuidv7-generated.
+  /**
+   * Sales Bill rework R2, C8 (b): 422 SALE_BILL_GODOWN_NOT_IN_BRANCH, one entry
+   * per line whose godown belongs to another branch (bill-line-godown.rule.ts).
+   */
+  private async assertLineGodownsInBranch(
+    tx: Prisma.TransactionClient,
+    branchId: string,
+    items: readonly SaleBillItem[],
+  ): Promise<void> {
+    const refusals = await billLineGodownRefusals(
+      tx,
+      branchId,
+      items.map((i) => ({ lineNo: i.sbiLineNo, godownId: i.sbiGodownId })),
+    );
+    if (refusals.length > 0) {
+      throwSalesRefusals('Bill cannot be saved', refusals);
+    }
+  }
+  /**
+   * Sales Bill R2 review m7: 422 SALE_BILL_ITEM_NOT_FOR_SALE, one entry per NEW line
+   * (added, or its item changed, against `prior`; not carried from an order / challan, not a
+   * scheme's free line) whose item has item_allow_sales off (bill-line-sale-item.rule.ts).
+   */
+  private async assertLineItemsForSale(
+    tx: Prisma.TransactionClient,
+    items: readonly SaleBillItem[],
+    prior: readonly SaleBillItem[],
+  ): Promise<void> {
+    const refusals = await billLineNotForSaleRefusals(
+      tx,
+      items.map((i) => ({
+        lineNo: i.sbiLineNo,
+        itemId: i.sbiItemId,
+        sbiId: i.sbiId,
+        srcDocType: i.sbiSrcDocType,
+        srcItemId: i.sbiSrcItemId,
+        isFree: i.sbiIsFree,
+        schemeId: i.sbiSchemeId,
+      })),
+      priorLinesOf(prior),
+    );
+    if (refusals.length > 0) {
+      throwSalesRefusals('Bill cannot be saved', refusals);
+    }
+  }
+  /**
+   * R2 C1: the reads isBillNoClash needs, outside the rolled-back transaction.
+   * pg_inherits maps a partition's index to its parent (quotation's
+   * resolveDuplicateIndex); null when it has none or the read fails.
+   */
+  private readonly duplicateLookups: BillDuplicateLookups = {
+    parentIndexOf: async (name) => {
+      try {
+        const rows = await this.prisma.$queryRaw<{ parent_index: string }[]>`
+          SELECT parent.relname AS parent_index
+            FROM pg_class child
+            JOIN pg_inherits inh ON inh.inhrelid = child.oid
+            JOIN pg_class parent ON parent.oid = inh.inhparent
+           WHERE child.relname = ${name}`;
+        return rows[0]?.parent_index ?? null;
+      } catch {
+        return null;
+      }
+    },
+    billNoIsLive: async (a) => {
+      const row = await this.prisma.saleBill.findFirst({
+        where: {
+          sbCompanyId: a.companyId,
+          sbBranchId: a.branchId,
+          sbAccYear: a.accYear,
+          sbBillRefno: a.refno,
+          sbIsDeleted: false,
+        },
+        select: { sbId: true },
+      });
+      return row !== null;
+    },
+  };
+  // Names any OTHER duplicate a P2002 is. The bill number's own index
+  // (ux_sb_bill_refno, R2 C1) is told apart first in throwIfDuplicate; what
+  // is left is the partition-aware primary key (uuidv7 ids, so it should not
+  // happen) and ux_sb_client_uuid (the mobile upload maps that one itself).
   private describeDuplicate(error: unknown): { message: string; errors: BillErrorDetail[] } {
     void error;
     return {

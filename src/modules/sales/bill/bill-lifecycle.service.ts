@@ -62,6 +62,13 @@ import {
   // warn, — the bill's warnings are commented out below; restore with them.
 } from '../posting/sales.guards';
 import { throwSalesLocked, throwSalesRefusals, throwSalesRight } from '../posting/sales.errors';
+import { billLineGodownRefusals } from './bill-line-godown.rule';
+import {
+  billLineNotForSaleRefusals,
+  lotPricedLines,
+  priorLinesOf,
+  storedBillLines,
+} from './bill-line-sale-item.rule';
 import {
   SALES_ERROR_CODES,
   createGuardContext,
@@ -112,6 +119,7 @@ import {
   snapshotFromDto,
   snapshotFromRows,
   type BillSnapshot,
+  type BillSnapshotItem,
   type TenderMasterRow,
 } from './bill-snapshot';
 import type {
@@ -381,7 +389,7 @@ export class BillLifecycleService {
         done = await this.saveAndPostInTx(tx, dto);
       }, POST_TX_OPTIONS);
     } catch (error: unknown) {
-      this.bills.throwIfDuplicate(error);
+      await this.bills.throwIfDuplicate(error);
       throw error;
     }
     const result = done as unknown as BillSavedAndPosted;
@@ -950,6 +958,21 @@ export class BillLifecycleService {
         field: 'items',
       });
     }
+    // Sales Bill rework R2, C8 (b): a line on another branch's godown. This list
+    // runs on /validate, /post of a draft and /amend, never on retender / void,
+    // so a POSTED bill that already holds one is left as it is (owner answer 5).
+    for (const r of await billLineGodownRefusals(tx, snap.branchId, snap.items)) {
+      refuse(g, r.code, r.message, { field: r.field, line: r.line, params: r.params });
+    }
+    // R2 review m7: a NEW line whose item is not for sale (item_allow_sales off).
+    // Owner 19-12 "new lines only": compared with the bill as posted (amend) or as
+    // stored (validate of a saved bill, post of a draft); carried lines are exempt.
+    const priorLines = opts.priorItems
+      ? priorLinesOf(opts.priorItems)
+      : await storedBillLines(tx, snap.sbId, snap.accYear);
+    for (const r of await billLineNotForSaleRefusals(tx, snap.items, priorLines)) {
+      refuse(g, r.code, r.message, { field: r.field, line: r.line, params: r.params });
+    }
 
     // 6 · salesmen — the guard that replaces a foreign key.
     await assertSalesmen(tx, snap.companyId, snap.salesmanId.length ? snap.salesmanId : null, {
@@ -1083,6 +1106,28 @@ export class BillLifecycleService {
     }
 
     // Discount caps.
+    // R2 review m2: a line priced from its held lot's own sticker has no minimum (owner,
+    // 19-12); only lines the REFUSE rule would stop, and only those holding a lot, are asked.
+    const lotPriced =
+      s.rateBelowMinMode === 'REFUSE'
+        ? await lotPricedLines(
+            tx,
+            {
+              companyId: snap.companyId,
+              branchId: snap.branchId,
+              custId: snap.custId,
+              billDate: snap.billDate,
+            },
+            snap.items.filter(
+              (i) =>
+                !!i.lotId &&
+                !i.isFree &&
+                i.minPrice !== null &&
+                i.minPrice > 0 &&
+                i.rate < i.minPrice - 0.001,
+            ),
+          )
+        : new Set<BillSnapshotItem>();
     for (const i of snap.items) {
       // if (s.maxLineDiscPerc < 100 && i.itemDiscPerc > s.maxLineDiscPerc + 0.001) {
       //   warn(
@@ -1097,7 +1142,8 @@ export class BillLifecycleService {
         i.minPrice !== null &&
         i.minPrice > 0 &&
         !i.isFree &&
-        i.rate < i.minPrice - 0.001
+        i.rate < i.minPrice - 0.001 &&
+        !lotPriced.has(i)
       ) {
         const msg = `Line ${i.lineNo}: rate ${i.rate} is below the minimum ${i.minPrice}`;
         if (s.rateBelowMinMode === 'REFUSE') {

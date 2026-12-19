@@ -128,6 +128,16 @@ export class OpenBillDto implements OpenBill {
   })
   usrRefno!: string | null;
 
+  @ApiProperty({
+    nullable: true,
+    format: 'uuid',
+    description:
+      "The id of the document that raised the bill (abl_src_doc_id): the Sales Bill's sb_id on a " +
+      'SALES row, so a screen holding that bill finds its row exactly. Null when nothing raised ' +
+      'it (an OPENING balance).',
+  })
+  srcDocId!: string | null;
+
   @ApiProperty({ example: '2026-09-08' })
   docDate!: string;
 

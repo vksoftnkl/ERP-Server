@@ -45,7 +45,12 @@ import { SALES_ERROR_CODES, type SalesRefusal } from '../posting/types/posting.t
  *     Over that, the whole row counts as typed;
  *   - whatever this save did not change does not count: a line (or charge row) that is the
  *     same as before the save — an amend re-sending a posted bill's lines, an edit of a draft
- *     someone else saved — is not this user's typing.
+ *     someone else saved — is not this user's typing. One exception (R2 re-review #9, owner
+ *     19-12 "back to card rate"): a line that keeps a qty-slab rate while its qty changed is
+ *     judged on its rate at the new qty — a slab rate holds only at the qty that reached it.
+ *     Its rate is refused (SALES_RATE_CHANGE_NOT_ALLOWED {line}) when it is none of the rates
+ *     the item gives at the new qty but one of the slab rates the old qty reached; a kept rate
+ *     that was no slab's (a rate a user with the right set) stays as it was.
  *
  * Never judged (rate): a free line, a promotion / scheme line (sbi_is_promo, sbi_scheme_id,
  * sbi_promo_usage_id — promotions are priced by the client), a weigh-scale item (a price
@@ -63,6 +68,8 @@ const HUNDRED = new Prisma.Decimal(100);
 export const RATE_TOLERANCE = new Prisma.Decimal('0.01');
 const PAISA = new Prisma.Decimal('0.01');
 const RELATIVE_TOLERANCE = new Prisma.Decimal('0.0001');
+/** A qty within this of the one before is the same qty (the client sends 4 places). */
+const QTY_TOLERANCE = new Prisma.Decimal('0.0001');
 
 type Dec = Prisma.Decimal;
 type Num = Prisma.Decimal | string | number | null | undefined;
@@ -170,6 +177,11 @@ export interface LineNormal {
   baselines: Array<{ itemPerc: Dec; itemQty: Dec; splPerc: Dec; splQty: Dec }>;
   /** The price level of the order / challan line it was billed from (null: none, or not stored). */
   sourceLevel: number | null;
+  /**
+   * R2 re-review #9: for a line that kept its rate while its qty changed, the qty-slab rates
+   * its qty before this save reached. Absent / empty: none (the kept rate was no slab's).
+   */
+  priorSlabRates?: Dec[];
 }
 
 /** A charge master's auto-apply rule. */
@@ -233,6 +245,23 @@ export function priorOf(line: LockLine, prior: readonly LockLine[]): LockLine | 
   return found && found.itemId === line.itemId && found.unitId === line.unitId ? found : null;
 }
 
+/** The line carries the rate it had before this save (within a paisa). */
+function rateKept(line: LockLine, prior: LockLine | null): prior is LockLine {
+  return !!prior && line.rate.minus(prior.rate).abs().lte(RATE_TOLERANCE);
+}
+
+/**
+ * R2 re-review #9: the line kept its rate while its bill or net qty changed — a slab rate
+ * kept that way is judged against the rates at the new qty (see the file header).
+ */
+export function rateKeptOnNewQty(line: LockLine, prior: LockLine | null): boolean {
+  return (
+    rateKept(line, prior) &&
+    (line.billQty.minus(prior.billQty).abs().gt(QTY_TOLERANCE) ||
+      line.netQty.minus(prior.netQty).abs().gt(QTY_TOLERANCE))
+  );
+}
+
 /** The line's price level is one this user may not set (no right, not a default, not kept). */
 function levelChanged(
   user: RateLockUser,
@@ -261,10 +290,9 @@ export function linesNeedingNormal(
       return;
     }
     const prior = priorOf(line, input.priorLines);
+    // #9: a kept rate on a changed qty is read too (it may be a slab rate the qty left).
     const rateChanged =
-      !user.editRate &&
-      !line.isPromo &&
-      !(prior && line.rate.minus(prior.rate).abs().lte(RATE_TOLERANCE));
+      !user.editRate && !line.isPromo && (!rateKept(line, prior) || rateKeptOnNewQty(line, prior));
     const base = lineDiscountBase(line, input.header.discAlterBase);
     const disc = lineDisc(line);
     const discChanged =
@@ -333,18 +361,32 @@ export function judgeRateDiscount(
     }
 
     // Rate (D12): only for a user without the right.
-    if (
+    const near = (r: Dec) => line.rate.minus(r).abs().lte(RATE_TOLERANCE);
+    const offRates =
       !user.editRate &&
       !line.isPromo &&
-      !(prior && line.rate.minus(prior.rate).abs().lte(RATE_TOLERANCE)) &&
       normal &&
       !normal.skipRate &&
       normal.rates.length > 0 &&
-      !normal.rates.some((r) => line.rate.minus(r).abs().lte(RATE_TOLERANCE))
-    ) {
+      !normal.rates.some(near);
+    if (offRates && !rateKept(line, prior)) {
       refusals.push({
         code: SALES_ERROR_CODES.RATE_CHANGE_NOT_ALLOWED,
         message: `Line ${line.lineNo}: you may not change the rate (${line.rate.toString()})`,
+        field: 'items',
+        line: line.lineNo,
+      });
+    } else if (
+      offRates &&
+      rateKeptOnNewQty(line, prior) &&
+      (normal.priorSlabRates ?? []).some(near)
+    ) {
+      // #9: the slab rate the old qty reached, kept on a qty the slab no longer gives it.
+      refusals.push({
+        code: SALES_ERROR_CODES.RATE_CHANGE_NOT_ALLOWED,
+        message:
+          `Line ${line.lineNo}: the qty ${line.billQty.toString()} does not reach the slab ` +
+          `rate ${line.rate.toString()}; the rate must be the item's`,
         field: 'items',
         line: line.lineNo,
       });
@@ -632,6 +674,8 @@ async function sourceFactsOf(
  * without the customer's per-unit discount, and the qty slab its qty falls in), the price
  * row's default discount, and — for a line billed from an order / challan — that line's
  * rate and discounts. A line the item gives no price for has no rates (any rate stands).
+ * R2 re-review #9: a line that kept its rate while its qty changed (against `priorLines`)
+ * also gets the slab rates its old qty reached (`priorSlabRates`), off the same slabs.
  */
 export async function readLineNormals(
   client: LockClient,
@@ -639,6 +683,7 @@ export async function readLineNormals(
   lines: readonly LockLine[],
   indexes: readonly number[],
   qtyPriceSetting?: QtyPriceSettingReader,
+  priorLines: readonly LockLine[] = [],
 ): Promise<Map<number, LineNormal | null>> {
   const out = new Map<number, LineNormal | null>();
   if (!indexes.length) {
@@ -688,27 +733,40 @@ export async function readLineNormals(
         if (!basePrice.equals(sales) && basePrice.gt(0)) {
           normal.rates.push(basePrice);
         }
-        const slabs = await rankedQtySlabs(
-          client,
-          {
-            itemId: line.itemId,
-            iucId: answer.rate.itemUnitConversion.iucId,
-            companyId: header.companyId,
-            branchId: header.branchId,
-            partyId: header.custId,
-            priceLevel: line.priceLevel,
-            onDate: header.billDate,
-          },
-          qtyPriceSetting,
-        );
-        for (const qty of [line.billQty, line.netQty]) {
+        // A lot-priced line takes no qty slab (owner, 19-12), as the item-price lookup
+        // answers qty_slabs [] for it: no slab rate is a normal rate there.
+        const slabs = answer.priceFromLot
+          ? []
+          : await rankedQtySlabs(
+              client,
+              {
+                itemId: line.itemId,
+                iucId: answer.rate.itemUnitConversion.iucId,
+                companyId: header.companyId,
+                branchId: header.branchId,
+                partyId: header.custId,
+                priceLevel: line.priceLevel,
+                onDate: header.billDate,
+              },
+              qtyPriceSetting,
+            );
+        const slabRateAt = (qty: Dec) => {
           const slab = slabs.length ? pickSlab(slabs, qty) : null;
-          const slabRate = slab
+          return slab
             ? slabLineRate(sales, slab, { inclTax: line.isTaxIncl, taxPerc: line.taxPerc })
             : null;
+        };
+        for (const qty of [line.billQty, line.netQty]) {
+          const slabRate = slabRateAt(qty);
           if (slabRate) {
             normal.rates.push(slabRate);
           }
+        }
+        const prior = priorLines.length ? priorOf(line, priorLines) : null;
+        if (prior && rateKeptOnNewQty(line, prior)) {
+          normal.priorSlabRates = [prior.billQty, prior.netQty]
+            .map(slabRateAt)
+            .filter((r): r is Dec => r !== null);
         }
       } else if (!source) {
         // A 0 price: the cashier types the rate.
@@ -823,7 +881,14 @@ export async function rateDiscountRefusalsFor(
     : await readAllowedLevels(client, input.header, options.defaultPriceLevel);
   const indexes = linesNeedingNormal(user, input, allowedLevels);
   const [normals, chargeRules, sourceCharges] = await Promise.all([
-    readLineNormals(client, input.header, input.lines, indexes, options.qtyPriceSetting),
+    readLineNormals(
+      client,
+      input.header,
+      input.lines,
+      indexes,
+      options.qtyPriceSetting,
+      input.priorLines,
+    ),
     readChargeRules(client, input.charges),
     readSourceCharges(client, input.charges),
   ]);

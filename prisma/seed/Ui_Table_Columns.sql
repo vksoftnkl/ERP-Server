@@ -169,6 +169,8 @@
 -- focus on Item, Qty, Rate only; BatchNo, DiscAmt, ChrgBeforeTax, Taxable, GstAmt, ChrgAfterTax, Src Type,
 -- Returned and Delivered hidden (the R1 screen's hide tree shows them back); Id at 0, every other column
 -- ranked 14-105, one position each.
+-- 22's Barcode (1, id 486) an Enter stop as 20261218200000_sales_bill_r2_lines sets it (Sales Bill rework R2,
+-- addendum 1 D1): the stops read Barcode, Item, Qty, Rate.
 -- 2026-12-03: 51-55, 60, 61, 63, 64 are carried now, and the layouts later migrations and
 -- saved layouts changed are written as the reference database holds them.
 --
@@ -506,7 +508,7 @@ SELECT v.* FROM (VALUES
     ,(473 , 21  , 32 , 'TaxApl'                , 9.800000000000001, false, false, 32 , false, NULL, NULL, true , false, 'system')
     -- ============ SALE BILL - LINES (id 22) ============
     ,(485 , 22  , 0  , 'Id'                    , 2.13             , false, false, 0  , false, NULL, NULL, true , false, 'system')
-    ,(486 , 22  , 1  , 'Barcode'               , 9.68             , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(486 , 22  , 1  , 'Barcode'               , 9.68             , true , true , 1  , false, NULL, NULL, true , false, 'system')
     ,(487 , 22  , 2  , 'Code'                  , 7.42             , false, false, 14 , false, NULL, NULL, true , false, 'system')
     ,(488 , 22  , 3  , 'Item'                  , 22.85            , true , true , 2  , false, NULL, NULL, true , false, 'system')
     ,(489 , 22  , 4  , 'AliasName'             , 9.98             , false, false, 15 , false, NULL, NULL, true , false, 'system')

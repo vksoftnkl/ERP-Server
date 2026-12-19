@@ -22,6 +22,8 @@ import {
   billVoucherTypeBlock,
   billVoucherTypeOf,
   billSeriesDeviceCode,
+  billTypePrintsDevice,
+  offeredBillTypes,
   designUsable,
   resolveBillVoucherType,
   type BillSettingValues,
@@ -405,6 +407,62 @@ describe('billSeriesDeviceCode (review N11: the save and the preview draw the sa
     expect(at({ posSeriesPerDevice: false })).toBeNull();
     expect(at({ deviceId: null })).toBeNull();
     expect(at({ deviceId: '  ' })).toBeNull();
+  });
+
+  it('R2 review m10: a type printing {DV} keeps its device series whenever a device is named', () => {
+    // the setting off (the R2 default), a child, WHOLESALE: still the device's own series
+    expect(at({ posSeriesPerDevice: false, formatPrintsDevice: true })).toBe(DEV);
+    expect(at({ vchrTypeId: 68, posSeriesPerDevice: false, formatPrintsDevice: true })).toBe(DEV);
+    expect(at({ billMode: 'WHOLESALE', formatPrintsDevice: true })).toBe(DEV);
+    // no device: nothing to print, the shared counter (allocate then refuses {DV} as before)
+    expect(at({ deviceId: null, formatPrintsDevice: true })).toBeNull();
+    // a type without {DV} is unchanged
+    expect(at({ posSeriesPerDevice: false, formatPrintsDevice: false })).toBeNull();
+  });
+
+  it('billTypePrintsDevice reads the type’s prefix / suffix', async () => {
+    const client = (row: object | undefined) =>
+      ({ $queryRaw: jest.fn(async () => (row ? [row] : [])) }) as unknown as Parameters<
+        typeof billTypePrintsDevice
+      >[0];
+    await expect(
+      billTypePrintsDevice(client({ vchr_no_prefix: 'B{DV}/', vchr_no_suffix: null }), 3),
+    ).resolves.toBe(true);
+    await expect(
+      billTypePrintsDevice(client({ vchr_no_prefix: 'B/', vchr_no_suffix: '/{DV}' }), 68),
+    ).resolves.toBe(true);
+    await expect(
+      billTypePrintsDevice(client({ vchr_no_prefix: 'B{BR}/', vchr_no_suffix: null }), 3),
+    ).resolves.toBe(false);
+    await expect(billTypePrintsDevice(client(undefined), 99)).resolves.toBe(false);
+  });
+
+  it('the save and the preview both pass the type’s {DV} fact (the preview off its offered rows, N3)', () => {
+    const save = readFileSync(join(__dirname, 'bill.service.ts'), 'utf8');
+    expect(save).toMatch(/formatPrintsDevice: await billTypePrintsDevice\(/);
+    const preview = readFileSync(join(__dirname, 'bill-voucher-type.service.ts'), 'utf8');
+    expect(preview).toMatch(
+      /formatPrintsDevice: formatHasDeviceToken\(t\.vchrNoPrefix, t\.vchrNoSuffix\)/,
+    );
+    expect(preview).not.toMatch(/billTypePrintsDevice/);
+  });
+
+  it('re-review N3: offeredBillTypes reads each type’s suffix in its one query', async () => {
+    const rows = [
+      { ...BASE, vchr_no_suffix: null },
+      { ...RT, vchr_no_prefix: 'RT/', vchr_no_suffix: '/{DV}' },
+    ];
+    const queryRaw = jest.fn(async () => rows);
+    const offered = await offeredBillTypes(
+      { $queryRaw: queryRaw } as unknown as Parameters<typeof offeredBillTypes>[0],
+      'co',
+      true,
+    );
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(offered.map((t) => [t.vchrTypeId, t.vchrNoPrefix, t.vchrNoSuffix])).toEqual([
+      [3, 'bil', null],
+      [68, 'RT/', '/{DV}'],
+    ]);
   });
 
   it('is what the save uses, with the setting read without the device (company / branch scope)', () => {

@@ -245,6 +245,12 @@ export interface NumberingFacts {
    * live device: a {DV} format is then not length-checked here (its counter is).
    */
   deviceCode?: string | null;
+  /**
+   * Sales Bill rework R2, C2: the type is Sales Bill (base 3) or a child of it.
+   * {DV} is then refused (VT_DV_SALES_BILL): a bill numbers on the branch's
+   * counter. Left out = false.
+   */
+  salesBill?: boolean;
   /** The active branches the type numbers at: the company's for a child, every company's for a base. */
   branches: readonly BranchFact[];
   /** The branch the preview strip shows (A11). */
@@ -367,6 +373,15 @@ export function checkNumbering(d: NumberingDraft, f: NumberingFacts): NumberingV
 
   const usesBr = formatHasBranchToken(d.prefix, d.suffix);
   const usesDv = formatHasDeviceToken(d.prefix, d.suffix);
+  if (usesDv && f.salesBill === true) {
+    errors.push(
+      issue(
+        VoucherTypeErrorCode.DV_SALES_BILL,
+        formatHasDeviceToken(d.prefix, null) ? 'vchrNoPrefix' : 'vchrNoSuffix',
+        'A Sales Bill number comes from one series per branch, so it has no device to show: take {DV} out.',
+      ),
+    );
+  }
   const sampleAt = (
     branchCode: string | null,
   ): { prefix: string; suffix: string; first: string } | null => {
@@ -668,6 +683,17 @@ export function hasDeliveryMode(
     return row.vchrTypeCode === SALES_BILL_TYPE_CODE;
   }
   return base?.vchrTypeCode === SALES_BILL_TYPE_CODE;
+}
+
+/**
+ * Sales Bill rework R2, C2: the type is Sales Bill (code Bil, base 3) or a child
+ * of it, the NumberingFacts.salesBill fact. The same test as hasDeliveryMode.
+ */
+export function isSalesBillType(
+  row: Pick<AccVoucherType, 'vchrTypeCode' | 'vchrParentId'> | null,
+  base: Pick<AccVoucherType, 'vchrTypeCode'> | null,
+): boolean {
+  return hasDeliveryMode(row, base);
 }
 
 /**

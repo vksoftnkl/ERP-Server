@@ -58,6 +58,11 @@ export interface SalesSettings {
  * `allowPostedAmend` is TRUE here where the receipt's is false, and that is
  * `sales.allow_posted_amend`'s own default: a bill is corrected far more often
  * than a receipt, and the IRN lock already blocks the case that matters.
+ *
+ * `posSeriesPerDevice` is FALSE (Sales Bill rework R2, C2, addendum A1-12, Q6 = a):
+ * a POS bill numbers on the branch's MAIN counter like every other bill, so
+ * ux_sb_bill_refno (company, branch, year, refno) holds. The DB key was retired
+ * in 20261104100000 (no value rows), so this code default is what counts.
  */
 export const SALES_SETTING_DEFAULTS: SalesSettings = {
   backdateMode: 'WARN',
@@ -80,7 +85,7 @@ export const SALES_SETTING_DEFAULTS: SalesSettings = {
   tempCreditMaxDays: 0,
   tempCreditMaxAmount: 0,
   tempCreditBlockOpen: 'WARN',
-  posSeriesPerDevice: true,
+  posSeriesPerDevice: false,
   roundOffStep: 1,
 };
 

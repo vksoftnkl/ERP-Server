@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 export class NameIdOptionDto {
   @ApiProperty({ format: 'uuid' })
   id!: string;
@@ -271,6 +271,25 @@ export class CustomerDetailDto {
   cust_points!: number | null;
   @ApiProperty({ nullable: true, example: '10 days : 01/07/26' })
   billed_date!: string | null;
+  @ApiProperty({
+    type: () => CustomerLastBillDto,
+    nullable: true,
+    description:
+      "Sales Bill rework R2: the customer's newest POSTED, live bill in company_id (by bill date, then serial); null when there is none.",
+  })
+  last_bill!: CustomerLastBillDto | null;
+}
+export class CustomerLastBillDto {
+  @ApiProperty({ format: 'uuid' })
+  sb_id!: string;
+  @ApiProperty({ example: '2026-2027' })
+  acc_year!: string;
+  @ApiProperty({ example: 'bil05661' })
+  refno!: string;
+  @ApiProperty({ format: 'date', example: '2026-12-18' })
+  date!: string;
+  @ApiProperty({ example: 656, description: 'sale_bill.sb_bill_amt' })
+  amount!: number;
 }
 export class CustomerDetailSuccessDto {
   @ApiProperty({ example: true })
@@ -387,6 +406,12 @@ export class ItemPriceLookupPayloadDto {
   item_com_code!: string | null;
   @ApiProperty({ nullable: true })
   barcode!: string | null;
+  @ApiProperty({
+    example: true,
+    description:
+      'item_allow_sales. false = the item is not for sale: a screen refuses it when a line is added or its item changes, and /bills/create, /bills/validate, /bills/post and /bills/amend refuse such a NEW line (SALE_BILL_ITEM_NOT_FOR_SALE); a line already on the bill, or carried from an order / challan, is not refused (owner, 19-12).',
+  })
+  allow_sales!: boolean;
   @ApiProperty()
   allow_promo!: boolean;
   @ApiProperty()
@@ -418,20 +443,24 @@ export class ItemPriceLookupPayloadDto {
   cost_price!: number;
   @ApiProperty({ example: 78 })
   cost_wot!: number;
-  @ApiProperty({ example: 90 })
+  @ApiProperty({
+    example: 90,
+    description:
+      'The minimum selling price (ipm_min_price of the answering row). 0 on a LOT answer: a lot priced from its own sticker has no minimum (owner, 19-12).',
+  })
   min_price!: number;
   @ApiProperty({
     example: 120,
     description:
-      "The MRP on the line: the bucket's MRP on a BUCKET answer, the headline's ipm_max_price on a MASTER one.",
+      "The MRP on the line: the bucket's MRP on a BUCKET answer, the headline's ipm_max_price on a MASTER one. A line holding a lot (lot_id) whose bucket has no price row: the lot's own MRP.",
   })
   max_price!: number;
   @ApiProperty({
-    enum: ['BUCKET', 'MASTER'],
+    enum: ['BUCKET', 'MASTER', 'LOT'],
     description:
-      "BUCKET = the item's price row for the line's exact MRP / sale price answered; MASTER = the headline row did (always so for an item whose policy tracks neither). A line with no MRP on an item priced only per MRP (no headline) gets the dearest bucket, provisionally, as BUCKET; buckets[] lists the others.",
+      "BUCKET = the item's price row for the line's exact MRP / sale price answered; MASTER = the headline row did (always so for an item whose policy tracks neither). A line with no MRP on an item priced only per MRP (no headline) gets the dearest bucket, provisionally, as BUCKET; buckets[] lists the others. LOT = the line holds a lot (lot_id) whose bucket has no price row, and sales_price is the lot's own sale price (levels 1–4) or its MRP (level 5); every other figure is the headline row's.",
   })
-  price_source!: 'BUCKET' | 'MASTER';
+  price_source!: 'BUCKET' | 'MASTER' | 'LOT';
   @ApiProperty({
     enum: ['BRANCH', 'CHAIN'],
     description: "BRANCH = the answering row is this branch's override; CHAIN = it has no branch.",
@@ -443,7 +472,7 @@ export class ItemPriceLookupPayloadDto {
     type: ItemPriceBucketDto,
     isArray: true,
     description:
-      'Every live bucket at this branch with stock, each with its resolved prices — only for items whose stock track policy tracks MRP or sale price; [] otherwise. With no stock at all, every PRICED bucket at quantity 0, so an item priced but not yet received can still be sold.',
+      'Every live bucket at this branch with stock, each with its resolved prices — only for items whose stock track policy tracks MRP or sale price; [] otherwise, and [] when lot_id is sent (the line is priced for its lot). With no stock at all, every PRICED bucket at quantity 0, so an item priced but not yet received can still be sold.',
   })
   buckets!: ItemPriceBucketDto[];
   @ApiProperty({
@@ -454,7 +483,8 @@ export class ItemPriceLookupPayloadDto {
       'of this item and of the unit this answer priced (item_uc_id), in force on doc_date (default today), ' +
       "company / branch / party (customer_id) blank or the line's, level blank or price_level — only when " +
       'price_level is 1–4. Ranked most specific first (specificity), then from_qty; the client takes the FIRST ' +
-      "whose range holds the line's qty. [] when sales.apply_qty_prices is off for the company.",
+      "whose range holds the line's qty. [] when sales.apply_qty_prices is off for the company, " +
+      'and [] on a LOT answer (a lot priced from its own sticker takes no slab; owner, 19-12).',
   })
   qty_slabs!: ItemQtySlabDto[];
   @ApiProperty({ example: 0 })
@@ -550,6 +580,43 @@ export class ItemPriceLookupPayloadDto {
   igst_output_ledger_id!: string | null;
   @ApiProperty({ format: 'uuid', nullable: true })
   cess_output_ledger_id!: string | null;
+  @ApiProperty({
+    example: 2,
+    description:
+      'Sales Bill rework R2: how many rows grid 248 (ITEM LOTS IN STOCK) lists for this item at branch_id — batch lots x a godown of this branch, SALEABLE, available qty > 0. 0 without branch_id. The bill asks grid 248 only when this is 1 or more.',
+  })
+  batch_lots!: number;
+  @ApiPropertyOptional({
+    type: () => ItemLastSaleDto,
+    nullable: true,
+    description:
+      'Sales Bill rework R2: sent only when last_sale=true. The newest POSTED sale of this item to customer_id in company_id (any unit, not free); null without customer_id / company_id or with no such bill.',
+  })
+  last_sale?: ItemLastSaleDto | null;
+}
+export class ItemLastSaleDto {
+  @ApiProperty({ format: 'uuid' })
+  bill_id!: string;
+  @ApiProperty({ example: '2026-2027' })
+  bill_acc_year!: string;
+  @ApiProperty({ example: 'bil05661' })
+  bill_refno!: string;
+  @ApiProperty({ format: 'date', example: '2026-12-18' })
+  bill_date!: string;
+  @ApiProperty({ example: 118 })
+  rate!: number;
+  @ApiProperty({ example: 2 })
+  qty!: number;
+  @ApiProperty({
+    format: 'uuid',
+    nullable: true,
+    description: 'sbi_item_unit_id (iuc_id) the line was billed in',
+  })
+  unit_id!: string | null;
+  @ApiProperty({ nullable: true, example: 'PCS' })
+  unit_name!: string | null;
+  @ApiProperty({ example: 0 })
+  disc_perc!: number;
 }
 export class ItemPriceLookupSuccessDto {
   @ApiProperty({ example: true })

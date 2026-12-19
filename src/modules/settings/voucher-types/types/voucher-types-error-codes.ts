@@ -55,6 +55,12 @@ export enum VoucherTypeErrorCode {
   BR_REQUIRED = 'VT_BR_REQUIRED',
   /** Another counter-numbered series of this company prints the same prefix + suffix (params other, prefix). */
   PREFIX_TAKEN = 'VT_PREFIX_TAKEN',
+  /**
+   * Sales Bill rework R2, C2 (addendum A1-12): {DV} in the prefix or suffix of a
+   * Sales Bill type (base 3 or a child of 3). A bill numbers on one series per
+   * branch, so it has no device to print. `field` is whichever part holds {DV}.
+   */
+  DV_SALES_BILL = 'VT_DV_SALES_BILL',
   /** Width not 1–9. */
   WIDTH_INVALID = 'VT_WIDTH_INVALID',
   /** Starting number not 1 – 999,999,999. */

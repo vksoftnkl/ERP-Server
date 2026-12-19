@@ -9,6 +9,12 @@ describe('readSalesSettings', () => {
     expect(readSalesSettings([])).toEqual(SALES_SETTING_DEFAULTS);
   });
 
+  it('numbers a POS bill on the branch counter by default (R2 C2: posSeriesPerDevice false)', () => {
+    // The DB key is retired (20261104100000), so this default is what every bill reads.
+    expect(SALES_SETTING_DEFAULTS.posSeriesPerDevice).toBe(false);
+    expect(readSalesSettings([]).posSeriesPerDevice).toBe(false);
+  });
+
   it('reads valid values of every kind', () => {
     const s = readSalesSettings([
       setting(SALES_SETTING_KEYS.BACKDATE_MODE, 'REFUSE'),

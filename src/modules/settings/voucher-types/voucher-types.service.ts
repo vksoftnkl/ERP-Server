@@ -68,6 +68,7 @@ import {
   checkDeliveryMode,
   effectiveDeliveryMode,
   hasDeliveryMode,
+  isSalesBillType,
   type BranchFact,
   type MirrorField,
   type NamedRow,
@@ -339,7 +340,7 @@ export class VoucherTypesService {
         width: row.vchrNoWidth,
         startNo: row.vchrStartNo,
       },
-      facts,
+      { ...facts, salesBill: isSalesBillType(row, base) },
     );
     const inherited = this.inheritedOf(base ?? row);
     const deliveryApplies = hasDeliveryMode(row, base);
@@ -673,7 +674,20 @@ export class VoucherTypesService {
         width: target.vchrNoWidth,
         startNo: target.vchrStartNo,
       },
-      { ...facts, gstOutward, gstDocNo },
+      {
+        ...facts,
+        gstOutward,
+        gstDocNo,
+        // C2 (R2): {DV} is refused on Sales Bill (3) and its children; the same
+        // test as the delivery mode's below.
+        salesBill: isSalesBillType(
+          existing ?? {
+            vchrTypeCode: '',
+            vchrParentId: target.vchrParentId ?? base?.vchrTypeId ?? null,
+          },
+          isBase ? existing : base,
+        ),
+      },
     );
     let preview = verdict.preview;
     if (screenNumbered) {

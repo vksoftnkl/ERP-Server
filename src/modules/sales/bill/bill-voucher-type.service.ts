@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { assertMenuRight } from '../../../common/posting/rights';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
-import { previewNextVoucherNumber } from '../../../common/Sequence/voucher-sequence.helper';
+import {
+  formatHasDeviceToken,
+  previewNextVoucherNumber,
+} from '../../../common/Sequence/voucher-sequence.helper';
 import { isOfflineSite } from '../../../config/offline-site';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { SalesContextService } from '../posting/sales-context.service';
@@ -106,6 +109,8 @@ export class BillVoucherTypeService {
             billMode: q.billMode,
             posSeriesPerDevice: settings.posSeriesPerDevice,
             deviceId: q.deviceId,
+            // R2 review m10: as the save draws it (N3: off the offered row, no query).
+            formatPrintsDevice: formatHasDeviceToken(t.vchrNoPrefix, t.vchrNoSuffix),
           }),
           documentDate: today,
         });

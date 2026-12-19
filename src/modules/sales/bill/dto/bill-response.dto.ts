@@ -110,6 +110,13 @@ export class BillItemPayloadDto {
   @ApiPropertyOptional({ maxLength: 100, nullable: true })
   sbiEanCode!: string | null;
   @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description:
+      'Sales Bill rework R2: the qty slab (inventory.item_qty_price.iqp_id) that priced the line, as saved',
+  })
+  sbiQtyPriceId!: string | null;
+  @ApiPropertyOptional({
     maxLength: 50,
     nullable: true,
     description: 'Free-text dimension the operator typed, stored verbatim',

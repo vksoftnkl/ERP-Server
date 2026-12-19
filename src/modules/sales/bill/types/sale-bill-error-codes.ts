@@ -33,6 +33,26 @@ export enum SaleBillErrorCode {
   ADJUSTMENT_TOTAL_MISMATCH = 'SALE_BILL_ADJUSTMENT_TOTAL_MISMATCH',
   /** A bill with this id already exists (unique violation on save). */
   DUPLICATE = 'SALE_BILL_DUPLICATE',
+  /**
+   * Sales Bill rework R2, C1: the bill number clashed with ux_sb_bill_refno
+   * (company, branch, year, refno, live rows). 409, field sbBillRefno, params
+   * { refno }. Saving again draws the same number (the counter rolled back with
+   * the failed save): the admin fixes the series' next number.
+   */
+  BILL_NO_TAKEN = 'SALE_BILL_BILL_NO_TAKEN',
+  /**
+   * Sales Bill rework R2, C8 (b): a line's godown belongs to another branch.
+   * 422 via throwSalesRefusals, field sbiGodownId, line n, params { godown, branch }.
+   * Posted bills are left as they are (owner answer 5); a draft save, validate,
+   * post and amend refuse it.
+   */
+  GODOWN_NOT_IN_BRANCH = 'SALE_BILL_GODOWN_NOT_IN_BRANCH',
+  /**
+   * Sales Bill R2 review m7: a line's item is not for sale (item_allow_sales off).
+   * 422 via throwSalesRefusals, field sbiItemId, line n, params { item }. The
+   * draft save, validate, post and amend refuse it; a posted bill is left as it is.
+   */
+  ITEM_NOT_FOR_SALE = 'SALE_BILL_ITEM_NOT_FOR_SALE',
   /** Posting a bill that has no bill number (sbBillSlno / sbBillRefno) assigned. */
   NUMBER_MISSING = 'SALE_BILL_NUMBER_MISSING',
   /** Posting a bill whose voucher was already posted and cancelled in accounts. */

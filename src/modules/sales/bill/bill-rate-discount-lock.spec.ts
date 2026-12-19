@@ -166,6 +166,62 @@ describe('bill rate / discount lock — the judgement', () => {
     it('a user with the right may set any rate', () => {
       expect(judge(RIGHT_MAX10, input({ lines: [line({ rate: d(1) })] }))).toEqual([]);
     });
+
+    describe('R2 re-review #9 (owner 19-12 "back to card rate"): a kept slab rate on a new qty', () => {
+      // card 100; the slab "24+" gives 90. The saved line: 30 × 90.
+      const old = line({ id: 'L1', billQty: d(30), netQty: d(30), rate: d(90) });
+      const at = (qty: number, rate = 90) =>
+        input({
+          lines: [line({ id: 'L1', billQty: d(qty), netQty: d(qty), rate: d(rate) })],
+          priorLines: [old],
+        });
+
+      it('the qty cut below the slab, the slab rate kept: refused, worded for the qty', () => {
+        const r = judge(NO_RIGHT, at(5), normal({ rates: [d(100)], priorSlabRates: [d(90)] }));
+        expect(r).toEqual([
+          expect.objectContaining({
+            code: 'SALES_RATE_CHANGE_NOT_ALLOWED',
+            field: 'items',
+            line: 1,
+            message:
+              "Line 1: the qty 5 does not reach the slab rate 90; the rate must be the item's",
+          }),
+        ]);
+      });
+
+      it('passes: still in the slab, back to the card rate, or the right', () => {
+        expect(
+          judge(NO_RIGHT, at(25), normal({ rates: [d(100), d(90)], priorSlabRates: [d(90)] })),
+        ).toEqual([]);
+        expect(judge(NO_RIGHT, at(5, 100), normal({ rates: [d(100)] }))).toEqual([]);
+        expect(
+          judge(RIGHT_NO_LIMIT, at(5), normal({ rates: [d(100)], priorSlabRates: [d(90)] })),
+        ).toEqual([]);
+      });
+
+      it('a kept rate that was no slab rate (set by a user with the right) stays', () => {
+        const typed = line({ id: 'L1', billQty: d(30), netQty: d(30), rate: d(85) });
+        const inp = input({
+          lines: [line({ id: 'L1', billQty: d(5), netQty: d(5), rate: d(85) })],
+          priorLines: [typed],
+        });
+        expect(judge(NO_RIGHT, inp, normal({ rates: [d(100)], priorSlabRates: [d(90)] }))).toEqual(
+          [],
+        );
+        // and the same qty keeps any rate it had (nothing this save changed)
+        expect(judge(NO_RIGHT, at(30), normal({ rates: [d(100)] }))).toEqual([]);
+      });
+
+      it('free and promotion lines are never judged', () => {
+        const free = input({
+          lines: [line({ id: 'L1', billQty: d(5), netQty: d(5), rate: d(90), isPromo: true })],
+          priorLines: [old],
+        });
+        expect(judge(NO_RIGHT, free, normal({ rates: [d(100)], priorSlabRates: [d(90)] }))).toEqual(
+          [],
+        );
+      });
+    });
   });
 
   describe('line discount', () => {
@@ -447,6 +503,13 @@ describe('bill rate / discount lock — the judgement', () => {
     expect(linesNeedingNormal(NO_RIGHT, inp)).toEqual([3]);
     expect(linesNeedingNormal(NO_RIGHT, { ...inp, priorLines: [] })).toEqual([0, 1, 3]);
     expect(linesNeedingNormal(RIGHT_MAX10, { ...inp, priorLines: [] })).toEqual([3]);
+    // R2 re-review #9: a kept rate on a changed qty is read (it may be a slab rate the qty left)
+    const qty = input({
+      lines: [line({ id: 'A', billQty: d(5), netQty: d(5) }), line({ id: 'B' })],
+      priorLines: [line({ id: 'A', billQty: d(30), netQty: d(30) }), line({ id: 'B' })],
+    });
+    expect(linesNeedingNormal(NO_RIGHT, qty)).toEqual([0]);
+    expect(linesNeedingNormal(RIGHT_MAX10, qty)).toEqual([]);
   });
 });
 
@@ -641,6 +704,90 @@ describe('bill rate / discount lock — reading the facts', () => {
     ]);
     const n = await readLineNormals(client() as never, input().header, [line()], [0]);
     expect(n.get(0)!.rates.map(String)).toContain('90');
+  });
+
+  it('R2 re-review #9: a slab rate kept on a qty below the slab is refused; within it, it passes', async () => {
+    shared.resolveSaleLinePrice.mockResolvedValue(priced());
+    // "24+": 10 % off the card 100 = 90
+    shared.rankedQtySlabs.mockResolvedValue([
+      {
+        iqpId: 's24',
+        companyId: null,
+        branchId: null,
+        partyId: null,
+        priceLevel: null,
+        fromQty: d(24),
+        toQty: null,
+        priceMode: 'P',
+        discPct: d(10),
+        flatOff: null,
+        price: null,
+        isTaxIncl: false,
+        effectiveFrom: '2026-01-01',
+        effectiveTo: null,
+        isActive: true,
+      },
+    ]);
+    const old = line({ id: 'L1', billQty: d(30), netQty: d(30), rate: d(90) });
+    const at = (qty: number, rate = 90) =>
+      input({
+        lines: [line({ id: 'L1', billQty: d(qty), netQty: d(qty), rate: d(rate) })],
+        priorLines: [old],
+      });
+    const n = await readLineNormals(client() as never, at(5).header, at(5).lines, [0], undefined, [
+      old,
+    ]);
+    expect(n.get(0)!.rates.map(String)).toEqual(['100']);
+    expect(n.get(0)!.priorSlabRates!.map(String)).toEqual(['90', '90']);
+    expect(codes(await rateDiscountRefusals(client() as never, 'u', at(5)))).toEqual([
+      'SALES_RATE_CHANGE_NOT_ALLOWED',
+    ]);
+    await expect(rateDiscountRefusals(client() as never, 'u', at(25))).resolves.toEqual([]);
+    await expect(rateDiscountRefusals(client() as never, 'u', at(5, 100))).resolves.toEqual([]);
+    // the same qty is not even read again
+    shared.resolveSaleLinePrice.mockClear();
+    await expect(rateDiscountRefusals(client() as never, 'u', at(30))).resolves.toEqual([]);
+    expect(shared.resolveSaleLinePrice).not.toHaveBeenCalled();
+  });
+
+  it('R2 review m3: a lot-priced line takes no qty slab (the slabs are not even read)', async () => {
+    shared.resolveSaleLinePrice.mockResolvedValue(
+      priced({ basePrice: 450, salesPrice: 450, priceFromLot: true }),
+    );
+    shared.rankedQtySlabs.mockResolvedValue([
+      {
+        iqpId: 's',
+        companyId: null,
+        branchId: null,
+        partyId: null,
+        priceLevel: null,
+        fromQty: d(1),
+        toQty: null,
+        priceMode: 'P',
+        discPct: d(10),
+        flatOff: null,
+        price: null,
+        isTaxIncl: false,
+        effectiveFrom: '2026-01-01',
+        effectiveTo: null,
+        isActive: true,
+      },
+    ]);
+    const n = await readLineNormals(
+      client() as never,
+      input().header,
+      [line({ lotId: 'lot-1', rate: d(450), ratePreTax: d(450) })],
+      [0],
+    );
+    expect(n.get(0)!.rates.map(String)).toEqual(['450']);
+    expect(shared.rankedQtySlabs).not.toHaveBeenCalled();
+    // a 405 (the 10% slab rate) is then a changed rate, refused without the right
+    const out = await rateDiscountRefusals(
+      client() as never,
+      'u',
+      input({ lines: [line({ lotId: 'lot-1', rate: d(405), ratePreTax: d(405) })] }),
+    );
+    expect(codes(out)).toEqual(['SALES_RATE_CHANGE_NOT_ALLOWED']);
   });
 });
 

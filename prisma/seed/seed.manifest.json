@@ -168,6 +168,10 @@
       "description": "fixed.grid_details + fixed.grid_columns for grid 222 (MAIN LIST - WHATSAPP LOG), the WhatsApp Log (menu 309); the same rows as migration 20261119100000_whatsapp, pinned column ids; after Grid_Details.sql / Grid_Columns.sql, which do not carry it"
     },
     {
+      "file": "Sale_Bill_Grids_247_248.sql",
+      "description": "fixed.grid_details + fixed.grid_columns for the Sales Bill (menu 12) R2 popups: grid 247 (POPUP - ITEM SALE HISTORY, Last rates) and 248 (POPUP - ITEM LOTS IN STOCK, the lot picker and the lot sticker scan); the same rows as migration 20261218200000_sales_bill_r2_lines, pinned column ids; after Grid_Details.sql / Grid_Columns.sql, which do not carry them"
+    },
+    {
       "file": "Sale_Order_Widget_Config_Menu11_Desktop.sql",
       "description": "fixed.form_section + fixed.form_field for menu 11 (Sales Order), platform Desktop: 6 sections / 27 fields for the Qt screen's Visibility Settings, matched by name, ids from the sequences; the same rows as migration 20261110200000; after Menu_Master.sql (FK) and Form_Section.sql / Form_Field.sql"
     },
@@ -181,7 +185,7 @@
     },
     {
       "file": "Sale_Bill_Widget_Config_Menu12_Desktop.sql",
-      "description": "fixed.form_section + fixed.form_field for menu 12 (Sales Bill), platform Desktop: the R1 screen's hide tree, 9 sections / 42 fields for the Qt screen's Visibility Settings (Packed by, Agent and the 3 optional grid-column fields ship hidden), matched by name, ids from the sequences; the same rows as migration 20261218100000_sales_bill_r1_widgets; after Menu_Master.sql (FK), Form_Section.sql / Form_Field.sql and Sale_Bill_Widget_Config_Menu12.sql (Web)"
+      "description": "fixed.form_section + fixed.form_field for menu 12 (Sales Bill), platform Desktop: the R1 screen's hide tree, 9 sections / 42 fields for the Qt screen's Visibility Settings (Packed by, Agent and the 3 optional grid-column fields ship hidden), matched by name, ids from the sequences; the same rows as migration 20261218100000_sales_bill_r1_widgets, plus the 7 R2 quick buttons (49 fields) as 20261218200000_sales_bill_r2_lines adds them; after Menu_Master.sql (FK), Form_Section.sql / Form_Field.sql and Sale_Bill_Widget_Config_Menu12.sql (Web)"
     },
     {
       "file": "Gsp_Providers.sql",

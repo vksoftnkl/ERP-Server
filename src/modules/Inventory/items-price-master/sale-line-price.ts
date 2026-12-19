@@ -90,12 +90,30 @@ export interface SaleLinePrice {
   rate: PriceRowWithUnit;
   /** The customer's rate row (always the HEADLINE row's: per item and unit, not per MRP). */
   custRate: CustItemRate | null;
-  /** The level's price on the row. */
+  /** The level's price on the row (or the held lot's own, see `priceFromLot`). */
   basePrice: number;
   /** Legacy CSR.csr_disc_qty: only off the A/B/C/D prices (levels 1–4), never 5/6/7. */
   customerDiscQty: number;
   /** basePrice − customerDiscQty: what the lookup answers as `sales_price`. */
   salesPrice: number;
+  /**
+   * The MRP on the line (the lookup's `max_price`): the row's `ipm_max_price`, or — for a held
+   * lot whose bucket no price row prices — the lot's own MRP.
+   */
+  maxPrice: number;
+  /**
+   * The line's minimum selling price (the lookup's `min_price`): the row's `ipm_min_price`,
+   * or 0 on a lot-priced line (`priceFromLot`): the headline's minimum is set for the item's
+   * normal price, not the lot's sticker (owner, 19-12: "no minimum").
+   */
+  minPrice: number;
+  /**
+   * True when `basePrice` is the held lot's own figure: its bucket has no price row, and the
+   * level is a selling level 1–4 (the lot's sale price) or 5 (its MRP). Every other figure
+   * of the answer is still the headline row's. Such a line has no minimum (`minPrice` 0) and
+   * takes no qty slab (owner, 19-12: "no slabs on lot lines").
+   */
+  priceFromLot: boolean;
 }
 
 export type SaleLinePriceAnswer = SaleLinePrice | SaleLinePriceMiss;
@@ -108,7 +126,9 @@ export type SaleLinePriceAnswer = SaleLinePrice | SaleLinePriceMiss;
  *     blanked by the item's stock-track policy on the document's date;
  *  4. the row: the exact bucket, else the headline; a headline-only ask on an item priced
  *     only per MRP takes the dearest bucket (notes 71 B2, provisional);
- *  5. the level's price, less the customer's per-unit discount on levels 1–4.
+ *  5. the level's price — for a held lot whose bucket has no row, the lot's own MRP / sale
+ *     price where they stand for the level (`lotOwnPrice`) — less the customer's per-unit
+ *     discount on levels 1–4.
  */
 export async function resolveSaleLinePrice(
   client: SaleLinePriceClient,
@@ -189,7 +209,8 @@ export async function resolveSaleLinePrice(
           },
         })
       : null;
-  const basePrice = priceForLevel(rate, query.priceLevel);
+  const own = lotOwnPrice(query, key, resolved);
+  const basePrice = own.price ?? priceForLevel(rate, query.priceLevel);
   const customerDiscQty =
     custRate && query.priceLevel >= 1 && query.priceLevel <= 4 ? toNumber(custRate.csrDiscQty) : 0;
   return {
@@ -205,7 +226,35 @@ export async function resolveSaleLinePrice(
     basePrice,
     customerDiscQty,
     salesPrice: basePrice - customerDiscQty,
+    maxPrice: own.mrp ?? toNumber(rate.ipmMaxPrice),
+    minPrice: own.price !== null ? 0 : toNumber(rate.ipmMinPrice),
+    priceFromLot: own.price !== null,
   };
+}
+
+/**
+ * Sales Bill R2 (A5b): a held lot whose bucket NO price row prices. The resolver then answers
+ * the headline (MASTER), which knows nothing of the lot — on an item priced only through its
+ * lots that is 0, and the line could not be billed. The lot's own figures stand in for the
+ * row it does not have (owner, 19-12: "the lot's own price"):
+ *  - its MRP is the line's MRP (a bucket row's ipm_max_price IS its MRP), and level 5's price;
+ *  - its sale price is the price at every selling level A–D.
+ * Levels 6 / 7 (min, cost) and every other figure (cess, loading, godown…) stay the
+ * headline's, as a fresh bucket row would copy them. A price row set for the bucket (menu 30,
+ * the item card) still wins: that is BUCKET, untouched here, as are a line without a lot and
+ * an untracked dimension (blanked in `key`).
+ */
+function lotOwnPrice(
+  query: SaleLinePriceQuery,
+  key: BucketKey,
+  resolved: ResolvedPrice<PriceRowWithUnit>,
+): { mrp: number | null; price: number | null } {
+  if (!query.lotId || resolved.source !== 'MASTER' || isHeadlineKey(key)) {
+    return { mrp: null, price: null };
+  }
+  const level = query.priceLevel;
+  const price = level === 5 ? key.mrp : level >= 1 && level <= 4 ? key.salePrice : null;
+  return { mrp: key.mrp, price };
 }
 
 /**
