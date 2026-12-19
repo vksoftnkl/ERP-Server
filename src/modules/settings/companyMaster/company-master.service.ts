@@ -40,6 +40,7 @@ import {
 } from '../shared/registered-address';
 import { CompanyMasterErrorCode } from './types/company-master-error-codes';
 import { BranchMasterService } from '../branchMaster/branch-master.service';
+import { AccYearPartitionsService } from '../../../common/acc-year-partitions/acc-year-partitions.service';
 import { addDaysIso, businessTodayFor, ddmmyyyy, yearHoldingDate } from '../../txn-date/business-day';
 
 const COMPANY_MASTER_TABLE_NAME = 'companys';
@@ -268,6 +269,7 @@ export class CompanyMasterService {
     private readonly auditLogService: AuditLogService,
     private readonly requestContextService: RequestContextService,
     private readonly branchMasterService: BranchMasterService,
+    private readonly accYearPartitions: AccYearPartitionsService,
   ) {}
   async save(saveCompanyMasterDto: SaveCompanyMasterDto): Promise<CompanyMasterPayload> {
     if (saveCompanyMasterDto.compId) {
@@ -429,8 +431,10 @@ export class CompanyMasterService {
   private async createCompany(
     saveCompanyMasterDto: SaveCompanyMasterDto,
   ): Promise<CompanyMasterPayload> {
+    let firstYear = '';
+    let saved: CompanyMasterPayload;
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      saved = await this.prisma.$transaction(async (tx) => {
         const compName = this.normalizeRequiredName(saveCompanyMasterDto.compName, 'compName');
         this.assertRegistrationRules(saveCompanyMasterDto, null);
         const compStateCode = this.normalizeLengthCode(
@@ -439,6 +443,7 @@ export class CompanyMasterService {
           'compStateCode',
         );
         const year = this.resolveFirstYear(saveCompanyMasterDto);
+        firstYear = year.name;
         if (saveCompanyMasterDto.compBooksLockDate) {
           // A new company has no cut-off of its own: the global one.
           await this.assertBooksLockInPast(tx, saveCompanyMasterDto.compBooksLockDate, null);
@@ -545,6 +550,11 @@ export class CompanyMasterService {
       this.handleWriteError(error);
       throw error;
     }
+    // After the commit, in its own statement (as Start New Year does): the first year's partitions.
+    // A new database has none, and without them every bill, order or stock save in that year fails.
+    // A failure is only a logged warning: the company is saved, and the next server start retries.
+    await this.accYearPartitions.ensure(firstYear, `after creating company ${saved.compId}`);
+    return saved;
   }
   private async updateCompany(
     saveCompanyMasterDto: SaveCompanyMasterDto,

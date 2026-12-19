@@ -182,6 +182,8 @@ describe('CompanyMasterService', () => {
   let businessToday: string;
   let currentYearRow: FiscalYear | null;
   let branches: { seedMainBranch: jest.Mock; syncOnlyBranch: jest.Mock };
+  /** The first year's acc_year partitions, made after the commit. */
+  let partitions: { ensure: jest.Mock };
   let service: CompanyMasterService;
   /** What the existence reads (get / update / delete / restore) find. */
   let stored: Company | null;
@@ -248,11 +250,13 @@ describe('CompanyMasterService', () => {
       seedMainBranch: jest.fn().mockResolvedValue(MAIN_BRANCH),
       syncOnlyBranch: jest.fn().mockResolvedValue(null),
     };
+    partitions = { ensure: jest.fn().mockResolvedValue(true) };
     service = new CompanyMasterService(
       prisma as unknown as PrismaService,
       audit as never,
       context as never,
       branches as never,
+      partitions as never,
     );
   });
 
@@ -326,6 +330,30 @@ describe('CompanyMasterService', () => {
         modifiedRecord: payload,
         userId: USER_ID,
       });
+    });
+
+    it("makes the first year's partitions after the commit, outside the transaction", async () => {
+      const payload = await create({ compFinYearFrom: day('2026-04-01') });
+
+      expect(partitions.ensure).toHaveBeenCalledTimes(1);
+      expect(partitions.ensure).toHaveBeenCalledWith('2026-2027', `after creating company ${COMPANY_ID}`);
+      expect(prisma.fiscalYear.create.mock.invocationCallOrder[0]).toBeLessThan(
+        partitions.ensure.mock.invocationCallOrder[0],
+      );
+      expect(payload).toMatchObject({ compId: COMPANY_ID });
+    });
+
+    it('still answers the saved company when the partitions could not be made', async () => {
+      partitions.ensure.mockResolvedValue(false);
+
+      await expect(create()).resolves.toMatchObject({ compId: COMPANY_ID });
+    });
+
+    it('makes no partitions when the create is rolled back', async () => {
+      prisma.$transaction.mockRejectedValueOnce(new Error('connection lost'));
+
+      await expect(create()).rejects.toThrow('connection lost');
+      expect(partitions.ensure).not.toHaveBeenCalled();
     });
 
     it('upper-cases the state code and stamps the default actor when nobody is logged in', async () => {
