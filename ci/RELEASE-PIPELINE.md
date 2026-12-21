@@ -93,6 +93,37 @@ package"), so release from the PC when Ubuntu servers must get the build.
 `ci/backend/ubuntu-folder.sh` makes the Ubuntu install folder from the linux-x64 zip (newest in
 `../release-local/out`, or `--zip`).
 
+**Since 2026-12-21 node_modules are not uploaded with every build** (owner; plan
+`Shared/Prathap/release/plan-node-modules-package-2026-12-21.md`). `release-local.sh` runs
+`package.sh` with `SPLIT_RUNTIME=1`, and each platform gets two zips:
+
+| zip | holds |
+|---|---|
+| `vknex-backend-<ver>-b<N>-<platform>.zip` (BUILD zip) | dist, prisma, assets, the JSON files, the service scripts, `erp-server.exe` (win-x64), `node_modules/.prisma/client` only; `build-info.json` gains `"runtime": {"key": K}` |
+| `vknex-backend-modules.<K>-b<M>-<platform>.zip` (runtime package) | `node.exe` / `node`, `node_modules` without `.prisma`, `runtime.json` `{key, platform, node, lockSha256}`; M = the build that first shipped it |
+
+K = first 16 hex of sha256(`"rt1\n" + sha256(package-lock.json) + "\n" + platform + "\n" + node version`).
+The packed node must equal `.nvmrc`, or the release stops. Bump `RUNTIME_FORMAT` (`rt1`) in
+`package.sh` when the runtime's shape changes without the lock file changing (npm flags, Prisma
+engine targets, what package.sh removes). `check-package.mjs --kind build|runtime --runtime-key K`
+checks each zip. `publish.sh` (`RUNTIME_ZIP`, `RUNTIME_ZIP_LINUX`) writes
+`packages.<platform>.runtime = {key, url, sha256, size}` and uploads a runtime package only when
+K differs from the previous release's key for that platform (otherwise it reuses the previous
+entry as it is). The gate needs no change. A runtime package is named after the build that first
+shipped it and later releases point at it: when tidying `builds/` on the VPS by hand, never delete
+a `vknex-backend-modules.*` zip that `latest.json` (or a release a PC may still roll to) names. The top-level `url`/`sha256` stay the win-x64 BUILD
+zip, so an updater of before 2026-12-21 refuses it ("package is missing node.exe") and changes
+nothing.
+
+Updaters: on Windows `ERP-Server-Update.exe` (update-erp-server.ps1); on Ubuntu `vknex-update`
+2026.12.21-rt1+ (`~/inno installer/vknex-updater`, `internal/pkgx/runtime.go`). Both unpack the
+build zip, then: a full zip of old (node + Prisma CLI inside) installs as before; else if the
+running version folder's `runtime.json` key is K, its node + node_modules (not `.prisma`) are
+copied; otherwise the runtime package is downloaded, its sha256 checked and moved in. The new
+folder always gets `runtime.json`; a folder without one counts as another key.
+`ubuntu-folder.sh` merges the runtime package into `server/` (`--runtime`, default: the one
+`<zip>.runtime` names).
+
 Build number = one above the server's latest build, every `backend-build-*` tag and 2000.
 If you also release from GitHub (Run workflow), a GitHub run whose number is not above the server's is
 refused by `publish.sh` (nothing is overwritten). Then raise `vars.BUILD_OFFSET`, or release only from the PC.

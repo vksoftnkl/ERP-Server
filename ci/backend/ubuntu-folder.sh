@@ -11,6 +11,10 @@
 #   bash ci/backend/ubuntu-folder.sh --tar            ... and DIR.tar.gz beside it
 #   --updater FILE   vknex-update, the Linux build of VK Nex Updater
 #                    (default $VKNEX_UPDATER, else ~/inno installer/vknex-updater/dist/vknex-update)
+#   --runtime FILE   the runtime package (node + node_modules) of a BUILD zip (owner 21-12-2026:
+#                    release-local.sh splits them). Default: the one <zip>.runtime names, else the
+#                    newest vknex-backend-modules.<runtime.key>-b*-linux-x64.zip beside the zip.
+#                    A full zip of old needs none.
 #   --feed FILE      update-feed.json { feedUrl, feedUser, feedPassword } for config/updater.json
 #                    (default $VKNEX_FEED, else ~/inno installer/installer/update-feed.json, the
 #                    Windows setup's: the same backend feed, which names both platforms' zips)
@@ -34,12 +38,14 @@ repo="$(cd "$ci/../.." && pwd)"
 out="$(dirname "$repo")/ubuntu ins"
 work="${RELEASE_WORK:-$(dirname "$repo")/release-local}"
 zip=""
+runtime_zip=""
 updater="${VKNEX_UPDATER:-$HOME/inno installer/vknex-updater/dist/vknex-update}"
 feed="${VKNEX_FEED:-$HOME/inno installer/installer/update-feed.json}"
 make_tar=0
 while (( $# )); do
   case "$1" in
     --zip) zip="${2:?--zip needs a file}"; shift 2 ;;
+    --runtime) runtime_zip="${2:?--runtime needs a file}"; shift 2 ;;
     --out) out="${2:?--out needs a folder}"; shift 2 ;;
     --updater) updater="${2:?--updater needs a file}"; shift 2 ;;
     --feed) feed="${2:?--feed needs a file}"; shift 2 ;;
@@ -117,6 +123,32 @@ top="$stage/unzip/${zip_name%.zip}"
 [[ -d "$top" ]] || die "the zip has no top folder ${zip_name%.zip}/"
 mv "$top" "$stage/server"
 rmdir "$stage/unzip"
+# A BUILD zip (release-local.sh SPLIT_RUNTIME): node + node_modules come from its runtime package.
+runtime_key="$(node -p 'require(process.argv[1]).runtime?.key ?? ""' "$stage/server/build-info.json")"
+if [[ -n "$runtime_key" ]]; then
+  [[ "$runtime_key" =~ ^[0-9a-f]{16}$ ]] || die "build-info.json runtime.key '$runtime_key' is not 16 hex"
+  if [[ -z "$runtime_zip" && -f "$zip.runtime" ]]; then runtime_zip="$(dirname "$zip")/$(cat "$zip.runtime")"; fi
+  if [[ -z "$runtime_zip" ]]; then
+    runtime_zip="$(ls -1t "$(dirname "$zip")"/vknex-backend-modules."$runtime_key"-b*-linux-x64.zip 2>/dev/null | head -n 1 || true)"
+  fi
+  [[ -n "$runtime_zip" && -f "$runtime_zip" ]] || die "build $build needs the runtime package $runtime_key (vknex-backend-modules.$runtime_key-b*-linux-x64.zip): pass --runtime"
+  rt_name="$(basename "$runtime_zip")"
+  [[ "$rt_name" =~ ^vknex-backend-modules\.${runtime_key}-b[0-9]+-linux-x64\.zip$ ]] ||
+    die "$rt_name is not the linux-x64 runtime package $runtime_key"
+  if [[ -f "$runtime_zip.sha256" ]]; then
+    [[ "$(sha256sum "$runtime_zip" | cut -d' ' -f1)" == "$(cut -d' ' -f1 "$runtime_zip.sha256")" ]] || die "$runtime_zip does not match its .sha256"
+  fi
+  mkdir -p "$stage/rt"
+  unzip -q "$runtime_zip" -d "$stage/rt"
+  rt_top="$stage/rt/${rt_name%.zip}"
+  [[ -f "$rt_top/runtime.json" && -f "$rt_top/node" && -d "$rt_top/node_modules" ]] || die "$rt_name is not a runtime package"
+  [[ "$(node -p 'require(process.argv[1]).key' "$rt_top/runtime.json")" == "$runtime_key" ]] || die "$rt_name runtime.json is not key $runtime_key"
+  [[ ! -e "$rt_top/node_modules/.prisma" ]] || die "$rt_name carries node_modules/.prisma (the build zip's must be used)"
+  mv "$rt_top/node" "$rt_top/runtime.json" "$stage/server/"
+  find "$rt_top/node_modules" -mindepth 1 -maxdepth 1 -exec mv -t "$stage/server/node_modules/" {} +
+  rm -rf "$stage/rt"
+  note "runtime $runtime_key from $rt_name"
+fi
 for need in node dist/src/main.js dist/src/database/seed/seed.cli.js node_modules/prisma/build/index.js \
             prisma/schema.prisma prisma/migrations prisma/seed assets .env.example build-info.json; do
   [[ -e "$stage/server/$need" ]] || die "the zip has no $need"

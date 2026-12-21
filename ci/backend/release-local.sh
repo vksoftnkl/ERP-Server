@@ -40,6 +40,11 @@
 # latest.json then names both: the Windows zip at the top (older updaters read only that) and
 # "packages": { "win-x64", "linux-x64" }. ci/backend/ubuntu-folder.sh makes the Ubuntu install
 # folder from the linux-x64 zip.
+#
+# Since 2026-12-21 (owner: node_modules are not uploaded with every build) each platform is a
+# BUILD zip + a runtime package vknex-backend-modules.<K>-b<build>-<platform>.zip (node +
+# node_modules; package.sh SPLIT_RUNTIME=1). publish.sh uploads a runtime package only when its
+# key K differs from the previous release's. See ci/RELEASE-PIPELINE.md.
 set -euo pipefail
 
 die() { echo "release-local: ERROR: $*" >&2; exit 1; }
@@ -216,12 +221,18 @@ rm -rf "$node_linux_dir" && mkdir -p "$node_linux_dir"
 tar -xJf "$node_tar" -C "$node_linux_dir" --strip-components=2 "node-v$node_want-linux-x64/bin/node"
 [[ "$("$node_linux_dir/node" -v)" == "v$node_want" ]] || die "the downloaded linux-x64 node does not run here"
 note "node v$node_want linux-x64 sha256 ok"
+# SPLIT_RUNTIME (owner 21-12-2026): a build zip + a runtime package (node + node_modules);
+# publish.sh uploads the runtime package only when its key changed.
 BUILD="$build" COMMIT="$commit" VERSION="$version" TARGET=linux-x64 NODE_BIN="$node_linux_dir/node" \
-  OUT_DIR="$out" bash "$ci/package.sh"
+  OUT_DIR="$out" SPLIT_RUNTIME=1 bash "$ci/package.sh"
 linux_name="vknex-backend-$version-b$build-linux-x64"
 linux_zip="$out/$linux_name.zip"
 rm -rf "${out:?}/$linux_name"
-[[ -f "$linux_zip" && -f "$linux_zip.sha256" ]] || die "package.sh made no $linux_zip"
+[[ -f "$linux_zip" && -f "$linux_zip.sha256" && -f "$linux_zip.runtime" ]] || die "package.sh made no $linux_zip"
+linux_rt_name="$(cat "$linux_zip.runtime")"
+linux_rt_zip="$out/$linux_rt_name"
+rm -rf "${out:?}/${linux_rt_name%.zip}"
+[[ -f "$linux_rt_zip" && -f "$linux_rt_zip.sha256" ]] || die "package.sh made no $linux_rt_zip"
 
 # ---------------------------------------------------------------- 6b. Windows runtime
 step "6b/8 Windows production dependencies + node.exe + erp-server.exe"
@@ -249,27 +260,36 @@ note "erp-server.exe built ($(( $(wc -c <"$exe_dir/erp-server.exe") / 1048576 ))
 # ---------------------------------------------------------------- 7. zip
 step "7/8 package, content check, sha256"
 BUILD="$build" COMMIT="$commit" VERSION="$version" TARGET=win-x64 NODE_EXE="$node_exe" \
+  RUNTIME_NODE_VERSION="v$node_want" SPLIT_RUNTIME=1 \
   ERP_EXE="$exe_dir/erp-server.exe" OUT_DIR="$out" PACKAGE_MOVE=1 bash "$ci/package.sh"
 name="vknex-backend-$version-b$build-win-x64"
 zip="$out/$name.zip"
 rm -rf "${out:?}/$name" # the unzipped staging folder; the zip + .sha256 stay
-[[ -f "$zip" && -f "$zip.sha256" ]] || die "package.sh made no $zip"
+[[ -f "$zip" && -f "$zip.sha256" && -f "$zip.runtime" ]] || die "package.sh made no $zip"
+win_rt_name="$(cat "$zip.runtime")"
+win_rt_zip="$out/$win_rt_name"
+rm -rf "${out:?}/${win_rt_name%.zip}"
+[[ -f "$win_rt_zip" && -f "$win_rt_zip.sha256" ]] || die "package.sh made no $win_rt_zip"
 
 # ---------------------------------------------------------------- 8. upload
 step "8/8 upload"
 size_mb=$(( ( $(wc -c <"$zip") + $(wc -c <"$linux_zip") ) / 1048576 ))
+rt_mb=$(( ( $(wc -c <"$win_rt_zip") + $(wc -c <"$linux_rt_zip") ) / 1048576 ))
+note "build zips: $zip, $linux_zip ($size_mb MB)"
+note "runtime packages (uploaded only when their key changed): $win_rt_zip, $linux_rt_zip ($rt_mb MB)"
 if (( ! upload )); then
-  note "upload SKIPPED (--no-upload). Zips: $zip, $linux_zip ($size_mb MB)"
+  note "upload SKIPPED (--no-upload)"
   exit 0
 fi
 if (( ! yes )); then
-  read -r -p "Upload build $build (win-x64 + linux-x64, $size_mb MB) to $VPS_HOST:$UPLOAD_DIR? [y/N] " answer || answer=""
+  read -r -p "Upload build $build (win-x64 + linux-x64, $size_mb MB, + up to $rt_mb MB of runtime packages) to $VPS_HOST:$UPLOAD_DIR? [y/N] " answer || answer=""
   [[ "$answer" == [yY]* ]] || { note "not uploaded. Zips: $zip, $linux_zip"; exit 0; }
 fi
 VPS_SSH_KEY="$(cat "$VPS_SSH_KEY_FILE")" VPS_KNOWN_HOSTS="$(cat "$VPS_KNOWN_HOSTS_FILE")" \
   VPS_HOST="$VPS_HOST" VPS_PORT="$VPS_PORT" VPS_USER="$VPS_USER" \
   UPLOAD_DIR="$UPLOAD_DIR" PUBLIC_BASE_URL="$PUBLIC_BASE_URL" \
-  ZIP="$zip" ZIP_LINUX="$linux_zip" BUILD="$build" VERSION="$version" COMMIT="$commit" HAS_MIGRATIONS="$has_migrations" \
+  ZIP="$zip" ZIP_LINUX="$linux_zip" RUNTIME_ZIP="$win_rt_zip" RUNTIME_ZIP_LINUX="$linux_rt_zip" \
+  BUILD="$build" VERSION="$version" COMMIT="$commit" HAS_MIGRATIONS="$has_migrations" \
   bash "$ci/publish.sh"
 git -C "$repo" tag "backend-build-$build" "$commit" 2>/dev/null &&
   note "tagged backend-build-$build here (to share it: git push origin backend-build-$build)"

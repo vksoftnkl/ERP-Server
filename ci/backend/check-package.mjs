@@ -2,7 +2,12 @@
 // Release pipeline §2.2 step 9: the content check of a backend release zip.
 //
 //   node ci/backend/check-package.mjs <zip> [--platform win|linux] [--build <n>] [--commit <sha>] [--exe]
+//        [--kind full|build|runtime] [--runtime-key <K>]
 //   (--exe: erp-server.exe must be in a win package too)
+//   --kind (owner 21-12-2026, package.sh SPLIT_RUNTIME=1): full = the one zip of old (default);
+//   build = no node runtime, node_modules only .prisma/client, build-info.json runtime.key = K;
+//   runtime = the node runtime + node_modules without .prisma + runtime.json (exactly key,
+//   platform, node, lockSha256; key = K), nothing else.
 //
 // Lists the zip (its own reader: ZIP64 aware, no unzip/7z needed, same result on
 // the Windows and Linux runners) and fails when
@@ -31,6 +36,12 @@ const platform = option('platform', 'win');
 const expectBuild = option('build');
 const expectCommit = option('commit');
 const expectExe = args.includes('--exe');
+const kind = option('kind', 'full');
+const expectRuntimeKey = option('runtime-key');
+if (!['full', 'build', 'runtime'].includes(kind) || (kind !== 'full' && !/^[0-9a-f]{16}$/.test(expectRuntimeKey ?? ''))) {
+  console.error('check-package: --kind build|runtime needs --runtime-key <16 hex>');
+  process.exit(2);
+}
 if (!zipPath || !['win', 'linux'].includes(platform)) {
   console.error('usage: check-package.mjs <zip> [--platform win|linux] [--build <n>] [--commit <sha>]');
   process.exit(2);
@@ -125,7 +136,18 @@ function readEntry(fd, entry) {
 
 // ---------------------------------------------------------------- rules
 const win = platform === 'win';
-const REQUIRED = [
+// The node runtime and the npm packages (the runtime package's part of a full zip).
+const RUNTIME_REQUIRED = [
+  win ? 'node.exe' : 'node',
+  'node_modules/@prisma/client/package.json',
+  'node_modules/prisma/package.json',
+  'node_modules/prisma/build/index.js',
+  win ? 'node_modules/@prisma/engines/schema-engine-windows.exe' : /^node_modules\/@prisma\/engines\/schema-engine-[^/]+$/,
+  'node_modules/@nestjs/core/package.json',
+];
+const runtimeRuleText = new Set(RUNTIME_REQUIRED.map(String)); // by text: a regex is a new object each time
+const isRuntimePath = (rule) => runtimeRuleText.has(String(rule));
+const FULL_REQUIRED = [
   win ? 'node.exe' : 'node',
   'dist/src/main.js',
   'dist/src/app.module.js',
@@ -155,9 +177,22 @@ const REQUIRED = [
   ...(win ? ['install-service.bat', 'install-service.ps1', 'uninstall-service.bat', 'erp-server-service.bat'] : []),
   ...(win && expectExe ? ['erp-server.exe'] : []),
 ];
+const REQUIRED =
+  kind === 'runtime' ? [...RUNTIME_REQUIRED, 'runtime.json']
+  : kind === 'build' ? FULL_REQUIRED.filter((rule) => !isRuntimePath(rule))
+  : FULL_REQUIRED;
 
 // [rule, why]. Paths are relative to the top folder.
 const FORBIDDEN = [
+  ...(kind === 'build' ? [
+    [/^(node|node\.exe)$/, 'the node runtime (it belongs in the runtime package)'],
+    [/^node_modules\/(?!\.prisma\/client\/)/, 'node_modules other than .prisma/client (they belong in the runtime package)'],
+    [/^runtime\.json$/, 'runtime.json (it belongs in the runtime package)'],
+  ] : []),
+  ...(kind === 'runtime' ? [
+    [/^node_modules\/\.prisma\//, 'the generated Prisma client (it belongs in the build zip)'],
+    [/^(?!(node|node\.exe|runtime\.json)$|node_modules\/)/, 'a file that is not the node runtime, node_modules or runtime.json'],
+  ] : []),
   [/^src\//, 'source code (src/)'],
   [/^test\//, 'tests (test/)'],
   [/\.map$/, 'a source map (*.map)'],
@@ -231,8 +266,26 @@ if (buildInfoEntry) {
     if (expectCommit && info.commit !== expectCommit) {
       errors.push(`build-info.json commit is ${info.commit}, expected ${expectCommit}`);
     }
+    if (kind === 'build' && info.runtime?.key !== expectRuntimeKey) {
+      errors.push(`build-info.json runtime.key is ${info.runtime?.key}, expected ${expectRuntimeKey}`);
+    }
   } catch (error) {
     errors.push(`build-info.json is unreadable: ${error.message}`);
+  }
+}
+const runtimeEntry = kind === 'runtime' ? files.get('runtime.json') : null;
+if (runtimeEntry) {
+  try {
+    const rt = JSON.parse(zip.read(runtimeEntry).toString('utf8'));
+    console.log(`runtime.json: ${JSON.stringify(rt)}`);
+    const fields = Object.keys(rt).sort().join(',');
+    if (fields !== 'key,lockSha256,node,platform') errors.push(`runtime.json fields are ${fields}, expected key, lockSha256, node, platform`);
+    if (rt.key !== expectRuntimeKey) errors.push(`runtime.json key is ${rt.key}, expected ${expectRuntimeKey}`);
+    if (rt.platform !== (win ? 'win-x64' : 'linux-x64')) errors.push(`runtime.json platform is ${rt.platform}`);
+    if (!/^v\d+\.\d+\.\d+$/.test(rt.node ?? '')) errors.push(`runtime.json node is ${rt.node}`);
+    if (!/^[0-9a-f]{64}$/.test(rt.lockSha256 ?? '')) errors.push(`runtime.json lockSha256 is ${rt.lockSha256}`);
+  } catch (error) {
+    errors.push(`runtime.json is unreadable: ${error.message}`);
   }
 }
 for (const name of ['compat.json', 'releases.json', 'package.json']) {
@@ -272,4 +325,4 @@ if (errors.length > 0) {
   for (const message of errors) console.error(`::error::check-package: ${message}`);
   process.exit(1);
 }
-console.log(`check-package: OK (${REQUIRED.length} required paths present, nothing forbidden)`);
+console.log(`check-package: OK (${kind}: ${REQUIRED.length} required paths present, nothing forbidden)`);

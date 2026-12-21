@@ -26,6 +26,11 @@
 #                    latest.json then keeps the Windows zip at the top (older updaters read
 #                    only that) and adds "packages": { "win-x64": …, "linux-x64": … }; the
 #                    Linux updater (vknex-update) refuses a feed without a linux-x64 package
+#   RUNTIME_ZIP, RUNTIME_ZIP_LINUX  optional (package.sh SPLIT_RUNTIME=1, owner 21-12-2026): the
+#                    runtime package (node + node_modules) of ZIP / ZIP_LINUX, which are then BUILD
+#                    zips. packages.<platform>.runtime = {key, url, sha256, size}. A runtime
+#                    package is uploaded only when its key differs from the previous release's
+#                    runtime.key for that platform; otherwise that entry is reused as it is.
 #   BUILD, VERSION, COMMIT, HAS_MIGRATIONS (true|false)
 #   NOTES            release notes (default: the commit message of COMMIT)
 # Local test seam: UPLOAD_GATE_LOCAL=<path of vknex-upload-gate> runs the gate directly
@@ -85,6 +90,28 @@ if [[ -n "${ZIP_LINUX:-}" ]]; then
   linux_size="$(wc -c <"$ZIP_LINUX" | tr -d ' ')"
   linux_url="${PUBLIC_BASE_URL%/}/builds/${linux_name}"
 fi
+# runtime_check <zip> <platform>: prints "<name> <key> <sha256> <size>"
+runtime_check() {
+  local z="$1" p="$2" n k h
+  [[ -f "$z" && -f "$z.sha256" ]] || die "$z or its .sha256 is missing"
+  n="$(basename "$z")"
+  [[ "$n" =~ ^vknex-backend-modules\.([0-9a-f]{16})-b[0-9]{1,10}-${p}\.zip$ ]] || die "$n is not a $p runtime package"
+  k="${BASH_REMATCH[1]}"
+  h="$(cut -d' ' -f1 "$z.sha256")"
+  [[ "$h" =~ ^[0-9a-f]{64}$ ]] || die "$z.sha256 holds no sha256"
+  [[ "$(sha256sum "$z" | cut -d' ' -f1)" == "$h" ]] || die "$n does not match its .sha256"
+  printf '%s %s %s %s' "$n" "$k" "$h" "$(wc -c <"$z" | tr -d ' ')"
+}
+rt_win_name="" rt_win_key="" rt_win_sha="" rt_win_size=""
+rt_linux_name="" rt_linux_key="" rt_linux_sha="" rt_linux_size=""
+if [[ -n "${RUNTIME_ZIP:-}" ]]; then
+  [[ -n "$linux_name" ]] || die "RUNTIME_ZIP needs ZIP_LINUX (the runtime goes in packages.win-x64)"
+  read -r rt_win_name rt_win_key rt_win_sha rt_win_size <<<"$(runtime_check "$RUNTIME_ZIP" win-x64)"
+fi
+if [[ -n "${RUNTIME_ZIP_LINUX:-}" ]]; then
+  [[ -n "$linux_name" ]] || die "RUNTIME_ZIP_LINUX needs ZIP_LINUX"
+  read -r rt_linux_name rt_linux_key rt_linux_sha rt_linux_size <<<"$(runtime_check "$RUNTIME_ZIP_LINUX" linux-x64)"
+fi
 
 # ---------------------------------------------------------------- transport
 if [[ -n "${UPLOAD_GATE_LOCAL:-}" ]]; then
@@ -122,6 +149,18 @@ prev="$(node -e '
   process.stdout.write(`${Number.isInteger(j.build) ? j.build : ""} ${typeof j.sha256 === "string" ? j.sha256 : ""}`);
 ' "$previous")" || die "the server's latest.json is not valid JSON"
 read -r prev_build prev_sha <<<"$prev" || true
+# The previous release's runtime entry of each platform, as JSON ("" when it has none).
+prev_runtime() { # <platform>
+  node -e '
+    let j = {}; try { j = JSON.parse(process.argv[1] || "{}"); } catch {}
+    const r = j.packages?.[process.argv[2]]?.runtime;
+    if (r && /^[0-9a-f]{16}$/.test(r.key) && typeof r.url === "string" && /^[0-9a-f]{64}$/.test(r.sha256) && Number.isInteger(r.size)) {
+      process.stdout.write(JSON.stringify({ key: r.key, url: r.url, sha256: r.sha256, size: r.size }));
+    }
+  ' "$previous" "$1"
+}
+prev_rt_win="$(prev_runtime win-x64)"
+prev_rt_linux="$(prev_runtime linux-x64)"
 echo "publish: previous build ${prev_build:-none}, this build $BUILD"
 if [[ "${prev_build:-}" == "$BUILD" && "${prev_sha:-}" == "$sha" ]]; then
   # A re-run of a publish job that failed after latest.json was written (e.g. at the tag).
@@ -150,11 +189,34 @@ if [[ -n "$linux_name" ]]; then
   gate commit "$linux_name" "$linux_sha" || die "the server did not accept the Linux upload (checksum mismatch or already released with other content)"
 fi
 
+# runtime_entry <platform> <name> <key> <sha256> <size> <zip> <previous entry JSON>: the
+# packages.<platform>.runtime JSON; uploads the package only when the key changed.
+runtime_entry() {
+  local p="$1" n="$2" k="$3" h="$4" z="$5" f="$6" prev_entry="$7" prev_key
+  prev_key="$(node -p 'try { JSON.parse(process.argv[1] || "{}").key || "" } catch { "" }' "$prev_entry")"
+  if [[ "$prev_key" == "$k" ]]; then
+    echo "publish: runtime $p: key $k unchanged since the previous release, not uploaded" >&2
+    printf '%s' "$prev_entry"
+    return
+  fi
+  echo "publish: 4/8 upload runtime $n ($z bytes) as .part (key ${prev_key:-none} -> $k)" >&2
+  gate put-part "$n" <"$f" >/dev/null || die "runtime upload failed (a .part may be left; the next run cleans it)"
+  echo "publish: 5/8 server-side sha256 check + rename (runtime $p)" >&2
+  gate commit "$n" "$h" >&2 || die "the server did not accept the runtime package $n"
+  printf '{"key":"%s","url":"%s","sha256":"%s","size":%s}' "$k" "${PUBLIC_BASE_URL%/}/builds/$n" "$h" "$z"
+}
+rt_win_json="" rt_linux_json=""
+[[ -z "$rt_win_name" ]] ||
+  rt_win_json="$(runtime_entry win-x64 "$rt_win_name" "$rt_win_key" "$rt_win_sha" "$rt_win_size" "$RUNTIME_ZIP" "$prev_rt_win")"
+[[ -z "$rt_linux_name" ]] ||
+  rt_linux_json="$(runtime_entry linux-x64 "$rt_linux_name" "$rt_linux_key" "$rt_linux_sha" "$rt_linux_size" "$RUNTIME_ZIP_LINUX" "$prev_rt_linux")"
+
 # ---------------------------------------------------------------- 6-7
 release_json="$(mktemp)"
 NOTES="${NOTES:-$(git log -1 --format=%B "$COMMIT" 2>/dev/null || true)}" \
 URL="$url" SHA256="$sha" SIZE="$size" \
-LINUX_URL="$linux_url" LINUX_SHA256="$linux_sha" LINUX_SIZE="$linux_size" node -e '
+LINUX_URL="$linux_url" LINUX_SHA256="$linux_sha" LINUX_SIZE="$linux_size" \
+RT_WIN="$rt_win_json" RT_LINUX="$rt_linux_json" node -e '
   const e = process.env;
   const notes = (e.NOTES || "").trim().slice(0, 4000);
   const release = {
@@ -173,6 +235,8 @@ LINUX_URL="$linux_url" LINUX_SHA256="$linux_sha" LINUX_SIZE="$linux_size" node -
       "win-x64": { url: e.URL, sha256: e.SHA256, size: Number(e.SIZE) },
       "linux-x64": { url: e.LINUX_URL, sha256: e.LINUX_SHA256, size: Number(e.LINUX_SIZE) },
     };
+    if (e.RT_WIN) release.packages["win-x64"].runtime = JSON.parse(e.RT_WIN);
+    if (e.RT_LINUX) release.packages["linux-x64"].runtime = JSON.parse(e.RT_LINUX);
   }
   process.stdout.write(JSON.stringify(release, null, 2) + "\n");
 ' >"$release_json"

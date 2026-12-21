@@ -19,6 +19,19 @@
 #       erp-server.exe           win only, when ERP_EXE is set (scripts/build-exe.js)
 #   + <zip>.sha256               "<sha256>  <zip name>"
 #
+# SPLIT_RUNTIME=1 (ci/backend/release-local.sh; owner 21-12-2026: node_modules are not
+# uploaded with every build) splits that folder in two zips:
+#   vknex-backend-<version>-b<build>-<target>.zip          the BUILD zip: everything above but
+#       the node runtime and node_modules, except node_modules/.prisma/client (the Prisma client
+#       generated from this build's schema); build-info.json gains "runtime": {"key": K}
+#   vknex-backend-modules.<K>-b<build>-<target>.zip        the RUNTIME package: node.exe (node)
+#       + node_modules without .prisma + runtime.json {key, platform, node, lockSha256}
+#   K = the first 16 hex of sha256("rt1\n" + sha256(package-lock.json) + "\n" + target + "\n"
+#       + node version). Bump RUNTIME_FORMAT ("rt1") by hand when the runtime's shape changes
+#       (npm flags, Prisma engine targets, the excludes below). publish.sh uploads the runtime
+#       package only when K differs from the previous release's; the updaters keep the PC's
+#       node_modules while K is the same. <zip>.runtime names the runtime zip.
+#
 # Run from the repo root AFTER `npm run build` and `npm ci --omit=dev`, with the three
 # JSON files written. Named files are copied (never a whole-tree copy of the repo), so
 # src/, test/, .env*, certs/, logs/ and release/ cannot get in; check-package.mjs then
@@ -40,6 +53,10 @@
 #   OUT_DIR        default: release
 #   PACKAGE_MOVE   1 = move dist/ and node_modules/ into the package instead of copying
 #                  (CI only: fast on Windows, but it empties the working tree)
+#   SPLIT_RUNTIME  1 = make the build zip + the runtime package (above)
+#   RUNTIME_NODE_VERSION  with SPLIT_RUNTIME on a win-x64 cross build: the version of NODE_EXE
+#                  (e.g. v22.23.2; it cannot be run here). A Linux node is asked itself. Both must
+#                  equal .nvmrc
 # Writes name, zip, sha256, size (bytes) to $GITHUB_OUTPUT when set.
 set -euo pipefail
 
@@ -60,6 +77,8 @@ out="${OUT_DIR:-release}"
 name="vknex-backend-${version}-b${BUILD}-${target}"
 stage="$out/$name"
 zip="$out/$name.zip"
+readonly RUNTIME_FORMAT=rt1
+split="${SPLIT_RUNTIME:-0}"
 
 die() { echo "::error::package: $*" >&2; exit 1; }
 
@@ -145,22 +164,66 @@ if [[ $plat == win ]]; then
 fi
 find "$stage" -type f \( -name '.env' -o -name '.env.*' \) ! -name '.env.example' -print -delete
 
-# ---- zip
-(
-  cd "$out"
-  if [[ $os == win ]] && command -v 7z >/dev/null 2>&1; then
-    7z a -tzip -mx=5 -bso0 -bsp0 "$name.zip" "$name"
-  elif command -v zip >/dev/null 2>&1; then
-    zip -qrX "$name.zip" "$name"
-  elif command -v 7z >/dev/null 2>&1; then
-    7z a -tzip -mx=5 -bso0 -bsp0 "$name.zip" "$name"
+# ---- split: the build zip + the runtime package (SPLIT_RUNTIME=1)
+rm -f "$zip.runtime"
+if [[ "$split" == 1 ]]; then
+  node_file="$([[ $plat == win ]] && echo node.exe || echo node)"
+  want_node="v$(tr -d ' \r\nv' <.nvmrc)"
+  if [[ $plat == win && $os != win ]]; then
+    node_version="${RUNTIME_NODE_VERSION:?RUNTIME_NODE_VERSION (the version of NODE_EXE) is required with SPLIT_RUNTIME on a cross build}"
+    grep -aqF "${node_version#v}" "$stage/$node_file" || die "$node_file does not carry the version $node_version"
   else
-    die "neither 7z nor zip is available"
+    node_version="$("$stage/$node_file" --version)"
   fi
-)
+  [[ "$node_version" == "$want_node" ]] || die "the packed node is $node_version, .nvmrc says $want_node"
+  lock_sha="$(sha256sum package-lock.json | cut -d' ' -f1)"
+  key="$(printf '%s\n%s\n%s\n%s' "$RUNTIME_FORMAT" "$lock_sha" "$target" "$node_version" | sha256sum | cut -c1-16)"
+  rname="vknex-backend-modules.${key}-b${BUILD}-${target}"
+  rstage="$out/$rname"
+  rzip="$out/$rname.zip"
+  rm -rf "$rstage" "$rzip" "$rzip.sha256"
+  mkdir -p "$rstage/node_modules"
+  mv "$stage/$node_file" "$rstage/"
+  # Every top entry of node_modules but .prisma (the generated client stays with the build).
+  find "$stage/node_modules" -mindepth 1 -maxdepth 1 ! -name .prisma -exec mv -t "$rstage/node_modules/" {} +
+  [[ -d "$stage/node_modules/.prisma/client" ]] || die "node_modules/.prisma/client is missing"
+  KEY="$key" PLATFORM="$target" NODE_VERSION="$node_version" LOCK_SHA="$lock_sha" node -e '
+    const e = process.env;
+    const runtime = { key: e.KEY, platform: e.PLATFORM, node: e.NODE_VERSION, lockSha256: e.LOCK_SHA };
+    require("fs").writeFileSync(process.argv[1], JSON.stringify(runtime, null, 2) + "\n");
+    const info = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
+    info.runtime = { key: e.KEY };
+    require("fs").writeFileSync(process.argv[2], JSON.stringify(info, null, 2) + "\n");
+  ' "$rstage/runtime.json" "$stage/build-info.json"
+  echo "package: runtime key $key ($target, node $node_version, package-lock ${lock_sha:0:12})"
+fi
+
+# ---- zip
+zip_folder() { # <folder name in $out>
+  (
+    cd "$out"
+    if [[ $os == win ]] && command -v 7z >/dev/null 2>&1; then
+      7z a -tzip -mx=5 -bso0 -bsp0 "$1.zip" "$1"
+    elif command -v zip >/dev/null 2>&1; then
+      zip -qrX "$1.zip" "$1"
+    elif command -v 7z >/dev/null 2>&1; then
+      7z a -tzip -mx=5 -bso0 -bsp0 "$1.zip" "$1"
+    else
+      die "neither 7z nor zip is available"
+    fi
+  )
+}
+zip_folder "$name"
+[[ "$split" != 1 ]] || zip_folder "$rname"
 
 # ---- content check (§2.2 step 9)
-node "$(dirname "${BASH_SOURCE[0]}")/check-package.mjs" "$zip" --platform "$plat" --build "$BUILD" ${COMMIT:+--commit "$COMMIT"} ${ERP_EXE:+--exe}
+check="$(dirname "${BASH_SOURCE[0]}")/check-package.mjs"
+if [[ "$split" == 1 ]]; then
+  node "$check" "$zip" --kind build --runtime-key "$key" --platform "$plat" --build "$BUILD" ${COMMIT:+--commit "$COMMIT"} ${ERP_EXE:+--exe}
+  node "$check" "$rzip" --kind runtime --runtime-key "$key" --platform "$plat"
+else
+  node "$check" "$zip" --platform "$plat" --build "$BUILD" ${COMMIT:+--commit "$COMMIT"} ${ERP_EXE:+--exe}
+fi
 
 # ---- sha256 (§2.2 step 10)
 sha="$(sha256sum "$zip" | cut -d' ' -f1)"
@@ -168,6 +231,13 @@ printf '%s  %s\n' "$sha" "$name.zip" >"$zip.sha256"
 size="$(wc -c <"$zip" | tr -d ' ')"
 echo "package: $zip ($size bytes)"
 echo "package: sha256 $sha"
+if [[ "$split" == 1 ]]; then
+  rsha="$(sha256sum "$rzip" | cut -d' ' -f1)"
+  printf '%s  %s\n' "$rsha" "$rname.zip" >"$rzip.sha256"
+  echo "$rname.zip" >"$zip.runtime"
+  echo "package: runtime $rzip ($(wc -c <"$rzip" | tr -d ' ') bytes)"
+  echo "package: runtime sha256 $rsha"
+fi
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   {
     echo "name=$name"
