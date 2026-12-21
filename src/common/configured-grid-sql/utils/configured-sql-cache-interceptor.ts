@@ -1,6 +1,7 @@
 // configured-grid-cache.interceptor.ts
 import { Injectable, ExecutionContext } from '@nestjs/common';
 import { CacheInterceptor } from '@nestjs/cache-manager';
+import { GRIDS_HIDING_USERS_BY_ROLE } from '../types/grid-row-scopes';
 
 type GridCacheRequest = {
   method?: string;
@@ -30,6 +31,13 @@ export class ConfiguredGridCacheInterceptor extends CacheInterceptor {
     }
 
     const q: Record<string, unknown> = req.query ?? {};
+
+    // Owner 21-12: these grids answer per caller (which users their role may see), and this
+    // key has no user in it, so they are never cached here (the global cache keys by user).
+    const gridId = text(q.grid_id).trim();
+    if ([...GRIDS_HIDING_USERS_BY_ROLE.keys()].some((id) => String(id) === gridId)) {
+      return undefined;
+    }
 
     // Build a deterministic key from ALL params that affect the result
     const key = [

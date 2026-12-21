@@ -28,7 +28,7 @@ import {
 } from 'src/common/utils/module-service.utils';
 import { hashSecret } from 'src/common/utils/secret-hash.utils';
 import { UserAdminErrorCode, UserType } from './types/user-administration.enum';
-import { callerIsSuperAdmin } from './super-admin';
+import { callerIsSuperAdmin, callerUserType, userTypesHiddenFrom } from './super-admin';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { assertMenuRight, MenuRight } from '../../../common/posting/rights';
 
@@ -77,9 +77,14 @@ export class UserAdministrationService {
   // A user's own row is always readable: the main window loads the signed-in user's grants
   // from it (MenuWindow::loadMyPermissions) and My Profile shows it. Anyone else's row needs
   // the menu-58 View right (the Users & Rights screen: edit, Copy rights).
+  // Owner 21-12: a caller sees only the users their role may see (userTypesHiddenFrom; the grid
+  // 62 list hides them the same way): a SUPER ADMIN everyone, an ADMIN all but SUPER ADMIN users,
+  // anyone else neither SUPER ADMIN nor ADMIN users. A hidden user's id answers 404
+  // USER_NOT_FOUND, as if it were not there.
   async getById(usrId: string): Promise<UserAdminPayload> {
     const callerId = this.requestContextService.getUserId();
-    if (!callerId || usrId.toLowerCase() !== callerId.toLowerCase()) {
+    const ownRow = !!callerId && usrId.toLowerCase() === callerId.toLowerCase();
+    if (!ownRow) {
       await this.assertRight('view', 'open other users');
     }
     const record = await this.prisma.userMaster.findFirst({
@@ -93,6 +98,13 @@ export class UserAdministrationService {
     });
 
     if (!record) {
+      this.throwNotFound(usrId);
+    }
+    if (
+      !ownRow &&
+      record.usrType &&
+      userTypesHiddenFrom(await callerUserType(this.prisma, callerId)).includes(record.usrType)
+    ) {
       this.throwNotFound(usrId);
     }
 

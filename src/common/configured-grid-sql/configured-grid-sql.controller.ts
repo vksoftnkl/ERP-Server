@@ -19,13 +19,24 @@ import { ConfiguredGridCacheInterceptor } from './utils/configured-sql-cache-int
 import { API_VERSION } from '../constants/api-version';
 import { throwBadRequest, throwNotFound } from '../utils/module-shared.utils';
 import { GRIDS_SERVED_ELSEWHERE, GridRunErrorCode, type GridRunErrorDetail } from './types/grid-run-error-codes';
+import { GRIDS_HIDING_USERS_BY_ROLE, hiddenUsersScope } from './types/grid-row-scopes';
+import { PrismaService } from '../../database/prisma/prisma.service';
+import { RequestContextService } from '../request-context/request-context.service';
+import {
+  callerUserType,
+  userTypesHiddenFrom,
+} from '../../modules/settings/userAdministration/super-admin';
 @UseInterceptors(ConfiguredGridCacheInterceptor)
 @ApiTags('Configured Grid SQL')
 @ApiBearerAuth('access-token')
 @ApiUnauthorizedResponse({ type: HttpErrorResponseDto })
 @Controller('configured-grid-sql')
 export class ConfiguredGridSqlController {
-  constructor(private readonly configuredGridSqlService: ConfiguredGridSqlService) {}
+  constructor(
+    private readonly configuredGridSqlService: ConfiguredGridSqlService,
+    private readonly prisma: PrismaService,
+    private readonly requestContext: RequestContextService,
+  ) {}
   @Get('columns')
   @Version(API_VERSION)
   @CacheTTL(1) // columns are stable → cache 5 minutes
@@ -156,6 +167,7 @@ export class ConfiguredGridSqlController {
       baseSql = bound.sql;
       params = bound.params;
     }
+    const scopeWhere = await this.rowScopeFor(gridId);
     let result: { items: Record<string, unknown>[]; total: number };
     try {
       result = await this.configuredGridSqlService.runPagedQuery<Record<string, unknown>>({
@@ -168,6 +180,7 @@ export class ConfiguredGridSqlController {
         gridId,
         sortBy: query.sort_by,
         sortDir: query.sort_dir,
+        scopeWhere,
       });
     } catch (error) {
       // Stored grid SQL is only validated syntactically at save time (see
@@ -206,6 +219,21 @@ export class ConfiguredGridSqlController {
         meta: { page, limit, total: result.total },
       },
     };
+  }
+
+  /**
+   * Owner 21-12 (grid-row-scopes.ts): the users list shows the caller only the users their role
+   * may see (role read from user_master, not the token). Undefined = the grid's rows as they are.
+   */
+  private async rowScopeFor(gridId: bigint): Promise<string | undefined> {
+    const idColumn = GRIDS_HIDING_USERS_BY_ROLE.get(gridId);
+    if (!idColumn) {
+      return undefined;
+    }
+    const hidden = userTypesHiddenFrom(
+      await callerUserType(this.prisma, this.requestContext.getUserId()),
+    );
+    return hidden.length > 0 ? hiddenUsersScope(idColumn, hidden) : undefined;
   }
 }
 

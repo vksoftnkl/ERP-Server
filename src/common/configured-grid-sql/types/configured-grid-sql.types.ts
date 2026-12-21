@@ -65,6 +65,11 @@ export interface RunConfiguredGridSqlPageOptions {
   searchableFieldNames?: string[];
   sortBy?: string;
   sortDir?: 'asc' | 'desc';
+  /**
+   * A fixed condition (code-owned SQL, never request text) over the grid's output columns,
+   * applied after the search and before the count and the page (e.g. grid-row-scopes.ts).
+   */
+  scopeWhere?: string;
 }
 export interface RunConfiguredGridSqlPageResult<TItem> {
   items: TItem[];

@@ -961,6 +961,53 @@ describe('UserAdministrationService', () => {
       });
       expect(payload).not.toHaveProperty('usrPasswordHash');
     });
+
+    // Owner 21-12: a SUPER ADMIN user is shown to a SUPER ADMIN only.
+    it('answers 404 for a SUPER ADMIN user to an ADMIN caller', async () => {
+      lookups({
+        target: { ...userRow({ usrType: UserType.SUPER_ADMIN, usrLoginName: 'vk' }), userMenus: [] },
+        callerType: UserType.ADMIN,
+      });
+
+      const refusal = await refusalOf(service.getById(USER_ID));
+
+      expect(refusal).toMatchObject({
+        status: 404,
+        body: { errors: [{ code: UserAdminErrorCode.NOT_FOUND }] },
+      });
+    });
+
+    it('answers a SUPER ADMIN user to a SUPER ADMIN caller', async () => {
+      lookups({
+        target: { ...userRow({ usrType: UserType.SUPER_ADMIN, usrLoginName: 'vk' }), userMenus: [] },
+        callerType: UserType.SUPER_ADMIN,
+      });
+
+      await expect(service.getById(USER_ID)).resolves.toMatchObject({ usrId: USER_ID });
+    });
+
+    it('answers 404 for an ADMIN user to a caller of another role', async () => {
+      lookups({
+        target: { ...userRow({ usrType: UserType.ADMIN, usrLoginName: 'boss' }), userMenus: [] },
+        callerType: UserType.CASHIER,
+      });
+
+      const refusal = await refusalOf(service.getById(USER_ID));
+
+      expect(refusal).toMatchObject({
+        status: 404,
+        body: { errors: [{ code: UserAdminErrorCode.NOT_FOUND }] },
+      });
+    });
+
+    it('answers an ADMIN user to an ADMIN caller', async () => {
+      lookups({
+        target: { ...userRow({ usrType: UserType.ADMIN, usrLoginName: 'boss' }), userMenus: [] },
+        callerType: UserType.ADMIN,
+      });
+
+      await expect(service.getById(USER_ID)).resolves.toMatchObject({ usrId: USER_ID });
+    });
   });
 
   describe('softDelete', () => {

@@ -1,6 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConfiguredGridSqlController } from './configured-grid-sql.controller';
 import { ConfiguredGridSqlService } from './configured-grid-sql.service';
+import { PrismaService } from '../../database/prisma/prisma.service';
+import { RequestContextService } from '../request-context/request-context.service';
+
+const CALLER_ID = '11111111-1111-4111-8111-111111111111';
 
 describe('ConfiguredGridSqlController', () => {
   let controller: ConfiguredGridSqlController;
@@ -13,6 +17,8 @@ describe('ConfiguredGridSqlController', () => {
     runPagedQuery: jest.Mock;
     findUnboundParamTokens: jest.Mock;
   };
+  let prisma: { userMaster: { findFirst: jest.Mock } };
+  let requestContext: { getUserId: jest.Mock };
 
   beforeEach(() => {
     service = {
@@ -25,7 +31,13 @@ describe('ConfiguredGridSqlController', () => {
       findUnboundParamTokens: jest.fn().mockReturnValue([]),
     };
 
-    controller = new ConfiguredGridSqlController(service as unknown as ConfiguredGridSqlService);
+    prisma = { userMaster: { findFirst: jest.fn().mockResolvedValue({ usrType: 'ADMIN' }) } };
+    requestContext = { getUserId: jest.fn().mockReturnValue(CALLER_ID) };
+    controller = new ConfiguredGridSqlController(
+      service as unknown as ConfiguredGridSqlService,
+      prisma as unknown as PrismaService,
+      requestContext as unknown as RequestContextService,
+    );
   });
 
   it('fetches grid columns using only grid id', async () => {
@@ -117,5 +129,55 @@ describe('ConfiguredGridSqlController', () => {
     await expect(controller.run({ grid_id: '84', page: 1, limit: 15 })).rejects.toBe(
       connectionError,
     );
+  });
+
+  describe('grid 62 (Users & Rights list): users by the caller role (owner 21-12)', () => {
+    const usersSql = 'SELECT usr_id, usr_login_name, usr_type FROM public.user_master';
+    beforeEach(() => {
+      service.loadCandidates.mockResolvedValue([{ gridId: 62n, gridSql: usersSql }]);
+      service.extractTopLevelFromTableName.mockReturnValue('user_master');
+      service.validateBaseSql.mockReturnValue({ isValid: true, normalizedSql: usersSql });
+      service.runPagedQuery.mockResolvedValue({ items: [], total: 0 });
+    });
+
+    it('hides SUPER ADMIN users from an ADMIN caller, read from user_master (not the token)', async () => {
+      await controller.run({ grid_id: '62', page: 1, limit: 15 });
+      expect(prisma.userMaster.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ usrId: CALLER_ID }) }),
+      );
+      const options = service.runPagedQuery.mock.calls[0][0] as { scopeWhere?: string };
+      expect(options.scopeWhere).toBe(
+        `"usr_id"::text NOT IN (SELECT su.usr_id::text FROM public.user_master su WHERE su.usr_type IN ('SUPER ADMIN'))`,
+      );
+    });
+
+    it('hides SUPER ADMIN and ADMIN users from any other role', async () => {
+      prisma.userMaster.findFirst.mockResolvedValue({ usrType: 'CASHIER' });
+      await controller.run({ grid_id: '62', page: 1, limit: 15 });
+      const options = service.runPagedQuery.mock.calls[0][0] as { scopeWhere?: string };
+      expect(options.scopeWhere).toContain(`usr_type IN ('SUPER ADMIN', 'ADMIN')`);
+    });
+
+    it('hides SUPER ADMIN and ADMIN users from a caller with no user id too', async () => {
+      requestContext.getUserId.mockReturnValue(null);
+      await controller.run({ grid_id: '62', page: 1, limit: 15 });
+      const options = service.runPagedQuery.mock.calls[0][0] as { scopeWhere?: string };
+      expect(options.scopeWhere).toContain(`usr_type IN ('SUPER ADMIN', 'ADMIN')`);
+    });
+
+    it('shows every user to a SUPER ADMIN caller', async () => {
+      prisma.userMaster.findFirst.mockResolvedValue({ usrType: 'SUPER ADMIN' });
+      await controller.run({ grid_id: '62', page: 1, limit: 15 });
+      const options = service.runPagedQuery.mock.calls[0][0] as { scopeWhere?: string };
+      expect(options.scopeWhere).toBeUndefined();
+    });
+
+    it('leaves other grids alone (no caller lookup)', async () => {
+      service.loadCandidates.mockResolvedValue([{ gridId: 84n, gridSql: usersSql }]);
+      await controller.run({ grid_id: '84', page: 1, limit: 15 });
+      expect(prisma.userMaster.findFirst).not.toHaveBeenCalled();
+      const options = service.runPagedQuery.mock.calls[0][0] as { scopeWhere?: string };
+      expect(options.scopeWhere).toBeUndefined();
+    });
   });
 });
