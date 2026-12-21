@@ -99,7 +99,7 @@ package"), so release from the PC when Ubuntu servers must get the build.
 
 | zip | holds |
 |---|---|
-| `vknex-backend-<ver>-b<N>-<platform>.zip` (BUILD zip) | `node.exe` / `node`, dist, prisma, assets, the JSON files, the service scripts, `erp-server.exe` (win-x64). **No node_modules folder.** `build-info.json` gains `"runtime": {"key": K}` |
+| `vknex-backend-<ver>-b<N>-<platform>.zip` (BUILD zip) | `node.exe` / `node`, dist, prisma, assets, the JSON files, the service scripts, `erp-server.exe` (win-x64), and on win-x64 the install + update tools of `windows ins` (ERP-Server-Setup.exe, ERP-Server-Update.exe, first-install.ps1, FIRST-INSTALL.bat, install-dependencies.ps1/.bat, update-erp-server.ps1, UPDATE-ERP-SERVER.bat, check-service.bat, start-erp-server.bat, create-first-admin.js, FIRST-INSTALL-STEPS.txt, UPDATE-STEPS.txt; `WIN_TOOLS_DIR`, owner: "all in one zip"; never update-feed.json or .env). **No node_modules folder.** `build-info.json` gains `"runtime": {"key": K}` |
 | `vknex-backend-modules.<K>-b<M>-<platform>.zip` (runtime package) | `node_modules` without `.prisma`, `runtime.json` `{key, platform, node, lockSha256}`; M = the build that first shipped it |
 
 (Owner 21-12-2026, on the b2057 zip: no node_modules in the build zip, node.exe in it. That is

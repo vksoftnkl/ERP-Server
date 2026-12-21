@@ -36,6 +36,7 @@ const platform = option('platform', 'win');
 const expectBuild = option('build');
 const expectCommit = option('commit');
 const expectExe = args.includes('--exe');
+const expectTools = args.includes('--tools'); // win: the install + update tools of "windows ins" (package.sh WIN_TOOLS_DIR)
 const kind = option('kind', 'full');
 const expectRuntimeKey = option('runtime-key');
 if (!['full', 'build', 'runtime'].includes(kind) || (kind !== 'full' && !/^[0-9a-f]{16}$/.test(expectRuntimeKey ?? ''))) {
@@ -177,6 +178,9 @@ const FULL_REQUIRED = [
   // Windows auto-start at boot (deploy/exe), and the packed exe when asked for.
   ...(win ? ['install-service.bat', 'install-service.ps1', 'uninstall-service.bat', 'erp-server-service.bat'] : []),
   ...(win && expectExe ? ['erp-server.exe'] : []),
+  ...(win && expectTools ? ['ERP-Server-Setup.exe', 'ERP-Server-Update.exe', 'first-install.ps1', 'FIRST-INSTALL.bat',
+    'install-dependencies.ps1', 'install-dependencies.bat', 'update-erp-server.ps1', 'UPDATE-ERP-SERVER.bat',
+    'check-service.bat', 'start-erp-server.bat', 'create-first-admin.js', 'FIRST-INSTALL-STEPS.txt', 'UPDATE-STEPS.txt'] : []),
 ];
 const REQUIRED =
   kind === 'runtime' ? [...MODULES_REQUIRED, GENERATE_ENGINE, 'runtime.json']
@@ -193,6 +197,7 @@ const FORBIDDEN = [
     [/^node_modules\/\.prisma\//, 'the generated Prisma client (the PC generates it)'],
     [/^(?!runtime\.json$|node_modules\/)/, 'a file that is not node_modules or runtime.json (node belongs in the build zip)'],
   ] : []),
+  [/(^|\/)update-feed\.json$/, 'update-feed.json (the update server password of a PC)'],
   [/^src\//, 'source code (src/)'],
   [/^test\//, 'tests (test/)'],
   [/\.map$/, 'a source map (*.map)'],

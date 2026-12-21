@@ -68,6 +68,9 @@ done
 ci="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" # helper scripts: this copy, not the commit's
 repo="$(cd "$ci/../.." && pwd)"
 work="${RELEASE_WORK:-$(dirname "$repo")/release-local}"
+# The Windows install + update tools that go into the win-x64 build zip (owner 21-12-2026:
+# "all in one zip"); their master copies live in "windows ins" (not in git).
+win_tools_dir="${WIN_TOOLS_DIR:-$(dirname "$(dirname "$repo")")/windows ins}"
 out="$work/out"
 mkdir -p "$out"
 exec 9>"$work/.lock"
@@ -109,6 +112,12 @@ cd "$repo"
 for tool in git node npm npx curl zip sha256sum ssh flock tar; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
+for f in ERP-Server-Setup.exe ERP-Server-Update.exe first-install.ps1 FIRST-INSTALL.bat install-dependencies.ps1 \
+         install-dependencies.bat update-erp-server.ps1 UPDATE-ERP-SERVER.bat check-service.bat start-erp-server.bat \
+         create-first-admin.js FIRST-INSTALL-STEPS.txt UPDATE-STEPS.txt; do
+  [[ -f "$win_tools_dir/$f" ]] || die "$win_tools_dir/$f is missing (the Windows tools of the win-x64 zip; WIN_TOOLS_DIR)"
+done
+note "Windows tools from $win_tools_dir (update-feed.json and .env are never taken)"
 branch="$(git rev-parse --abbrev-ref HEAD)"
 [[ "$branch" == DEV-v1 || $any_branch == 1 ]] ||
   die "you are on branch $branch; releases come from DEV-v1 (--any-branch to build it anyway)"
@@ -260,7 +269,7 @@ note "erp-server.exe built ($(( $(wc -c <"$exe_dir/erp-server.exe") / 1048576 ))
 # ---------------------------------------------------------------- 7. zip
 step "7/8 package, content check, sha256"
 BUILD="$build" COMMIT="$commit" VERSION="$version" TARGET=win-x64 NODE_EXE="$node_exe" \
-  RUNTIME_NODE_VERSION="v$node_want" SPLIT_RUNTIME=1 \
+  RUNTIME_NODE_VERSION="v$node_want" SPLIT_RUNTIME=1 WIN_TOOLS_DIR="$win_tools_dir" \
   ERP_EXE="$exe_dir/erp-server.exe" OUT_DIR="$out" PACKAGE_MOVE=1 bash "$ci/package.sh"
 name="vknex-backend-$version-b$build-win-x64"
 zip="$out/$name.zip"

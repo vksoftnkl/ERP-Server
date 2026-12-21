@@ -51,6 +51,13 @@
 #   NODE_BIN       the Linux node to ship in a linux-x64 package (default: the node running
 #                  this script). release-local.sh passes the nodejs.org build: a distro or
 #                  NodeSource node may need libraries the target PC does not have
+#   WIN_TOOLS_DIR  win-x64 only: a folder (release-local.sh: "windows ins") holding the Windows
+#                  install and update tools, copied to the zip's top level as they are (owner
+#                  21-12-2026: "all in one zip"): ERP-Server-Setup.exe, ERP-Server-Update.exe,
+#                  first-install.ps1, FIRST-INSTALL.bat, install-dependencies.ps1/.bat,
+#                  update-erp-server.ps1, UPDATE-ERP-SERVER.bat, check-service.bat,
+#                  start-erp-server.bat, create-first-admin.js, FIRST-INSTALL-STEPS.txt,
+#                  UPDATE-STEPS.txt. Never update-feed.json or .env (this PC's passwords).
 #   ERP_EXE        optional: an erp-server.exe (scripts/build-exe.js win) to ship beside
 #                  node.exe; check-package then requires it
 #   OUT_DIR        default: release
@@ -93,6 +100,13 @@ for need in dist/src/main.js node_modules prisma/schema.prisma prisma/migrations
 done
 # Windows auto-start at boot (Task Scheduler task "ERP Server"), copied to the zip's top.
 win_service=(install-service.bat install-service.ps1 uninstall-service.bat erp-server-service.bat)
+win_tools=(ERP-Server-Setup.exe ERP-Server-Update.exe first-install.ps1 FIRST-INSTALL.bat
+           install-dependencies.ps1 install-dependencies.bat update-erp-server.ps1 UPDATE-ERP-SERVER.bat
+           check-service.bat start-erp-server.bat create-first-admin.js FIRST-INSTALL-STEPS.txt UPDATE-STEPS.txt)
+if [[ -n "${WIN_TOOLS_DIR:-}" ]]; then
+  [[ $plat == win ]] || die "WIN_TOOLS_DIR is for a win-x64 package only"
+  for f in "${win_tools[@]}"; do [[ -f "$WIN_TOOLS_DIR/$f" ]] || die "$WIN_TOOLS_DIR/$f is missing"; done
+fi
 if [[ $plat == win ]]; then
   for f in "${win_service[@]}"; do [[ -f "deploy/exe/$f" ]] || die "deploy/exe/$f is missing"; done
 fi
@@ -152,6 +166,9 @@ cp deploy/exe/.env.example "$stage/.env.example"
 if [[ $plat == win ]]; then
   for f in "${win_service[@]}"; do sed 's/\r$//; s/$/\r/' "deploy/exe/$f" >"$stage/$f"; done # CRLF for cmd
   [[ -z "${ERP_EXE:-}" ]] || cp "$ERP_EXE" "$stage/erp-server.exe"
+  if [[ -n "${WIN_TOOLS_DIR:-}" ]]; then # as they are (their own CRLF); never update-feed.json or .env
+    for f in "${win_tools[@]}"; do cp "$WIN_TOOLS_DIR/$f" "$stage/$f"; done
+  fi
 fi
 # Never shipped, wherever they came from: maps (dist and node_modules), build-info
 # caches, stray engine backups, .env files.
@@ -223,10 +240,10 @@ zip_folder "$name"
 # ---- content check (§2.2 step 9)
 check="$(dirname "${BASH_SOURCE[0]}")/check-package.mjs"
 if [[ "$split" == 1 ]]; then
-  node "$check" "$zip" --kind build --runtime-key "$key" --platform "$plat" --build "$BUILD" ${COMMIT:+--commit "$COMMIT"} ${ERP_EXE:+--exe}
+  node "$check" "$zip" --kind build --runtime-key "$key" --platform "$plat" --build "$BUILD" ${COMMIT:+--commit "$COMMIT"} ${ERP_EXE:+--exe} ${WIN_TOOLS_DIR:+--tools}
   node "$check" "$rzip" --kind runtime --runtime-key "$key" --platform "$plat"
 else
-  node "$check" "$zip" --platform "$plat" --build "$BUILD" ${COMMIT:+--commit "$COMMIT"} ${ERP_EXE:+--exe}
+  node "$check" "$zip" --platform "$plat" --build "$BUILD" ${COMMIT:+--commit "$COMMIT"} ${ERP_EXE:+--exe} ${WIN_TOOLS_DIR:+--tools}
 fi
 
 # ---- sha256 (§2.2 step 10)
