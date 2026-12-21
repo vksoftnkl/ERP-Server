@@ -42,8 +42,11 @@ describe('sticker.rules — labels from stock (decision 37, PQ6)', () => {
   it('rounded down in the label unit', () => {
     expect(labelsFromStock(D('12.9'), false)).toBe(12);
   });
-  it('a unit with decimals (kg) gives 1; none or negative gives 0', () => {
-    expect(labelsFromStock(D('3.75'), true)).toBe(1);
+  it('a unit with decimals (kg) rounds down too, at least 1; none or negative gives 0', () => {
+    expect(labelsFromStock(D('3.75'), true)).toBe(3);
+    expect(labelsFromStock(D('12'), true)).toBe(12);
+    expect(labelsFromStock(D('0.75'), true)).toBe(1);
+    expect(labelsFromStock(D('0.75'), false)).toBe(0);
     expect(labelsFromStock(D(0), false)).toBe(0);
     expect(labelsFromStock(D(-2), true)).toBe(0);
     expect(labelsFromStock(null, false)).toBe(0);

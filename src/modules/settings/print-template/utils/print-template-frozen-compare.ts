@@ -87,7 +87,11 @@ export function changedVersionKeys(row: object, stored: object, sentKeys: string
   return sentKeys.filter((k) => sentValueDiffers(VERSION_DESIGN_COMPARE[k] ?? 'text', (row as Loose)[k], (stored as Loose)[k]));
 }
 
-/** The dataset fields compared (audit stamps are not part of the design). */
+/**
+ * The dataset fields compared (audit stamps are not part of the design). ptdRequiresCompany is left out on purpose:
+ * it is the designer's Company-scoped box, it changes no printed byte, and it must never be the reason a save of a
+ * published revision is refused.
+ */
 export const DATASET_COMPARE: Record<string, CompareKind> = {
   ptdRole: 'text', ptdDatasetNo: 'number', ptdSortOrder: 'number', ptdName: 'text', ptdLabel: 'text', ptdSourceKind: 'text',
   ptdProviderCode: 'text', ptdSql: 'text', ptdParentNo: 'number', ptdLinkFields: 'text', ptdRowLimit: 'number', ptdTimeoutMs: 'number',

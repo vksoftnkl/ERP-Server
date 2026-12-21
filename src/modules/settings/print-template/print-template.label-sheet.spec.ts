@@ -131,6 +131,61 @@ describe('collectLabelBodyErrors (publishing a label revision)', () => {
     ).toHaveLength(1);
     expect(codes(collectLabelBodyErrors(body([{ type: 'REPORT_HEADER' }]), []))).toHaveLength(1);
   });
+
+  // Owner 19-12: the SQL way. A label may instead read its fields from an SQL dataset.
+  const sqlDataset = { ptdRole: 'DETAIL', ptdSourceKind: 'SQL', ptdProviderCode: null, ptdName: 'label' };
+  const sqlMaster = { ptdRole: 'MASTER', ptdSourceKind: 'SQL', ptdProviderCode: null, ptdName: 'item' };
+
+  it('one DETAIL band over the revision’s SQL dataset passes, with no stickers.label provider', () => {
+    expect(
+      collectLabelBodyErrors(body([{ type: 'DETAIL', dataset: 'label', elements: [] }]), [sqlDataset]),
+    ).toEqual([]);
+  });
+
+  it('one REPORT_HEADER band with an SQL dataset passes; with the provider too it still passes', () => {
+    expect(collectLabelBodyErrors(body([{ type: 'REPORT_HEADER' }]), [sqlMaster])).toEqual([]);
+    expect(
+      collectLabelBodyErrors(body([{ type: 'REPORT_HEADER' }]), [...labelDataset, sqlMaster]),
+    ).toEqual([]);
+    expect(
+      collectLabelBodyErrors(body([{ type: 'DETAIL', dataset: 'label' }]), [...labelDataset, sqlDataset]),
+    ).toEqual([]);
+  });
+
+  it('the SQL way is still ONE band, a Detail over an SQL dataset of the revision', () => {
+    const refusal = (bands: unknown[], datasets: Parameters<typeof collectLabelBodyErrors>[1]) =>
+      collectLabelBodyErrors(body(bands), datasets);
+    // two bands
+    expect(
+      codes(refusal([{ type: 'DETAIL', dataset: 'label' }, { type: 'PAGE_FOOTER' }], [sqlDataset])),
+    ).toEqual(['PRINT_TEMPLATE_LABEL_BODY_INVALID:ptvBody']);
+    // a Detail band over nothing, over a dataset the revision lacks, over a provider dataset
+    expect(refusal([{ type: 'DETAIL' }], [sqlDataset])[0].message).toContain('names no dataset');
+    expect(refusal([{ type: 'DETAIL', dataset: 'items' }], [sqlDataset])[0].message).toContain(
+      "'items', which this revision has no dataset of",
+    );
+    expect(
+      refusal([{ type: 'DETAIL', dataset: 'sticker' }], [
+        { ptdRole: 'DETAIL', ptdSourceKind: 'PROVIDER', ptdProviderCode: 'stickers.label', ptdName: 'sticker' },
+        sqlMaster,
+      ])[0].message,
+    ).toContain('not an SQL dataset');
+    // a Report header that repeats over a dataset, a page header
+    expect(refusal([{ type: 'REPORT_HEADER', dataset: 'label' }], [sqlDataset])[0].message).toContain(
+      'must not repeat over a dataset',
+    );
+    expect(refusal([{ type: 'PAGE_HEADER' }], [sqlDataset])[0].message).toContain('its band is PAGE_HEADER');
+  });
+
+  it('with no SQL dataset the S-P1 refusals stand, and the words name both ways', () => {
+    const [detail] = collectLabelBodyErrors(body([{ type: 'DETAIL', dataset: 'items' }]), labelDataset);
+    expect(detail.message).toContain('its band is DETAIL');
+    const [none] = collectLabelBodyErrors(body([{ type: 'REPORT_HEADER' }]), [], 'versions[0]');
+    expect(none.message).toMatch(/^versions\[0\]: a label design must have one band/);
+    expect(none.message).toContain('a Report header reading the label fields');
+    expect(none.message).toContain('a Detail band over that SQL dataset');
+    expect(none.message).toContain('no MASTER dataset reads the stickers.label provider, and no dataset is SQL');
+  });
 });
 
 // ─── The save path ────────────────────────────────────────────────────────────
@@ -302,5 +357,71 @@ describe('PrintTemplateService.saveTemplate — a label design (T1 / T2)', () =>
       }),
     );
     expect(errors.map((e) => e.code)).toEqual(['PRINT_TEMPLATE_LABEL_BODY_INVALID']);
+  });
+
+  it('owner 19-12: publishes a label revision whose one Detail band reads an SQL dataset (no provider)', async () => {
+    const { service, tx } = buildService('ITEM_LABEL');
+    await service.saveTemplate({
+      ptlPurposeId: 'ppo-item',
+      ptlCode: 'ZT-STICKER-SQL',
+      ptlName: 'ZT sticker SQL',
+      versions: [
+        {
+          ptvStatus: 'PUBLISHED',
+          ptvBody: JSON.stringify({
+            bands: [{ type: 'DETAIL', dataset: 'label', heightMm: 22, elements: [] }],
+          }),
+          ptvPaperCode: 'LABEL',
+          ptvLabelWidthMm: 35,
+          ptvLabelHeightMm: 22,
+          ptvLabelAcross: 1,
+          ptvLabelDown: 1,
+          ptvLabelDpi: 203,
+          ptvParams: [{ name: 'code', type: 'TEXT', required: true }],
+          datasets: [
+            {
+              ptdRole: 'DETAIL',
+              ptdDatasetNo: 1,
+              ptdName: 'label',
+              ptdSourceKind: 'SQL',
+              ptdSql: 'SELECT item_name_en AS item_name FROM inventory.item_master WHERE item_code = :code',
+            },
+          ],
+        },
+      ],
+    });
+    expect(tx.printTemplateVersion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ ptvStatus: 'PUBLISHED', ptvWidthMm: 35, ptvLabelAcross: 1 }),
+      }),
+    );
+  });
+
+  it('owner 19-12: still refuses an SQL label revision without its label sheet', async () => {
+    const { service } = buildService('ITEM_LABEL');
+    const errors = await errorsOf(() =>
+      service.saveTemplate({
+        ptlPurposeId: 'ppo-item',
+        ptlCode: 'ZT-STICKER-SQL',
+        ptlName: 'ZT sticker SQL',
+        versions: [
+          {
+            ptvStatus: 'PUBLISHED',
+            ptvBody: JSON.stringify({ bands: [{ type: 'DETAIL', dataset: 'label', elements: [] }] }),
+            ptvPaperCode: 'LABEL',
+            datasets: [
+              {
+                ptdRole: 'DETAIL',
+                ptdDatasetNo: 1,
+                ptdName: 'label',
+                ptdSourceKind: 'SQL',
+                ptdSql: 'SELECT item_name_en AS item_name FROM inventory.item_master WHERE item_code = :code',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(errors.map((e) => e.code)).toEqual(['PRINT_TEMPLATE_LABEL_SHEET_REQUIRED']);
   });
 });

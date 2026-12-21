@@ -89,7 +89,7 @@ Base route `/api/v1/stickers`. Rights: View on menu 32 for the reads, Print for 
   `pur_item_alloc` rows (the lots the GRN received); a direct line its own. SALEABLE rows with a lot only.
 - **Counts per document + item + lot = grid 224's** (the picker; its CTEs are mirrored in
   `readCounts` / `foldDocCounts`): needed = Σ (qty + free) × the line's factor ÷ the Def unit's factor,
-  `floor(round(…, 6))`, at least 1, 1 for a Def unit with decimals; printed = this document's PRINT
+  `floor(round(…, 6))`, at least 1, a Def unit with decimals the same (10 kg → 10; owner 19-12); printed = this document's PRINT
   jobs not FAILED, over job lines that are not a reprint's copy (`lbjl_reprint_of_line_id IS NULL`:
   a resend of a failed REPRINT is kind PRINT but reprints — review F2; grid 224 via migration
   20261127100100); REPRINT jobs and those copies come back as `reprinted`, and `docs/state

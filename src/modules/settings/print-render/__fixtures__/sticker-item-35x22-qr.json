@@ -1,0 +1,198 @@
+{
+ "datasets": [
+  {
+   "cardinality": "one",
+   "name": "label",
+   "provider": "stickers.label"
+  }
+ ],
+ "layoutMode": "GRAPHIC",
+ "meta": {
+  "gridSnapMm": 0.2,
+  "name": "Item sticker 35 x 22 QR",
+  "note": "35 x 22 mm item price / QR sticker like the shop's old label (photo 19-12): one label (LABEL roll, 1 across, 203 dpi), printed from Sticker Printing (menu 32) from the stickers.label fields. Shop name = the Company master name (label.company), centred; item Tamil name (else the English name) bold; a 10 mm QR code of the item code with the code printed up its left side; MRP. / Rs. price; Pkd / Exp (dd/MM/yy, from the lot's mfg / expiry date, hidden when blank)."
+ },
+ "paper": {
+  "code": "LABEL",
+  "heightMm": 22,
+  "margins": {
+   "bottom": 0,
+   "left": 0,
+   "right": 0,
+   "top": 0
+  },
+  "orientation": "PORTRAIT",
+  "widthMm": 35
+ },
+ "schemaVersion": 1,
+ "bands": [
+  {
+   "autoGrow": false,
+   "groupLevel": 0,
+   "heightMm": 22,
+   "keepTogether": true,
+   "keepWithLastDetail": false,
+   "keepWithNext": false,
+   "printOn": "ALL_PAGES",
+   "spacingRows": 0,
+   "type": "REPORT_HEADER",
+   "elements": [
+    {
+     "id": "shop",
+     "kind": "FIELD",
+     "x": 1,
+     "y": 0.5,
+     "w": 33,
+     "h": 3.0,
+     "align": "center",
+     "font": {
+      "family": "NotoSans",
+      "size": 6.6,
+      "bold": false
+     },
+     "ellipsis": true,
+     "value": "{{ label.company }}"
+    },
+    {
+     "id": "name",
+     "kind": "FIELD",
+     "x": 2,
+     "y": 3.6,
+     "w": 32.5,
+     "h": 3.0,
+     "align": "left",
+     "font": {
+      "family": "NotoSans",
+      "size": 6.4,
+      "bold": true
+     },
+     "ellipsis": true,
+     "value": "{{ label.item_name_ta|default(label.item_name) }}"
+    },
+    {
+     "id": "qrcode",
+     "kind": "QRCODE",
+     "x": 3.3,
+     "y": 8.2,
+     "size": 10,
+     "value": "{{ label.item_code }}",
+     "errorCorrection": "M"
+    },
+    {
+     "id": "qr_text",
+     "kind": "FIELD",
+     "x": 0.2,
+     "y": 8.2,
+     "w": 2.3,
+     "h": 10,
+     "align": "center",
+     "vAlign": "middle",
+     "rotation": 270,
+     "font": {
+      "family": "NotoSans",
+      "size": 6.0,
+      "bold": false
+     },
+     "ellipsis": true,
+     "value": "{{ label.item_code }}"
+    },
+    {
+     "id": "mrp_caption",
+     "kind": "TEXT",
+     "x": 15,
+     "y": 6.3,
+     "w": 7,
+     "h": 2.6,
+     "align": "left",
+     "font": {
+      "family": "NotoSans",
+      "size": 6.0,
+      "bold": false
+     },
+     "value": "MRP.",
+     "visible": "{{ label.mrp }}"
+    },
+    {
+     "id": "mrp",
+     "kind": "FIELD",
+     "x": 22.1,
+     "y": 6.3,
+     "w": 12.4,
+     "h": 2.6,
+     "align": "left",
+     "font": {
+      "family": "NotoSans",
+      "size": 6.0,
+      "bold": false
+     },
+     "value": "{{ label.mrp|fmt('0.00') }}",
+     "visible": "{{ label.mrp }}"
+    },
+    {
+     "id": "price_caption",
+     "kind": "TEXT",
+     "x": 14.8,
+     "y": 10.0,
+     "w": 7,
+     "h": 3.8,
+     "align": "left",
+     "font": {
+      "family": "NotoSans",
+      "size": 9.0,
+      "bold": false
+     },
+     "value": "Rs.",
+     "visible": "{{ label.price }}"
+    },
+    {
+     "id": "price",
+     "kind": "FIELD",
+     "x": 22.1,
+     "y": 10.0,
+     "w": 12.6,
+     "h": 3.8,
+     "align": "left",
+     "font": {
+      "family": "NotoSans",
+      "size": 9.0,
+      "bold": false
+     },
+     "value": "{{ label.price|fmt('0.00') }}",
+     "visible": "{{ label.price }}"
+    },
+    {
+     "id": "packed_on",
+     "kind": "FIELD",
+     "x": 16.5,
+     "y": 14.4,
+     "w": 18,
+     "h": 2.6,
+     "align": "left",
+     "font": {
+      "family": "NotoSans",
+      "size": 6.2,
+      "bold": false
+     },
+     "value": "Pkd: {{ label.packed_on|date('dd/MM/yy') }}",
+     "visible": "{{ label.packed_on }}"
+    },
+    {
+     "id": "use_by",
+     "kind": "FIELD",
+     "x": 16.5,
+     "y": 17.4,
+     "w": 18,
+     "h": 2.6,
+     "align": "left",
+     "font": {
+      "family": "NotoSans",
+      "size": 6.2,
+      "bold": false
+     },
+     "value": "Exp: {{ label.use_by|date('dd/MM/yy') }}",
+     "visible": "{{ label.use_by }}"
+    }
+   ]
+  }
+ ]
+}

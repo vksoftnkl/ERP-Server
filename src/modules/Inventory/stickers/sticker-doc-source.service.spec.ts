@@ -33,7 +33,6 @@ const line = (over: Partial<StickerDocLine> & { lineId: string; lineNo: number; 
     factor: D(1),
     defUnitId: `def-${over.itemId}`,
     defFactor: D(1),
-    defDecimals: 0,
     grnLineId: null,
     grnId: null,
     grnYear: null,
@@ -53,25 +52,28 @@ const alloc = (
   rowNo,
 });
 
-describe('neededLabels (grid 224: floor(round(base / def, 6)), min 1; decimal unit 1)', () => {
+describe('neededLabels (grid 224: floor(round(base / def, 6)), min 1; a decimal unit the same)', () => {
   it('the S5 cases', () => {
     // sugar CASE·10 × 3, Def PCS → 30
-    expect(neededLabels(D(3).times(10), D(1), 0)).toBe(30);
+    expect(neededLabels(D(3).times(10), D(1))).toBe(30);
     // oil CASE·12, 4 + 1 free → 60
-    expect(neededLabels(D(5).times(12), D(1), 0)).toBe(60);
+    expect(neededLabels(D(5).times(12), D(1))).toBe(60);
     // Def unit = CASE (factor 12): 60 pieces → 5
-    expect(neededLabels(D(60), D(12), 0)).toBe(5);
+    expect(neededLabels(D(60), D(12))).toBe(5);
     // 5 pieces in CASE·12 → 0.41… → floor 0 → at least 1
-    expect(neededLabels(D(5), D(12), 0)).toBe(1);
-    // dal 50 kg, Def KG with decimals → 1
-    expect(neededLabels(D(50), D(1), 3)).toBe(1);
+    expect(neededLabels(D(5), D(12))).toBe(1);
+    // dal 50 kg, Def KG with decimals → 50 (owner 19-12: decimals do not matter)
+    expect(neededLabels(D(50), D(1))).toBe(50);
+    // 2.5 kg → 2; 0.75 kg → at least 1
+    expect(neededLabels(D('2.5'), D(1))).toBe(2);
+    expect(neededLabels(D('0.75'), D(1))).toBe(1);
     // nothing in → 0
-    expect(neededLabels(D(0), D(1), 0)).toBe(0);
+    expect(neededLabels(D(0), D(1))).toBe(0);
   });
 
   it('round to 6 places before the floor (0.9999999 → 1, as round(…, 6) does)', () => {
-    expect(neededLabels(D('2.9999999'), D(1), 0)).toBe(3);
-    expect(neededLabels(D('2.999999'), D(1), 0)).toBe(2);
+    expect(neededLabels(D('2.9999999'), D(1))).toBe(3);
+    expect(neededLabels(D('2.999999'), D(1))).toBe(2);
   });
 });
 
@@ -79,7 +81,7 @@ describe('foldDocCounts', () => {
   const lines = [
     line({ lineId: 'L1', lineNo: 1, itemId: 'SUGAR', factor: D(10) }),
     line({ lineId: 'L2', lineNo: 2, itemId: 'OIL', factor: D(12) }),
-    line({ lineId: 'L3', lineNo: 3, itemId: 'DAL', defDecimals: 3 }),
+    line({ lineId: 'L3', lineNo: 3, itemId: 'DAL' }),
     line({ lineId: 'L4', lineNo: 4, itemId: 'SURF', ticked: false }),
     line({ lineId: 'L7', lineNo: 7, itemId: 'SUGAR', factor: D(10) }),
   ];
@@ -104,7 +106,7 @@ describe('foldDocCounts', () => {
     expect(entries.map((entry) => `${entry.itemId}:${entry.needed}`)).toEqual([
       'SUGAR:40',
       'OIL:60',
-      'DAL:1',
+      'DAL:50',
       'SURF:12',
     ]);
   });
@@ -262,7 +264,6 @@ const lineRow = (
   ticked: true,
   def_unit_id: `def-${itemId}`,
   def_factor: D(1),
-  def_decimals: 0,
   ...over,
 });
 

@@ -17,7 +17,13 @@ import {
 } from 'src/common/utils/module-service.utils';
 import { PrintTemplateAssignmentService } from '../print-template-assignment/print-template-assignment.service';
 import { DatasetRunError, DatasetRunnerService } from './data/dataset-runner.service';
-import { RenderParamError, resolveRenderParams } from './data/render-params';
+import {
+  LabelRunBinds,
+  labelBindValues,
+  labelLineAnswers,
+  labelLineCode,
+} from './data/label-sql-binds';
+import { RenderParamError, readParamSpecs, resolveRenderParams } from './data/render-params';
 import {
   PrintRenderDefinitionError,
   buildDefinition,
@@ -95,6 +101,43 @@ type BarcodeTooWideDetail = PrintRenderErrorDetail & {
   params: Record<string, string | number>;
   meta: Record<string, unknown>;
 };
+
+/** PRINT_RENDER_LABEL_SQL_NO_ROW's detail (owner 19-12), shaped as STICKER_BARCODE_TOO_WIDE's. */
+type LabelSqlNoRowDetail = BarcodeTooWideDetail;
+
+/** A prompt refusal of one sticker line (a label design with SQL): the job line rides along. */
+type LineParamErrorDetail = PrintRenderErrorDetail & { line?: number };
+
+/**
+ * One label line's own data on the SQL label path (owner 19-12): its SQL
+ * datasets' first rows and the prompts they were bound with.
+ */
+interface LabelLineData {
+  readonly data: Record<string, unknown>;
+  readonly params: Record<string, unknown>;
+}
+
+/** Sticker lines whose SQL runs at once (the read-only pool holds 10). */
+const LABEL_SQL_CONCURRENCY = 4;
+
+/** `items` mapped `limit` at a time, results in item order. */
+async function mapLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await work(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return results;
+}
 
 /** The symbology as a person names it, for a refusal's words. */
 const SYMBOLOGY_NAMES: Readonly<Record<string, string>> = {
@@ -189,6 +232,12 @@ export interface LabelRunRow {
    * it (STICKER_BARCODE_TOO_WIDE `line`). Left out by the previews.
    */
   readonly lineNo?: number;
+  /**
+   * Owner 19-12: what the line knows beyond its label row — item, unit
+   * (item_unit_conversion id), lot, batch and the job's price level — which
+   * a design's SQL datasets bind (label-sql-binds.ts). Left out = all null.
+   */
+  readonly binds?: LabelRunBinds;
 }
 
 export interface LabelRenderRequest {
@@ -219,6 +268,14 @@ export interface LabelRenderRequest {
    * box ("set 2 dots in the design"); a job narrows it without a word.
    */
   readonly packChecks?: boolean;
+  /**
+   * Owner 19-12 (D4): the designer's Preview answers to the revision's
+   * prompts. Read only with `rows` empty and only by a design with SQL
+   * datasets: answered, its SQL runs with them and each row it returns is
+   * laid out as one label (2 each, as the SAMPLE rows); unanswered, the
+   * SAMPLE rows print with the SQL run at the prompts' defaults.
+   */
+  readonly params?: Record<string, unknown>;
 }
 
 export interface LabelRenderOutcome extends RenderOutcome {
@@ -289,6 +346,8 @@ export class PrintRenderService {
         ...(request.body ? { body: request.body } : {}),
         // The designer is where a pack label's legal checks are shown.
         packChecks: true,
+        // Owner 19-12 (D4): a design with SQL datasets runs them with these.
+        params: request.params,
       });
     }
 
@@ -418,15 +477,41 @@ export class PrintRenderService {
         (dataset.ptdProviderCode ?? '').toLowerCase() === STICKER_LABEL_PROVIDER_CODE,
     );
     const labelName = labelDataset?.ptdName ?? STICKER_LABEL_DATASET_NAME;
-    const others = bundle.datasets.filter((dataset) => dataset !== labelDataset);
-    const params = this.resolveParams(bundle.version, {});
-    const pass =
-      others.length > 0
-        ? await this.runDatasets({ ...bundle, datasets: others }, { ...context, docId: null }, params)
-        : { data: {} as Record<string, unknown>, resolved: [] as readonly ResolvedDataset[], warnings: [] };
+    const samples = (): LabelRunRow[] => stickerSampleRows().map((row) => ({ row, labels: 2 }));
+    const emptyPass = {
+      data: {} as Record<string, unknown>,
+      resolved: [] as readonly ResolvedDataset[],
+      warnings: [] as RenderWarning[],
+    };
 
-    const rows: readonly LabelRunRow[] =
-      request.rows.length > 0 ? request.rows : stickerSampleRows().map((row) => ({ row, labels: 2 }));
+    // Owner 19-12: a design with an SQL dataset runs it once PER LINE
+    // (labelSqlRun). Test print's bands are built in code and read no data.
+    const hasSql = bundle.datasets.some((dataset) => dataset.ptdSourceKind === 'SQL');
+    let params: Record<string, unknown>;
+    let pass: { data: Record<string, unknown>; resolved: readonly ResolvedDataset[]; warnings: RenderWarning[] };
+    let rows: readonly LabelRunRow[];
+    let perLine: readonly LabelLineData[] | null = null;
+    if (!hasSql) {
+      // The provider way (S-P1): the label dataset binds per row; any other
+      // dataset the design declares (a letterhead, say) is read once.
+      const others = bundle.datasets.filter((dataset) => dataset !== labelDataset);
+      params = this.resolveParams(bundle.version, {});
+      pass =
+        others.length > 0
+          ? await this.runDatasets({ ...bundle, datasets: others }, { ...context, docId: null }, params)
+          : emptyPass;
+      rows = request.rows.length > 0 ? request.rows : samples();
+    } else if (request.bands) {
+      params = {};
+      pass = emptyPass;
+      rows = request.rows.length > 0 ? request.rows : samples();
+    } else {
+      const sql = await this.labelSqlRun({ bundle, request, context, labelDataset, definition });
+      params = sql.params;
+      pass = sql.pass;
+      rows = sql.rows;
+      perLine = sql.perLine;
+    }
 
     // 2. Layout: once per row, or per copy when the body reads copy_no.
     const perCopy = (request.bands ? JSON.stringify(request.bands) : onLabel.version.ptvBody).includes(
@@ -456,19 +541,31 @@ export class PrintRenderService {
         warnings.push({ kind, message });
       }
     };
-    const layouts: LayoutPage[][] = rows.map((entry) => {
+    const layouts: LayoutPage[][] = rows.map((entry, rowIndex) => {
       const copies = perCopy ? Math.max(1, Math.trunc(entry.labels)) : 1;
+      const line = perLine?.[rowIndex] ?? null;
+      const lineParams = line?.params ?? params;
       return Array.from({ length: copies }, (_unused, copyIndex) => {
         const row = {
           ...entry.row,
           copy_no: copyIndex + 1,
           copy_count: entry.labels,
         };
+        // SQL path: the line's own SQL rows win over the provider row's
+        // `label` alias, so a design may name its SQL dataset `label`.
+        const datasets = line
+          ? {
+              [STICKER_LABEL_DATASET_NAME]: row,
+              ...(labelDataset ? { [labelDataset.ptdName]: row } : {}),
+              ...pass.data,
+              ...line.data,
+            }
+          : { ...pass.data, [labelName]: row, [STICKER_LABEL_DATASET_NAME]: row };
         const tree = this.layout.render({
           definition,
-          datasets: { ...pass.data, [labelName]: row, [STICKER_LABEL_DATASET_NAME]: row },
+          datasets,
           ctx: {
-            ...params,
+            ...lineParams,
             companyId: context.companyId,
             branchId: context.branchId,
             accYear: context.accYear,
@@ -480,7 +577,7 @@ export class PrintRenderService {
             copyNo: copyIndex + 1,
             copyLabel: '',
             copies: entry.labels,
-            params,
+            params: lineParams,
           },
           sys: {
             now: new Date().toISOString(),
@@ -678,6 +775,283 @@ export class PrintRenderService {
           templateId: input.bundle.template.ptlId,
           templateCode: input.bundle.template.ptlCode,
           versionId: input.bundle.version.ptvId,
+          revNo,
+        },
+      },
+    ]);
+  }
+
+  // ─── Labels from SQL (owner 19-12) ─────────────────────────────────────
+
+  /**
+   * The SQL label path (label-sql-binds.ts): a label design's SQL datasets
+   * run ONCE PER LINE, bound with the line's answers (code / copies /
+   * price_level, where declared) and the label binds. Each label takes its
+   * datasets' first row: none is a refusal on a job, reprint or resend
+   * (PRINT_RENDER_LABEL_SQL_NO_ROW, before anything is drawn, so the job's
+   * number rolls back) and a warning on the previews; more than one is a
+   * warning. A non-SQL dataset other than the stickers.label provider (a
+   * letterhead) is still read once for the run, with the first line's prompts.
+   *
+   * The designer's Preview (no rows, D4) runs the SQL ONCE: with the
+   * request's answers, each row the Detail band's dataset (else the first SQL
+   * dataset) returns is one label; with none, the SAMPLE rows print over the
+   * SQL's run at the prompts' defaults. A required prompt left blank is the
+   * normal PRINT_RENDER_PARAM_REQUIRED.
+   */
+  private async labelSqlRun(input: {
+    bundle: RevisionBundle;
+    request: LabelRenderRequest;
+    context: RenderContext;
+    labelDataset: PrintTemplateDataset | undefined;
+    definition: TemplateDefinition;
+  }): Promise<{
+    params: Record<string, unknown>;
+    pass: { data: Record<string, unknown>; resolved: readonly ResolvedDataset[]; warnings: RenderWarning[] };
+    rows: readonly LabelRunRow[];
+    perLine: readonly LabelLineData[];
+  }> {
+    const { bundle, request, labelDataset } = input;
+    const context: RenderContext = { ...input.context, docId: null };
+    const sqlDatasets = bundle.datasets.filter((dataset) => dataset.ptdSourceKind === 'SQL');
+    const onceDatasets = bundle.datasets.filter(
+      (dataset) => dataset !== labelDataset && dataset.ptdSourceKind !== 'SQL',
+    );
+    const sqlBundle: RevisionBundle = { ...bundle, datasets: sqlDatasets };
+    // The designer's Preview and the sticker preview warn where a job refuses.
+    const preview = request.packChecks === true;
+    const warnings: RenderWarning[] = [];
+    const warn = (kind: string, message: string): void => {
+      if (!warnings.some((warning) => warning.message === message)) {
+        warnings.push({ kind, message });
+      }
+    };
+    const runOnce = async (params: Record<string, unknown>) =>
+      onceDatasets.length > 0
+        ? this.runDatasets({ ...bundle, datasets: onceDatasets }, context, params)
+        : { data: {} as Record<string, unknown>, resolved: [] as readonly ResolvedDataset[], warnings: [] };
+
+    // ── A job, a reprint, a resend, the sticker preview: one run per line.
+    if (request.rows.length > 0) {
+      const declared = new Set(readParamSpecs(bundle.version.ptvParams).specs.map((spec) => spec.name));
+      const lineParams = request.rows.map((entry) =>
+        this.resolveLineParams(bundle.version, labelLineAnswers(declared, entry.row, entry.binds), entry.lineNo),
+      );
+      const passes = await mapLimit(request.rows, LABEL_SQL_CONCURRENCY, (entry, index) =>
+        this.runDatasets(sqlBundle, context, lineParams[index], labelBindValues(entry.binds, entry.labels)),
+      );
+      const perLine = passes.map((linePass, index): LabelLineData => {
+        const entry = request.rows[index];
+        for (const warning of linePass.warnings) {
+          warn(warning.kind, warning.message);
+        }
+        const first = this.firstLabelRows(sqlDatasets, linePass);
+        const who = this.labelLineName(entry);
+        if (first.empty.length > 0) {
+          if (!preview) {
+            this.refuseLabelSqlNoRow(bundle, entry, first.empty[0]);
+          }
+          const code = labelLineCode(entry.row);
+          warn(
+            'label-sql',
+            `${who}the design's dataset '${first.empty[0]}' found no row for ` +
+              `${code ? `code ${code}` : 'it (no barcode or item code)'}, so its fields print blank; ` +
+              'a sticker job refuses this line',
+          );
+        }
+        for (const many of first.many) {
+          warn(
+            'label-sql',
+            `${who}the design's dataset '${many.name}' returned ${many.count} rows; the label uses the first`,
+          );
+        }
+        return { data: first.data, params: lineParams[index] };
+      });
+      const once = await runOnce(lineParams[0]);
+      return {
+        params: lineParams[0],
+        pass: {
+          data: once.data,
+          resolved: [...once.resolved, ...(passes[passes.length - 1]?.resolved ?? [])],
+          warnings: [...once.warnings, ...warnings],
+        },
+        rows: request.rows,
+        perLine,
+      };
+    }
+
+    // ── The designer's Preview (D4): the SQL runs once.
+    const supplied = request.params ?? {};
+    const answered = Object.keys(supplied).length > 0;
+    const params = this.resolveParams(bundle.version, supplied);
+    const sqlPass = await this.runDatasets(sqlBundle, context, params, labelBindValues(null, null));
+    for (const warning of sqlPass.warnings) {
+      warn(warning.kind, warning.message);
+    }
+    const samples = stickerSampleRows();
+    const driving = answered ? this.drivingSqlDataset(input.definition, sqlDatasets) : null;
+    const drivingRows = driving ? this.rowsOfValue(sqlPass.data[driving.ptdName]) : [];
+    let rows: LabelRunRow[];
+    let perLine: LabelLineData[];
+    if (driving && drivingRows.length > 0) {
+      const rest = this.firstLabelRows(
+        sqlDatasets.filter((dataset) => dataset !== driving),
+        sqlPass,
+      );
+      for (const name of rest.empty) {
+        warn('label-sql', `The design's dataset '${name}' found no row for these answers, so its fields print blank`);
+      }
+      rows = drivingRows.map(() => ({ row: samples[0], labels: 2 }));
+      perLine = drivingRows.map((value) => ({
+        data: { ...rest.data, [driving.ptdName]: driving.ptdRole === 'MASTER' ? value : [value] },
+        params,
+      }));
+    } else {
+      const first = this.firstLabelRows(sqlDatasets, sqlPass);
+      for (const name of first.empty) {
+        warn(
+          'label-sql',
+          `The design's dataset '${name}' found no row for ${answered ? 'these answers' : "its prompts' defaults"}, ` +
+            'so its fields print blank',
+        );
+      }
+      for (const many of first.many) {
+        warn('label-sql', `The design's dataset '${many.name}' returned ${many.count} rows; each label uses the first`);
+      }
+      rows = samples.map((row) => ({ row, labels: 2 }));
+      perLine = rows.map(() => ({ data: first.data, params }));
+    }
+    const once = await runOnce(params);
+    return {
+      params,
+      pass: {
+        data: once.data,
+        resolved: [...once.resolved, ...sqlPass.resolved],
+        warnings: [...once.warnings, ...warnings],
+      },
+      rows,
+      perLine,
+    };
+  }
+
+  /**
+   * Each SQL dataset's FIRST row, shaped as the dataset is (a MASTER's row, a
+   * DETAIL's one-row list, so a Detail band over it lays out once), with the
+   * datasets that found none and those that found more. A nested child
+   * dataset is kept as it came: its rows hang under its parent's row.
+   */
+  private firstLabelRows(
+    datasets: readonly PrintTemplateDataset[],
+    pass: { data: Record<string, unknown>; resolved: readonly ResolvedDataset[] },
+  ): { data: Record<string, unknown>; empty: string[]; many: Array<{ name: string; count: number }> } {
+    const data: Record<string, unknown> = {};
+    const empty: string[] = [];
+    const many: Array<{ name: string; count: number }> = [];
+    for (const dataset of datasets) {
+      const name = dataset.ptdName;
+      const value = pass.data[name];
+      if (dataset.ptdParentNo !== null && dataset.ptdParentNo !== undefined) {
+        data[name] = value;
+        continue;
+      }
+      const rows = this.rowsOfValue(value);
+      const count = pass.resolved.find((resolved) => resolved.name === name)?.rowCount ?? rows.length;
+      if (count === 0) {
+        empty.push(name);
+      } else if (count > 1) {
+        many.push({ name, count });
+      }
+      data[name] = dataset.ptdRole === 'MASTER' ? (rows[0] ?? {}) : rows.slice(0, 1);
+    }
+    return { data, empty, many };
+  }
+
+  /** A dataset's value as rows: a DETAIL's list, a MASTER's one row ({} = none). */
+  private rowsOfValue(value: unknown): unknown[] {
+    if (Array.isArray(value)) {
+      return value;
+    }
+    if (value && typeof value === 'object' && Object.keys(value).length > 0) {
+      return [value];
+    }
+    return [];
+  }
+
+  /** The designer Preview's label source: the Detail band's SQL dataset, else the first SQL one. */
+  private drivingSqlDataset(
+    definition: TemplateDefinition,
+    sqlDatasets: readonly PrintTemplateDataset[],
+  ): PrintTemplateDataset | null {
+    const detail = definition.bands.find((band) => band.type === 'DETAIL' && band.dataset);
+    return (
+      (detail ? sqlDatasets.find((dataset) => dataset.ptdName === detail.dataset) : undefined) ??
+      sqlDatasets[0] ??
+      null
+    );
+  }
+
+  /** "Line 3 (Toor dal): " — or the item alone on a preview, or nothing. */
+  private labelLineName(entry: LabelRunRow): string {
+    const itemName = typeof entry.row.item_name === 'string' ? entry.row.item_name.trim() : '';
+    return entry.lineNo
+      ? `Line ${entry.lineNo}${itemName ? ` (${itemName})` : ''}: `
+      : itemName
+        ? `${itemName}: `
+        : '';
+  }
+
+  /**
+   * The revision's prompts for one sticker line: the defaults, with the
+   * line's answers. A refusal is the normal prompt error, with the job line.
+   */
+  private resolveLineParams(
+    version: PrintTemplateVersion,
+    answers: Record<string, unknown>,
+    lineNo: number | undefined,
+  ): Record<string, unknown> {
+    try {
+      return resolveRenderParams(version.ptvParams, answers);
+    } catch (error) {
+      if (error instanceof RenderParamError && lineNo) {
+        throwSettingsBadRequest<LineParamErrorDetail>(
+          `Line ${lineNo}: ${error.message}`,
+          error.details.map((detail) => ({ ...detail, line: lineNo })),
+        );
+      }
+      this.asBadRequest(error);
+    }
+  }
+
+  /** 422 PRINT_RENDER_LABEL_SQL_NO_ROW for one line (field datasets.<name>, the job line if any). */
+  private refuseLabelSqlNoRow(bundle: RevisionBundle, entry: LabelRunRow, dataset: string): never {
+    const itemName = typeof entry.row.item_name === 'string' ? entry.row.item_name.trim() : '';
+    const code = labelLineCode(entry.row);
+    const design = bundle.template.ptlName;
+    const revNo = bundle.version.ptvRevNo;
+    const lineNo = entry.lineNo;
+    const message =
+      `${this.labelLineName(entry)}${design} rev ${revNo} found no row in its dataset '${dataset}' for ` +
+      `${code ? `code ${code}` : 'a line with no barcode or item code'}, so the label would print blank; ` +
+      'nothing is printed';
+    throwUnprocessable<LabelSqlNoRowDetail>('A label found no data', [
+      {
+        field: `datasets.${dataset}`,
+        code: PrintRenderErrorCode.LABEL_SQL_NO_ROW,
+        message,
+        ...(lineNo ? { line: lineNo } : {}),
+        params: {
+          item: itemName,
+          dataset,
+          design,
+          code: code ?? '',
+        },
+        meta: {
+          dataset,
+          code,
+          binds: labelBindValues(entry.binds, entry.labels),
+          templateId: bundle.template.ptlId,
+          templateCode: bundle.template.ptlCode,
+          versionId: bundle.version.ptvId,
           revNo,
         },
       },
@@ -1333,6 +1707,8 @@ export class PrintRenderService {
     bundle: RevisionBundle,
     context: RenderContext,
     params: Record<string, unknown>,
+    /** The label path's line binds (owner 19-12); every other render leaves them out. */
+    labelBinds?: Record<string, unknown>,
   ): Promise<{
     data: Record<string, unknown>;
     resolved: readonly ResolvedDataset[];
@@ -1344,6 +1720,7 @@ export class PrintRenderService {
         context,
         params,
         lang: bundle.version.ptvLang,
+        ...(labelBinds ? { labelBinds } : {}),
       });
       return { data: result.data, resolved: result.resolved, warnings: [...result.warnings] };
     } catch (error) {

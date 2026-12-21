@@ -138,7 +138,7 @@ export class StickersController {
     description:
       'Items of the company (or shared), live, active, not services; stickerOnly (default true) = ticked ' +
       '"Sticker". labelsMode ONE / TYPED (labelsEach) / STOCK (SALEABLE stock here in the Def unit, rounded ' +
-      'down; a decimal unit gives 1; no stock → not added, counted in skipped.noStock). More than 500 items → ' +
+      'down, a decimal unit at least 1; no stock → not added, counted in skipped.noStock). More than 500 items → ' +
       'STICKER_TOO_MANY_ITEMS.',
   })
   @ApiOkResponse(ok('lines, skipped, assignment', StickerFromItemsDataDto))
@@ -161,7 +161,7 @@ export class StickersController {
     description:
       'S-P2 §7.1. One line per item + lot of the document (two lines of one item + lot merged, srcLineNos), ' +
       'in the item’s Def unit with the row’s lot: needed (received + free, rounded down, min 1; a decimal ' +
-      'unit 1), printed (this document’s PRINT jobs, not FAILED), carried (a cancelled bill of the same GRN ' +
+      'unit too: 10 kg → 10), printed (this document’s PRINT jobs, not FAILED), carried (a cancelled bill of the same GRN ' +
       'lines), left; labels = left (0 allowed). A bill made from a GRN reads its GRN rows. stickerOnly ' +
       '(default true) = items ticked Sticker; the others are counted in skipped.notTicked. The same counts as ' +
       'grid 224. Kit phase 1 B2: docType STOCK_CONVERSION = a posted Make — its made lines with Stickers > 0 ' +

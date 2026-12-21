@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { LabelRunBinds } from '../../settings/print-render/data/label-sql-binds';
 import { blankLabelRow } from '../../settings/print-render/data/providers/sticker-label.provider';
 import { istDateTimeText, money, savingOf } from './sticker.rules';
 import { PackLabelValues } from './sticker-pack-label';
@@ -70,6 +71,26 @@ export interface LabelRowDoc {
    * line's supplierCode; the caller picks between the two.
    */
   supplierCode?: string | null;
+}
+
+/**
+ * Owner 19-12: the ids a label design's SQL binds for one line
+ * (:item_id, :unit_id = the item_unit_conversion id, :lot_id, :batch_no) and
+ * the job's price level 1-4 (:price_level, when the design declares it). A new
+ * job and the sticker preview pass the resolved line; a reprint and a resend
+ * pass the frozen job line (lbjl_item_id / _unit_id / _lot_id / _batch_no).
+ */
+export function labelRunBinds(
+  line: { itemId: string | null; unitId: string | null; lotId: string | null; batchNo: string | null },
+  priceLevel: number | null,
+): LabelRunBinds {
+  return {
+    itemId: line.itemId ?? null,
+    unitId: line.unitId ?? null,
+    lotId: line.lotId ?? null,
+    batchNo: line.batchNo ?? null,
+    priceLevel: priceLevel ?? null,
+  };
 }
 
 export function labelRow(

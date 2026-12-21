@@ -112,9 +112,11 @@ export function cipherCode(
 // ─── Labels from stock (decision 37, PQ6) ───────────────────────────────────
 
 /**
- * "Stock on hand here" in the label unit: rounded DOWN; a unit with decimals
- * (kg, litre) gives one label; none / negative gives 0 (the line is not added).
- * Capped at 9,999 (one line's most).
+ * "Stock on hand here" in the label unit: rounded DOWN; none / negative gives
+ * 0 (the line is not added). A unit with decimals (kg, litre) counts the same
+ * way (owner 19-12; it gave one label before): 12.5 kg → 12, and stock under
+ * one (0.75 kg) still gives 1 so the line is not dropped. Capped at 9,999
+ * (one line's most).
  */
 export function labelsFromStock(
   stockInUnit: Prisma.Decimal | number | null | undefined,
@@ -127,11 +129,8 @@ export function labelsFromStock(
   if (!stock.greaterThan(0)) {
     return 0;
   }
-  if (unitHasDecimals) {
-    return 1;
-  }
   const whole = stock.floor().toNumber();
-  return Math.min(STICKER_MAX_LABELS_PER_LINE, Math.max(0, whole));
+  return Math.min(STICKER_MAX_LABELS_PER_LINE, Math.max(unitHasDecimals ? 1 : 0, whole));
 }
 
 // ─── Lots (SM7) ─────────────────────────────────────────────────────────────

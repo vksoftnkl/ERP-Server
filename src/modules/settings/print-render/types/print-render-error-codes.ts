@@ -96,4 +96,12 @@ export enum PrintRenderErrorCode {
    * design, needed, available, dots}, meta the figures.
    */
   LABEL_BARCODE_TOO_WIDE = 'STICKER_BARCODE_TOO_WIDE',
+  /**
+   * 422 (owner 19-12): a label design with an SQL dataset found no row for a
+   * sticker line, so its label would print blank. A job, reprint or resend
+   * is refused before anything is drawn (its number rolls back); the
+   * previews warn instead. field `datasets.<name>`, `line` = the job line
+   * when there is one, params {item, dataset, design, code}, meta the binds.
+   */
+  LABEL_SQL_NO_ROW = 'PRINT_RENDER_LABEL_SQL_NO_ROW',
 }

@@ -464,6 +464,72 @@ describe('StickerJobsService.print (J1, J4)', () => {
     expect(lineNos(reprinted.render)).toEqual([1, 2]);
   });
 
+  it('owner 19-12: every rendered row carries its line’s ids for a design’s SQL — print, reprint, resend, preview', async () => {
+    const bindsOf = (render: PrintRenderService): unknown[] =>
+      (render.renderLabels as unknown as jest.Mock).mock.calls.flatMap(
+        ([request]: [{ rows: Array<{ binds?: unknown }> }]) => request.rows.map((row) => row.binds),
+      );
+    // A new job: the resolved line (its lot and batch) and the job's level.
+    const printed = setup({ jobs: {}, lines: {} });
+    await printed.service.print(printBody({ priceLevel: 3 }));
+    expect(bindsOf(printed.render)).toEqual([
+      { itemId: 'item-1', unitId: 'iuc-1', lotId: 'lot-1', batchNo: 'B1', priceLevel: 3 },
+    ]);
+    // A reprint: the frozen job lines (lbjl_item_id / _unit_id / _lot_id / _batch_no), the original's level.
+    const reprinted = setup({
+      jobs: { 'job-orig': jobRow({ lbj_price_level: 4 }) },
+      lines: {
+        'job-orig': [
+          jobLine('line-1', 1, { lbjl_lot_id: 'lot-9', lbjl_batch_no: 'ZTQR-B298' }),
+          jobLine('line-2', 2),
+        ],
+      },
+    });
+    await reprinted.service.reprint({
+      companyId: COMPANY,
+      branchId: BRANCH,
+      accYear: '2026-2027',
+      jobId: 'job-orig',
+      reasonCode: 'TORN',
+      printerName: 'TSC TE244',
+      lines: [
+        { lineId: 'line-2', labels: 2 },
+        { lineId: 'line-1', labels: 1 },
+      ],
+    });
+    expect(bindsOf(reprinted.render)).toEqual([
+      { itemId: 'item-1', unitId: 'iuc-1', lotId: 'lot-9', batchNo: 'ZTQR-B298', priceLevel: 4 },
+      { itemId: 'item-2', unitId: 'iuc-2', lotId: null, batchNo: null, priceLevel: 4 },
+    ]);
+    // A resend: the failed job's frozen lines and level.
+    const resent = setup({
+      jobs: { 'job-orig': jobRow({ lbj_status: 'FAILED', lbj_price_level: 1 }) },
+      lines: { 'job-orig': [jobLine('line-1', 1, { lbjl_lot_id: 'lot-9', lbjl_batch_no: 'B9' })] },
+    });
+    await resent.service.resend({
+      companyId: COMPANY,
+      branchId: BRANCH,
+      accYear: '2026-2027',
+      jobId: 'job-orig',
+      printerName: 'TSC TE244',
+    });
+    expect(bindsOf(resent.render)).toEqual([
+      { itemId: 'item-1', unitId: 'iuc-1', lotId: 'lot-9', batchNo: 'B9', priceLevel: 1 },
+    ]);
+    // The sticker preview: the line it resolved, the level asked.
+    const previewed = setup({ jobs: {}, lines: {} });
+    await previewed.service.preview({
+      companyId: COMPANY,
+      branchId: BRANCH,
+      templateId: TEMPLATE,
+      priceLevel: 2,
+      line: { itemId: 'item-1', unitId: 'iuc-1' },
+    });
+    expect(bindsOf(previewed.render)).toEqual([
+      { itemId: 'item-1', unitId: 'iuc-1', lotId: 'lot-1', batchNo: 'B1', priceLevel: 2 },
+    ]);
+  });
+
   it('refuses in the §7.2 order', async () => {
     expect(
       await codeOf(

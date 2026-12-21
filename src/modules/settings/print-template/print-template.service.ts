@@ -1426,6 +1426,8 @@ export class PrintTemplateService {
         ptdSourceKind: effective.ptdSourceKind,
         ptdProviderCode: effective.ptdProviderCode,
         ptdSql: effective.ptdSql,
+        // the designer's Company-scoped box: stored only, no guard reads it
+        ptdRequiresCompany: typeof plan.row.ptdRequiresCompany === 'boolean' ? plan.row.ptdRequiresCompany : true,
         ptdParentNo: effective.ptdParentNo,
         ptdLinkFields: effective.ptdLinkFields,
         ptdRowLimit: effective.ptdRowLimit,
@@ -1472,6 +1474,7 @@ export class PrintTemplateService {
     if (isPresentField(row, 'ptdSourceKind')) data.ptdSourceKind = effective.ptdSourceKind;
     if (isPresentField(row, 'ptdProviderCode')) data.ptdProviderCode = effective.ptdProviderCode;
     if (isPresentField(row, 'ptdSql')) data.ptdSql = effective.ptdSql;
+    if (typeof row.ptdRequiresCompany === 'boolean') data.ptdRequiresCompany = row.ptdRequiresCompany;
     if (isPresentField(row, 'ptdParentNo')) data.ptdParentNo = effective.ptdParentNo;
     if (isPresentField(row, 'ptdLinkFields')) data.ptdLinkFields = effective.ptdLinkFields;
     if (isPresentField(row, 'ptdRowLimit')) data.ptdRowLimit = effective.ptdRowLimit;

@@ -46,6 +46,13 @@ export interface DatasetRunRequest {
   /** The operator's answers, already validated and coerced against ptv_params. */
   readonly params: Readonly<Record<string, unknown>>;
   readonly lang: string;
+  /**
+   * The label path only (owner 19-12, label-sql-binds.ts): the sticker line's
+   * item_id / unit_id / lot_id / batch_no / labels, bindable by name next to
+   * the context. Every other render leaves this out, so a name nothing
+   * supplies is still refused there.
+   */
+  readonly labelBinds?: Readonly<Record<string, unknown>>;
 }
 
 export interface DatasetRunResult {
@@ -317,6 +324,16 @@ export class DatasetRunnerService {
         if (hasContextDefault(name)) continue;
       }
       values[name] = value ?? null;
+    }
+
+    // The label path's line binds (owner 19-12) come after the answers: the
+    // line is what is printed. A null one (the designer's Preview has no
+    // line) leaves a declared prompt's answer of the same name in place.
+    for (const [name, value] of Object.entries(request.labelBinds ?? {})) {
+      if (isServerOwnedParam(name)) continue;
+      const bound = value ?? null;
+      if (bound === null && values[name] !== undefined && values[name] !== null) continue;
+      values[name] = bound;
     }
 
     // The dataset itself says nothing about what is bindable: every query gets

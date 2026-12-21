@@ -38,7 +38,7 @@ import {
 } from './sticker-pack-label';
 import { businessTodayFor, yearHoldingDate } from '../../txn-date/business-day';
 import { accYearOf } from '../../till/till-dates';
-import { LabelRowDoc, LabelShop, labelRow } from './sticker-label-row';
+import { LabelRowDoc, LabelShop, labelRow, labelRunBinds } from './sticker-label-row';
 import { refuseSticker, throwRefusal } from './sticker.errors';
 import {
   LabelsMode,
@@ -393,6 +393,8 @@ export class StickerJobsService {
             pack,
           ),
           labels: 1,
+          // Owner 19-12: a design's SQL binds the line's item / unit / lot.
+          binds: labelRunBinds(built.line, body.priceLevel),
         },
       ],
       printDpi: body.printerDpi ?? null,
@@ -1163,11 +1165,14 @@ export class StickerJobsService {
           versionId: draft.versionId,
           context: this.renderContext(draft.companyId, draft.branchId),
           // E09 / E11: the line a barcode refusal (STICKER_BARCODE_TOO_WIDE) names.
+          // Owner 19-12: the frozen line's ids, for a design's SQL (a new
+          // job, a reprint and a resend all print their frozen lines).
           rows: rows.map(
             (row, index): LabelRunRow => ({
               row,
               labels: draft.lines[index].labels,
               lineNo: draft.lines[index].lineNo,
+              binds: labelRunBinds(draft.lines[index], draft.priceLevel),
             }),
           ),
           startAt: draft.startAt,

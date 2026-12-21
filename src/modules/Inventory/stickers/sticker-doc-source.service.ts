@@ -149,11 +149,11 @@ export interface StickerDocLine {
   /**
    * The label unit: the item's Def unit on a purchase bill / shortage receipt
    * (C2); on a Make the line's own unit scvi_uom_id, the base row (SHOULD-FIX
-   * 2: one label per pack). defFactor / defDecimals are that unit's.
+   * 2: one label per pack). defFactor is that unit's. Its decimal count does
+   * not matter (owner 19-12): 10 kg gives 10 labels like 10 pieces.
    */
   defUnitId: string | null;
   defFactor: Prisma.Decimal;
-  defDecimals: number;
   /** A bill line made from a GRN: its GRN line / GRN; null otherwise. */
   grnLineId: string | null;
   grnId: string | null;
@@ -228,19 +228,14 @@ export interface StickerDocCounts {
 
 /**
  * Labels one item + lot needs: the grid's
- * `CASE WHEN base <= 0 THEN 0 WHEN decimals > 0 THEN 1
+ * `CASE WHEN base <= 0 THEN 0
  *       ELSE GREATEST(1, floor(round(base / def_factor, 6))) END`.
+ * The label unit's decimal count does not matter (owner 19-12; it gave 1
+ * label for the whole batch before): 10 kg → 10, 2.5 kg → 2, 0.75 kg → 1.
  */
-export function neededLabels(
-  base: Prisma.Decimal,
-  defFactor: Prisma.Decimal,
-  defDecimals: number,
-): number {
+export function neededLabels(base: Prisma.Decimal, defFactor: Prisma.Decimal): number {
   if (base.lessThanOrEqualTo(0)) {
     return 0;
-  }
-  if (defDecimals > 0) {
-    return 1;
   }
   const factor = defFactor.isZero() ? new Prisma.Decimal(1) : defFactor;
   const whole = base.dividedBy(factor).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).floor();
@@ -257,7 +252,7 @@ export function foldDocCounts(input: {
   const lineById = new Map(input.lines.map((line) => [line.lineId, line]));
   const byKey = new Map<
     string,
-    StickerDocEntry & { defFactor: Prisma.Decimal; defDecimals: number; asked: number | null }
+    StickerDocEntry & { defFactor: Prisma.Decimal; asked: number | null }
   >();
   for (const alloc of input.allocs) {
     const line = lineById.get(alloc.lineId);
@@ -274,7 +269,6 @@ export function foldDocCounts(input: {
         ticked: line.ticked,
         defUnitId: line.defUnitId,
         defFactor: line.defFactor,
-        defDecimals: line.defDecimals,
         base: new Prisma.Decimal(0),
         needed: 0,
         printedRaw: 0,
@@ -311,9 +305,9 @@ export function foldDocCounts(input: {
   }
   const entries: StickerDocEntry[] = [];
   for (const [key, entry] of byKey) {
-    const { defFactor, defDecimals, asked, ...rest } = entry;
+    const { defFactor, asked, ...rest } = entry;
     // A Make's line says its own count (the Stickers column); a purchase line's is worked out.
-    rest.needed = asked !== null ? asked : neededLabels(rest.base, defFactor, defDecimals);
+    rest.needed = asked !== null ? asked : neededLabels(rest.base, defFactor);
     rest.printedRaw = jobs.get(key)?.printed ?? 0;
     rest.reprinted = jobs.get(key)?.reprinted ?? 0;
     rest.carriedRaw = carried.get(key) ?? 0;
@@ -999,17 +993,14 @@ export class StickerDocSourceService {
              ln.grn_year::text AS grn_year, g.grn_refno,
              i.item_name_en AS item_name, COALESCE(i.item_barcode_sticker, false) AS ticked,
              ln.typed_labels, ln.own_unit_id,
-             u.iuc_id AS def_unit_id, COALESCE(u.factor, 1) AS def_factor,
-             COALESCE(u.decimals, 0)::int AS def_decimals
+             u.iuc_id AS def_unit_id, COALESCE(u.factor, 1) AS def_factor
         FROM ln
         JOIN inventory.item_master i ON i.item_id = ln.item_id
         LEFT JOIN purchase.pur_grn g ON g.grn_id = ln.grn_id AND g.grn_acc_year = ln.grn_year
         LEFT JOIN LATERAL (
               SELECT c.iuc_id,
-                     COALESCE(NULLIF(c.iuc_to_base_factor, 0), 1) AS factor,
-                     COALESCE(m.unit_decimal_count, 0) AS decimals
+                     COALESCE(NULLIF(c.iuc_to_base_factor, 0), 1) AS factor
                 FROM inventory.item_unit_conversion c
-                LEFT JOIN inventory.item_unit_master m ON m.unit_id = c.iuc_unit_id
                WHERE c.iuc_item_id = i.item_id
                  AND CASE WHEN ln.own_unit_id IS NULL THEN c.iuc_is_deleted = false
                           ELSE c.iuc_id = ln.own_unit_id END
@@ -1069,7 +1060,6 @@ export class StickerDocSourceService {
       // SHOULD-FIX 2: a Make line labels in its own unit (the SQL reads that row too).
       defUnitId: row.own_unit_id ?? row.def_unit_id,
       defFactor: new Prisma.Decimal(row.def_factor as Prisma.Decimal.Value),
-      defDecimals: Number(row.def_decimals ?? 0),
       grnLineId: row.grn_line_id,
       grnId: row.grn_id,
       grnYear: row.grn_year,
@@ -1439,7 +1429,6 @@ interface LineRow {
   own_unit_id?: string | null;
   def_unit_id: string | null;
   def_factor: unknown;
-  def_decimals: number | null;
 }
 
 interface AllocRow {

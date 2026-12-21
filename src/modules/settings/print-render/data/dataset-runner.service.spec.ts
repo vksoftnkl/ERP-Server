@@ -35,6 +35,7 @@ const dataset = (overrides: Partial<PrintTemplateDataset> = {}): PrintTemplateDa
   ptdProviderCode: null,
   ptdSql: 'SELECT * FROM sales.sale_bill_item WHERE sbi_bill_id = :doc_id',
   ptdSqlNorm: null,
+  ptdRequiresCompany: true,
   ptdParentNo: null,
   ptdLinkFields: null,
   ptdRowLimit: 100,

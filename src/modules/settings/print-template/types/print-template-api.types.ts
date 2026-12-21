@@ -31,6 +31,8 @@ export interface PrintTemplateDatasetPayload {
   /// reads this and not ptdSql, so it is the text an author needs to see when
   /// a guard refuses a query that looks fine.
   ptdSqlNorm: string | null;
+  /// The designer's Company-scoped box. Stored only, never enforced.
+  ptdRequiresCompany: boolean;
   ptdParentNo: number | null;
   ptdLinkFields: string | null;
   ptdRowLimit: number;

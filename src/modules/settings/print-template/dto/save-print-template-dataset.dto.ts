@@ -4,6 +4,7 @@ import {
   NullableInteger,
   NullableLowerMaxString,
   NullableString,
+  OptionalBoolean,
   OptionalInteger,
   OptionalUuid,
   NullableUuid,
@@ -117,6 +118,15 @@ export class SavePrintTemplateDatasetDto {
   })
   @NullableString()
   ptdSql?: string | null;
+
+  @ApiPropertyOptional({
+    default: true,
+    description:
+      "The designer's Company-scoped box. Stored only: no guard reads it and nothing is refused " +
+      'because of it. The designer warns when a SQL query does not use :company_id while it is true.',
+  })
+  @OptionalBoolean()
+  ptdRequiresCompany?: boolean;
 
   @ApiPropertyOptional({
     nullable: true,
