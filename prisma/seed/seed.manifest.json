@@ -185,7 +185,7 @@
     },
     {
       "file": "Sale_Bill_Widget_Config_Menu12_Desktop.sql",
-      "description": "fixed.form_section + fixed.form_field for menu 12 (Sales Bill), platform Desktop: the R1 screen's hide tree, 9 sections / 42 fields for the Qt screen's Visibility Settings (Packed by, Agent and the 3 optional grid-column fields ship hidden), matched by name, ids from the sequences; the same rows as migration 20261218100000_sales_bill_r1_widgets, plus the 7 R2 quick buttons (49 fields) as 20261218200000_sales_bill_r2_lines adds them; after Menu_Master.sql (FK), Form_Section.sql / Form_Field.sql and Sale_Bill_Widget_Config_Menu12.sql (Web)"
+      "description": "fixed.form_section + fixed.form_field for menu 12 (Sales Bill), platform Desktop: the R1 screen's hide tree, 9 sections / 42 fields for the Qt screen's Visibility Settings (Packed by, Agent and the 3 optional grid-column fields ship hidden), matched by name, ids from the sequences; the same rows as migration 20261218100000_sales_bill_r1_widgets, plus the 7 R2 quick buttons (49 fields) as 20261218200000_sales_bill_r2_lines adds them, and the 5 R3 transport fields (54 fields) as 20261221100000_sales_bill_r3_charges adds them; after Menu_Master.sql (FK), Form_Section.sql / Form_Field.sql and Sale_Bill_Widget_Config_Menu12.sql (Web)"
     },
     {
       "file": "Gsp_Providers.sql",

@@ -138,6 +138,7 @@ model SaleBillItem {
   sbiLoadAmt         Decimal   @default(0) @db.Decimal(15, 2) @map("sbi_load_amt")
   sbiUnloadQty       Decimal   @default(0) @db.Decimal(15, 3) @map("sbi_unload_qty")
   sbiUnloadAmt       Decimal   @default(0) @db.Decimal(15, 2) @map("sbi_unload_amt")
+  sbiKgPerUnit       Decimal?  @db.Decimal(18, 6) @map("sbi_kg_per_unit") // R3: the kg a unit this line was worked out with
   sbiRoundOff        Decimal   @default(0) @db.Decimal(15, 2) @map("sbi_round_off")
   sbiNetAmt          Decimal   @default(0) @db.Decimal(15, 2) @map("sbi_net_amt")
   // Costing / margin, PER UNIT

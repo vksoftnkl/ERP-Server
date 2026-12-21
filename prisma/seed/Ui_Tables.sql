@@ -1,4 +1,4 @@
--- Seed: fixed.ui_tables -- the registry of entry-screen item grids (100 rows).
+-- Seed: fixed.ui_tables -- the registry of entry-screen item grids (101 rows).
 --
 -- 56-59 / 62 / 65 / 66: the purchase screens and Supplier Dues (migration 20261029140000).
 -- 67: Cost Price – Bulk Change, menu 298 (migration 20261105120000_cost_price_bulk_change).
@@ -23,6 +23,7 @@
 --        back grids (migration 20261130100000_kit_p1_b1_stock_conversion).
 -- 99-100: Pending GRNs (menu 310) Lines / Item-wise grids (migration 20261202130000_grn_pending).
 -- 101: Price List (menu 317) WhatsApp send popup recipients (migration 20261214160000_price_list_report).
+-- 108: Sales Bill (menu 12) charge rows, tblCharges (migration 20261221100000_sales_bill_r3_charges).
 -- 2026-12-03: 51-55, 60, 61, 63, 64 (registered through the API) are carried now, so a new
 -- database gets every item grid the client asks for.
 --
@@ -144,6 +145,7 @@ VALUES
     ,(99, 'PENDING GRNS - LINES'                , false, 'Desktop', true , false, 'system')
     ,(100, 'PENDING GRNS - ITEMS'               , false, 'Desktop', true , false, 'system')
     ,(101, 'PRICE LIST - WHATSAPP SEND'         , true , 'Desktop', true , false, 'system')
+    ,(108, 'SALE BILL - CHARGES'               , true , 'Desktop', true , false, 'system')
 ON CONFLICT (ui_tbl_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

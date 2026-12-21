@@ -812,7 +812,7 @@ quoted it was filed.
 
 ═══════════════════════════════════════════════════════════════════════════
 WHICH DOCUMENT RAISES THE ROW DEPENDS ON accounts.tcs_basis
-═══════════════════════════════════════════════════════════════════════════
+══════════════════════════════════════════���════════════════════════════════
 
 206C(1H) liability arises on RECEIPT of the money, not on the invoice. So:
 
@@ -9928,6 +9928,9 @@ sbAdvanceAmt + sbNoteAdjAmt is everything the bill\'s set-offs settle.']
   sbRemarks String
   sbFreightCalcType String
   sbLoadingCalcType String
+  sbFreightKm Int
+  sbFreightRatePerKg Decimal
+  sbChargesStamped Boolean [not null, default: false]
   sbDiscAlterBase Boolean
   sbRoundOffStep Decimal [not null, default: 1]
   sbStatus String [not null, default: 'DRAFT', note: 'DRAFT | POSTED | CANCELLED (ck_sb_status).
@@ -10087,6 +10090,7 @@ because a bill posted offline can reach the cloud before its slab
   sbiLoadAmt Decimal [not null, default: 0]
   sbiUnloadQty Decimal [not null, default: 0]
   sbiUnloadAmt Decimal [not null, default: 0]
+  sbiKgPerUnit Decimal
   sbiRoundOff Decimal [not null, default: 0]
   sbiNetAmt Decimal [not null, default: 0]
   sbiSoldPrice Decimal
@@ -10742,6 +10746,7 @@ Table sale_freight_charges {
   frCreatedBy String
   frModifiedOn DateTime [default: `now()`, not null]
   frModifiedBy String
+  frRatePerKg Decimal
   company companys
   branch branch_master
 }

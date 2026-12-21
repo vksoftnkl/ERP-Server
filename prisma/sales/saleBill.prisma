@@ -179,6 +179,10 @@ model SaleBill {
   // Pricing policy, snapshotted as this document was billed
   sbFreightCalcType  String?   @db.VarChar(12) @map("sb_freight_calc_type")
   sbLoadingCalcType  String?   @db.VarChar(12) @map("sb_loading_calc_type")
+  // R3 (addendum 2 D2): the km and the band's Rs a kg this bill keeps; false = a bill from before R3
+  sbFreightKm        Int?      @map("sb_freight_km")
+  sbFreightRatePerKg Decimal?  @db.Decimal(12, 4) @map("sb_freight_rate_per_kg")
+  sbChargesStamped   Boolean   @default(false) @map("sb_charges_stamped")
   sbDiscAlterBase    Boolean?  @map("sb_disc_alter_base")
   sbRoundOffStep     Decimal   @default(1) @db.Decimal(15, 2) @map("sb_round_off_step")
   // Lifecycle

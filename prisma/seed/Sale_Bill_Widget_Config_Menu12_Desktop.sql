@@ -3,9 +3,11 @@
 -- writes (plan Shared/Prathap/sales/sales-bill-rework-2026-12-18/
 -- plan-sales-bill-rework-2026-12-18.md §4.2 step 5, §4.4.6), with the 7 R2 quick
 -- buttons and their positions as migration 20261218200000_sales_bill_r2_lines writes them
--- (addendum-1-r2-line-filling-2026-12-18.md §4.2 D4).
+-- (addendum-1-r2-line-filling-2026-12-18.md §4.2 D4), and R3's 5 transport fields and the
+-- col.chargeLine label as migration 20261221100000_sales_bill_r3_charges writes them
+-- (addendum-2-r3-charges-2026-12-18.md §4.2 D9).
 --
--- 9 fixed.form_section rows (platform Desktop) and the 49 fixed.form_field rows
+-- 9 fixed.form_section rows (platform Desktop) and the 54 fixed.form_field rows
 -- under them: what the Qt screen's right-click "Visibility Settings" and menu 243
 -- "Widgets" edit, and what NexDialog reads (/widget-masters/config?menu_id=12&
 -- platform=Desktop) to hide a widget whose .ui fieldKey / sectionKey matches.
@@ -14,7 +16,8 @@
 --                 sbDeliveryMode, sbVchrTypeId, sbHasPromo, sbHasLoyalty
 --   staff         sbSalesmanId, sbLoadmanId, sbDriverId, sbPackedId (off),
 --                 sbSupervisorId, sbAgentId (off)
---   transport     (section only in R1; R3 adds its fields)
+--   transport     sbVehicleId, sbTransporterId, sbLrNo, sbDistanceKm,
+--                 sbShipAddrId (R3)
 --   remarks       (section only)
 --   account       (section only)
 --   charges       sbHasFreight, sbHasLoad, sbHasUnload, otherCharges
@@ -113,6 +116,11 @@ SELECT sec.section_id, v.fname, v.gui, v.pos, v.vis, 'system'
     ('staff', 'sbPackedId', 'Packed by', 4, false),
     ('staff', 'sbSupervisorId', 'Supervisor', 5, true),
     ('staff', 'sbAgentId', 'Agent', 6, false),
+    ('transport', 'sbVehicleId', 'Vehicle', 1, true),
+    ('transport', 'sbTransporterId', 'Transporter', 2, true),
+    ('transport', 'sbLrNo', 'LR no · date', 3, true),
+    ('transport', 'sbDistanceKm', 'Distance km', 4, true),
+    ('transport', 'sbShipAddrId', 'Ship-to address', 5, true),
     ('charges', 'sbHasFreight', 'Freight', 1, true),
     ('charges', 'sbHasLoad', 'Loading', 2, true),
     ('charges', 'sbHasUnload', 'Unloading', 3, true),
@@ -125,7 +133,7 @@ SELECT sec.section_id, v.fname, v.gui, v.pos, v.vis, 'system'
     ('line_columns', 'col.stock', 'Stock', 6, true),
     ('line_columns', 'col.delivered', 'Delivered · Returned', 7, true),
     ('line_columns', 'col.batch', 'Batch', 8, false),
-    ('line_columns', 'col.chargeLine', 'Freight · Loading per line', 9, false),
+    ('line_columns', 'col.chargeLine', 'Freight · Loading · Unloading per line', 9, false),
     ('line_columns', 'col.taxDetail', 'Taxable · GST amount', 10, false),
     ('quick', 'q.fromQuote', 'From quotation', 1, true),
     ('quick', 'q.fromOrder', 'From order', 2, true),

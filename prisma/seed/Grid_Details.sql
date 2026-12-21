@@ -99,6 +99,13 @@
 -- iarea_id). Tokens always sent, '' = no bound, compared as text; times as IST 12-hour text. Their 14 / 7 / 12
 -- columns are in Grid_Columns.sql.
 --
+-- 74 MAIN LIST - FREIGHT CHARGES, 76 MAIN LIST - LOADING CHARGES and 82 POPUP - CHARGE MASTER as migration
+-- 20261221100000_sales_bill_r3_charges leaves them (Sales Bill rework R3, addendum 2 D3 / D4): 74 one row per km band
+-- with its Rs a kg (the old per-bag rows are not listed), 76 the kg ranges with loading / unloading Rs a bag,
+-- both with "All companies" / "All branches" and the optional token icompany_id (76 also iilc_branch_id);
+-- 82 the Add charge picker with Add / Less, How, Taxed, Default and the optional token iskip_roles
+-- ('' or unsent = none left out), in display order then name. Their 7 / 8 / 7 columns are in Grid_Columns.sql.
+--
 -- grid_sql is user-configurable SQL executed by the grid "run" endpoint through the
 -- read-only pool, with p_* named tokens bound as parameters (bindGridParams). It is
 -- dollar-quoted below ($seed$...$seed$) so quotes and newlines survive verbatim --
@@ -726,22 +733,21 @@ ORDER BY comp_id$seed$)
 FROM public.employee_departments
 WHERE edpt_is_deleted = iedpt_is_deleted
 ORDER BY edpt_name$seed$)
-    ,(74 , 'MAIN LIST - FREIGHT CHARGES', NULL, NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT
-	FM.fr_id,
-	BM.br_name,
-	CM.comp_name,
-	FM.fr_from_km,
-	FM.fr_to_km,
-	FM.fr_from_weight,
-	FM.fr_to_weight,
-	FM.fr_freight_chrg,
-	FM.fr_is_active
-FROM sales.sale_freight_charges FM
-	 LEFT JOIN public.branch_master BM ON BM.br_id = FM.fr_branch_id
-	 LEFT JOIN public.companys CM ON CM.comp_id = FM.fr_company_id
-WHERE FM.fr_is_deleted = ifr_is_deleted
-  AND (NULLIF('ifr_branch_id', '') IS NULL OR FM.fr_branch_id::text = 'ifr_branch_id')
-ORDER BY FM.fr_company_id, FM.fr_branch_id, FM.fr_from_km, FM.fr_from_weight$seed$)
+    ,(74 , 'MAIN LIST - FREIGHT CHARGES', 'Freight Charges list (menu 130), Sales Bill rework R3: one row per km band with its Rs a kg (fr_rate_per_kg as text, 2-4 places); the old per-bag rows (no rate, from before R3) are not listed. Company / Branch read All companies / All branches when the band has none. Tokens: ifr_is_deleted (true / false, always sent), ifr_branch_id ('''' = every branch), icompany_id (the session company: its bands and the ones for all companies; '''' or unsent = every company). Compared as text.', NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT FM.fr_id,
+       COALESCE(CM.comp_name, 'All companies') AS comp_name,
+       COALESCE(BM.br_name, 'All branches') AS br_name,
+       FM.fr_from_km,
+       FM.fr_to_km,
+       to_char(FM.fr_rate_per_kg, 'FM99999990.0099') AS fr_rate_per_kg,
+       FM.fr_is_active
+  FROM sales.sale_freight_charges FM
+  LEFT JOIN public.branch_master BM ON BM.br_id = FM.fr_branch_id
+  LEFT JOIN public.companys CM ON CM.comp_id = FM.fr_company_id
+ WHERE FM.fr_is_deleted = ifr_is_deleted
+   AND FM.fr_rate_per_kg IS NOT NULL
+   AND ('icompany_id' IN ('', 'icompany' || '_id') OR FM.fr_company_id IS NULL OR FM.fr_company_id::text = 'icompany_id')
+   AND (NULLIF('ifr_branch_id', '') IS NULL OR FM.fr_branch_id::text = 'ifr_branch_id')
+ ORDER BY FM.fr_company_id NULLS LAST, FM.fr_branch_id NULLS FIRST, FM.fr_from_km$seed$)
     ,(75 , 'MAIN LIST - EMP DESIGNATIONS', NULL, NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT
 	ed_id,
 	ed_code,
@@ -751,20 +757,21 @@ ORDER BY FM.fr_company_id, FM.fr_branch_id, FM.fr_from_km, FM.fr_from_weight$see
 FROM public.employee_designations
 WHERE ed_is_deleted = ied_is_deleted
 ORDER BY ed_name$seed$)
-    ,(76 , 'MAIN LIST - LOADING CHARGES', NULL, NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT
-	LC.ilc_id,
-	CM.comp_name,
-	BM.br_name,
-	LC.ilc_from_weight,
-	LC.ilc_to_weight,
-	LC.ilc_load_chrg,
-	LC.ilc_unload_chrg,
-	LC.ilc_is_active
-FROM sales.sale_loading_charges LC
-	 LEFT JOIN public.companys CM ON CM.comp_id = LC.ilc_comp_id
-	 LEFT JOIN public.branch_master BM ON BM.br_id = LC.ilc_branch_id
-WHERE LC.ilc_is_deleted = iilc_is_deleted
-ORDER BY LC.ilc_comp_id, LC.ilc_branch_id, LC.ilc_from_weight$seed$)
+    ,(76 , 'MAIN LIST - LOADING CHARGES', 'Loading Charges list (menu 177), Sales Bill rework R3: one row per kg range with its loading and unloading Rs a bag (as text, 2-4 places). Company / Branch read All companies / All branches when the row has none. Tokens: iilc_is_deleted (true / false, always sent), icompany_id (the session company: its rows and the ones for all companies) and iilc_branch_id ('''' or unsent = all). Compared as text.', NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT LC.ilc_id,
+       COALESCE(CM.comp_name, 'All companies') AS comp_name,
+       COALESCE(BM.br_name, 'All branches') AS br_name,
+       trim_scale(LC.ilc_from_weight)::text AS ilc_from_weight,
+       trim_scale(LC.ilc_to_weight)::text AS ilc_to_weight,
+       to_char(LC.ilc_load_chrg, 'FM999999990.0099') AS ilc_load_chrg,
+       to_char(LC.ilc_unload_chrg, 'FM999999990.0099') AS ilc_unload_chrg,
+       LC.ilc_is_active
+  FROM sales.sale_loading_charges LC
+  LEFT JOIN public.companys CM ON CM.comp_id = LC.ilc_comp_id
+  LEFT JOIN public.branch_master BM ON BM.br_id = LC.ilc_branch_id
+ WHERE LC.ilc_is_deleted = iilc_is_deleted
+   AND ('icompany_id' IN ('', 'icompany' || '_id') OR LC.ilc_comp_id IS NULL OR LC.ilc_comp_id::text = 'icompany_id')
+   AND ('iilc_branch_id' IN ('', 'iilc_branch' || '_id') OR LC.ilc_branch_id::text = 'iilc_branch_id')
+ ORDER BY LC.ilc_comp_id NULLS LAST, LC.ilc_branch_id NULLS FIRST, LC.ilc_from_weight$seed$)
     ,(77 , 'MAIN LIST - EMPLOYEES', NULL, NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT
     e.emp_id,
     e.emp_code,
@@ -816,14 +823,32 @@ INNER JOIN accounts.acc_ledger_master l
        ON l.led_id = c.chg_ledger_code
  
 ORDER BY c.chg_module, c.chg_disp_order, c.chg_name$seed$)
-    ,(82 , 'POPUP - CHARGE MASTER', NULL, NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT
-	chg_id,
-	chg_name
-FROM public.charge_master
-WHERE chg_is_active = true
-	AND chg_is_deleted = false
-	AND chg_module IN ('B', 'imodule_name')
-ORDER BY chg_name$seed$)
+    ,(82 , 'POPUP - CHARGE MASTER', 'Add charge picker of the charge grids (ChargeGridController: Sales Bill, Sales Order, Quotation and the other charge screens), Sales Bill rework R3: the active charges of the module and of both (B), in display order then name, with Add / Less, How (the method), Taxed (with the goods, its own GST %, or none) and the default rate; chg_id and chg_role hidden. Tokens: imodule_name (S / P), iskip_roles (a comma list of roles to leave out; the Sales Bill sends FREIGHT,LOADING,UNLOADING; '''' or unsent = none). Compared as text.', NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT c.chg_id,
+       c.chg_name,
+       CASE WHEN c.chg_type = 'DEDUCT' THEN 'Less' ELSE 'Add' END AS chg_add_less,
+       CASE upper(COALESCE(c.chg_method, ''))
+            WHEN 'FIXED' THEN 'Fixed amount'
+            WHEN 'PERCENT' THEN '% of goods'
+            WHEN 'QTY' THEN 'Per qty'
+            WHEN 'NET_QTY' THEN 'Per net qty'
+            WHEN 'KG' THEN 'Per kg'
+            WHEN 'QTL' THEN 'Per quintal'
+            WHEN 'TON' THEN 'Per ton'
+            ELSE '' END AS chg_how,
+       CASE WHEN c.chg_before_tax THEN 'With goods (before tax)'
+            WHEN c.chg_tax_apl AND t.tax_id IS NOT NULL THEN 'Own GST ' || trim_scale(t.tax_rate_perc)::text || ' %'
+            WHEN c.chg_tax_apl THEN 'Own GST'
+            ELSE 'No GST' END AS chg_taxed,
+       to_char(c.chg_default_rate, 'FM9999999990.0099') AS chg_default_rate,
+       COALESCE(c.chg_role, '') AS chg_role
+  FROM public.charge_master c
+  LEFT JOIN inventory.tax_rate_master t ON t.tax_id = c.chg_tax_id
+ WHERE c.chg_is_active = true
+   AND c.chg_is_deleted = false
+   AND c.chg_module IN ('B', 'imodule_name')
+   AND (NULLIF('iskip_roles'::text, '') IS NULL
+        OR COALESCE(c.chg_role, '') <> ALL (string_to_array('iskip_roles'::text, ',')))
+ ORDER BY c.chg_disp_order, c.chg_name$seed$)
     ,(83 , 'TXN MAIN LIST - QUOTATION', NULL, NULL              , 'Ascending' , 'Desktop', true , false, 'system', $seed$SELECT
        q.sq_id,
        q.sq_company_id,

@@ -1,4 +1,4 @@
--- Seed: fixed.ui_table_columns -- the column layout of every entry-screen item grid (2934 rows).
+-- Seed: fixed.ui_table_columns -- the column layout of every entry-screen item grid (2971 rows).
 --
 -- Purchase 56-59 / 62 and Supplier Dues 65 / 66 as migration 20261029140000 left them, and 56 / 57
 -- as 20261102140000 left them (56: + 45..53, 57: + 23..27), and 59 as 20261104120000 left it
@@ -171,6 +171,12 @@
 -- ranked 14-105, one position each.
 -- 22's Barcode (1, id 486) an Enter stop as 20261218200000_sales_bill_r2_lines sets it (Sales Bill rework R2,
 -- addendum 1 D1): the stops read Barcode, Item, Qty, Rate.
+-- 108 SALE BILL - CHARGES (Sales Bill rework R3, addendum 2 D7) as 20261221100000_sales_bill_r3_charges creates it (ids
+-- 3050-3084): numbers 0..34 are ChargeCols (ColumnCount 35, as table 75), titles as table 69 but 13 "GST amt"
+-- and 27 "GST" (the before / after column), 33 / 34 as table 75; shown in this order Charge (1) 18 · Basis (3)
+-- 36 · Rate (9) 10 · Amount (10) 14 · GST (27) 17 = 95.00 (room for the "#" gutter), focus on Charge, Rate,
+-- Amount; the other 30 hidden. And 22's 106 UnloadPerQty (7.63) / 107 UnloadAmt (8.18) (ids 3085 / 3086, D8),
+-- hidden, at positions 106 / 107 after the last column.
 -- 2026-12-03: 51-55, 60, 61, 63, 64 are carried now, and the layouts later migrations and
 -- saved layouts changed are written as the reference database holds them.
 --
@@ -613,6 +619,8 @@ SELECT v.* FROM (VALUES
     ,(3047, 22  , 103, 'QtyPriceId'            , 0.00             , false, false, 103, false, NULL, NULL, true , false, 'system')
     ,(3048, 22  , 104, 'RateTyped'             , 0.00             , false, false, 104, false, NULL, NULL, true , false, 'system')
     ,(3049, 22  , 105, 'RateLocked'            , 0.00             , false, false, 105, false, NULL, NULL, true , false, 'system')
+    ,(3085, 22  , 106, 'UnloadPerQty'          , 7.63             , false, false, 106, false, NULL, NULL, true , false, 'system')
+    ,(3086, 22  , 107, 'UnloadAmt'             , 8.18             , false, false, 107, false, NULL, NULL, true , false, 'system')
     -- ============ SO - ITEM (id 24) ============
     ,(762 , 24  , 0  , 'Id'                    , 2.13             , false, false, 0  , false, NULL, NULL, true , false, 'system')
     ,(763 , 24  , 1  , 'Barcode'               , 6.22             , true , false, 1  , false, NULL, NULL, true , false, 'system')
@@ -2889,6 +2897,42 @@ SELECT v.* FROM (VALUES
     ,(3042, 101 , 4  , 'From'                  , 10.73            , true , false, 4  , false, NULL, NULL, true , false, 'system')
     ,(3043, 101 , 5  , 'Their list'            , 22.35            , true , false, 5  , false, NULL, NULL, true , false, 'system')
     ,(3044, 101 , 6  , 'Status'                , 21.90            , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    -- ============ SALE BILL - CHARGES (id 108) ============
+    ,(3050, 108 , 0  , '#'                     , 0.00             , false, false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3051, 108 , 1  , 'Charge'                , 18.00            , true , true , 0  , false, NULL, NULL, true , false, 'system')
+    ,(3052, 108 , 2  , 'Ledger Name'           , 0.00             , false, false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3053, 108 , 3  , 'Basis'                 , 36.00            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3054, 108 , 4  , 'Type'                  , 0.00             , false, false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(3055, 108 , 5  , 'Apply On'              , 0.00             , false, false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(3056, 108 , 6  , 'Unit'                  , 0.00             , false, false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(3057, 108 , 7  , 'QtyVal'                , 0.00             , false, false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(3058, 108 , 8  , 'Weight'                , 0.00             , false, false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(3059, 108 , 9  , 'Rate'                  , 10.00            , true , true , 2  , false, NULL, NULL, true , false, 'system')
+    ,(3060, 108 , 10 , 'Amount'                , 14.00            , true , true , 3  , false, NULL, NULL, true , false, 'system')
+    ,(3061, 108 , 11 , 'Hsn'                   , 0.00             , false, false, 12 , false, NULL, NULL, true , false, 'system')
+    ,(3062, 108 , 12 , 'TaxPerc'               , 0.00             , false, false, 13 , false, NULL, NULL, true , false, 'system')
+    ,(3063, 108 , 13 , 'GST amt'               , 0.00             , false, false, 14 , false, NULL, NULL, true , false, 'system')
+    ,(3064, 108 , 14 , 'SgstPerc'              , 0.00             , false, false, 15 , false, NULL, NULL, true , false, 'system')
+    ,(3065, 108 , 15 , 'SgstAmt'               , 0.00             , false, false, 16 , false, NULL, NULL, true , false, 'system')
+    ,(3066, 108 , 16 , 'CgstPerc'              , 0.00             , false, false, 17 , false, NULL, NULL, true , false, 'system')
+    ,(3067, 108 , 17 , 'CgstAmt'               , 0.00             , false, false, 18 , false, NULL, NULL, true , false, 'system')
+    ,(3068, 108 , 18 , 'IgstPerc'              , 0.00             , false, false, 19 , false, NULL, NULL, true , false, 'system')
+    ,(3069, 108 , 19 , 'IgstAmt'               , 0.00             , false, false, 20 , false, NULL, NULL, true , false, 'system')
+    ,(3070, 108 , 20 , 'CessPerc'              , 0.00             , false, false, 21 , false, NULL, NULL, true , false, 'system')
+    ,(3071, 108 , 21 , 'CessAmt'               , 0.00             , false, false, 22 , false, NULL, NULL, true , false, 'system')
+    ,(3072, 108 , 22 , 'Net'                   , 0.00             , false, false, 23 , false, NULL, NULL, true , false, 'system')
+    ,(3073, 108 , 23 , 'Remarks'               , 0.00             , false, false, 24 , false, NULL, NULL, true , false, 'system')
+    ,(3074, 108 , 24 , 'Role'                  , 0.00             , false, false, 25 , false, NULL, NULL, true , false, 'system')
+    ,(3075, 108 , 25 , 'LandingCost'           , 0.00             , false, false, 26 , false, NULL, NULL, true , false, 'system')
+    ,(3076, 108 , 26 , 'CostAlloc'             , 0.00             , false, false, 27 , false, NULL, NULL, true , false, 'system')
+    ,(3077, 108 , 27 , 'GST'                   , 17.00            , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3078, 108 , 28 , 'SepPost'               , 0.00             , false, false, 28 , false, NULL, NULL, true , false, 'system')
+    ,(3079, 108 , 29 , 'ChargeId'              , 0.00             , false, false, 29 , false, NULL, NULL, true , false, 'system')
+    ,(3080, 108 , 30 , 'LedgerCode'            , 0.00             , false, false, 30 , false, NULL, NULL, true , false, 'system')
+    ,(3081, 108 , 31 , 'TaxCode'               , 0.00             , false, false, 31 , false, NULL, NULL, true , false, 'system')
+    ,(3082, 108 , 32 , 'TaxApl'                , 0.00             , false, false, 32 , false, NULL, NULL, true , false, 'system')
+    ,(3083, 108 , 33 , 'On the bill'           , 0.00             , false, false, 33 , false, NULL, NULL, true , false, 'system')
+    ,(3084, 108 , 34 , 'Back before'           , 0.00             , false, false, 34 , false, NULL, NULL, true , false, 'system')
     -- ============ (unnamed) (id null) ============
     ,(879 , NULL, 0  , '#'                     , 48               , false, false, 0  , false, NULL, NULL, true , false, 'system')
     ,(1   , NULL, 1  , 'Unit'                  , 325              , true , false, 1  , false, NULL, NULL, true , false, 'system')

@@ -1,4 +1,4 @@
--- Seed: fixed.dropdown_columns -- the column layout of every configured lookup popup (302 rows).
+-- Seed: fixed.dropdown_columns -- the column layout of every configured lookup popup (310 rows).
 --
 -- 72 EMPLOYEES BY DESIGNATION: its four columns (the live uuids 01a1789c-...) copied from the live
 -- rows (review step 5, decision 5, 2026-11-20); the dropdown was registered from the share file
@@ -27,6 +27,9 @@
 -- migration 20261202100000_po_grn_supplier_dropdown inserts them.
 -- 89 CUSTOMERS - THIS COMPANY: its four columns (pinned uuids 01a2129c-8900-...0890 - ...0893: # hidden, Customer,
 -- Area, Level shown; search on Customer and Area) as migration 20261214160000_price_list_report inserts them.
+-- 95 EMPLOYEES BY BILL ROLE: its five columns (pinned uuids 01a1b2c0-9500-...0950 - ...0954: # hidden, Name,
+-- Code, Designation, Mobile; search on Name, Code, Mobile) and 56 VEHICLES' hidden 5 Driver id, 6 Driver,
+-- 7 Transporter id (...5600-...0565 - ...0567) as migration 20261221100000_sales_bill_r3_charges inserts them.
 -- 56 VEHICLES: column 1 Vehicle No (veh_vehicle_no) searchable (dropdown_columns_filter true) as migration
 -- 20261202120000_dropdown56_vehicle_search sets it on the live row.
 -- 48 PRINT PURPOSES - DESKTOP: column 2 Company (ppo_company_id, hidden; pinned uuid ...0482) as
@@ -272,6 +275,9 @@ SELECT v.* FROM (VALUES
     ,('01a0ccba-27a6-7d22-ab05-3058de13b3eb', 56, 2, 'Type'                , 'veh_type'          , NULL                  , 'text'   , 20.00 , NULL    , true , false, 'system')
     ,('01a0ccba-27a7-7416-91be-363f08b04725', 56, 3, 'Transporter'         , 'trn_name'          , NULL                  , 'text'   , 35.00 , NULL    , true , false, 'system')
     ,('01a0ccba-27a7-7c9b-ad56-47aabd8c924d', 56, 4, 'Cap. kg'             , 'veh_capacity_kg'   , NULL                  , 'number' , 15.00 , NULL    , true , false, 'system')
+    ,('01a1b2c0-5600-7000-8000-000000000565', 56, 5, 'Driver id'          , 'veh_driver_id'    , NULL                  , 'text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a1b2c0-5600-7000-8000-000000000566', 56, 6, 'Driver'             , 'driver_name'      , NULL                  , 'text'   , 0.00  , NULL    , false, false, 'system')
+    ,('01a1b2c0-5600-7000-8000-000000000567', 56, 7, 'Transporter id'     , 'veh_transporter_id', NULL                  , 'text'   , 0.00  , NULL    , false, false, 'system')
     -- ============ DC PURPOSES (id 57) ============
     ,('01a0ce44-3c0e-74f0-b4b7-cc0f2f3c88fa', 57, 0, '#'                   , 'purpose'           , NULL                  , 'text'   , 10.00 , NULL    , false, false, 'system')
     ,('01a0ce44-3c0e-7fd0-afa9-4b7aa8b8d77d', 57, 1, 'Purpose'             , 'purpose_name'      , NULL                  , 'text'   , 90.00 , NULL    , true , false, 'system')
@@ -441,6 +447,12 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-8900-7000-8000-000000000891', 89, 1, 'Customer'        , 'cus_name'              , NULL                  , 'Text'   , 55.00 , 'Left' , true , true , 'system')
     ,('01a2129c-8900-7000-8000-000000000892', 89, 2, 'Area'            , 'area'                  , NULL                  , 'Text'   , 25.00 , 'Left' , true , true , 'system')
     ,('01a2129c-8900-7000-8000-000000000893', 89, 3, 'Level'           , 'level'                 , NULL                  , 'Text'   , 20.00 , 'Left' , true , false, 'system')
+    -- ============ EMPLOYEES BY BILL ROLE (id 95) ============
+    ,('01a1b2c0-9500-7000-8000-000000000950', 95, 0, '#'                  , 'emp_id'           , NULL                  , 'Text'   , 10.00 , 'Left'  , false, false, 'system')
+    ,('01a1b2c0-9500-7000-8000-000000000951', 95, 1, 'Name'               , 'emp_name'         , NULL                  , 'Text'   , 40.00 , 'Left'  , true , true , 'system')
+    ,('01a1b2c0-9500-7000-8000-000000000952', 95, 2, 'Code'               , 'emp_code'         , NULL                  , 'Text'   , 15.00 , 'Left'  , true , true , 'system')
+    ,('01a1b2c0-9500-7000-8000-000000000953', 95, 3, 'Designation'        , 'emp_designation'  , NULL                  , 'Text'   , 25.00 , 'Left'  , true , false, 'system')
+    ,('01a1b2c0-9500-7000-8000-000000000954', 95, 4, 'Mobile'             , 'emp_mobile1'      , NULL                  , 'Text'   , 20.00 , 'Left'  , true , true , 'system')
 ) AS v(dropdown_columns_id, dropdown_columns_dropdown_id, dropdown_columns_no, dropdown_columns_name, dropdown_columns_sql_name, dropdown_columns_alias, dropdown_columns_data_type, dropdown_columns_width, dropdown_columns_allignment, dropdown_columns_visiblity, dropdown_columns_filter, dropdown_columns_created_by)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.dropdown_columns existing

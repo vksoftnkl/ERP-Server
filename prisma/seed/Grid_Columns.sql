@@ -1,4 +1,4 @@
--- Seed: fixed.grid_columns -- the column layout of every configured grid (3615 rows).
+-- Seed: fixed.grid_columns -- the column layout of every configured grid (3618 rows).
 --
 -- Runs after Grid_Details.sql -- grid_id is a foreign key into it, ON DELETE CASCADE.
 --
@@ -43,6 +43,12 @@
 -- 01a2129c-2390-...-000000239001 - ...007 and 01a2129c-2400-...-000000240001 - ...012, as migration
 -- 20261214160000_price_list_report inserts them. Search on Customer + Number (238), Template (239) and
 -- Customer + Area + Number (240).
+--
+-- 74 MAIN LIST - FREIGHT CHARGES (7 columns: # hidden, Company, Branch, From km, To km, Rs a kg (new, pinned
+-- uuid 01a1b2c0-0740-...-000000007406), Active), 76 MAIN LIST - LOADING CHARGES (8: From kg, To kg, Loading /
+-- Unloading Rs a bag) and 82 POPUP - CHARGE MASTER (7: # and Role hidden; Charge, Add / Less, How, Taxed,
+-- Default shown, the new ones pinned 01a1b2c0-0820-...-000000008203 - ...07) as migration
+-- 20261221100000_sales_bill_r3_charges leaves them (Sales Bill rework R3); 74 lost From Weight, To Weight and Freight.
 --
 -- grid_column_id is the primary key (uuidv7 by default) and is exported as-is, so a
 -- re-run conflicts on it and does nothing. On top of that, a grid that ALREADY HAS
@@ -578,15 +584,13 @@ SELECT v.* FROM (VALUES
     ,('019f7efe-f98f-7e76-99f7-86b5a05fa357', 73 , 4 , 'Alias Name'         , 'edpt_alias'                , 'Text'          , 10.00 , 4.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , true , 'system')
     ,('019f7efe-f990-76fc-88d9-4338ab2cdcd5', 73 , 4 , 'Remarks'            , 'edpt_remarks'              , 'Text'          , 46.00 , 4.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     -- ============ MAIN LIST - FREIGHT CHARGES (id 74) ============
-    ,('019f8305-508a-793a-a5fe-91bcd688fd50', 74 , 1 , '#'                  , 'fr_id'                     , 'Text'          , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8305-508d-76e9-82df-942d5f1f0f31', 74 , 2 , 'Company'            , 'comp_name'                 , 'Text'          , 16.00 , 2.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8305-508c-78ce-9061-a9da5cb23cf3', 74 , 3 , 'Branch'             , 'br_name'                   , 'Text'          , 16.00 , 3.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8305-508e-73ef-b36b-d004aa8c241e', 74 , 4 , 'From Km'            , 'fr_from_km'                , 'Text'          , 10.00 , 4.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8305-508f-71af-9e42-df6aca8b31ff', 74 , 5 , 'To Km'              , 'fr_to_km'                  , 'Text'          , 10.00 , 5.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8305-508f-7d59-bf20-d1ae13449e3c', 74 , 6 , 'From Weight'        , 'fr_from_weight'            , 'Text'          , 11.00 , 6.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8305-5090-7ae8-bb3d-e03d3a4ca404', 74 , 7 , 'To Weight'          , 'fr_to_weight'              , 'Text'          , 11.00 , 7.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8305-5091-779e-9a0f-6aed1b4904ab', 74 , 8 , 'Freight'            , 'fr_freight_chrg'           , 'Text'          , 12.00 , 8.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8305-5092-725e-8d01-3fab1eaab0e9', 74 , 9 , 'Active'             , 'fr_is_active'              , 'Text'          , 11.00 , 9.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8305-508a-793a-a5fe-91bcd688fd50', 74 , 1 , '#'                 , 'fr_id'                    , 'Text'         , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8305-508d-76e9-82df-942d5f1f0f31', 74 , 2 , 'Company'           , 'comp_name'                , 'Text'         , 25.00 , 2.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8305-508c-78ce-9061-a9da5cb23cf3', 74 , 3 , 'Branch'            , 'br_name'                  , 'Text'         , 24.00 , 3.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8305-508e-73ef-b36b-d004aa8c241e', 74 , 4 , 'From km'           , 'fr_from_km'               , 'Text'         , 12.00 , 4.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8305-508f-71af-9e42-df6aca8b31ff', 74 , 5 , 'To km'             , 'fr_to_km'                 , 'Text'         , 12.00 , 5.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a1b2c0-0740-7000-8000-000000007406', 74 , 6 , '₹ a kg'            , 'fr_rate_per_kg'           , 'Text'         , 14.00 , 6.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8305-5092-725e-8d01-3fab1eaab0e9', 74 , 7 , 'Active'            , 'fr_is_active'             , 'Text'         , 10.00 , 7.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     -- ============ MAIN LIST - EMP DESIGNATIONS (id 75) ============
     ,('019f830f-d3ac-79ad-9c87-f162633a8b1e', 75 , 1 , '#'                  , 'ed_id'                     , 'Text'          , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('019f830f-d3ad-7927-9eda-5e7ff75f05eb', 75 , 2 , 'Code'               , 'ed_code'                   , 'Text'          , 14.00 , 2.00 , 'Left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
@@ -594,14 +598,14 @@ SELECT v.* FROM (VALUES
     ,('019f830f-d3af-719c-9339-4d95718516af', 75 , 4 , 'Notes'              , 'ed_remarks'                , 'Text'          , 40.00 , 4.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('019f830f-d3af-7dd1-b514-71bdb1e6d93d', 75 , 5 , 'Active'             , 'ed_is_active'              , 'Text'          , 11.00 , 5.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     -- ============ MAIN LIST - LOADING CHARGES (id 76) ============
-    ,('019f8331-40d2-7dc5-9e7e-5db949b8b076', 76 , 1 , '#'                  , 'ilc_id'                    , 'Text'          , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8331-40d3-7cbd-8e90-248162cb0b8a', 76 , 2 , 'Company'            , 'comp_name'                 , 'Text'          , 17.00 , 2.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8331-40d4-75ee-ac3e-8775e7ee7f8f', 76 , 3 , 'Branch'             , 'br_name'                   , 'Text'          , 17.00 , 3.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8331-40d4-7eb1-ba64-9fc3d8b31ffd', 76 , 4 , 'From Weight'        , 'ilc_from_weight'           , 'Text'          , 12.00 , 4.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8331-40d5-788e-836f-388d87157f16', 76 , 5 , 'To Weight'          , 'ilc_to_weight'             , 'Text'          , 12.00 , 5.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8331-40d6-7171-aea6-6dacc0e9260d', 76 , 6 , 'Loading Charge'     , 'ilc_load_chrg'             , 'Text'          , 14.00 , 6.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8331-40d6-79a5-a0dc-7de89895decd', 76 , 7 , 'UnLoading Charge'   , 'ilc_unload_chrg'           , 'Text'          , 15.00 , 7.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019f8331-40d7-7282-9ad3-96705b1821f2', 76 , 8 , 'Active'             , 'ilc_is_active'             , 'Text'          , 10.00 , 8.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8331-40d2-7dc5-9e7e-5db949b8b076', 76 , 1 , '#'                 , 'ilc_id'                   , 'Text'         , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8331-40d3-7cbd-8e90-248162cb0b8a', 76 , 2 , 'Company'           , 'comp_name'                , 'Text'         , 22.00 , 2.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8331-40d4-75ee-ac3e-8775e7ee7f8f', 76 , 3 , 'Branch'            , 'br_name'                  , 'Text'         , 21.00 , 3.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8331-40d4-7eb1-ba64-9fc3d8b31ffd', 76 , 4 , 'From kg'           , 'ilc_from_weight'          , 'Text'         , 10.00 , 4.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8331-40d5-788e-836f-388d87157f16', 76 , 5 , 'To kg'             , 'ilc_to_weight'            , 'Text'         , 10.00 , 5.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8331-40d6-7171-aea6-6dacc0e9260d', 76 , 6 , 'Loading ₹ a bag'   , 'ilc_load_chrg'            , 'Text'         , 12.00 , 6.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8331-40d6-79a5-a0dc-7de89895decd', 76 , 7 , 'Unloading ₹ a bag' , 'ilc_unload_chrg'          , 'Text'         , 13.00 , 7.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019f8331-40d7-7282-9ad3-96705b1821f2', 76 , 8 , 'Active'            , 'ilc_is_active'            , 'Text'         , 9.00  , 8.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     -- ============ MAIN LIST - EMPLOYEES (id 77) ============
     ,('019f837e-d6de-7303-8636-2c0948594a63', 77 , 1 , '#'                  , 'emp_id'                    , 'Text'          , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('019f837e-d6df-70ea-bf70-ea27bfb28d1a', 77 , 2 , 'Code'               , 'emp_code'                  , 'Text'          , 11.00 , 2.00 , 'Left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
@@ -649,8 +653,13 @@ SELECT v.* FROM (VALUES
     ,('019f9363-55e2-7d9a-bf0d-89c8847aeca8', 81 , 11, 'Order'              , 'chg_disp_order'            , 'Text'          , 6.00  , 11.00, 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('019f9363-55e3-74a2-93db-c3c668470cdc', 81 , 12, 'Active'             , 'chg_is_active'             , 'Text'          , 8.00  , 12.00, 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     -- ============ POPUP - CHARGE MASTER (id 82) ============
-    ,('019fa1dd-b87f-792d-a89f-668cc4316648', 82 , 1 , '#'                  , 'chg_id'                    , 'Text'          , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019fa1dd-b880-7f00-abe1-04b356debf42', 82 , 2 , 'Charge Name'        , 'chg_name'                  , 'Text'          , 10.00 , 2.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019fa1dd-b87f-792d-a89f-668cc4316648', 82 , 1 , '#'                 , 'chg_id'                   , 'Text'         , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019fa1dd-b880-7f00-abe1-04b356debf42', 82 , 2 , 'Charge'            , 'chg_name'                 , 'Text'         , 34.00 , 2.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a1b2c0-0820-7000-8000-000000008203', 82 , 3 , 'Add / Less'        , 'chg_add_less'             , 'Text'         , 10.00 , 3.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a1b2c0-0820-7000-8000-000000008204', 82 , 4 , 'How'               , 'chg_how'                  , 'Text'         , 18.00 , 4.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a1b2c0-0820-7000-8000-000000008205', 82 , 5 , 'Taxed'             , 'chg_taxed'                , 'Text'         , 26.00 , 5.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a1b2c0-0820-7000-8000-000000008206', 82 , 6 , 'Default'           , 'chg_default_rate'         , 'Text'         , 12.00 , 6.00 , 'Right' , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a1b2c0-0820-7000-8000-000000008207', 82 , 7 , 'Role'              , 'chg_role'                 , 'Text'         , 0.00  , 7.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     -- ============ TXN MAIN LIST - QUOTATION (id 83) ============
     ,('019fb17c-e192-7a15-85d5-30fc921e5597', 83 , 1 , '#'                  , 'sq_id'                     , 'Text'          , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('019fb17c-e199-7aed-bd4a-6d4a3dc2d966', 83 , 2 , 'Comp#'              , 'sq_company_id'             , 'Text'          , 10.00 , 2.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')

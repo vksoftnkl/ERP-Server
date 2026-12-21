@@ -1,4 +1,4 @@
--- Seed: fixed.dropdown_details -- the configured lookup popups and their SQL (86 rows).
+-- Seed: fixed.dropdown_details -- the configured lookup popups and their SQL (87 rows).
 --
 -- 75 QTY PRICE - SELLING LEVELS (menu 244's Price level picker) as migration
 -- 20261106160000_qty_price_layout_fixes inserts it.
@@ -26,6 +26,10 @@
 -- suppliers and the shared ones; param icompany_id) as migration 20261202100000_po_grn_supplier_dropdown inserts it.
 -- 89 CUSTOMERS - THIS COMPANY (Price List customer picker: this company's customers and the shared ones, with area
 -- and price level; param icompany_id) as migration 20261214160000_price_list_report inserts it.
+-- 95 EMPLOYEES BY BILL ROLE (the Sales Bill staff pickers: this company's active, not Resigned employees of the
+-- branch or of no branch whose designation is irole; everyone while nobody holds it; params icompany_id,
+-- ibranch_id, irole) and 56 VEHICLES with its hidden driver / transporter columns as migration
+-- 20261221100000_sales_bill_r3_charges inserts / leaves them (Sales Bill rework R3, addendum 2 D5 / D6).
 -- 48 PRINT PURPOSES - DESKTOP returns ppo_company_id (Voucher Types decision 61) as migration
 -- 20261116130000_print_purpose_dropdown_company sets it.
 -- 8 company and 5 branch list active, not-deleted rows only, regional SQL NULL (review list
@@ -390,9 +394,16 @@ FROM public.transporter_master
 WHERE trn_is_active = true AND trn_is_deleted = false
   AND (trn_company_id IS NULL OR trn_company_id = itrn_company_id::uuid)
 ORDER BY trn_name$seed$, NULL)
-    ,(56, 'VEHICLES'                 , 'public.vehicle_master for the shared transport band (plan-qt-sales 1.6). Shared rows (NULL company) plus the company''s own. Param iveh_company_id. The pick writes the document''s HEADER vehicle (sbVehicleId / sbVehicleNo).', 'veh_vehicle_no'      , 'Ascending', 10, true , 0   , 'Desktop', 'veh_vehicle_no'    , 'system', $seed$SELECT v.veh_id, v.veh_vehicle_no, v.veh_type, t.trn_name, v.veh_capacity_kg
+    ,(56, 'VEHICLES'                 , 'public.vehicle_master for the shared transport band (plan-qt-sales 1.6). Shared rows (NULL company) plus the company''s own. Param iveh_company_id. The pick writes the document''s HEADER vehicle (sbVehicleId / sbVehicleNo). Sales Bill rework R3 (D6): hidden columns veh_driver_id / driver_name (the vehicle''s driver while an active, not deleted, not Resigned employee) and veh_transporter_id, so a picked vehicle fills the Driver and the Transporter.', 'veh_vehicle_no'      , 'Ascending', 10, true , 0   , 'Desktop', 'veh_vehicle_no'    , 'system', $seed$SELECT v.veh_id, v.veh_vehicle_no, v.veh_type, t.trn_name, v.veh_capacity_kg,
+       dr.emp_id::text AS veh_driver_id,
+       COALESCE(dr.emp_name, '') AS driver_name,
+       v.veh_transporter_id::text AS veh_transporter_id
 FROM public.vehicle_master v
 LEFT JOIN public.transporter_master t ON t.trn_id = v.veh_transporter_id
+LEFT JOIN public.employee_master dr ON dr.emp_id = v.veh_driver_id
+                                   AND dr.emp_is_active = true
+                                   AND dr.emp_is_deleted = false
+                                   AND upper(btrim(COALESCE(dr.emp_status, ''))) <> 'RESIGNED'
 WHERE v.veh_is_active = true AND v.veh_is_deleted = false
   AND (v.veh_company_id IS NULL OR v.veh_company_id = iveh_company_id::uuid)
 ORDER BY v.veh_vehicle_no$seed$, NULL)
@@ -866,6 +877,31 @@ ORDER BY e.emp_name$seed$, NULL)
    AND c.cus_is_deleted = false
    AND (c.cus_company_id IS NULL OR c.cus_company_id::text = 'icompany_id')
  ORDER BY c.cus_name$seed$, NULL)
+    ,(95, 'EMPLOYEES BY BILL ROLE'   , 'Sales Bill (menu 12) staff pickers, R3 (SBR-58): Salesman, Driver, Supervisor (single) and Loadman, Packed by (several). This company''s active, not Resigned employees of the branch or of no branch, whose designation code or name is irole (SALESMAN, LOADMAN, DRIVER, PACKER, SUPERVISOR); everyone while nobody holds that role, or when irole is ''''. Params icompany_id (required), ibranch_id ('''' or unsent = every branch), irole; compared as text, never cast.', 'emp_name'           , 'asc'      , 10, true , 0   , 'Desktop', 'emp_name'          , 'system', $seed$SELECT e.emp_id,
+       e.emp_name,
+       e.emp_code,
+       COALESCE(d.ed_name, '') AS emp_designation,
+       e.emp_mobile1
+  FROM public.employee_master e
+  LEFT JOIN public.employee_designations d ON d.ed_id = e.emp_designation_id AND d.ed_is_deleted = false
+ WHERE e.emp_is_active = true
+   AND e.emp_is_deleted = false
+   AND upper(btrim(COALESCE(e.emp_status, ''))) <> 'RESIGNED'
+   AND e.emp_company_id::text = 'icompany_id'
+   AND ('ibranch_id' IN ('', 'ibranch' || '_id') OR e.emp_branch_id IS NULL OR e.emp_branch_id::text = 'ibranch_id')
+   AND (NULLIF('irole'::text, '') IS NULL
+        OR upper(d.ed_code) = upper('irole'::text)
+        OR upper(d.ed_name) = upper('irole'::text)
+        OR NOT EXISTS (SELECT 1
+                         FROM public.employee_master e2
+                         JOIN public.employee_designations d2 ON d2.ed_id = e2.emp_designation_id AND d2.ed_is_deleted = false
+                        WHERE e2.emp_is_active = true
+                          AND e2.emp_is_deleted = false
+                          AND upper(btrim(COALESCE(e2.emp_status, ''))) <> 'RESIGNED'
+                          AND e2.emp_company_id::text = 'icompany_id'
+                          AND ('ibranch_id' IN ('', 'ibranch' || '_id') OR e2.emp_branch_id IS NULL OR e2.emp_branch_id::text = 'ibranch_id')
+                          AND (upper(d2.ed_code) = upper('irole'::text) OR upper(d2.ed_name) = upper('irole'::text))))
+ ORDER BY e.emp_name$seed$, NULL)
 ON CONFLICT (dropdown_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from
