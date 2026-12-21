@@ -525,6 +525,11 @@ export class CompanyMasterService {
           actor,
           now,
         );
+        // And a tender list, so the counter can take money from the first bill:
+        // CASH (default), CARD, UPI, WALLET, CHEQUE, RRN, TEMP.CR, CREDIT, LOYALTY.
+        // The SQL function (migration 20261221120000) also backfilled the
+        // companies that existed before it; it finds or makes the ledgers.
+        await tx.$queryRaw`SELECT accounts.fn_seed_default_tenders(${created.compId}::uuid, ${actor}) AS added`;
         const payload: CompanyMasterPayload = {
           ...this.toPayload(created, undefined, fiscalYear),
           compMainBranch,

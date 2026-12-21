@@ -73,6 +73,13 @@ CRUD API for the **company master** — the tenant / legal company entity that o
   else ending on `compFinYearTo` (must be the following 31 March), else containing
   `compBooksBeginFrom`, else today; books from `compBooksBeginFrom` (inside the year) or 1 April. On update those three
   are ignored; GET reports the current year's begin / end / books-begin dates (C2).
+- **Default tender list (2026-12-21)** — create also calls `accounts.fn_seed_default_tenders(compId,
+  actor)` in the same transaction: CASH (default) → Cash In Hand, CARD / UPI / WALLET → their
+  clearing ledgers, CHEQUE (CHQ) → Cheques In Hand, plus RRN, TEMP.CR, CREDIT, LOYALTY (no ledger),
+  all company-wide. Missing ledgers are made as shared ledgers. BANK and gift VOUCHER are left to
+  the user (they need a bank / liability ledger). A company with any tender row is left alone.
+  Migration `20261221120000_default_tender_list` ships the function and ran it for every live
+  company that had no tenders.
 - **Books Lock Date (plan 18/11 Q1; txn date rule P0)** — `compBooksLockDate` is the company's
   own `comp_books_lock_date` and THE books lock: nothing is dated on or before it (the year's
   `fy_lock_date` is no longer read). A changed value must be before today (the business day

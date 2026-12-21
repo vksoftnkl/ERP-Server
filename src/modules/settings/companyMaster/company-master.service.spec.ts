@@ -314,6 +314,11 @@ describe('CompanyMasterService', () => {
         USER_ID,
         expect.any(Date),
       );
+      // The default tender list, in the same transaction (migration 20261221120000).
+      const tenderSeed = prisma.$queryRaw.mock.calls.find(([q]) =>
+        (q as readonly string[]).join('?').includes('accounts.fn_seed_default_tenders('),
+      );
+      expect(tenderSeed?.slice(1)).toEqual([COMPANY_ID, USER_ID]);
       expect(payload).toMatchObject({
         compId: COMPANY_ID,
         compFinYearFrom: day('2026-04-01').toISOString(),
