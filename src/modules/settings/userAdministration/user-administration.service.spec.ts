@@ -965,7 +965,7 @@ describe('UserAdministrationService', () => {
     // Owner 21-12: a SUPER ADMIN user is shown to a SUPER ADMIN only.
     it('answers 404 for a SUPER ADMIN user to an ADMIN caller', async () => {
       lookups({
-        target: { ...userRow({ usrType: UserType.SUPER_ADMIN, usrLoginName: 'vk' }), userMenus: [] },
+        target: Object.assign(userRow({ usrType: UserType.SUPER_ADMIN, usrLoginName: 'vk' }), { userMenus: [] }),
         callerType: UserType.ADMIN,
       });
 
@@ -979,7 +979,7 @@ describe('UserAdministrationService', () => {
 
     it('answers a SUPER ADMIN user to a SUPER ADMIN caller', async () => {
       lookups({
-        target: { ...userRow({ usrType: UserType.SUPER_ADMIN, usrLoginName: 'vk' }), userMenus: [] },
+        target: Object.assign(userRow({ usrType: UserType.SUPER_ADMIN, usrLoginName: 'vk' }), { userMenus: [] }),
         callerType: UserType.SUPER_ADMIN,
       });
 
@@ -988,7 +988,7 @@ describe('UserAdministrationService', () => {
 
     it('answers 404 for an ADMIN user to a caller of another role', async () => {
       lookups({
-        target: { ...userRow({ usrType: UserType.ADMIN, usrLoginName: 'boss' }), userMenus: [] },
+        target: Object.assign(userRow({ usrType: UserType.ADMIN, usrLoginName: 'boss' }), { userMenus: [] }),
         callerType: UserType.CASHIER,
       });
 
@@ -1002,7 +1002,7 @@ describe('UserAdministrationService', () => {
 
     it('answers an ADMIN user to an ADMIN caller', async () => {
       lookups({
-        target: { ...userRow({ usrType: UserType.ADMIN, usrLoginName: 'boss' }), userMenus: [] },
+        target: Object.assign(userRow({ usrType: UserType.ADMIN, usrLoginName: 'boss' }), { userMenus: [] }),
         callerType: UserType.ADMIN,
       });
 
