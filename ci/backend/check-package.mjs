@@ -198,6 +198,7 @@ const FORBIDDEN = [
     [/^(?!runtime\.json$|node_modules\/)/, 'a file that is not node_modules or runtime.json (node belongs in the build zip)'],
   ] : []),
   [/(^|\/)update-feed\.json$/, 'update-feed.json (the update server password of a PC)'],
+  [/(^|\/)update-settings\.json$/, 'update-settings.json (one PC\'s update choices, kept in its server folder)'],
   [/^src\//, 'source code (src/)'],
   [/^test\//, 'tests (test/)'],
   [/\.map$/, 'a source map (*.map)'],
