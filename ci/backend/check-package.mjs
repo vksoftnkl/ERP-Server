@@ -4,11 +4,11 @@
 //   node ci/backend/check-package.mjs <zip> [--platform win|linux] [--build <n>] [--commit <sha>] [--exe]
 //        [--kind full|build|runtime] [--runtime-key <K>]
 //   (--exe: erp-server.exe must be in a win package too)
-//   --kind (owner 21-12-2026, package.sh SPLIT_RUNTIME=1): full = the one zip of old (default);
-//   build = no node runtime, node_modules only .prisma/client, build-info.json runtime.key = K;
-//   runtime = the node runtime + node_modules without .prisma + runtime.json (exactly key,
-//   platform, node, lockSha256; key = K), nothing else.
-//
+//   --kind (owner 21-12-2026, package.sh SPLIT_RUNTIME=1, format rt2): full = the one zip of
+//   old (default); build = everything but node_modules (no node_modules folder at all; node is
+//   in it), build-info.json runtime.key = K; runtime = node_modules without .prisma (with the
+//   Prisma CLI and the query engine `prisma generate` copies on the PC) + runtime.json (exactly
+//   key, platform, node, lockSha256; key = K), nothing else.
 // Lists the zip (its own reader: ZIP64 aware, no unzip/7z needed, same result on
 // the Windows and Linux runners) and fails when
 //   - an entry sits outside the one top folder (the zip name without .zip),
@@ -136,17 +136,18 @@ function readEntry(fd, entry) {
 
 // ---------------------------------------------------------------- rules
 const win = platform === 'win';
-// The node runtime and the npm packages (the runtime package's part of a full zip).
-const RUNTIME_REQUIRED = [
-  win ? 'node.exe' : 'node',
+// The npm packages: the runtime package's part of a full zip, + the engine `prisma generate`
+// copies into node_modules/.prisma/client on the PC (offline).
+const MODULES_REQUIRED = [
   'node_modules/@prisma/client/package.json',
   'node_modules/prisma/package.json',
   'node_modules/prisma/build/index.js',
   win ? 'node_modules/@prisma/engines/schema-engine-windows.exe' : /^node_modules\/@prisma\/engines\/schema-engine-[^/]+$/,
   'node_modules/@nestjs/core/package.json',
 ];
-const runtimeRuleText = new Set(RUNTIME_REQUIRED.map(String)); // by text: a regex is a new object each time
-const isRuntimePath = (rule) => runtimeRuleText.has(String(rule));
+const GENERATE_ENGINE = win ? 'node_modules/prisma/query_engine-windows.dll.node' : /^node_modules\/prisma\/libquery_engine-.*\.so\.node$/;
+const ruleText = (rule) => String(rule); // by text: a regex is a new object each time
+const isModulesPath = (rule) => ruleText(rule).startsWith('node_modules/') || ruleText(rule).startsWith('/^node_modules');
 const FULL_REQUIRED = [
   win ? 'node.exe' : 'node',
   'dist/src/main.js',
@@ -178,20 +179,19 @@ const FULL_REQUIRED = [
   ...(win && expectExe ? ['erp-server.exe'] : []),
 ];
 const REQUIRED =
-  kind === 'runtime' ? [...RUNTIME_REQUIRED, 'runtime.json']
-  : kind === 'build' ? FULL_REQUIRED.filter((rule) => !isRuntimePath(rule))
+  kind === 'runtime' ? [...MODULES_REQUIRED, GENERATE_ENGINE, 'runtime.json']
+  : kind === 'build' ? FULL_REQUIRED.filter((rule) => !isModulesPath(rule))
   : FULL_REQUIRED;
 
 // [rule, why]. Paths are relative to the top folder.
 const FORBIDDEN = [
   ...(kind === 'build' ? [
-    [/^(node|node\.exe)$/, 'the node runtime (it belongs in the runtime package)'],
-    [/^node_modules\/(?!\.prisma\/client\/)/, 'node_modules other than .prisma/client (they belong in the runtime package)'],
+    [/^node_modules\//, 'node_modules (they belong in the runtime package; the PC generates .prisma)'],
     [/^runtime\.json$/, 'runtime.json (it belongs in the runtime package)'],
   ] : []),
   ...(kind === 'runtime' ? [
-    [/^node_modules\/\.prisma\//, 'the generated Prisma client (it belongs in the build zip)'],
-    [/^(?!(node|node\.exe|runtime\.json)$|node_modules\/)/, 'a file that is not the node runtime, node_modules or runtime.json'],
+    [/^node_modules\/\.prisma\//, 'the generated Prisma client (the PC generates it)'],
+    [/^(?!runtime\.json$|node_modules\/)/, 'a file that is not node_modules or runtime.json (node belongs in the build zip)'],
   ] : []),
   [/^src\//, 'source code (src/)'],
   [/^test\//, 'tests (test/)'],

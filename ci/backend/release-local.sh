@@ -42,8 +42,8 @@
 # folder from the linux-x64 zip.
 #
 # Since 2026-12-21 (owner: node_modules are not uploaded with every build) each platform is a
-# BUILD zip + a runtime package vknex-backend-modules.<K>-b<build>-<platform>.zip (node +
-# node_modules; package.sh SPLIT_RUNTIME=1). publish.sh uploads a runtime package only when its
+# BUILD zip (with node) + a runtime package vknex-backend-modules.<K>-b<build>-<platform>.zip
+# (node_modules; package.sh SPLIT_RUNTIME=1). publish.sh uploads a runtime package only when its
 # key K differs from the previous release's. See ci/RELEASE-PIPELINE.md.
 set -euo pipefail
 
@@ -221,7 +221,7 @@ rm -rf "$node_linux_dir" && mkdir -p "$node_linux_dir"
 tar -xJf "$node_tar" -C "$node_linux_dir" --strip-components=2 "node-v$node_want-linux-x64/bin/node"
 [[ "$("$node_linux_dir/node" -v)" == "v$node_want" ]] || die "the downloaded linux-x64 node does not run here"
 note "node v$node_want linux-x64 sha256 ok"
-# SPLIT_RUNTIME (owner 21-12-2026): a build zip + a runtime package (node + node_modules);
+# SPLIT_RUNTIME (owner 21-12-2026): a build zip (with node) + a runtime package (node_modules);
 # publish.sh uploads the runtime package only when its key changed.
 BUILD="$build" COMMIT="$commit" VERSION="$version" TARGET=linux-x64 NODE_BIN="$node_linux_dir/node" \
   OUT_DIR="$out" SPLIT_RUNTIME=1 bash "$ci/package.sh"

@@ -99,11 +99,15 @@ package"), so release from the PC when Ubuntu servers must get the build.
 
 | zip | holds |
 |---|---|
-| `vknex-backend-<ver>-b<N>-<platform>.zip` (BUILD zip) | dist, prisma, assets, the JSON files, the service scripts, `erp-server.exe` (win-x64), `node_modules/.prisma/client` only; `build-info.json` gains `"runtime": {"key": K}` |
-| `vknex-backend-modules.<K>-b<M>-<platform>.zip` (runtime package) | `node.exe` / `node`, `node_modules` without `.prisma`, `runtime.json` `{key, platform, node, lockSha256}`; M = the build that first shipped it |
+| `vknex-backend-<ver>-b<N>-<platform>.zip` (BUILD zip) | `node.exe` / `node`, dist, prisma, assets, the JSON files, the service scripts, `erp-server.exe` (win-x64). **No node_modules folder.** `build-info.json` gains `"runtime": {"key": K}` |
+| `vknex-backend-modules.<K>-b<M>-<platform>.zip` (runtime package) | `node_modules` without `.prisma`, `runtime.json` `{key, platform, node, lockSha256}`; M = the build that first shipped it |
 
-K = first 16 hex of sha256(`"rt1\n" + sha256(package-lock.json) + "\n" + platform + "\n" + node version`).
-The packed node must equal `.nvmrc`, or the release stops. Bump `RUNTIME_FORMAT` (`rt1`) in
+(Owner 21-12-2026, on the b2057 zip: no node_modules in the build zip, node.exe in it. That is
+format `rt2`, from build 2058; b2057 was `rt1`, with node in the runtime package and
+`node_modules/.prisma/client` in the build zip.)
+
+K = first 16 hex of sha256(`"rt2\n" + sha256(package-lock.json) + "\n" + platform + "\n" + node version`).
+The packed node must equal `.nvmrc`, or the release stops. Bump `RUNTIME_FORMAT` in
 `package.sh` when the runtime's shape changes without the lock file changing (npm flags, Prisma
 engine targets, what package.sh removes). `check-package.mjs --kind build|runtime --runtime-key K`
 checks each zip. `publish.sh` (`RUNTIME_ZIP`, `RUNTIME_ZIP_LINUX`) writes
@@ -116,13 +120,17 @@ zip, so an updater of before 2026-12-21 refuses it ("package is missing node.exe
 nothing.
 
 Updaters: on Windows `ERP-Server-Update.exe` (update-erp-server.ps1); on Ubuntu `vknex-update`
-2026.12.21-rt1+ (`~/inno installer/vknex-updater`, `internal/pkgx/runtime.go`). Both unpack the
+2026.12.21-rt2+ (`~/inno installer/vknex-updater`, `internal/pkgx/runtime.go`). Both unpack the
 build zip, then: a full zip of old (node + Prisma CLI inside) installs as before; else if the
-running version folder's `runtime.json` key is K, its node + node_modules (not `.prisma`) are
-copied; otherwise the runtime package is downloaded, its sha256 checked and moved in. The new
-folder always gets `runtime.json`; a folder without one counts as another key.
-`ubuntu-folder.sh` merges the runtime package into `server/` (`--runtime`, default: the one
-`<zip>.runtime` names).
+running version folder's `runtime.json` key is K, its node_modules (not `.prisma`) are copied;
+otherwise the runtime package is downloaded, its sha256 checked and moved in. Then they generate
+the Prisma client on the PC, offline (the engines are in `node_modules/prisma`), before the
+service stops:
+`node node_modules/prisma/build/index.js generate --schema prisma/schema.prisma --generator client`
+(`--generator client`: the schema also lists the dbml dev generator, which needs node on the
+PATH). The new folder always gets `runtime.json`; a folder without one counts as another key.
+`ubuntu-folder.sh` merges the runtime package into `server/` and generates the client there
+(`--runtime`, default: the one `<zip>.runtime` names).
 
 Build number = one above the server's latest build, every `backend-build-*` tag and 2000.
 If you also release from GitHub (Run workflow), a GitHub run whose number is not above the server's is

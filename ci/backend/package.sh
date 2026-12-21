@@ -20,17 +20,20 @@
 #   + <zip>.sha256               "<sha256>  <zip name>"
 #
 # SPLIT_RUNTIME=1 (ci/backend/release-local.sh; owner 21-12-2026: node_modules are not
-# uploaded with every build) splits that folder in two zips:
+# uploaded with every build, node.exe stays in the build zip) splits that folder in two zips:
 #   vknex-backend-<version>-b<build>-<target>.zip          the BUILD zip: everything above but
-#       the node runtime and node_modules, except node_modules/.prisma/client (the Prisma client
-#       generated from this build's schema); build-info.json gains "runtime": {"key": K}
-#   vknex-backend-modules.<K>-b<build>-<target>.zip        the RUNTIME package: node.exe (node)
-#       + node_modules without .prisma + runtime.json {key, platform, node, lockSha256}
-#   K = the first 16 hex of sha256("rt1\n" + sha256(package-lock.json) + "\n" + target + "\n"
-#       + node version). Bump RUNTIME_FORMAT ("rt1") by hand when the runtime's shape changes
-#       (npm flags, Prisma engine targets, the excludes below). publish.sh uploads the runtime
-#       package only when K differs from the previous release's; the updaters keep the PC's
-#       node_modules while K is the same. <zip>.runtime names the runtime zip.
+#       node_modules (no node_modules folder at all); build-info.json gains "runtime": {"key": K}
+#   vknex-backend-modules.<K>-b<build>-<target>.zip        the RUNTIME package: node_modules
+#       without .prisma + runtime.json {key, platform, node, lockSha256}
+#   The updater puts node_modules in place (copied from the running version while K is the same,
+#   else this package) and generates node_modules/.prisma/client on the PC:
+#     node node_modules/prisma/build/index.js generate --schema prisma/schema.prisma --generator client
+#   (offline: the engines are in node_modules/prisma). ci/backend/ubuntu-folder.sh does the same.
+#   K = the first 16 hex of sha256("rt2\n" + sha256(package-lock.json) + "\n" + target + "\n"
+#       + node version). Bump RUNTIME_FORMAT by hand when the runtime's shape changes (npm flags,
+#       Prisma engine targets, the excludes below); rt1 (b2057) had node in the runtime package.
+#       publish.sh uploads the runtime package only when K differs from the previous release's.
+#       <zip>.runtime names the runtime zip.
 #
 # Run from the repo root AFTER `npm run build` and `npm ci --omit=dev`, with the three
 # JSON files written. Named files are copied (never a whole-tree copy of the repo), so
@@ -77,7 +80,7 @@ out="${OUT_DIR:-release}"
 name="vknex-backend-${version}-b${BUILD}-${target}"
 stage="$out/$name"
 zip="$out/$name.zip"
-readonly RUNTIME_FORMAT=rt1
+readonly RUNTIME_FORMAT=rt2
 split="${SPLIT_RUNTIME:-0}"
 
 die() { echo "::error::package: $*" >&2; exit 1; }
@@ -183,10 +186,11 @@ if [[ "$split" == 1 ]]; then
   rzip="$out/$rname.zip"
   rm -rf "$rstage" "$rzip" "$rzip.sha256"
   mkdir -p "$rstage/node_modules"
-  mv "$stage/$node_file" "$rstage/"
-  # Every top entry of node_modules but .prisma (the generated client stays with the build).
+  # Every top entry of node_modules but .prisma, the client generated from this build's schema:
+  # the updater generates it on the PC. node stays in the build zip.
   find "$stage/node_modules" -mindepth 1 -maxdepth 1 ! -name .prisma -exec mv -t "$rstage/node_modules/" {} +
-  [[ -d "$stage/node_modules/.prisma/client" ]] || die "node_modules/.prisma/client is missing"
+  rm -rf "$stage/node_modules"
+  [[ -f "$rstage/node_modules/prisma/build/index.js" ]] || die "the Prisma CLI is missing from the runtime package"
   KEY="$key" PLATFORM="$target" NODE_VERSION="$node_version" LOCK_SHA="$lock_sha" node -e '
     const e = process.env;
     const runtime = { key: e.KEY, platform: e.PLATFORM, node: e.NODE_VERSION, lockSha256: e.LOCK_SHA };

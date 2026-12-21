@@ -11,7 +11,7 @@
 #   bash ci/backend/ubuntu-folder.sh --tar            ... and DIR.tar.gz beside it
 #   --updater FILE   vknex-update, the Linux build of VK Nex Updater
 #                    (default $VKNEX_UPDATER, else ~/inno installer/vknex-updater/dist/vknex-update)
-#   --runtime FILE   the runtime package (node + node_modules) of a BUILD zip (owner 21-12-2026:
+#   --runtime FILE   the runtime package (node_modules) of a BUILD zip (owner 21-12-2026:
 #                    release-local.sh splits them). Default: the one <zip>.runtime names, else the
 #                    newest vknex-backend-modules.<runtime.key>-b*-linux-x64.zip beside the zip.
 #                    A full zip of old needs none.
@@ -141,13 +141,22 @@ if [[ -n "$runtime_key" ]]; then
   mkdir -p "$stage/rt"
   unzip -q "$runtime_zip" -d "$stage/rt"
   rt_top="$stage/rt/${rt_name%.zip}"
-  [[ -f "$rt_top/runtime.json" && -f "$rt_top/node" && -d "$rt_top/node_modules" ]] || die "$rt_name is not a runtime package"
+  [[ -f "$rt_top/runtime.json" && -f "$rt_top/node_modules/prisma/build/index.js" ]] || die "$rt_name is not a runtime package"
   [[ "$(node -p 'require(process.argv[1]).key' "$rt_top/runtime.json")" == "$runtime_key" ]] || die "$rt_name runtime.json is not key $runtime_key"
-  [[ ! -e "$rt_top/node_modules/.prisma" ]] || die "$rt_name carries node_modules/.prisma (the build zip's must be used)"
-  mv "$rt_top/node" "$rt_top/runtime.json" "$stage/server/"
+  [[ ! -e "$rt_top/node_modules/.prisma" ]] || die "$rt_name carries node_modules/.prisma (it is generated here)"
+  # rt2 (2058+): node is in the build zip. rt1 (b2057): it was in the runtime package.
+  [[ -f "$stage/server/node" || ! -f "$rt_top/node" ]] || mv "$rt_top/node" "$stage/server/"
+  mv "$rt_top/runtime.json" "$stage/server/"
+  mkdir -p "$stage/server/node_modules"
   find "$rt_top/node_modules" -mindepth 1 -maxdepth 1 -exec mv -t "$stage/server/node_modules/" {} +
   rm -rf "$stage/rt"
   note "runtime $runtime_key from $rt_name"
+  if [[ ! -f "$stage/server/node_modules/.prisma/client/index.js" ]]; then
+    note "generating the Prisma client (as vknex-update does on the server)"
+    (cd "$stage/server" && CHECKPOINT_DISABLE=1 PRISMA_HIDE_UPDATE_MESSAGE=1 ./node node_modules/prisma/build/index.js \
+      generate --schema prisma/schema.prisma --generator client >/dev/null) || die "prisma generate failed"
+    [[ -f "$stage/server/node_modules/.prisma/client/index.js" ]] || die "prisma generate made no node_modules/.prisma/client"
+  fi
 fi
 for need in node dist/src/main.js dist/src/database/seed/seed.cli.js node_modules/prisma/build/index.js \
             prisma/schema.prisma prisma/migrations prisma/seed assets .env.example build-info.json; do
