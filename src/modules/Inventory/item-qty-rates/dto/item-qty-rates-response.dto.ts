@@ -15,7 +15,18 @@ export class QtyRatesItemDto {
   @ApiProperty() taxPerc!: number;
   @ApiProperty() inclTax!: boolean;
   @ApiProperty() hasCess!: boolean;
-  @ApiProperty() plainStock!: boolean;
+  @ApiProperty({
+    description:
+      "Menu 298's Plain-stock rule. A label only since 2026-12-21 (owner: follow the item card): " +
+      'it no longer decides what is typed.',
+  })
+  plainStock!: boolean;
+  @ApiProperty({
+    description:
+      "2026-12-21 — the item's stock is kept per MRP at this company / branch today (effective " +
+      'track policy): no row takes a typed MRP (mrpEditable false on every row).',
+  })
+  trackMrp!: boolean;
   @ApiProperty({ example: 'Plain stock' }) trackedAs!: string;
   @ApiProperty({
     nullable: true,
@@ -73,15 +84,44 @@ export class QtyRatesUnitDto {
   @ApiProperty() costWot!: number;
   @ApiProperty({ nullable: true, enum: ['MRP', 'ITEM', 'PRICE_ROW'] }) costBasis!: string | null;
   @ApiProperty({ nullable: true, type: Number }) stockAvg!: number | null;
-  @ApiProperty({ nullable: true, type: Number }) rowCost!: number | null;
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description:
+      "The row's OWN ipm_cost_price: its bucket's row, or the headline for the main row; null " +
+      'when it has no row of its own (priceSource MASTER with an mrp / salePrice, or no row).',
+  })
+  rowCost!: number | null;
   @ApiProperty({ nullable: true, type: Number }) rowCostWot!: number | null;
-  @ApiProperty() cardCost!: number;
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description:
+      "Rule A3's stock cost WITH GST: this MRP's landing cost, else the branch average; null on an " +
+      "MRP-kept item's main row and for an MRP with no lot. Below cost = under max(cost, this).",
+  })
+  stockCost!: number | null;
+  @ApiProperty({
+    description:
+      "The item card's cost (2026-12-21): rowCost on any item and row; with no row of its own, " +
+      "stockCost, else 0 (menu 30's S8 — never the main row's cost). The Cost column and the level " +
+      'markups use it; a save stores it unless a cost is typed. stockAvg is shown beside it.',
+  })
+  cardCost!: number;
   @ApiProperty({ nullable: true, type: String }) profitType!: string | null;
   @ApiProperty() roundOff!: number;
   @ApiProperty() minPrice!: number;
   @ApiProperty({ type: QtyRatesUnitLevelDto, isArray: true }) levels!: QtyRatesUnitLevelDto[];
-  @ApiProperty() costEditable!: boolean;
-  @ApiProperty() mrpEditable!: boolean;
+  @ApiProperty({
+    description: 'rights.editCard — a cost is typed on every row, whatever the tracking (2026-12-21).',
+  })
+  costEditable!: boolean;
+  @ApiProperty({
+    description:
+      'rights.editCard and the item is not kept by MRP (item.trackMrp false) — an MRP bucket row ' +
+      "never; an MRP-kept item's main row neither (2026-12-21).",
+  })
+  mrpEditable!: boolean;
   @ApiProperty({ nullable: true, type: String, format: 'date' }) scheduledFrom!: string | null;
 }
 

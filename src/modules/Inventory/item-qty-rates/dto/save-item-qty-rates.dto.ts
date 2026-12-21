@@ -33,9 +33,10 @@ export class SaveQtyRatesCardDto {
     isArray: true,
     description:
       'CHANGED rows only, each as get-with-rates loaded it (uomId, bucketId, priceScope, mrp and ' +
-      'salePrice echoed) with what was typed. On a Plain-stock row send costPrice always (typed, ' +
-      'or as loaded — C4). maxPrice (a typed MRP) and costPrice on a Plain-stock item only. Saved ' +
-      'at THIS branch from today, as Quick Rate saves (D3).',
+      'salePrice echoed) with what was typed. costPrice on any row (2026-12-21, the item card): ' +
+      "typed, as loaded, or absent — absent keeps the row's stored cost. maxPrice on any row of an " +
+      'item not kept by MRP (item.trackMrp false). Saved at THIS branch from today, as Quick Rate ' +
+      'saves (D3).',
   })
   @IsArray()
   @ArrayMaxSize(MAX_QTY_RATES_CARD_ROWS)

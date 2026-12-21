@@ -81,6 +81,7 @@ const sentRow = (overrides: Partial<SentCardRow> = {}): SentCardRow => ({
   minPrice: null,
   profitType: null,
   stored: stored(),
+  ownStored: true,
   ...overrides,
 });
 
@@ -187,7 +188,30 @@ describe('item-qty-rates.rules', () => {
       ).toEqual([]);
     });
 
-    it('does not judge a bucket row against a typed MRP (its MRP is the bucket key)', () => {
+    it('judges a sale-price bucket row against its own MRP too (2026-12-21: the item card types one there)', () => {
+      const typed = cardProblems(
+        [
+          sentRow({
+            key: { mrp: null, salePrice: 350 },
+            maxPrice: d(3700),
+            levels: [{ level: 1, price: d(3757) }],
+          }),
+        ],
+        ctx,
+      );
+      expect(typed.map((p) => [p.code, p.level])).toEqual([
+        ['ITEM_QTY_PRICE_ABOVE_MRP', 1],
+        ['ITEM_QTY_PRICE_ABOVE_MRP', 2],
+      ]);
+    });
+
+    it('skips the MRP ceiling under inventory.skip_mrp, as the item card (2026-12-21)', () => {
+      const rows = [sentRow({ maxPrice: d(3700), levels: [{ level: 1, price: d(3757) }] })];
+      expect(cardProblems(rows, { ...ctx, skipMrp: true })).toEqual([]);
+      expect(cardProblems(rows, { ...ctx, skipMrp: false })).toHaveLength(2);
+    });
+
+    it('does not judge an MRP bucket row against a typed MRP (its MRP is the bucket key)', () => {
       expect(
         cardProblems(
           [
@@ -221,6 +245,13 @@ describe('item-qty-rates.rules', () => {
       ).toEqual([]);
       expect(cardProblems([sentRow({ stored: byUser, costPrice: d(3270) })], ctx)).toEqual([]);
       expect(cardProblems([sentRow({ costPrice: d(3430) })], ctx)).toEqual([]);
+      // a key with no row of its own (the main row answers for it, S8): no cost of its own changed
+      expect(
+        cardProblems(
+          [sentRow({ key: { mrp: 40, salePrice: null }, stored: byUser, ownStored: false, costPrice: d(3430) })],
+          ctx,
+        ),
+      ).toEqual([]);
       // the Rule sent decides, not the stored one
       expect(
         cardProblems([sentRow({ costPrice: d(3430), profitType: 'By User' })], ctx),
@@ -231,12 +262,13 @@ describe('item-qty-rates.rules', () => {
   describe('unitCardAfter', () => {
     const base = {
       key: { mrp: null, salePrice: null },
-      plainStock: true,
-      costBasisRate: d(311),
+      stockCost: d(311) as Prisma.Decimal | null,
+      skipMrp: false,
       inclTax: true,
       taxPerc: d(18),
     };
-    it("costs a Plain-stock card by the typed cost, else the row's own, never the stock average", () => {
+    it("judges a slab's cost as the card rows (rule A3): the higher of the row's cost and the stock cost", () => {
+      // the row's own cost above the stock cost: the row's — typed, else stored
       expect(unitCardAfter({ ...base, stored: stored(), sent: null }).cost.toFixed()).toBe('3270');
       expect(
         unitCardAfter({
@@ -245,13 +277,54 @@ describe('item-qty-rates.rules', () => {
           sent: sentRow({ costPrice: d(3430) }),
         }).cost.toFixed(),
       ).toBe('3430');
+      // the stock cost above the row's: the stock cost (a typed cost below the stock is judged on stock)
+      expect(
+        unitCardAfter({ ...base, stockCost: d(3500), stored: stored(), sent: null }).cost.toFixed(),
+      ).toBe('3500');
+      expect(
+        unitCardAfter({
+          ...base,
+          stockCost: d(3500),
+          stored: stored(),
+          sent: sentRow({ costPrice: d(10) }),
+        }).cost.toFixed(),
+      ).toBe('3500');
+      // no row: the stock cost; neither: 0 (not known)
       expect(unitCardAfter({ ...base, stored: null, sent: null }).cost.toFixed()).toBe('311');
+      expect(
+        unitCardAfter({ ...base, stockCost: null, stored: null, sent: null }).cost.toFixed(),
+      ).toBe('0');
     });
 
-    it("costs any other item by price-bulk's cost basis (what Quick Rate shows)", () => {
+    it("costs a bucket card the same way: its row's own cost against its MRP's stock cost", () => {
+      const bucketKey = { mrp: 40, salePrice: null };
       expect(
-        unitCardAfter({ ...base, plainStock: false, stored: stored(), sent: null }).cost.toFixed(),
+        unitCardAfter({ ...base, key: bucketKey, stored: stored(), sent: null }).cost.toFixed(),
+      ).toBe('3270');
+      expect(
+        unitCardAfter({ ...base, key: bucketKey, stored: null, sent: null }).cost.toFixed(),
       ).toBe('311');
+      // an MRP with no lot (U2): no stock cost — the row's own cost alone
+      expect(
+        unitCardAfter({ ...base, key: bucketKey, stockCost: null, stored: stored(), sent: null })
+          .cost.toFixed(),
+      ).toBe('3270');
+    });
+
+    it("drops a row's own MRP under inventory.skip_mrp; an MRP bucket's MRP still binds", () => {
+      expect(
+        unitCardAfter({ ...base, skipMrp: true, stored: stored(), sent: sentRow({ maxPrice: d(4800) }) })
+          .mrp.toFixed(),
+      ).toBe('0');
+      expect(
+        unitCardAfter({
+          ...base,
+          skipMrp: true,
+          key: { mrp: 40, salePrice: null },
+          stored: stored(),
+          sent: null,
+        }).mrp.toFixed(),
+      ).toBe('40');
     });
 
     it('takes the MRP from the bucket key, else typed, else stored; Min sent else stored', () => {
@@ -527,8 +600,8 @@ describe('item-qty-rates.rules', () => {
         stored: stored(),
         sent: null,
         key: { mrp: null, salePrice: null },
-        plainStock: true,
-        costBasisRate: d(0),
+        stockCost: null,
+        skipMrp: false,
         inclTax: true,
         taxPerc: d(18),
       });

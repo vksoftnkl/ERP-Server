@@ -211,6 +211,8 @@ describe('ItemQtyRatesService', () => {
       barcode: jest.fn().mockResolvedValue('8901'),
       groupAndBrand: jest.fn().mockResolvedValue({ groupName: 'ZT-GRAINS', brandName: null }),
       today: jest.fn().mockResolvedValue(TODAY),
+      // 2026-12-21 — the item's stock kept per MRP here (the effective track policy).
+      tracksMrp: jest.fn().mockResolvedValue(false),
     };
     costGateway = {
       findItem: jest.fn().mockResolvedValue({
@@ -528,11 +530,46 @@ describe('ItemQtyRatesService', () => {
   });
 
   describe('saveWithRates — the checks, nothing written', () => {
-    it('refuses a typed cost / MRP on an item that is not Plain stock', async () => {
+    // Owner 2026-12-21 ("follow the item card") — replaces D2 / D5 / D17's Plain-stock limit.
+    it('takes a typed cost and MRP on an item that is not Plain stock (the item card: no Plain-stock limit)', async () => {
       costGateway.findItem.mockResolvedValue({
         itemId: ITEM,
         itemCode: null,
-        itemName: 'MRP ITEM',
+        itemName: 'A - PLAIN STOCK',
+        isActive: true,
+        isBatchBased: true, // the old batch tick: plainStock false
+        presetName: 'Plain stock',
+        presetTracks: false,
+      });
+      bulk.prepareBulk.mockResolvedValue(
+        prepared([{ level: 1, price: 4400 }], {}, { costPrice: 3300, maxPrice: 4600 }),
+      );
+      const saved = await service.saveWithRates(
+        body({
+          rates: {
+            rows: [
+              { uomId: BOX, costPrice: 3300, maxPrice: 4600, levels: [{ level: 1, price: 4400 }] },
+            ],
+          } as never,
+        }),
+      );
+      expect(saved.needsConfirm).toBe(false);
+      expect(bulk.prepareBulk).toHaveBeenCalled();
+      const [, dto] = bulk.prepareBulk.mock.calls[0] as [
+        unknown,
+        { rows: Array<{ costPrice?: number; maxPrice?: number }> },
+      ];
+      expect(dto.rows[0]).toMatchObject({ costPrice: 3300, maxPrice: 4600 });
+      // a typed MRP asks the item's track policy (today, this company / branch): not kept by MRP
+      expect(gateway.tracksMrp).toHaveBeenCalledWith(tx, ITEM, COMPANY, BRANCH, TODAY);
+    });
+
+    it('an MRP-kept item: a typed MRP on a bucket row or the main row is 422 MRP_NOT_PLAIN_STOCK; the loaded MRP is no change', async () => {
+      gateway.tracksMrp.mockResolvedValue(true);
+      costGateway.findItem.mockResolvedValue({
+        itemId: ITEM,
+        itemCode: null,
+        itemName: 'A - MRP STOCK',
         isActive: true,
         isBatchBased: false,
         presetName: 'MRP & selling price',
@@ -543,7 +580,16 @@ describe('ItemQtyRatesService', () => {
           body({
             rates: {
               rows: [
-                { uomId: BOX, costPrice: 10, maxPrice: 20, levels: [{ level: 1, price: 15 }] },
+                // the bucket's own MRP sent back: not a change
+                { uomId: BOX, mrp: 250, maxPrice: 250, levels: [{ level: 1, price: 240 }] },
+                // another MRP on the bucket row: refused
+                { uomId: BOX, mrp: 250, maxPrice: 260, levels: [{ level: 1, price: 240 }] },
+                // the main row's stored MRP (4600) sent back: not a change
+                { uomId: BOX, maxPrice: 4600, levels: [{ level: 1, price: 3600 }] },
+                // a new MRP on the main row: refused (the item card's save refuses it too)
+                { uomId: BOX, maxPrice: 4800, levels: [{ level: 1, price: 3600 }] },
+                // a typed cost is fine on any row
+                { uomId: BOX, mrp: 250, costPrice: 180, levels: [{ level: 1, price: 240 }] },
               ],
             } as never,
           }),
@@ -551,9 +597,104 @@ describe('ItemQtyRatesService', () => {
       );
       expect(refusal).toMatchObject({
         status: 422,
-        codes: ['ITEM_QTY_PRICE_COST_NOT_PLAIN_STOCK', 'ITEM_QTY_PRICE_MRP_NOT_PLAIN_STOCK'],
+        codes: ['ITEM_QTY_PRICE_MRP_NOT_PLAIN_STOCK', 'ITEM_QTY_PRICE_MRP_NOT_PLAIN_STOCK'],
       });
+      expect(refusal.body.errors.map((e) => e.field)).toEqual([
+        'rates.rows.1.maxPrice',
+        'rates.rows.3.maxPrice',
+      ]);
       expect(bulk.prepareBulk).not.toHaveBeenCalled();
+    });
+
+    it('P4: a row that sends no cost keeps its stored cost; a typed cost is sent as typed; a key no row prices sends none', async () => {
+      gateway.priceRows.mockResolvedValue([
+        priceRow({ ipmCostPrice: d('11.328'), ipmCostWot: d('9.6') }),
+      ]);
+      bulk.prepareBulk.mockResolvedValue(
+        prepared([{ level: 1, price: 12.87 }], {}, { costPrice: 11.328 }),
+      );
+      await service.saveWithRates(
+        body({
+          rates: {
+            rows: [
+              { uomId: BOX, levels: [{ level: 1, price: 12.87 }] },
+              { uomId: BOX, costPrice: 20, levels: [{ level: 1, price: 25 }] },
+              { uomId: PC, levels: [{ level: 1, price: 5 }] },
+            ],
+          } as never,
+        }),
+      );
+      const [, dto, opts] = bulk.prepareBulk.mock.calls[0] as [
+        unknown,
+        { rows: Array<{ uomId: string; costPrice?: number }> },
+        {
+          keepCost: (
+            index: number,
+            row: { uomId: string; costPrice?: number | null },
+            key: { mrp: number | null; salePrice: number | null },
+          ) => { costRate: number; costWot: number } | null;
+        },
+      ];
+      // the row's own cost, never the stock-first cost (the drift parked as P4, 11-27)
+      expect(dto.rows.map((row) => row.costPrice)).toEqual([11.328, 20, undefined]);
+      // ... and C-c writes the stored cost and its w/o-tax half back exactly
+      expect(opts.keepCost(0, dto.rows[0], { mrp: null, salePrice: null })).toEqual({
+        costRate: 11.328,
+        costWot: 9.6,
+      });
+    });
+
+    it("point 3 (S8): a stock MRP with no row of its own is never costed from the main row", async () => {
+      // only the headline row is stored; MRP 300 has stock but no row — the main row answers it
+      gateway.priceRows.mockResolvedValue([
+        priceRow({ ipmCostPrice: d('11.328'), ipmCostWot: d('9.6') }),
+      ]);
+      await service.saveWithRates(
+        body({
+          rates: {
+            rows: [
+              { uomId: BOX, mrp: 300, levels: [{ level: 1, price: 280 }] },
+              { uomId: BOX, mrp: 300, costPrice: 11.33, levels: [{ level: 1, price: 280 }] },
+            ],
+          } as never,
+        }),
+      );
+      const [, dto, opts] = bulk.prepareBulk.mock.calls[0] as [
+        unknown,
+        { rows: Array<{ costPrice?: number }> },
+        {
+          keepLineCost?: boolean;
+          keepCost: (
+            index: number,
+            row: { uomId: string; costPrice?: number | null },
+            key: { mrp: number | null; salePrice: number | null },
+          ) => { costRate: number; costWot: number } | null;
+        },
+      ];
+      // no cost sent: none injected — prepareBulk's S8 (keepLineCost) costs it from MRP 300's stock
+      expect(dto.rows.map((row) => row.costPrice)).toEqual([undefined, 11.33]);
+      expect(opts.keepLineCost).toBe(true);
+      // a typed cost that happens to equal the main row's is the typed cost, not the main row's wot
+      expect(opts.keepCost(1, { uomId: BOX, costPrice: 11.33 }, { mrp: 300, salePrice: null })).toBeNull();
+    });
+
+    it('point 5: inventory.skip_mrp on — a price above the typed MRP is not refused (as the item card)', async () => {
+      settings.resolveEffective.mockResolvedValue([
+        { asdKey: 'inventory.below_cost_price', value: 'warning' },
+        { asdKey: 'inventory.skip_mrp', value: 'true' },
+      ]);
+      bulk.prepareBulk.mockResolvedValue(
+        prepared([{ level: 1, price: 4000 }], {}, { maxPrice: 3900 }),
+      );
+      const saved = await service.saveWithRates(
+        body({
+          rates: {
+            rows: [{ uomId: BOX, maxPrice: 3900, levels: [{ level: 1, price: 4000 }] }],
+          } as never,
+        }),
+      );
+      expect(saved.needsConfirm).toBeFalsy();
+      expect(calls).toContain('write:card');
     });
 
     it('refuses a headline price above the typed MRP (422, problems listed), writing nothing', async () => {
@@ -633,6 +774,37 @@ describe('ItemQtyRatesService', () => {
           ),
         ),
       ).toMatchObject({ status: 422, codes: ['ITEM_QTY_PRICE_BELOW_COST'] });
+    });
+
+    it("point 4 (A3): a slab is judged below the HIGHER of the row's cost and the stock cost, as card rows", async () => {
+      const save = () =>
+        service.saveWithRates(
+          body({
+            rates: { rows: [{ uomId: BOX, levels: [{ level: 1, price: 3757 }] }] } as never,
+            slabs: [slabDto({ iqp_price: 3350 })],
+          }),
+        );
+      // the row's own cost 3270 alone: a slab at 3350 is above it
+      expect((await save()).problems ?? []).toEqual([]);
+      // the stock cost 3000 wot × 1.18 = 3540 above the row's: the slab at 3350 is under it
+      bulk.prepareBulk.mockResolvedValue(
+        prepared([{ level: 1, price: 3757 }], {
+          costs: [
+            { costRate: 3270, costWot: 2771, minPrice: 0, uomBelongs: true, stockCostWot: 3000 },
+          ] as never,
+        }),
+      );
+      const asked = await save();
+      expect(asked.needsConfirm).toBe(true);
+      expect(asked.problems).toEqual([
+        expect.objectContaining({
+          source: 'SLAB',
+          code: 'ITEM_QTY_PRICE_BELOW_COST',
+          slabIndex: 0,
+          price: 3350,
+          cost: 3540,
+        }),
+      ]);
     });
 
     it("asks about the card's own below-cost rows under warning (STOCK_PRICE_BELOW_COST)", async () => {
@@ -1161,6 +1333,7 @@ describe('ItemQtyRatesService', () => {
       });
       expect(view.item).toMatchObject({
         plainStock: true,
+        trackMrp: false,
         trackedAs: 'Plain stock',
         leftOutReason: null,
         barcode: '8901',
@@ -1215,24 +1388,151 @@ describe('ItemQtyRatesService', () => {
       ]);
     });
 
-    it('locks the band without menu 30 EDIT, and the cost on an item that is not Plain stock', async () => {
+    it('locks the band without menu 30 EDIT', async () => {
       prisma.$queryRaw.mockResolvedValue([{ um_can_edit: false }]);
-      let view = await service.getWithRates({ itemId: ITEM, companyId: COMPANY, branchId: BRANCH });
-      expect([view.rights.editCard, view.units[0].costEditable]).toEqual([false, false]);
+      const view = await service.getWithRates({ itemId: ITEM, companyId: COMPANY, branchId: BRANCH });
+      expect([view.rights.editCard, view.units[0].costEditable, view.units[0].mrpEditable]).toEqual([
+        false,
+        false,
+        false,
+      ]);
+    });
 
-      prisma.$queryRaw.mockResolvedValue([{ um_can_edit: true }]);
+    // Owner 2026-12-21 ("follow the item card") — no Plain-stock headline limit any more.
+    it("an item that is not Plain stock: the Cost column is the row's own cost, typed like the item card", async () => {
       costGateway.findItem.mockResolvedValue({
         itemId: ITEM,
         itemCode: null,
-        itemName: 'MRP ITEM',
+        itemName: 'A - PLAIN STOCK',
+        isActive: true,
+        isBatchBased: true,
+        presetName: 'Plain stock',
+        presetTracks: false,
+      });
+      const view = await service.getWithRates({ itemId: ITEM, companyId: COMPANY, branchId: BRANCH });
+      expect(view.item).toMatchObject({ plainStock: false, trackMrp: false, leftOutReason: 'OLD_BATCH_TICK' });
+      expect(view.units[0]).toMatchObject({
+        stockAvg: 3100,
+        rowCost: 3270,
+        cardCost: 3270, // the item card's cost, not the stock average
+        costEditable: true,
+        mrpEditable: true,
+      });
+      expect(view.units[0].levels[0].markupPerc).toBeCloseTo(((3600 - 3270) / 3270) * 100, 4);
+    });
+
+    it("an MRP-kept item: each bucket row's own cost, typed; no row's MRP typed", async () => {
+      gateway.tracksMrp.mockResolvedValue(true);
+      costGateway.findItem.mockResolvedValue({
+        itemId: ITEM,
+        itemCode: null,
+        itemName: 'A - MRP STOCK',
         isActive: true,
         isBatchBased: false,
         presetName: 'MRP & selling price',
         presetTracks: true,
       });
-      view = await service.getWithRates({ itemId: ITEM, companyId: COMPANY, branchId: BRANCH });
-      expect(view.item).toMatchObject({ plainStock: false, leftOutReason: 'NOT_PLAIN_STOCK' });
-      expect([view.units[0].costEditable, view.units[0].cardCost]).toEqual([false, 3100]);
+      gateway.priceRows.mockResolvedValue([
+        priceRow({ ipmKeyMrp: d(250), ipmMaxPrice: d(250), ipmCostPrice: d(100), ipmCostWot: d('78.125') }),
+      ]);
+      bulk.listPrices.mockResolvedValue({
+        items: [
+          {
+            lineNo: 1,
+            uomId: BOX,
+            unitName: 'BOX',
+            stockQty: 10,
+            mrp: 250,
+            salePrice: null,
+            maxPrice: 250,
+            priceSource: 'BUCKET',
+            priceScope: 'BRANCH',
+            bucketId: IPM,
+            costRate: 126.464,
+            costWot: 98.8,
+            costBasis: 'MRP',
+            minPrice: 0,
+            roundOff: 1,
+            taxPerc: 28,
+            levels: [1, 2, 3, 4].map((level) => ({ level, price: level === 1 ? 145.43 : 0 })),
+          },
+          {
+            // a unit no price row answers: the stock-first cost until one is saved
+            lineNo: 2,
+            uomId: PC,
+            unitName: 'PC',
+            stockQty: 0,
+            mrp: null,
+            salePrice: null,
+            maxPrice: 0,
+            priceSource: 'MASTER',
+            priceScope: null,
+            bucketId: null,
+            costRate: 31.616,
+            costWot: 24.7,
+            costBasis: 'ITEM',
+            minPrice: 0,
+            roundOff: 0,
+            taxPerc: 28,
+            levels: [1, 2, 3, 4].map((level) => ({ level, price: 0 })),
+          },
+        ],
+        meta: {},
+      });
+      // rule A3's stock cost per row (loadRowCosts' stockCostWot × 1.18 on the item's 18 %)
+      bulkGateway.loadRowCosts.mockResolvedValue([
+        { costRate: 126.464, stockCostWot: 98.8 },
+        { costRate: 31.616, stockCostWot: 24.7 },
+      ]);
+      const view = await service.getWithRates({ itemId: ITEM, companyId: COMPANY, branchId: BRANCH });
+      expect(view.item).toMatchObject({ plainStock: false, trackMrp: true });
+      expect(
+        view.units.map((u) => [u.stockAvg, u.rowCost, u.stockCost, u.cardCost, u.costEditable, u.mrpEditable]),
+      ).toEqual([
+        [126.464, 100, 116.584, 100, true, false],
+        // a unit no price row answers: its stock cost (S8), shown as what a save stores
+        [31.616, null, 29.146, 29.146, true, false],
+      ]);
+      expect(bulkGateway.loadRowCosts.mock.calls[0][1]).toEqual([
+        { itemId: ITEM, uomId: BOX, mrp: 250, salePrice: null },
+        { itemId: ITEM, uomId: PC, mrp: null, salePrice: null },
+      ]);
+      expect(gateway.tracksMrp).toHaveBeenCalledWith(prisma, ITEM, COMPANY, BRANCH, TODAY);
+    });
+
+    it("point 3 (S8): a stock MRP the main row answers for shows ITS stock cost, never the main row's", async () => {
+      gateway.tracksMrp.mockResolvedValue(true);
+      // only the headline row (cost 3270) is stored; MRP 300 is in stock with no row of its own
+      gateway.priceRows.mockResolvedValue([priceRow()]);
+      const line = {
+        lineNo: 1,
+        uomId: BOX,
+        unitName: 'BOX',
+        salePrice: null,
+        priceScope: 'BRANCH',
+        bucketId: IPM,
+        minPrice: 0,
+        roundOff: 1,
+        taxPerc: 18,
+        levels: [1, 2, 3, 4].map((level) => ({ level, price: level === 1 ? 3600 : 0 })),
+      };
+      bulk.listPrices.mockResolvedValue({
+        items: [
+          { ...line, stockQty: 4, mrp: 300, maxPrice: 4600, priceSource: 'MASTER', costRate: 236, costWot: 200, costBasis: 'MRP' },
+          { ...line, lineNo: 2, stockQty: 0, mrp: 400, maxPrice: 4600, priceSource: 'MASTER', costRate: 3270, costWot: 2771, costBasis: 'PRICE_ROW' },
+        ],
+        meta: {},
+      });
+      bulkGateway.loadRowCosts.mockResolvedValue([
+        { costRate: 236, stockCostWot: 200 },
+        // an MRP with no lot (U2): no stock cost
+        { costRate: 3270, stockCostWot: null },
+      ]);
+      const view = await service.getWithRates({ itemId: ITEM, companyId: COMPANY, branchId: BRANCH });
+      expect(view.units.map((u) => [u.mrp, u.rowCost, u.rowCostWot, u.stockCost, u.cardCost])).toEqual([
+        [300, null, null, 236, 236],
+        [400, null, null, null, 0],
+      ]);
     });
 
     it('404 LOOKUP_ITEM_NOT_FOUND for an item not there', async () => {

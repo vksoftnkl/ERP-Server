@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ItemPriceMaster, ItemQtyPrice, Prisma } from '@prisma/client';
+import { readBucketTrackFlags } from '../../stocks/stock-voucher/stock-voucher-posting.helper';
 
 type Client = Pick<
   Prisma.TransactionClient,
@@ -186,6 +187,25 @@ export class ItemQtyRatesGateway {
         LEFT JOIN inventory.item_brand_master b ON b.brand_id = i.item_brand_id
        WHERE i.item_id = ${itemId}::uuid`;
     return { groupName: row?.groupName ?? null, brandName: row?.brandName ?? null };
+  }
+
+  /**
+   * Owner 2026-12-21 ("follow the item card") — whether the item's stock is kept per MRP at this
+   * company and branch on `onDate`: the effective stock track policy, read by the one resolver
+   * the price rows' buckets are derived with (`readBucketTrackFlags`, as PriceBucketService and
+   * the item card's save read it). On such an item no row's MRP is typed: a bucket row's MRP
+   * names its stock, and the item card's save refuses a typed MRP on the main row
+   * (ITEM_PRICE_BUCKET_CHANGED — it would make the row another MRP's price).
+   */
+  async tracksMrp(
+    client: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    itemId: string,
+    companyId: string,
+    branchId: string,
+    onDate: string,
+  ): Promise<boolean> {
+    const [flags] = await readBucketTrackFlags(client, [{ itemId, companyId, branchId }], onDate);
+    return flags?.trackMrp === true;
   }
 
   /** The database's today, `YYYY-MM-DD` (the session's Asia/Kolkata day). */

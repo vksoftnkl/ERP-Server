@@ -14,11 +14,15 @@ import { NO_RIGHTS, loadRights } from '../../../common/posting/rights';
 import { CostPriceBulkGateway } from '../../stocks/cost-price-bulk/cost-price-bulk.gateway';
 import {
   leftOutReasonOf,
+  money,
   trackedAsOf,
   unitLink,
 } from '../../stocks/cost-price-bulk/cost-price-bulk.rules';
 import { COST_BULK_ITEM_NOT_FOUND } from '../../stocks/cost-price-bulk/types/cost-price-bulk.types';
-import { resolveBelowCostPolicy } from '../../stocks/selling-price-bulk/below-cost-policy.helper';
+import {
+  resolveBelowCostPolicy,
+  resolveSkipMrp,
+} from '../../stocks/selling-price-bulk/below-cost-policy.helper';
 import {
   MAX_PRICE_GRID_LIMIT,
   type ListSellingPriceQueryDto,
@@ -30,6 +34,7 @@ import {
   type PreparedBulkSave,
 } from '../../stocks/selling-price-bulk/selling-price-bulk.service';
 import { recomputeLevel } from '../../stocks/selling-price-bulk/selling-price-math.helper';
+import { stockCostWithGst } from '../../stocks/selling-price-bulk/stock-cost.reader';
 import {
   isHqUserType,
   type BelowCostPolicy,
@@ -40,6 +45,7 @@ import { StockErrorCode } from '../../stocks/types/stock-error-codes';
 import { PRICE_MENU_ID } from '../item-price-log/types/price-change-log.types';
 import {
   HEADLINE_KEY,
+  isHeadlineKey,
   resolveEffectivePrice,
   type BucketKey,
   type PriceCallerScope,
@@ -76,6 +82,7 @@ import {
   storedSlabOf,
   unitCardAfter,
   type SentCardRow,
+  type StoredCardRow,
 } from './item-qty-rates.rules';
 import {
   QTY_RATES_MENU_ID,
@@ -150,7 +157,8 @@ const flagBranchIds = (slabs: readonly ItemQtyPricePayload[]) =>
  * CHANGE_SELLING_PRICE "via Qty-wise Prices (menu 244)", one audit row each),
  * the slabs through ItemsQtyPriceMasterService (QTY_PRICE log, its audit) —
  * all in ONE transaction, all or nothing. What it adds are the checks neither
- * makes alone: Plain-stock cost / MRP, the headline's MRP, By User prices kept,
+ * makes alone: an MRP-kept item's MRP (2026-12-21: the item card's rule, no Plain-stock
+ * limit), a cost not typed kept as stored, the headline's MRP, By User prices kept,
  * and the slabs judged against the card as it will stand (C7) — since test fixes
  * S1 (2026-12-03) only the new / changed slabs and the untouched ones whose card
  * basis moves.
@@ -181,10 +189,10 @@ export class ItemQtyRatesService {
       ? await loadRights(this.prisma, userId, PRICE_MENU_ID.CHANGE_SELLING_PRICE)
       : { ...NO_RIGHTS };
     const { companyId, branchId, itemId } = query;
-    const policy = await this.belowCostPolicy(companyId, branchId);
+    const { policy } = await this.priceSettings(companyId, branchId);
     const found = await this.findItemOr404(this.prisma, companyId, branchId, itemId);
     const today = await this.gateway.today(this.prisma);
-    const [taxes, barcode, names, levels, units, priceRows, slabs, grid] = await Promise.all([
+    const [taxes, barcode, names, levels, units, priceRows, slabs, grid, trackMrp] = await Promise.all([
       resolveItemTaxRates(this.prisma, [itemId], dayDate(today)),
       this.gateway.barcode(this.prisma, itemId),
       this.gateway.groupAndBrand(this.prisma, itemId),
@@ -200,6 +208,7 @@ export class ItemQtyRatesService {
         limit: MAX_PRICE_GRID_LIMIT,
         offset: 0,
       } as ListSellingPriceQueryDto),
+      this.gateway.tracksMrp(this.prisma, itemId, companyId, branchId, today),
     ]);
     const tax = taxes.get(itemId);
     const plainStock = !found.presetTracks && !found.isBatchBased;
@@ -213,27 +222,45 @@ export class ItemQtyRatesService {
     };
     const caller: PriceCallerScope = { companyId, branchId };
     const unitsById = new Map(units.map((unit) => [unit.uomId, unit]));
+    // An inactive unit: no bill sells in it, so the card does not show it (menu 298's rule).
+    const listed = grid.items.filter((row) => unitsById.has(row.uomId));
+    // 2026-12-21 — each row's stock cost as the save judges and costs it (Change Selling Price's
+    // loadRowCosts, rule A3 / S8): this MRP's landing cost, else the branch average, WITH GST.
+    const taxPerc = tax?.taxPerc ?? 0;
+    const rowCosts = listed.length
+      ? await this.bulkGateway.loadRowCosts(
+          this.prisma,
+          listed.map((row) => ({ itemId, uomId: row.uomId, mrp: row.mrp, salePrice: row.salePrice })),
+          companyId,
+          branchId,
+          undefined,
+          new Map([[itemId, { taxPerc }]]),
+        )
+      : [];
     const rows: QtyRatesUnit[] = [];
-    for (const row of grid.items) {
-      const unit = unitsById.get(row.uomId);
-      if (!unit) {
-        // An inactive unit: no bill sells in it, so the card does not show it (menu 298's rule).
-        continue;
-      }
+    for (const [index, row] of listed.entries()) {
+      const unit = unitsById.get(row.uomId)!;
       const unitRows = priceRows.filter((price) => price.ipmUcUnitId === row.uomId);
       const answering = row.bucketId
         ? (priceRows.find((price) => price.ipmId === row.bucketId) ?? null)
         : null;
-      const headline = row.mrp === null && row.salePrice === null;
+      const key: BucketKey = { mrp: row.mrp, salePrice: row.salePrice };
       const link = unitLink({
         parentToBase: unit.parentToBase,
         toBase: unit.toBase,
         unitFactor: unit.unitFactor,
       });
-      const rowCost = answering ? num(answering.ipmCostPrice) : null;
-      const cardCost = plainStock && headline && rowCost !== null ? rowCost : row.costRate;
-      const editable = plainStock && headline && rights.editCard;
-      const key: BucketKey = { mrp: row.mrp, salePrice: row.salePrice };
+      // Owner 2026-12-21 ("follow the item card"; it replaces plan D2 / D5 / D17's Plain-stock
+      // headline limits): the Cost column is the row's OWN cost on every item and row, as the
+      // item card shows ipm_cost_price. A row with no row of its own — a stock MRP / sale price
+      // the main row answers for (priceSource MASTER with a key), or a unit nothing prices yet —
+      // starts from ITS stock cost, else nothing (menu 30's S8; never the main row's cost): what
+      // the save stores for it unless a cost is typed. The stock average stays beside it
+      // (stockAvg), shown and never written.
+      const own = answering && (row.priceSource === 'BUCKET' || isHeadlineKey(key)) ? answering : null;
+      const rowCost = own ? num(own.ipmCostPrice) : null;
+      const stockCost = stockCostWithGst(rowCosts[index]?.stockCostWot ?? null, taxPerc);
+      const cardCost = rowCost ?? stockCost ?? 0;
       rows.push({
         lineNo: rows.length + 1,
         uomId: row.uomId,
@@ -256,7 +283,8 @@ export class ItemQtyRatesService {
         costBasis: row.costBasis,
         stockAvg: row.costBasis === 'ITEM' || row.costBasis === 'MRP' ? row.costRate : null,
         rowCost,
-        rowCostWot: answering ? num(answering.ipmCostWot) : null,
+        rowCostWot: own ? num(own.ipmCostWot) : null,
+        stockCost,
         cardCost,
         profitType: answering?.ipmProfitType ?? null,
         roundOff: row.roundOff,
@@ -275,8 +303,11 @@ export class ItemQtyRatesService {
             markupPerc: value.markupPerc,
           };
         }),
-        costEditable: editable,
-        mrpEditable: editable,
+        // The item card: a cost is typed on any row, whatever the item's tracking; an MRP on any
+        // row of an item not kept by MRP (a bucket row's MRP names its stock — and on an MRP-kept
+        // item the main row's MRP would re-key it, which the item card's save refuses too).
+        costEditable: rights.editCard,
+        mrpEditable: rights.editCard && row.mrp === null && !trackMrp,
         scheduledFrom: scheduledFromOf(unitRows, key, today, caller),
       });
     }
@@ -292,6 +323,7 @@ export class ItemQtyRatesService {
         inclTax: tax?.inclTax ?? false,
         hasCess: tax?.hasCess ?? false,
         plainStock,
+        trackMrp,
         trackedAs: trackedAsOf(found.presetName),
         leftOutReason: leftOutReasonOf({
           isActive: found.isActive,
@@ -359,7 +391,7 @@ export class ItemQtyRatesService {
     }
 
     const { companyId, branchId, itemId } = dto;
-    const policy = await this.belowCostPolicy(companyId, branchId);
+    const { policy, skipMrp } = await this.priceSettings(companyId, branchId);
     const actor = resolveActor(undefined, this.requestContext.getUserId());
     const via = cardRows.length ? await this.bulk.describeOriginMenu(QTY_RATES_MENU_ID) : null;
     const confirmed = dto.confirmed === true;
@@ -370,7 +402,6 @@ export class ItemQtyRatesService {
       // 3.1 — the item, and what may be typed on it. Review R4 (2026-12-03): first, so an item
       // this company / branch cannot see answers 404 before any slab check names a company.
       const found = await this.findItemOr404(tx, companyId, branchId, itemId);
-      const plainStock = !found.presetTracks && !found.isBatchBased;
 
       // 2 — the shape that needs the named slabs.
       const stored = await this.slabService.readStoredSlabs(tx, [
@@ -405,10 +436,8 @@ export class ItemQtyRatesService {
         stored,
       );
 
-      // 3.1 (cont.) — what may be typed on the item (the item was read first, R4).
-      this.assertPlainStockFields(cardRows, plainStock, trackedAsOf(found.presetName));
-
-      // The card as it stands (read before the card is prepared: C-c needs it).
+      // The card as it stands (read before the card is prepared: C-c, the MRP check and the
+      // costs kept need it).
       const today = await this.gateway.today(tx);
       const caller: PriceCallerScope = { companyId, branchId };
       const levels = await this.gateway.levels(tx);
@@ -417,17 +446,43 @@ export class ItemQtyRatesService {
         activeLevels: levels.filter((level) => level.active).map((level) => level.level),
         levelNames: new Map(levels.map((level) => [level.level, level.name])),
       };
+      // The row of each card row's own key (the resolver's answer today here, when it is that
+      // key's row — not the main row a stock MRP with no row of its own copies from).
+      const storedOf = (row: SaveQtyRatesCardRowDto) =>
+        this.ownRowFor(
+          priceRows,
+          row.uomId,
+          { mrp: row.mrp ?? null, salePrice: row.salePrice ?? null },
+          today,
+          caller,
+        );
+
+      // 3.1 (cont.) — what may be typed on the item (the item was read first, R4). Owner
+      // 2026-12-21: the item card's rule, no Plain-stock limit — a cost on any row; an MRP on any
+      // row of an item not kept by MRP.
+      if (cardRows.some((row) => row.maxPrice !== undefined && row.maxPrice !== null)) {
+        this.assertMrpNotTyped(cardRows, {
+          trackMrp: await this.gateway.tracksMrp(tx, itemId, companyId, branchId, today),
+          trackedAs: trackedAsOf(found.presetName),
+          loadedMrp: (row) =>
+            row.mrp !== undefined && row.mrp !== null ? dec(row.mrp) : (storedOf(row)?.maxPrice ?? dec(0)),
+        });
+      }
 
       // 3.2 — the card: Change Selling Price's own checks (its 422s), nothing
       // written; only the active levels priced above 0 judged (C-a), and a cost
-      // sent back as loaded kept as stored (C-c).
+      // sent back as loaded kept as stored (C-c) — so is a cost not sent at all (2026-12-21,
+      // parked P4: bulkDtoOf sends the row's own stored cost on for it). A key with no row of
+      // its own and no cost sent starts from ITS stock cost, else 0 — menu 30's S8
+      // (keepLineCost), never the main row's cost; get-with-rates shows the same figure.
       const prepared = cardRows.length
-        ? await this.bulk.prepareBulk(tx, this.bulkDtoOf(dto, cardRows), {
+        ? await this.bulk.prepareBulk(tx, this.bulkDtoOf(dto, cardRows, storedOf), {
             actor,
             policy,
             activeLevels: ctx.activeLevels,
+            keepLineCost: true,
             keepCost: (_index, row, key) => {
-              const stored = this.storedRowFor(priceRows, row.uomId, key, today, caller);
+              const stored = this.ownRowFor(priceRows, row.uomId, key, today, caller);
               return stored && row.costPrice !== undefined && row.costPrice !== null &&
                 sameCost(dec(row.costPrice), stored.costPrice)
                 ? { costRate: stored.costPrice.toNumber(), costWot: stored.costWot.toNumber() }
@@ -450,8 +505,8 @@ export class ItemQtyRatesService {
       if (prepared) {
         problems.push(...this.cardBelowCost(prepared, sent, policy));
       }
-      // 3.3 / 3.4.
-      problems.push(...cardProblems(sent, ctx));
+      // 3.3 / 3.4 (3.3 not under inventory.skip_mrp, as the item card).
+      problems.push(...cardProblems(sent, { ...ctx, skipMrp }));
       // 3.5 — the slabs against the card after the save (C7), test fixes S1 (owner Q8,
       // 2026-12-03): the new and changed ones, and an untouched one only when its card moves.
       const cards = await this.unitCards(tx, {
@@ -464,8 +519,8 @@ export class ItemQtyRatesService {
         priceRows,
         sent,
         prepared,
-        plainStock,
         basis,
+        skipMrp,
       });
       const storedSlabs = liveSlabs.map(storedSlabOf);
       const entries = slabsJudgedNow(
@@ -644,35 +699,45 @@ export class ItemQtyRatesService {
   }
 
   /**
-   * §4.2 step 3.1 (D2 / D17): a cost is typed on Plain-stock items only, and so
-   * is an MRP — on any other item the cost comes from stock and the MRP is the
-   * bucket key. 422 COST_NOT_PLAIN_STOCK / MRP_NOT_PLAIN_STOCK.
+   * §4.2 step 3.1 — owner 2026-12-21 ("follow the item card"; replaces D2 / D5 / D17, which
+   * refused a typed cost and MRP on every item but a Plain-stock headline): a cost is typed on
+   * any row, and an MRP on any row EXCEPT on an item whose stock is kept by MRP here — a bucket
+   * row's MRP names its stock (the item card: "its MRP is fixed here"), and a typed MRP on such
+   * an item's main row would make it another MRP's price (the item card's save refuses it,
+   * ITEM_PRICE_BUCKET_CHANGED; Change Selling Price's writer would store it unkeyed). A
+   * maxPrice equal to the loaded one is not a change. 422 ITEM_QTY_PRICE_MRP_NOT_PLAIN_STOCK
+   * (its catalogue wording: the item's stock is kept by MRP, so its MRP belongs to the stock),
+   * field rates.rows.<i>.maxPrice.
    */
-  private assertPlainStockFields(
+  private assertMrpNotTyped(
     cardRows: readonly SaveQtyRatesCardRowDto[],
-    plainStock: boolean,
-    trackedAs: string,
+    item: {
+      trackMrp: boolean;
+      trackedAs: string;
+      /** The MRP the row was loaded with: its bucket's, else the stored row's (0 when none). */
+      loadedMrp: (row: SaveQtyRatesCardRowDto) => Prisma.Decimal;
+    },
   ): void {
-    if (plainStock) {
+    if (!item.trackMrp) {
       return;
     }
     const errors: InventoryErrorDetail[] = [];
     cardRows.forEach((row, index) => {
+      if (row.maxPrice === undefined || row.maxPrice === null) {
+        return;
+      }
+      if (dec(row.maxPrice).eq(item.loadedMrp(row))) {
+        return;
+      }
       const line = row.lineNo ?? index + 1;
-      if (row.costPrice !== undefined && row.costPrice !== null) {
-        errors.push({
-          field: `rates.rows.${index}.costPrice`,
-          code: ItemQtyPriceErrorCode.COST_NOT_PLAIN_STOCK,
-          message: `Line ${line}: this item is tracked as ${trackedAs}, so its cost comes from stock and can't be typed here.`,
-        });
-      }
-      if (row.maxPrice !== undefined && row.maxPrice !== null) {
-        errors.push({
-          field: `rates.rows.${index}.maxPrice`,
-          code: ItemQtyPriceErrorCode.MRP_NOT_PLAIN_STOCK,
-          message: `Line ${line}: this item is tracked as ${trackedAs}, so its MRP belongs to the stock and can't be typed here.`,
-        });
-      }
+      errors.push({
+        field: `rates.rows.${index}.maxPrice`,
+        code: ItemQtyPriceErrorCode.MRP_NOT_PLAIN_STOCK,
+        message:
+          row.mrp !== undefined && row.mrp !== null
+            ? `Line ${line}: this row is the price of the MRP ${money(dec(row.mrp))} stock, so its MRP is fixed here.`
+            : `Line ${line}: this item is tracked as ${item.trackedAs}, so its stock is kept by MRP and its MRP can't be typed here.`,
+      });
     });
     if (errors.length) {
       throwUnprocessable<InventoryErrorDetail>('These prices cannot be saved', errors);
@@ -681,17 +746,36 @@ export class ItemQtyRatesService {
 
   // ── reading the card ──────────────────────────────────────────────────────
 
-  /** The card rows as Change Selling Price saves them: this branch, from today, via menu 244. */
+  /**
+   * The card rows as Change Selling Price saves them: this branch, from today, via menu 244.
+   *
+   * Parked P4 (11-27), fixed 2026-12-21 — a row's own cost is only ever changed by a typed cost
+   * (the item card's rule). A row that sends no costPrice gets the stored cost of the row it
+   * writes over (`storedOf`, the resolver's answer) sent on for it, so `keepCost` (C-c) writes
+   * the stored cost and its w/o-tax half back exactly; it used to take the stock-first cost
+   * (with GST since 11-27), which is how a saved row's cost drifted to the stock average. A key
+   * no row prices yet sends nothing and is costed as before (the stock-first cost — the
+   * cardCost get-with-rates showed for it).
+   */
   private bulkDtoOf(
     dto: SaveItemQtyRatesDto,
     rows: readonly SaveQtyRatesCardRowDto[],
+    storedOf: (row: SaveQtyRatesCardRowDto) => StoredCardRow | null,
   ): SaveSellingPriceBulkDto {
     return {
       companyId: dto.companyId,
       branchId: dto.branchId,
       scope: 'BRANCH',
       confirmed: dto.confirmed === true,
-      rows: rows.map((row) => ({ ...row, itemId: dto.itemId })),
+      rows: rows.map((row) => {
+        const typed = row.costPrice !== undefined && row.costPrice !== null;
+        const stored = typed ? null : storedOf(row);
+        return {
+          ...row,
+          itemId: dto.itemId,
+          ...(stored ? { costPrice: stored.costPrice.toNumber() } : {}),
+        };
+      }),
       originMenuId: QTY_RATES_MENU_ID,
     } as SaveSellingPriceBulkDto;
   }
@@ -708,7 +792,10 @@ export class ItemQtyRatesService {
       const raw = prepared.dto.rows[index];
       const key: BucketKey = { mrp: candidate.mrp, salePrice: candidate.salePrice };
       const stored = this.storedRowFor(priceRows, candidate.uomId, key, today, caller);
-      const headline = key.mrp === null && key.salePrice === null;
+      const own = this.ownRowFor(priceRows, candidate.uomId, key, today, caller);
+      // A row whose MRP is its own figure, not its key: the headline, or (2026-12-21, the item
+      // card types an MRP on any such row) a sale-price bucket row.
+      const ownMrp = key.mrp === null;
       const sentCost =
         raw.costPrice !== undefined && raw.costPrice !== null ? dec(raw.costPrice) : null;
       return {
@@ -721,14 +808,15 @@ export class ItemQtyRatesService {
         // C-c: a cost equal to the stored one at 2 decimals is the stored one
         // (no By User question; prepareBulk kept the stored figures too).
         costPrice:
-          sentCost && stored && sameCost(sentCost, stored.costPrice) ? stored.costPrice : sentCost,
+          sentCost && own && sameCost(sentCost, own.costPrice) ? own.costPrice : sentCost,
         maxPrice:
-          headline && raw.maxPrice !== undefined && raw.maxPrice !== null
+          ownMrp && raw.maxPrice !== undefined && raw.maxPrice !== null
             ? dec(raw.maxPrice)
             : null,
         minPrice: raw.minPrice !== undefined && raw.minPrice !== null ? dec(raw.minPrice) : null,
         profitType: raw.profitType ?? null,
         stored,
+        ownStored: own !== null,
       };
     });
   }
@@ -744,6 +832,25 @@ export class ItemQtyRatesService {
     const unitRows = priceRows.filter((row) => row.ipmUcUnitId === uomId);
     const answer = resolveEffectivePrice(unitRows, key, today, caller);
     return answer ? storedCardRowOf(answer.row) : null;
+  }
+
+  /**
+   * 2026-12-21 — the row of THIS key only: the resolver's answer when it is the key's own row
+   * (a bucket's, or the headline for the headline key), else null — a stock MRP / sale price
+   * with no row of its own is not costed from the main row (menu 30's S8).
+   */
+  private ownRowFor(
+    priceRows: Awaited<ReturnType<ItemQtyRatesGateway['priceRows']>>,
+    uomId: string,
+    key: BucketKey,
+    today: string,
+    caller: PriceCallerScope,
+  ) {
+    const unitRows = priceRows.filter((row) => row.ipmUcUnitId === uomId);
+    const answer = resolveEffectivePrice(unitRows, key, today, caller);
+    return answer && (answer.source === 'BUCKET' || isHeadlineKey(key))
+      ? storedCardRowOf(answer.row)
+      : null;
   }
 
   /** Change Selling Price's below-cost verdicts as the form's problems. */
@@ -779,8 +886,9 @@ export class ItemQtyRatesService {
 
   /**
    * §4.2 step 3.5 — each active unit's card after the save (and, S1, before it): the row it stands
-   * on (headline, else the dearest bucket), the sent row for it, and the cost
-   * basis — the prepared row's own, else /stock/price-bulk's (one read for all).
+   * on (headline, else the dearest bucket), the sent row for it, and rule A3's stock cost
+   * (2026-12-21: a slab is judged below cost as the card rows are — the higher of the row's
+   * cost and the stock cost) — the prepared row's, else loadRowCosts' (one read for all).
    */
   private async unitCards(
     tx: Prisma.TransactionClient,
@@ -794,8 +902,9 @@ export class ItemQtyRatesService {
       priceRows: Awaited<ReturnType<ItemQtyRatesGateway['priceRows']>>;
       sent: readonly SentCardRow[];
       prepared: PreparedBulkSave | null;
-      plainStock: boolean;
       basis: SlabCard['basis'];
+      /** inventory.skip_mrp: a row's own MRP is no slab ceiling (an MRP bucket's still is). */
+      skipMrp: boolean;
     },
   ): Promise<Map<string, { card: SlabCard; before: SlabCard; unitName: string | null }>> {
     const plans = args.units.map((unit) => {
@@ -819,20 +928,21 @@ export class ItemQtyRatesService {
           args.companyId,
           args.branchId,
           undefined,
-          // The stock-first cost WITH GST (2026-11-27, stockFirstCostRate) on the card's own tax.
+          // The stock cost WITH GST (stockCostWithGst) on the card's own tax.
           new Map([[args.itemId, { taxPerc: args.basis.taxPerc.toNumber() }]]),
         )
       : [];
     const cards = new Map<string, { card: SlabCard; before: SlabCard; unitName: string | null }>();
     plans.forEach((plan) => {
-      const costBasisRate = plan.sentRow
-        ? (args.prepared?.costs[plan.sentRow.index]?.costRate ?? 0)
-        : (costs[needCost.indexOf(plan)]?.costRate ?? 0);
+      const rowCost = plan.sentRow
+        ? args.prepared?.costs[plan.sentRow.index]
+        : costs[needCost.indexOf(plan)];
+      const stockCost = stockCostWithGst(rowCost?.stockCostWot ?? null, args.basis.taxPerc);
       const input = {
         stored: plan.standing ? storedCardRowOf(plan.standing.row) : null,
         key: plan.key,
-        plainStock: args.plainStock,
-        costBasisRate: dec(costBasisRate),
+        stockCost: stockCost === null ? null : dec(stockCost),
+        skipMrp: args.skipMrp,
         inclTax: args.basis.inclTax,
         taxPerc: args.basis.taxPerc,
       };
@@ -865,14 +975,21 @@ export class ItemQtyRatesService {
     return item;
   }
 
-  /** inventory.below_cost_price through the resolver (restrict / warning / allow), as menu 30 reads it. */
-  private async belowCostPolicy(companyId: string, branchId: string): Promise<BelowCostPolicy> {
+  /**
+   * inventory.below_cost_price through the resolver (restrict / warning / allow), as menu 30
+   * reads it, and (2026-12-21) inventory.skip_mrp from the same read — the item card skips its
+   * MRP ceiling under it.
+   */
+  private async priceSettings(
+    companyId: string,
+    branchId: string,
+  ): Promise<{ policy: BelowCostPolicy; skipMrp: boolean }> {
     const effective = await this.appSettingValueService.resolveEffective({
       companyId,
       branchId,
       deviceId: this.requestContext.getDeviceId() ?? undefined,
       userId: this.requestContext.getUserId() ?? undefined,
     });
-    return resolveBelowCostPolicy(effective);
+    return { policy: resolveBelowCostPolicy(effective), skipMrp: resolveSkipMrp(effective) };
   }
 }

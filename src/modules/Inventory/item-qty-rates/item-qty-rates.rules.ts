@@ -178,14 +178,22 @@ export interface SentCardRow {
   key: BucketKey;
   /** Levels sent; an absent level keeps its stored price. */
   levels: ReadonlyArray<{ level: number; price: Dec }>;
-  /** Typed cost (Plain stock), else null. */
+  /**
+   * The row's cost for this save: typed, else (2026-12-21) the stored cost of the row it writes
+   * over, sent on for it (a cost not typed is never changed); null only for a key no row prices.
+   */
   costPrice: Dec | null;
-  /** Typed MRP (Plain-stock headline), else null. */
+  /** Typed MRP on a row not keyed by an MRP (headline, sale-price bucket), else null. */
   maxPrice: Dec | null;
   minPrice: Dec | null;
   profitType: string | null;
   /** The row the save writes over or copies from (the resolver's answer today), else null. */
   stored: StoredCardRow | null;
+  /**
+   * `stored` is the row of THIS key (false: a stock MRP / sale price with no row of its own,
+   * whose new row starts from the main row's prices — not its cost, 2026-12-21 / S8).
+   */
+  ownStored: boolean;
 }
 
 /** Levels 1–4 after the save: sent, else stored, else 0. */
@@ -201,6 +209,12 @@ export interface CardCheckContext {
   activeLevels: readonly number[];
   /** Level → name, for the messages. */
   levelNames: ReadonlyMap<number, string>;
+  /**
+   * 2026-12-21 — `inventory.skip_mrp` on (the company prints no MRP): a price above a row's own
+   * MRP is not refused, as the item card skips its MRP ceiling. An MRP bucket's MRP still binds
+   * (it is the stock's printed MRP; ck_ipm_not_above_mrp refuses the card row anyway).
+   */
+  skipMrp?: boolean;
 }
 
 function who(row: Pick<SentCardRow, 'lineNo' | 'unitName'>): string {
@@ -213,12 +227,15 @@ function levelName(ctx: CardCheckContext, level: number): string {
 
 /**
  * §4.2 steps 3.3 and 3.4 — the card checks /stock/price-bulk does not make:
- *   3.3 a HEADLINE row's prices (active levels in use) above its MRP after the
+ *   3.3 a row whose MRP is its own figure — the HEADLINE, and since 2026-12-21 (the item
+ *       card types an MRP on any row not keyed by one, and judges every row against it) a
+ *       sale-price bucket row — its prices (active levels in use) above its MRP after the
  *       save — the typed maxPrice, else the stored ipm_max_price; 0 = none —
- *       refuse ITEM_QTY_PRICE_ABOVE_MRP (price-bulk checks a bucket's MRP only, F5);
+ *       refuse ITEM_QTY_PRICE_ABOVE_MRP (price-bulk checks an MRP bucket's MRP only, F5);
+ *       Not under inventory.skip_mrp (2026-12-21, as the item card).
  *   3.4 a unit whose Rule after the save is By User, whose cost changed
- *       (typed ≠ stored ipm_cost_price) while every active level keeps its stored
- *       price — ask ITEM_QTY_PRICE_BY_USER_PRICES_KEPT.
+ *       (typed ≠ its own row's stored ipm_cost_price) while every active level keeps its
+ *       stored price — ask ITEM_QTY_PRICE_BY_USER_PRICES_KEPT.
  */
 export function cardProblems(
   rows: readonly SentCardRow[],
@@ -227,7 +244,7 @@ export function cardProblems(
   const out: QtyRatesProblem[] = [];
   for (const row of rows) {
     const prices = pricesAfter(row);
-    if (isHeadlineKey(row.key)) {
+    if (row.key.mrp === null && !ctx.skipMrp) {
       const mrp = row.maxPrice ?? row.stored?.maxPrice ?? ZERO;
       if (mrp.gt(0)) {
         for (const level of ctx.activeLevels) {
@@ -257,6 +274,7 @@ export function cardProblems(
     if (
       profitType === BY_USER &&
       stored &&
+      row.ownStored &&
       row.costPrice !== null &&
       !row.costPrice.eq(stored.costPrice) &&
       ctx.activeLevels.every((level) => prices[level - 1].eq(stored.prices[level - 1]))
@@ -291,29 +309,41 @@ export interface UnitCardInput {
   key: BucketKey;
   /** The card row sent for this unit and key, else null. */
   sent: SentCardRow | null;
-  plainStock: boolean;
-  /** /stock/price-bulk's cost for this unit and key (stock first) — what Quick Rate shows. */
-  costBasisRate: Dec;
+  /**
+   * Rule A3's stock cost for this unit and key, WITH GST (stockCostWithGst over
+   * loadRowCosts' stockCostWot: this MRP's landing cost, else the branch average; null on an
+   * MRP-kept item's main row — S7 — and for an MRP with no lot — U2). Null = none.
+   */
+  stockCost: Dec | null;
+  /** inventory.skip_mrp on: a row's OWN MRP is no ceiling (an MRP bucket's still is). */
+  skipMrp: boolean;
   inclTax: boolean;
   taxPerc: Dec;
 }
 
 /**
  * §4.2 step 3.5 — a unit's card AFTER the save: the level prices (sent over
- * stored), the cost (the typed costPrice; else on Plain stock the row's own
- * stored cost; else price-bulk's cost basis), the MRP (a bucket's own; else the
- * typed maxPrice, else the stored) and the Min.
+ * stored), the cost a slab is judged below against, the MRP (a bucket's own; else
+ * the typed maxPrice, else the stored — none under skip_mrp) and the Min.
+ *
+ * The cost (2026-12-21) is judged exactly as the card rows are (Change Selling Price's
+ * rule A3): the HIGHER of the row's own cost — the typed / sent costPrice, else the stored
+ * row's — and the stock cost; 0 with neither.
  */
 export function unitCardAfter(input: UnitCardInput): SlabCard {
   const { stored, sent } = input;
   const prices = sent
     ? pricesAfter(sent)
     : ((stored?.prices ?? [ZERO, ZERO, ZERO, ZERO]) as [Dec, Dec, Dec, Dec]);
-  const cost =
-    sent?.costPrice ??
-    (input.plainStock ? (stored ? stored.costPrice : input.costBasisRate) : input.costBasisRate);
+  const own = sent?.costPrice ?? stored?.costPrice ?? null;
+  const stock = input.stockCost;
+  const cost = Prisma.Decimal.max(own ?? ZERO, stock ?? ZERO);
   const mrp =
-    input.key.mrp !== null ? dec(input.key.mrp) : (sent?.maxPrice ?? stored?.maxPrice ?? ZERO);
+    input.key.mrp !== null
+      ? dec(input.key.mrp)
+      : input.skipMrp
+        ? ZERO
+        : (sent?.maxPrice ?? stored?.maxPrice ?? ZERO);
   return {
     prices,
     hasPriceRow: stored !== null || sent !== null,

@@ -35,8 +35,17 @@ export interface QtyRatesItem {
   /** item_incl_tax — the card's tax footing (slab ₹ amounts are moved to it). */
   inclTax: boolean;
   hasCess: boolean;
-  /** No preset tracking batch / MRP / sale price / serial and no old batch tick (menu 298's rule). */
+  /**
+   * No preset tracking batch / MRP / sale price / serial and no old batch tick (menu 298's rule).
+   * A label only since 2026-12-21 (owner: "follow the item card"): it no longer decides what is
+   * typed — the cost is typed on every row, the MRP on every row of an item not kept by MRP.
+   */
   plainStock: boolean;
+  /**
+   * 2026-12-21 — the item's stock is kept per MRP at this company and branch today (the
+   * effective stock track policy): no row's MRP is typed (`mrpEditable` false on every row).
+   */
+  trackMrp: boolean;
   /** The effective preset's name, else "Plain stock". */
   trackedAs: string;
   /** Menu 298's leftOutReasonOf: null | INACTIVE | NOT_PLAIN_STOCK | OLD_BATCH_TICK. */
@@ -111,12 +120,24 @@ export interface QtyRatesUnit {
    * (1 + GST %) (2026-11-27, stockFirstCostRate). Shown, never written.
    */
   stockAvg: number | null;
-  /** The answering row's own ipm_cost_price / ipm_cost_wot; null with no row. */
+  /**
+   * The row's OWN ipm_cost_price / ipm_cost_wot: its bucket's row, or the headline for the main
+   * row; null when it has no row of its own (a stock MRP / sale price the main row answers for —
+   * priceSource MASTER with a key — or a unit nothing prices). 2026-12-21.
+   */
   rowCost: number | null;
   rowCostWot: number | null;
   /**
-   * The cost the Cost column shows and the slab check judges by: rowCost on a
-   * Plain-stock headline row, else costRate (what Quick Rate shows).
+   * Rule A3's stock cost for this row WITH GST (stockCostWithGst): this MRP's landing cost, else
+   * the branch average; null on an MRP-kept item's main row (S7) and for an MRP with no lot (U2).
+   * Below cost is judged on the higher of the row's cost and this, as menu 30 judges it.
+   */
+  stockCost: number | null;
+  /**
+   * The item card's cost (owner 2026-12-21: "follow the item card"): the cost the Cost column
+   * shows and the level markups are against — the row's own ipm_cost_price (rowCost) on any item
+   * and any row; with no row of its own, its stockCost, else 0 (menu 30's S8: never the main
+   * row's cost). What a save stores for the row unless a cost is typed.
    */
   cardCost: number;
   profitType: string | null;
@@ -124,8 +145,13 @@ export interface QtyRatesUnit {
   minPrice: number;
   /** Levels 1–4 (inactive ones too: the screen hides them). */
   levels: QtyRatesUnitLevel[];
-  /** plainStock && headline row && rights.editCard. */
+  /** rights.editCard — the cost is typed on every row, whatever the item's tracking (item card). */
   costEditable: boolean;
+  /**
+   * rights.editCard and the item is not kept by MRP here (`item.trackMrp`): an MRP bucket row's
+   * MRP names its stock, and the main row's MRP of an MRP-kept item is not typed either (the
+   * item card's save refuses it, ITEM_PRICE_BUCKET_CHANGED).
+   */
   mrpEditable: boolean;
   /** `YYYY-MM-DD` — a later dated row takes over that day; null when none. */
   scheduledFrom: string | null;

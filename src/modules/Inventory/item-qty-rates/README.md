@@ -38,18 +38,20 @@ card checks, the set of slabs judged (C7) and the problem list.
 `data = { item, rights, belowCostPolicy, today, levels, units, slabs }`.
 
 - `item`: `plainStock` = no preset tracking batch / MRP / sale price / serial and no old batch
-  tick (menu 298's rule); `leftOutReason` null | INACTIVE | NOT_PLAIN_STOCK | OLD_BATCH_TICK.
+  tick (menu 298's rule); `leftOutReason` null | INACTIVE | NOT_PLAIN_STOCK | OLD_BATCH_TICK —
+  labels only since 2026-12-21; `trackMrp` = the item's stock is kept per MRP at this company /
+  branch today (the effective track policy, `readBucketTrackFlags`).
 - `rights`: 244 view / createSlab / editSlab / deleteSlab, `editCard` = menu 30 EDIT,
   `allBranchSlab` = `isHqUserType`.
 - `levels`: the ACTIVE levels 1–4 of `fixed.price_levels` (name, short).
 - `units`: the `/stock/price-bulk` grid rows of the item (one per ACTIVE unit × live bucket at
   this branch; the headline when the item tracks none), each with the unit chain
   (`parentUomId`, `unitsPerParent`, `factorsAgree`), `stockAvg` (costRate when it is a stock
-  figure), `rowCost` / `rowCostWot` (the answering row's own), `cardCost` (rowCost on a
-  Plain-stock headline row, else costRate — the Cost column, and what slabs are judged by),
-  `profitType`, `levels` (price, w/o tax, markup against cardCost), `costEditable` /
-  `mrpEditable` (Plain-stock headline row and menu 30 EDIT) and `scheduledFrom` (a later row
-  takes over that day).
+  figure), `rowCost` / `rowCostWot` (the answering row's own), `cardCost` (the item card's
+  cost: rowCost whenever a row answers, any item and row; costRate only when none does — the Cost
+  column, and what markups and slabs use), `profitType`, `levels` (price, w/o tax, markup against
+  cardCost), `costEditable` (menu 30 EDIT, every row) / `mrpEditable` (menu 30 EDIT and
+  `trackMrp` false) and `scheduledFrom` (a later row takes over that day).
 - `slabs`: every live slab of the item, all scopes, as `/item-qty-prices/get` answers them.
 
 ## save-with-rates, in this order
@@ -63,10 +65,12 @@ card checks, the set of slabs judged (C7) and the problem list.
    → 400 `_ITEM_MISMATCH`; a level not blank / active 1–4 → 422 `_LEVEL_NOT_SELLING`; a slab for
    all branches from a non-HQ user type → 403 `_CHAIN_HQ_ONLY`; a non-HQ user type saving or
    deleting a slab of another branch than its logged-in one → 403 `_OTHER_BRANCH` (D16).
-3. **Checks, nothing written**: `costPrice` / `maxPrice` on an item that is not Plain stock → 422
-   `_COST_NOT_PLAIN_STOCK` / `_MRP_NOT_PLAIN_STOCK`; `prepareBulk` (this branch, from today,
+3. **Checks, nothing written**: a `maxPrice` other than the loaded one on an item kept by MRP
+   (a bucket row, or its main row) → 422 `_MRP_NOT_PLAIN_STOCK` (field `rates.rows.<i>.maxPrice`);
+   a cost is typed on any row; `prepareBulk` (this branch, from today,
    `originMenuId` 244: its own 422 `STOCK_PRICE_*`, below cost thrown under `restrict`); a
-   headline's prices above its MRP after the save (typed `maxPrice`, else stored; 0 = none) → 422
+   headline's (since 2026-12-21 also a sale-price bucket row's) prices above its MRP after the
+   save (typed `maxPrice`, else stored; 0 = none) → 422
    `ITEM_QTY_PRICE_ABOVE_MRP`; a By User unit whose cost changed and prices did not → ask
    `_BY_USER_PRICES_KEPT`; then every live, active slab in force today or later at this company /
    branch (stored, with the sent changes over it, plus the new ones, minus the deleted ones) at its
@@ -139,6 +143,32 @@ is no row token (C5): the Price Change Log shows both if two people collide.
 **Offline.** Card rows are BRANCH scope (each branch its own row, `ex_ipm_overlap` keyed by
 branch). A slab for all branches needs head office (Q9), so two branches cannot both create one
 offline. No numbering.
+
+Item card method (owner 2026-12-21, "have to follow the same method as like item card only") —
+replaces plan D2 / D5 / D17's Plain-stock limits:
+- **Cost column = the row's own cost.** `cardCost` is the row's OWN `ipm_cost_price` (its bucket's
+  row, or the headline for the main row) on every item and row (plain, MRP-kept, batch, old batch
+  tick). `stockAvg` stays beside it, shown only. Markups use `cardCost`.
+- **A key with no row of its own (S8).** A stock MRP the main row answers for (priceSource MASTER
+  with an `mrp`), or a unit nothing prices: `rowCost` null, `cardCost` = its `stockCost` (this
+  MRP's landing cost, else the branch average, WITH GST), else 0 — never the main row's cost. The
+  save sends no cost for it (`ownRowFor`) and sets `keepLineCost`, so prepareBulk stores the same
+  stock cost (menu 30's S8); `keepCost` (C-c) keeps figures only of the key's own row.
+- **Slab below cost = rule A3.** `unitCardAfter`'s cost is the HIGHER of the row's own cost
+  (typed, else stored) and the stock cost (`loadRowCosts`' `stockCostWot` → `stockCostWithGst`;
+  none on an MRP-kept item's main row — S7 — or an MRP with no lot — U2), as the card rows are
+  judged.
+- **`inventory.skip_mrp`.** On: 3.3 (a price above a row's own MRP) is not judged and a row's own
+  MRP is no slab ceiling, as the item card skips its MRP check; an MRP bucket's MRP still binds.
+- **Typed on any row.** `costEditable` = menu 30 EDIT; `mrpEditable` = menu 30 EDIT and not
+  `trackMrp` (a bucket row's MRP names its stock; an MRP-kept item's main row would re-key —
+  the item card's save refuses that too, `ITEM_PRICE_BUCKET_CHANGED`).
+  `ITEM_QTY_PRICE_COST_NOT_PLAIN_STOCK` is no longer thrown (catalogue row kept);
+  `_MRP_NOT_PLAIN_STOCK` now only for a changed MRP on an MRP-kept item.
+- **A cost changes only when typed (parked P4).** A card row that sends no `costPrice` gets the
+  stored cost of the row it writes over sent on for it (`bulkDtoOf`), so C-c writes it back
+  exactly; it used to take the stock-first cost, which is how saved rows drifted to the stock
+  average. A key with no row of its own: see S8 above.
 
 ## Open
 
