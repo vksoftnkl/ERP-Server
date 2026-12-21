@@ -46,7 +46,8 @@ if ss -ltnH "sport = :$PORT" 2>/dev/null | grep -q .; then
   echo
   ss -ltnpH "sport = :$PORT" 2>/dev/null
   echo
-  echo "To stop it: close its window, or run:  pkill -x erp-server"
+  echo "To stop it: close its window (or press Ctrl+C in it)."
+  echo "If it runs as the $SERVICE service:  sudo systemctl stop $SERVICE"
   pause; exit 1
 fi
 

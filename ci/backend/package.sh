@@ -32,6 +32,9 @@
 #                  cross build (ci/backend/release-local.sh): node_modules must come from
 #                  `npm ci --omit=dev --os=win32 --cpu=x64` with PRISMA_CLI_BINARY_TARGETS=windows
 #   NODE_EXE       the Windows node.exe to ship; required for win-x64 built on Linux
+#   NODE_BIN       the Linux node to ship in a linux-x64 package (default: the node running
+#                  this script). release-local.sh passes the nodejs.org build: a distro or
+#                  NodeSource node may need libraries the target PC does not have
 #   ERP_EXE        optional: an erp-server.exe (scripts/build-exe.js win) to ship beside
 #                  node.exe; check-package then requires it
 #   OUT_DIR        default: release
@@ -108,7 +111,11 @@ elif [[ $plat == win ]]; then
   [[ -f "${NODE_EXE:-}" ]] || die "NODE_EXE (a Windows node.exe) is required to build $target on $os"
   cp "$NODE_EXE" "$stage/node.exe"
 else
-  cp "$node_bin" "$stage/node"
+  if [[ -n "${NODE_BIN:-}" ]]; then
+    [[ -x "$NODE_BIN" ]] || die "NODE_BIN $NODE_BIN is not an executable file"
+    node_bin="$NODE_BIN"
+  fi
+  install -m 755 "$node_bin" "$stage/node"
 fi
 if [[ "${PACKAGE_MOVE:-0}" == 1 ]]; then
   mv dist node_modules "$stage/"

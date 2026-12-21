@@ -1,6 +1,9 @@
 #!/bin/bash
 # Makes the ERP server start automatically when this PC boots, before anyone
 # logs in. It runs in the background as the systemd service "erp-server".
+# The server is "./node dist/src/main.js" when both are in this folder (the
+# Ubuntu install folder), else the single-file ./erp-server. When the Ubuntu
+# firewall (ufw) is on, it also opens the server's port for the other PCs.
 #
 #   sudo ./install-service.sh                 install (or update) and start it now
 #   sudo ./install-service.sh --user NAME     run the server as NAME (default: the
@@ -74,7 +77,13 @@ if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
   echo "This PC does not use systemd, so the service cannot be installed." >&2; exit 1
 fi
 
-for f in erp-server erp-server-service.sh; do
+# The same choice erp-server-service.sh makes.
+if [ -f "$DIR/node" ] && [ -f "$DIR/dist/src/main.js" ]; then
+  SERVER=node; NEEDED="node erp-server-service.sh"
+else
+  SERVER=erp-server; NEEDED="erp-server erp-server-service.sh"
+fi
+for f in $NEEDED; do
   if [ ! -f "$DIR/$f" ]; then echo "$DIR/$f is missing." >&2; exit 1; fi
   chmod 755 "$DIR/$f"
 done
@@ -82,8 +91,8 @@ if [ ! -f "$DIR/.env" ]; then
   echo "$DIR/.env is missing. Copy .env.example to .env and fill in the CHANGE_ME values first." >&2
   exit 1
 fi
-if ! runuser -u "$RUN_USER" -- test -r "$DIR/.env" -a -x "$DIR/erp-server" -a -w "$DIR"; then
-  echo "User \"$RUN_USER\" cannot read .env, run erp-server or write logs in $DIR." >&2
+if ! runuser -u "$RUN_USER" -- test -r "$DIR/.env" -a -x "$DIR/$SERVER" -a -w "$DIR"; then
+  echo "User \"$RUN_USER\" cannot read .env, run $SERVER or write logs in $DIR." >&2
   echo "Fix the folder permissions, or pass --user with the folder's owner." >&2
   exit 1
 fi
@@ -98,9 +107,10 @@ SCHEME=http; [ "$(env_value HTTPS_ENABLED)" = true ] && SCHEME=https
 HEALTH_URL="$SCHEME://127.0.0.1:$PORT/$PREFIX/v$VERSION/health"
 
 # A copy started by hand from this folder (double-click or start-erp-server.sh)
-# holds the port, so stop it and let the service take over.
+# holds the port, so stop it and let the service take over. Only a node or
+# erp-server whose working folder is this one: other node programs are left alone.
 for proc in /proc/[0-9]*; do
-  [ "$(cat "$proc/comm" 2>/dev/null)" = erp-server ] || continue
+  [ "$(cat "$proc/comm" 2>/dev/null)" = "$SERVER" ] || continue
   [ "$(readlink "$proc/cwd" 2>/dev/null)" = "$DIR" ] || continue
   pid=${proc#/proc/}
   if [ "$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null)" = "$pid" ]; then continue; fi
@@ -139,6 +149,10 @@ polkit.addRule(function (action, subject) {
 EOF
   chmod 644 "$POLKIT_RULE"
 fi
+# The Ubuntu firewall is off on a new install; when it is on, other PCs need the port.
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+  ufw allow "$PORT/tcp" comment 'ERP server' >/dev/null && echo "Firewall (ufw): TCP port $PORT is open."
+fi
 systemctl daemon-reload
 systemctl enable "$SERVICE" >/dev/null 2>&1 || { echo "systemctl enable $SERVICE failed." >&2; exit 1; }
 systemctl restart "$SERVICE"
@@ -168,7 +182,7 @@ cat <<EOF
   Live log:   journalctl -u $SERVICE -f
   Stop:       sudo systemctl stop $SERVICE
   Start:      sudo systemctl start $SERVICE
-  Restart:    sudo systemctl restart $SERVICE    (after changing .env or the exe)
+  Restart:    sudo systemctl restart $SERVICE    (after changing .env or the server files)
   Remove:     sudo $DIR/uninstall-service.sh
 EOF
 [ "$ok" -eq 1 ]

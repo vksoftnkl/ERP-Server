@@ -13,9 +13,15 @@ if [ ! -f "$UNIT_FILE" ]; then
   echo "The $SERVICE service is not installed."; exit 0
 fi
 
+DIR=$(dirname "$(readlink -f "$0")")
 systemctl disable --now "$SERVICE" >/dev/null 2>&1
 rm -f "$UNIT_FILE" "/etc/polkit-1/rules.d/50-$SERVICE.rules"
 systemctl daemon-reload
 systemctl reset-failed "$SERVICE" >/dev/null 2>&1
+# The port install-service.sh opened in the Ubuntu firewall, when it is on.
+PORT=$(grep -E '^PORT=' "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '[:space:]"'\'''); PORT=${PORT:-3011}
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+  ufw delete allow "$PORT/tcp" >/dev/null 2>&1 && echo "Firewall (ufw): closed TCP port $PORT."
+fi
 echo "Removed the $SERVICE service. The server no longer starts at boot."
-echo "To run it by hand: $(dirname "$(readlink -f "$0")")/start-erp-server.sh"
+echo "To run it by hand: $DIR/start-erp-server.sh"

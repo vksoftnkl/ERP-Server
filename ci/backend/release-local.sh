@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the Windows backend zip on THIS PC and upload it to the update server, without
-# GitHub Actions. The same steps as .github/workflows/release.yml (guard, typecheck, unit
+# Build the backend zips (win-x64 AND linux-x64, one build number) on THIS PC and upload
+# them to the update server, without GitHub Actions. The same steps as .github/workflows/release.yml (guard, typecheck, unit
 # tests, build without maps, zip, content check, sha256, upload through the VPS gate), run
 # in a throwaway git worktree of HEAD: your working tree, its dist/ and node_modules/ are
 # never touched, and uncommitted changes are NOT in the zip.
@@ -34,6 +34,12 @@
 #                                            V8 bytecode is rejected on Windows)
 # Linux-only engines are removed, and check-package.mjs --platform win proves every Windows
 # piece is in the zip.
+#
+# The linux-x64 zip (the Ubuntu install, /opt/vknex, updated by vknex-update) is a native
+# build: npm ci --omit=dev here, node from the nodejs.org linux-x64 tarball (sha256-checked).
+# latest.json then names both: the Windows zip at the top (older updaters read only that) and
+# "packages": { "win-x64", "linux-x64" }. ci/backend/ubuntu-folder.sh makes the Ubuntu install
+# folder from the linux-x64 zip.
 set -euo pipefail
 
 die() { echo "release-local: ERROR: $*" >&2; exit 1; }
@@ -95,7 +101,7 @@ gate() {
 # ---------------------------------------------------------------- 1. what is being released
 step "1/8 commit and tools"
 cd "$repo"
-for tool in git node npm npx curl zip sha256sum ssh flock; do
+for tool in git node npm npx curl zip sha256sum ssh flock tar; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 branch="$(git rev-parse --abbrev-ref HEAD)"
@@ -182,8 +188,43 @@ maps="$(find dist -name '*.map' -type f | head -n 5)"
 [[ -z "$maps" ]] || die "source maps in dist/: $maps"
 BUILD="$build" COMMIT="$commit" VERSION="$version" node "$ci/write-package-files.mjs"
 
-# ---------------------------------------------------------------- 6. Windows runtime
-step "6/8 Windows production dependencies + node.exe + erp-server.exe"
+# ---------------------------------------------------------------- 6a. Linux runtime + zip
+step "6a/8 linux-x64: production dependencies, node, package"
+npm ci --omit=dev --no-audit --no-fund --loglevel=error
+[[ -f node_modules/prisma/build/index.js ]] || die "the Prisma CLI is missing from the Linux production install"
+ls node_modules/.prisma/client/libquery_engine-debian-openssl-3.0.x.so.node >/dev/null ||
+  die "the Prisma query engine for Ubuntu (debian-openssl-3.0.x) is missing"
+ls node_modules/@prisma/engines/schema-engine-debian-openssl-3.0.x >/dev/null ||
+  die "the Prisma schema engine for Ubuntu is missing (migrate deploy needs it)"
+# A local compile is built against THIS PC's glibc and may not load on an older Ubuntu;
+# msgpackr uses its prebuilt linux-x64 package instead.
+rm -rf node_modules/msgpackr-extract/build
+node_tar="$work/node-v$node_want-linux-x64.tar.xz"
+node_tar_sum="$(curl -fsSL "https://nodejs.org/dist/v$node_want/SHASUMS256.txt" |
+  awk -v f="node-v$node_want-linux-x64.tar.xz" '$2 == f { print $1 }')" ||
+  die "cannot read SHASUMS256.txt for node v$node_want from nodejs.org"
+[[ "$node_tar_sum" =~ ^[0-9a-f]{64}$ ]] || die "nodejs.org lists no linux-x64 tarball for v$node_want"
+if [[ ! -f "$node_tar" ]] || [[ "$(sha256sum "$node_tar" | cut -d' ' -f1)" != "$node_tar_sum" ]]; then
+  note "downloading node-v$node_want-linux-x64.tar.xz"
+  curl -fsSL -o "$node_tar.tmp" "https://nodejs.org/dist/v$node_want/node-v$node_want-linux-x64.tar.xz"
+  [[ "$(sha256sum "$node_tar.tmp" | cut -d' ' -f1)" == "$node_tar_sum" ]] ||
+    { rm -f "$node_tar.tmp"; die "the node tarball does not match the sha256 nodejs.org publishes"; }
+  mv -f "$node_tar.tmp" "$node_tar"
+fi
+node_linux_dir="$work/node-v$node_want-linux-x64"
+rm -rf "$node_linux_dir" && mkdir -p "$node_linux_dir"
+tar -xJf "$node_tar" -C "$node_linux_dir" --strip-components=2 "node-v$node_want-linux-x64/bin/node"
+[[ "$("$node_linux_dir/node" -v)" == "v$node_want" ]] || die "the downloaded linux-x64 node does not run here"
+note "node v$node_want linux-x64 sha256 ok"
+BUILD="$build" COMMIT="$commit" VERSION="$version" TARGET=linux-x64 NODE_BIN="$node_linux_dir/node" \
+  OUT_DIR="$out" bash "$ci/package.sh"
+linux_name="vknex-backend-$version-b$build-linux-x64"
+linux_zip="$out/$linux_name.zip"
+rm -rf "${out:?}/$linux_name"
+[[ -f "$linux_zip" && -f "$linux_zip.sha256" ]] || die "package.sh made no $linux_zip"
+
+# ---------------------------------------------------------------- 6b. Windows runtime
+step "6b/8 Windows production dependencies + node.exe + erp-server.exe"
 PRISMA_CLI_BINARY_TARGETS=windows npm ci --omit=dev --os=win32 --cpu=x64 --no-audit --no-fund --loglevel=error
 # (package.sh drops the Linux Prisma engines from a win-x64 zip.)
 rm -rf node_modules/msgpackr-extract/build # a Linux compile, if npm made one; the win32 prebuild is used
@@ -216,22 +257,22 @@ rm -rf "${out:?}/$name" # the unzipped staging folder; the zip + .sha256 stay
 
 # ---------------------------------------------------------------- 8. upload
 step "8/8 upload"
-size_mb=$(( $(wc -c <"$zip") / 1048576 ))
+size_mb=$(( ( $(wc -c <"$zip") + $(wc -c <"$linux_zip") ) / 1048576 ))
 if (( ! upload )); then
-  note "upload SKIPPED (--no-upload). Zip: $zip ($size_mb MB)"
+  note "upload SKIPPED (--no-upload). Zips: $zip, $linux_zip ($size_mb MB)"
   exit 0
 fi
 if (( ! yes )); then
-  read -r -p "Upload build $build ($size_mb MB) to $VPS_HOST:$UPLOAD_DIR? [y/N] " answer || answer=""
-  [[ "$answer" == [yY]* ]] || { note "not uploaded. Zip: $zip"; exit 0; }
+  read -r -p "Upload build $build (win-x64 + linux-x64, $size_mb MB) to $VPS_HOST:$UPLOAD_DIR? [y/N] " answer || answer=""
+  [[ "$answer" == [yY]* ]] || { note "not uploaded. Zips: $zip, $linux_zip"; exit 0; }
 fi
 VPS_SSH_KEY="$(cat "$VPS_SSH_KEY_FILE")" VPS_KNOWN_HOSTS="$(cat "$VPS_KNOWN_HOSTS_FILE")" \
   VPS_HOST="$VPS_HOST" VPS_PORT="$VPS_PORT" VPS_USER="$VPS_USER" \
   UPLOAD_DIR="$UPLOAD_DIR" PUBLIC_BASE_URL="$PUBLIC_BASE_URL" \
-  ZIP="$zip" BUILD="$build" VERSION="$version" COMMIT="$commit" HAS_MIGRATIONS="$has_migrations" \
+  ZIP="$zip" ZIP_LINUX="$linux_zip" BUILD="$build" VERSION="$version" COMMIT="$commit" HAS_MIGRATIONS="$has_migrations" \
   bash "$ci/publish.sh"
 git -C "$repo" tag "backend-build-$build" "$commit" 2>/dev/null &&
   note "tagged backend-build-$build here (to share it: git push origin backend-build-$build)"
 mins=$(( (SECONDS - started) / 60 ))
-printf '\nrelease-local: DONE in %d min. Build %s is on the server:\n  %s/builds/%s.zip\n' \
-  "$mins" "$build" "${PUBLIC_BASE_URL%/}" "$name"
+printf '\nrelease-local: DONE in %d min. Build %s is on the server:\n  %s/builds/%s.zip\n  %s/builds/%s.zip\n' \
+  "$mins" "$build" "${PUBLIC_BASE_URL%/}" "$name" "${PUBLIC_BASE_URL%/}" "$linux_name"

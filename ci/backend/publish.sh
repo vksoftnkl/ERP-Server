@@ -9,6 +9,7 @@
 #   5. commit <zip> <sha256>   the SERVER hashes the .part: a mismatch deletes it and
 #                              fails the job (F9); a match renames it to builds/<zip>
 #                              and writes builds/<zip>.sha256
+#                              (4-5 run for each zip: the Windows one, then the Linux one)
 #   6. put-release <build>     releases/b<build>.json
 #   7. put-latest              latest.json (tmp + rename), ALWAYS last
 #   8. latest                  read back: it must name this build and sha256
@@ -20,7 +21,11 @@
 #   VPS_HOST, VPS_PORT (default 22), VPS_USER, VPS_SSH_KEY (private key),
 #   VPS_KNOWN_HOSTS (host key line(s); strict checking), UPLOAD_DIR, PUBLIC_BASE_URL
 # Env (the build):
-#   ZIP              path of the zip (its .sha256 beside it)
+#   ZIP              path of the Windows zip (its .sha256 beside it)
+#   ZIP_LINUX        optional: the linux-x64 zip of the same build (its .sha256 beside it).
+#                    latest.json then keeps the Windows zip at the top (older updaters read
+#                    only that) and adds "packages": { "win-x64": …, "linux-x64": … }; the
+#                    Linux updater (vknex-update) refuses a feed without a linux-x64 package
 #   BUILD, VERSION, COMMIT, HAS_MIGRATIONS (true|false)
 #   NOTES            release notes (default: the commit message of COMMIT)
 # Local test seam: UPLOAD_GATE_LOCAL=<path of vknex-upload-gate> runs the gate directly
@@ -67,6 +72,19 @@ local_sha="$(sha256sum "$ZIP" | cut -d' ' -f1)"
 [[ "$local_sha" == "$sha" ]] || die "the zip does not match its .sha256 (artifact damaged in transfer?)"
 size="$(wc -c <"$ZIP" | tr -d ' ')"
 url="${PUBLIC_BASE_URL%/}/builds/${zip_name}"
+[[ "$zip_name" == *-win-x64.zip ]] || [[ -z "${ZIP_LINUX:-}" ]] || die "with ZIP_LINUX, ZIP must be the win-x64 zip ($zip_name)"
+linux_name="" linux_sha="" linux_size="" linux_url=""
+if [[ -n "${ZIP_LINUX:-}" ]]; then
+  [[ -f "$ZIP_LINUX" && -f "$ZIP_LINUX.sha256" ]] || die "$ZIP_LINUX or its .sha256 is missing"
+  linux_name="$(basename "$ZIP_LINUX")"
+  [[ "$linux_name" == "vknex-backend-${VERSION}-b${BUILD}-linux-x64.zip" ]] ||
+    die "$linux_name is not the linux-x64 zip of version $VERSION build $BUILD"
+  linux_sha="$(cut -d' ' -f1 "$ZIP_LINUX.sha256")"
+  [[ "$linux_sha" =~ ^[0-9a-f]{64}$ ]] || die "$ZIP_LINUX.sha256 holds no sha256"
+  [[ "$(sha256sum "$ZIP_LINUX" | cut -d' ' -f1)" == "$linux_sha" ]] || die "the Linux zip does not match its .sha256"
+  linux_size="$(wc -c <"$ZIP_LINUX" | tr -d ' ')"
+  linux_url="${PUBLIC_BASE_URL%/}/builds/${linux_name}"
+fi
 
 # ---------------------------------------------------------------- transport
 if [[ -n "${UPLOAD_GATE_LOCAL:-}" ]]; then
@@ -125,10 +143,18 @@ gate put-part "$zip_name" <"$ZIP" >/dev/null || die "upload failed (a .part may 
 echo "publish: 5/8 server-side sha256 check + rename"
 gate commit "$zip_name" "$sha" || die "the server did not accept the upload (checksum mismatch or already released with other content)"
 
+if [[ -n "$linux_name" ]]; then
+  echo "publish: 4/8 upload $linux_name ($linux_size bytes) as .part"
+  gate put-part "$linux_name" <"$ZIP_LINUX" >/dev/null || die "Linux upload failed (a .part may be left; the next run cleans it)"
+  echo "publish: 5/8 server-side sha256 check + rename (Linux)"
+  gate commit "$linux_name" "$linux_sha" || die "the server did not accept the Linux upload (checksum mismatch or already released with other content)"
+fi
+
 # ---------------------------------------------------------------- 6-7
 release_json="$(mktemp)"
 NOTES="${NOTES:-$(git log -1 --format=%B "$COMMIT" 2>/dev/null || true)}" \
-URL="$url" SHA256="$sha" SIZE="$size" node -e '
+URL="$url" SHA256="$sha" SIZE="$size" \
+LINUX_URL="$linux_url" LINUX_SHA256="$linux_sha" LINUX_SIZE="$linux_size" node -e '
   const e = process.env;
   const notes = (e.NOTES || "").trim().slice(0, 4000);
   const release = {
@@ -142,6 +168,12 @@ URL="$url" SHA256="$sha" SIZE="$size" node -e '
     releasedAt: new Date().toISOString(),
     commit: e.COMMIT,
   };
+  if (e.LINUX_URL) {
+    release.packages = {
+      "win-x64": { url: e.URL, sha256: e.SHA256, size: Number(e.SIZE) },
+      "linux-x64": { url: e.LINUX_URL, sha256: e.LINUX_SHA256, size: Number(e.LINUX_SIZE) },
+    };
+  }
   process.stdout.write(JSON.stringify(release, null, 2) + "\n");
 ' >"$release_json"
 
@@ -183,6 +215,7 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     echo "| Size | $mb MB ($size bytes) |"
     echo "| sha256 | \`$sha\` |"
     echo "| Download | $url |"
+    [[ -z "$linux_url" ]] || echo "| Download (linux-x64) | $linux_url |"
     echo "| Has migrations | $HAS_MIGRATIONS |"
     echo "| Commit | \`$COMMIT\` |"
   } >>"$GITHUB_STEP_SUMMARY"

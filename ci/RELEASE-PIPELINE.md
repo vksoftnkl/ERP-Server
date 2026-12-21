@@ -82,6 +82,17 @@ upload goes through the same gate, key and `publish.sh` as GitHub. Settings live
 VPS_KNOWN_HOSTS_FILE, UPLOAD_DIR, PUBLIC_BASE_URL); see `--help`. Zips stay in
 `../release-local/out/`.
 
+**Since 2026-12-15 it makes two zips with one build number:** `…-win-x64.zip` (as before) and
+`…-linux-x64.zip` (the Ubuntu install, `/opt/vknex`, updated by `vknex-update`): native
+`npm ci --omit=dev`, `node` from the nodejs.org linux-x64 tarball (sha256-checked, `NODE_BIN` for
+`package.sh`), `check-package.mjs --platform linux`. `publish.sh` (`ZIP_LINUX`) uploads both and
+writes `latest.json` with the Windows zip at the top (older Windows updaters read only that) plus
+`"packages": { "win-x64": …, "linux-x64": … }`. The upload gate needs no change. The GitHub
+workflow still makes the Windows zip only: the Linux updater refuses such a feed ("no linux-x64
+package"), so release from the PC when Ubuntu servers must get the build.
+`ci/backend/ubuntu-folder.sh` makes the Ubuntu install folder from the linux-x64 zip (newest in
+`../release-local/out`, or `--zip`).
+
 Build number = one above the server's latest build, every `backend-build-*` tag and 2000.
 If you also release from GitHub (Run workflow), a GitHub run whose number is not above the server's is
 refused by `publish.sh` (nothing is overwritten). Then raise `vars.BUILD_OFFSET`, or release only from the PC.
