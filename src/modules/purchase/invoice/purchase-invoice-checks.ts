@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { effectivePolicyLateral } from 'src/modules/stocks/stock-voucher/stock-voucher-posting.helper';
 import { D, type Tx } from '../common/purchase-doc.helpers';
+import { money } from 'src/modules/stocks/selling-price-bulk/purchase-price-step.rules';
+import type { PriceRow } from 'src/modules/stocks/selling-price-bulk/purchase-price-rows.rules';
 
 /**
  * Purchase Invoice — the WARN / REFUSE strip and the per-line Check column (mockup callout 9 + the
@@ -63,7 +65,28 @@ export interface LineFact {
   shortValue: Prisma.Decimal;
   gstOnShort: Prisma.Decimal;
   priceUpdateResult: string | null;
+  /**
+   * PI item card prices (plan 2026-12-21 §5.2, PIP-09) — every level of every item card row the line holds (the bought
+   * unit + the units that follow), with the figures it is judged on. Given → the price warnings are these, one per
+   * level per row, worded rule=LEVEL (Sell A / the Sell MSP checks are left out); absent → today's.
+   */
+  priceLevels?: PriceLevelFact[];
 }
+
+/** One level of one price row, as the price warnings judge it (cost with tax; MRP / minimum of that unit). */
+export interface PriceLevelFact {
+  /** The row's index in the line's priceRows (the warning's field). */
+  row: number;
+  unit: string;
+  level: number;
+  price: Prisma.Decimal;
+  cost: Prisma.Decimal | null;
+  mrps: Prisma.Decimal[];
+  min: Prisma.Decimal | null;
+}
+
+/** Price A–D as the warnings name them (fixed.price_levels short code), and whether the company uses the level. */
+export type PriceLevelNames = Map<number, { code: string; active: boolean }>;
 
 export interface RateRef { basis: 'PO' | 'LAST'; refno: string; refBase: Prisma.Decimal }
 
@@ -183,6 +206,7 @@ export function judgeLines(
   tolerancePct: Prisma.Decimal.Value,
   serial: { tracked: Set<string>; onHand: Set<string> },
   mrps: Map<string, Prisma.Decimal[]>,
+  levelNames: PriceLevelNames = new Map(),
 ): { issues: PurIssue[]; checks: Map<number, LineCheck> } {
   const tol = D(tolerancePct);
   const issues: PurIssue[] = [];
@@ -239,8 +263,12 @@ export function judgeLines(
     const have = mrps.get(f.itemId) ?? [];
     const fresh = [...new Map(f.mrps.filter((m) => m.greaterThan(0)).map((m) => [m.toFixed(2), m])).values()].filter((m) => have.length && !have.some((h) => h.equals(m)));
     if (fresh.length) newMrp = { mrp: fresh.map((m) => m.toFixed(2)).join(', '), stockMrps: have.map((h) => h.toFixed(2)) };
+    // ── PI item card prices (PIP-09): every level of every row the line holds, named (rule=LEVEL); WARN as before ──
+    if (f.priceLevels) {
+      issues.push(...levelIssues(f, levelNames));
+    }
     // ── selling price vs cost / MRP ──
-    if (f.sellA && f.sellA.greaterThan(0)) {
+    if (!f.priceLevels && f.sellA && f.sellA.greaterThan(0)) {
       if (f.costInclUnit && f.sellA.lessThan(f.costInclUnit)) {
         issues.push({ code: 'PUR_PRICE_BELOW_COST', level: 'WARN', lineNo: f.lineNo, field: `lines.${f.index}.sellA`, needsRight: null,
           message: `Line ${f.lineNo}${name}: Sell A ${f.sellA.toFixed(2)} is below the cost ${f.costInclUnit.toFixed(2)} (with tax).` });
@@ -252,7 +280,7 @@ export function judgeLines(
       }
     }
     // ── P9: a selling price below the line's own MSP (Post writes neither — MSP first, one write or none) ──
-    if (f.minPrice && f.minPrice.greaterThan(0)) {
+    if (!f.priceLevels && f.minPrice && f.minPrice.greaterThan(0)) {
       const low = (f.sells ?? []).filter((x) => x.price.greaterThan(0) && x.price.lessThan(f.minPrice!));
       if (low.length) {
         issues.push({ code: PUR_CHECK.PRICE_BELOW_MSP, level: 'WARN', lineNo: f.lineNo, field: `lines.${f.index}.minPrice`, needsRight: null,
@@ -264,12 +292,96 @@ export function judgeLines(
   return { issues, checks };
 }
 
+/**
+ * PIP-09 — one WARN per level per row (wording rule=LEVEL, params n / item / unit / level / price + cost / mrp / min):
+ * a price below its cost, above its MRP, below its minimum. Levels the company does not use and prices of 0 are not
+ * judged.
+ */
+export function levelIssues(f: LineFact, levelNames: PriceLevelNames): PurIssue[] {
+  const out: PurIssue[] = [];
+  const item = f.itemName ?? '';
+  for (const x of f.priceLevels ?? []) {
+    const named = levelNames.get(x.level);
+    if (!x.price.greaterThan(0) || (named && !named.active)) continue;
+    const level = named?.code ?? `Price ${'ABCD'[x.level - 1] ?? x.level}`;
+    const base = { n: f.lineNo, item, unit: x.unit, level, price: money2(x.price) };
+    const at = `lines.${f.index}.priceRows.${x.row}.levels.${x.level}`;
+    if (x.cost && x.cost.greaterThan(0) && x.price.lessThan(x.cost)) {
+      out.push({ code: PUR_CHECK.PRICE_BELOW_COST, level: 'WARN', lineNo: f.lineNo, field: at, needsRight: null, rule: 'LEVEL', params: { ...base, cost: money2(x.cost) },
+        message: `Line ${f.lineNo}: ${level} price ${money2(x.price)} of ${item} ${x.unit} is below its cost ${money2(x.cost)}.` });
+    }
+    const top = x.mrps.filter((m) => m.greaterThan(0));
+    const over = top.find((m) => x.price.greaterThan(m));
+    if (over) {
+      out.push({ code: PUR_CHECK.PRICE_ABOVE_MRP, level: 'WARN', lineNo: f.lineNo, field: at, needsRight: null, rule: 'LEVEL', params: { ...base, mrp: money2(over) },
+        message: `Line ${f.lineNo}: ${level} price ${money2(x.price)} of ${item} ${x.unit} is above the MRP ${money2(over)}.` });
+    }
+    if (x.min && x.min.greaterThan(0) && x.price.lessThan(x.min)) {
+      out.push({ code: PUR_CHECK.PRICE_BELOW_MSP, level: 'WARN', lineNo: f.lineNo, field: at, needsRight: null, rule: 'LEVEL', params: { ...base, min: money2(x.min) },
+        message: `Line ${f.lineNo}: ${level} price ${money2(x.price)} of ${item} ${x.unit} is below its minimum ${money2(x.min)}.` });
+    }
+  }
+  return out;
+}
+
+/**
+ * PIP-09 — the levels of the price rows a line holds, as the price warnings judge them: each against the figures the Post
+ * leaves on that item card row (PurchasePriceStepService.proposeFromRow).
+ *  - Cost: the bought row → the line's Cost incl. (what the line shows); a following unit → its row's cost.
+ *  - MRP: the bought row → the line's MRP(s) when it has one (the stock's MRP, and what Post writes as the plain item's
+ *    MAX first), else the row's maxPrice; a following unit → its row's maxPrice.
+ *  - Minimum: the bought row → the line's TYPED MSP (Post writes it first), else the row's minPrice (Post writes it; 0 =
+ *    cleared, nothing to judge), else the MSP the line shows (the item's minimum today, which Post leaves); a following
+ *    unit → its row's minPrice.
+ */
+export function priceLevelFacts(
+  rows: PriceRow[] | null,
+  line: {
+    uomId: string;
+    unitName: string | null;
+    costInclUnit: Prisma.Decimal | null;
+    mrps: Prisma.Decimal[];
+    /** The MSP typed on the line (pii_min_price), null when none. */
+    typedMin: Prisma.Decimal | null;
+    /** The MSP the line shows when none is typed (the item's minimum today); null on a saved bill. */
+    shownMin: Prisma.Decimal | null;
+  },
+): PriceLevelFact[] | undefined {
+  if (!rows) return undefined;
+  const figure = (v: number | null | undefined) => (v !== null && v !== undefined && Number.isFinite(v) ? new Prisma.Decimal(v) : null);
+  return rows.flatMap((r, k) => {
+    const bought = r.kind === 'BOUGHT' && r.uomId === line.uomId;
+    const cost = bought && line.costInclUnit ? line.costInclUnit : new Prisma.Decimal(r.cost ?? 0);
+    const rowMax = figure(r.maxPrice);
+    const mrps = bought && line.mrps.some((m) => m.greaterThan(0)) ? line.mrps : rowMax && rowMax.greaterThan(0) ? [rowMax] : [];
+    const min = bought ? (line.typedMin ?? figure(r.minPrice) ?? line.shownMin) : figure(r.minPrice);
+    return (r.levels ?? []).map((x) => ({
+      row: k, unit: r.unitName ?? (bought ? line.unitName : null) ?? '', level: x.level, price: new Prisma.Decimal(x.price), cost, mrps, min,
+    }));
+  });
+}
+
+/** 1,940.00 — the price step's money words (en-IN grouping, two places). */
+function money2(v: Prisma.Decimal): string {
+  return money(v);
+}
+
+/** Price A–D's short codes and whether the company uses each (fixed.price_levels 1–4). */
+export async function priceLevelNames(tx: Tx): Promise<PriceLevelNames> {
+  const rows = await tx.$queryRaw<{ id: number; code: string | null; name: string | null; active: boolean | null }[]>`
+    SELECT price_lvl_id::int AS id, price_lvl_short AS code, price_lvl_name AS name,
+           (price_lvl_is_active IS TRUE AND "price_lvl_isDeleted" IS NOT TRUE) AS active
+      FROM fixed.price_levels WHERE price_lvl_id BETWEEN 1 AND 4`;
+  return new Map(rows.map((r) => [Number(r.id), { code: r.code?.trim() || r.name?.trim() || `Price ${'ABCD'[Number(r.id) - 1]}`, active: r.active === true }]));
+}
+
 /** All three loaders + the judge. */
 export async function checkLines(tx: Tx, scope: { companyId: string; branchId: string; docDate: string; piId: string | null; tolerancePct: number }, facts: LineFact[]) {
-  const [refs, serial, mrps] = await Promise.all([
+  const [refs, serial, mrps, levelNames] = await Promise.all([
     rateRefs(tx, scope.companyId, scope.piId, facts),
     serialFacts(tx, scope.companyId, scope.branchId, scope.docDate, facts),
     stockMrps(tx, scope.companyId, scope.branchId, facts.map((f) => f.itemId)),
+    facts.some((f) => f.priceLevels) ? priceLevelNames(tx) : Promise.resolve<PriceLevelNames>(new Map()),
   ]);
-  return judgeLines(facts, refs, scope.tolerancePct, serial, mrps);
+  return judgeLines(facts, refs, scope.tolerancePct, serial, mrps, levelNames);
 }

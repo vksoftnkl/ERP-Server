@@ -68,6 +68,10 @@ let PurchaseInvoiceController = class PurchaseInvoiceController {
         await this.right('view', 'read the purchase settings');
         return { success: true, message: 'Purchase settings', data: await this.service.settings(q.companyId, q.branchId) };
     }
+    async itemPriceRows(q) {
+        await this.right('view', 'read the item card prices of a purchase line');
+        return { success: true, message: 'Item card prices', data: await this.service.itemPriceRows(q) };
+    }
     async grnLines(q) {
         await this.right('view', 'list GRN lines to bill');
         return { success: true, message: 'GRN lines to bill', data: await this.service.grnLines(q) };
@@ -143,6 +147,16 @@ __decorate([
     __metadata("design:paramtypes", [save_purchase_invoice_dto_1.PurchaseSettingsQueryDto]),
     __metadata("design:returntype", Promise)
 ], PurchaseInvoiceController.prototype, "settings", null);
+__decorate([
+    (0, common_1.Get)('item-price-rows'),
+    (0, common_1.Version)(api_version_1.API_VERSION),
+    (0, swagger_1.ApiOperation)({ summary: "PI item card prices (plan 2026-12-21 §5.1): the item card rows a bill line starts from — the bought unit's row (this branch / all branches / → this branch, as the post would write) and one row for each unit that follows it — with Rule, R.Off, cost, prices, MRP / MIN as they stand, the item's sales tax, the price levels and the step's settings.",
+        description: 'Query: companyId, branchId, itemId, uomId (iuc_id), mrp? / salePrice? (the line\'s stock key), piId? + accYear? (a draft), docDate? (the bill\'s date for the later-bill test). Refusals: 404 PUR_ITEM_NOT_FOUND (field itemId), 400 PUR_UNIT_NOT_FOUND (field uomId), 403 PUR_RIGHT_VIEW. Reads only.' }),
+    __param(0, (0, common_1.Query)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [save_purchase_invoice_dto_1.PurchaseItemPriceRowsQueryDto]),
+    __metadata("design:returntype", Promise)
+], PurchaseInvoiceController.prototype, "itemPriceRows", null);
 __decorate([
     (0, common_1.Get)('grn-lines'),
     (0, common_1.Version)(api_version_1.API_VERSION),

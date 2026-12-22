@@ -25207,3 +25207,29 @@ Raw query failed. Code: `22003`. Message: `ERROR: integer out of range`
     at async LoyaltyStatusService.members (/home/vk/Dev/erp/ERP server/src/modules/reports/loyalty-status/loyalty-status.service.ts:267:29)
     at async LoyaltyStatusController.members (/home/vk/Dev/erp/ERP server/src/modules/reports/loyalty-status/loyalty-status.controller.ts:83:18)
 2026-12-19T09:02:15.797Z ERROR [HttpError] 500 GET /api/v1/reports/loyalty-status/members code=INTERNAL_ERROR platform=- build=- version=- device=01a14a14-a211-7f53-a5f4-668222f3dc44 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-21T09:30:11.648Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/invoices/save
+Error: PURCHASE_BILL 01a297ef-e6dc-72b9-9ac2-1fb8ea1f8131 produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:70:13)
+    at PurchaseInvoiceService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:1916:40)
+    at async piId.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:503:25)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseInvoiceService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:463:18)
+    at async PurchaseInvoiceController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.controller.ts:31:18)
+2026-12-21T09:30:11.649Z ERROR [HttpError] 500 POST /api/v1/purchase/invoices/save code=INTERNAL_ERROR platform=- build=- version=- device=- company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-21T09:30:11.804Z ERROR [AllExceptionsFilter] POST /api/v1/purchase/invoices/save
+Error: PURCHASE_BILL 01a297ef-e78e-7aef-84c8-241e16046a05 produced no voucher legs
+    at VoucherPostingService.postLegs (/home/vk/Dev/erp/ERP server/src/common/posting/voucher-posting.service.ts:70:13)
+    at PurchaseInvoiceService.postInTx (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:1916:40)
+    at async piId.prisma.$transaction.timeout (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:503:25)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async PurchaseInvoiceService.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.service.ts:463:18)
+    at async PurchaseInvoiceController.save (/home/vk/Dev/erp/ERP server/src/modules/purchase/invoice/purchase-invoice.controller.ts:31:18)
+2026-12-21T09:30:11.804Z ERROR [HttpError] 500 POST /api/v1/purchase/invoices/save code=INTERNAL_ERROR platform=- build=- version=- device=- company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-21T10:19:50.522Z ERROR [ModuleExceptionFilter] POST /api/v1/txn-holds/create
+PrismaClientKnownRequestError: Transaction API error: Transaction already closed: A commit cannot be executed on an expired transaction. The timeout for this transaction was 5000 ms, however 6208 ms passed since the start of the transaction. Consider increasing the interactive transaction timeout or doing less work in the transaction.
+    at Qr.transaction (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/core/engines/library/LibraryEngine.ts:217:13)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:725:9)
+    at async TxnHoldService.createHold (/home/vk/Dev/erp/ERP server/src/modules/sales/txn-hold/txn-hold.service.ts:856:14)
+    at async TxnHoldController.save (/home/vk/Dev/erp/ERP server/src/modules/sales/txn-hold/txn-hold.controller.ts:103:18)
+2026-12-21T10:19:50.522Z ERROR [HttpError] 500 POST /api/v1/txn-holds/create code=INTERNAL_ERROR platform=- build=- version=- device=01a14a14-a211-7f53-a5f4-668222f3dc44 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-22T06:34:23.370Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011

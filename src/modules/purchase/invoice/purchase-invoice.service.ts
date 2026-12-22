@@ -27,15 +27,18 @@ import { revalueOnHand, reverseCostRevaluation, type CostRevaluationLine } from 
 import { recordSupplierItems } from '../supplier-item/purchase-supplier-item';
 import { closePosOnFirstBill } from '../order/purchase-order';
 import { loadPurchaseSettings, type PurchaseSettings } from '../common/purchase-settings';
-import { calcGstPieces, calcPurchase, gstBreakup, rateFromInclusiveCost, sellLevel, type CalcChargeIn, type CalcIn, type CalcOut, type GstBreakupRow, type ItcClass } from '../common/purchase-calc';
+import { calcGstPieces, calcPurchase, gstBreakup, sellLevel, type CalcChargeIn, type CalcIn, type CalcOut, type GstBreakupRow, type ItcClass } from '../common/purchase-calc';
 import { loadPurchaseChargeMasters, purchaseChargeInput, type PurchaseChargeMaster } from '../common/purchase-charges';
-import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
+import { PUR, purConflict, purNotFound, purRefuse, purRefuseMany, purRefuseWith, type PurErrorDetail } from '../common/purchase.errors';
+import { knownProfitType, knownRoundOff, priceRowsOf, type PriceRow } from 'src/modules/stocks/selling-price-bulk/purchase-price-rows.rules';
+import { HttpStatus } from '@nestjs/common';
 import {
   allocateDocNumber, assertBillsUnsettled, assertNoLiveReturns, assertShortagesUntouched, numberTextileBatches, payeeLedgers, raiseBillRow, writeTextileDetails, statusLog, voucherTypeId, withdrawBillRows,
   shelfLifeIssues, refuseDocNumberClash, refuseOtherBranchResave, otherBranchRefusals,
 } from '../common/purchase-doc.helpers';
-import type { SavePurchaseInvoiceDto, PurchaseInvoiceLineDto, CancelPurchaseInvoiceDto, GrnLinesQueryDto, PurchaseInvoiceHoldDto, PurchaseTransportDto } from './dto/save-purchase-invoice.dto';
-import { checkLines, type LineCheck, type LineFact, type PurIssue } from './purchase-invoice-checks';
+import type { SavePurchaseInvoiceDto, PurchaseInvoiceLineDto, CancelPurchaseInvoiceDto, GrnLinesQueryDto, PurchaseInvoiceHoldDto, PurchaseItemPriceRowsQueryDto, PurchaseTransportDto } from './dto/save-purchase-invoice.dto';
+import { checkLines, priceLevelFacts, type LineCheck, type LineFact, type PurIssue } from './purchase-invoice-checks';
+import { cessShareOf, costInclOf, costWotUnitOf, gstBillState, piecesOf, solveTypedCostIncl } from './purchase-invoice-cost';
 import { savedMinPrice, shownMinPrice } from './purchase-invoice-msp';
 import { msmeDueDays } from '../lookup/purchase-lookup';
 import { supplierBillFrom, type BillFromRow } from '../common/purchase-bill-from';
@@ -207,6 +210,13 @@ interface LineInfo {
   sellC: number | null; markupCPct: string | null; marginCPct: string | null;
   sellD: number | null; markupDPct: string | null; marginDPct: string | null;
   hsn: string | null; minPrice: string | null;
+  /** PI item card prices (plan 2026-12-21 §5.2 / §5.5) — Cost w/o per billed unit (landed a base unit × factor, 6 places) and Cost incl.
+   *  by the new rule (2 places; = Cost w/o on ineligible / blocked ITC and on a bill without GST). `costIncl` carries the same figure. */
+  costWotUnit: string | null; costInclUnit: string | null;
+  /** The item card rows the line holds (kept as sent, or re-worked to the bill's cost — decision 13); null = none sent. */
+  priceRows: PriceRow[] | null;
+  /** The same item key on a later line: that line's rows are the ones Post writes (decision 13). */
+  priceRowsFrom: number | null;
 }
 
 interface Prepared {
@@ -236,6 +246,9 @@ interface Prepared {
   supplierState: string | null;
   posStcd: string | null;
   reverseCharge: { value: boolean; reason: string };
+  /** PI item card prices §3.4 — the bill's GST Bill tick as saved (false: no GST on any line or charge) and why the screen locks it. */
+  gstBill: boolean;
+  gstBillLocked: 'SUPPLIER' | 'SISTER_SALE' | null;
   agent: { id: string; name: string } | null;
   allocs: Map<number, { godownId: string; bucket: string; batchNo: string | null; mfgDate: string | null; expiryDate: string | null; mrp: number | null; salePrice: number | null; serialNo: string | null; warrantyTo: string | null; sizeId: string | null; colourId: string | null; model: string | null; qty: Prisma.Decimal; freeQty: Prisma.Decimal }[]>;
 }
@@ -391,6 +404,49 @@ export class PurchaseInvoiceService {
     return this.get(dto.piId, dto.accYear);
   }
 
+  /**
+   * PI item card prices (plan 2026-12-21 §5.1, PIP-01) — GET /purchase/invoices/item-price-rows: the item card rows a bill line
+   * starts from (the post's own targets, PurchasePriceStepService.itemPriceRows), the item's sales tax (the one the card's prices
+   * carry, on a GST bill and a bill without GST alike), Price A–D and the step's settings. View on menu 24 (the controller).
+   */
+  async itemPriceRows(q: PurchaseItemPriceRowsQueryDto) {
+    const db = this.prisma as unknown as Tx;
+    const [item] = await db.$queryRaw<{ item_name: string | null }[]>`
+      SELECT item_name_en AS item_name FROM inventory.item_master WHERE item_id = ${q.itemId}::uuid AND NOT item_is_deleted`;
+    if (!item) purNotFound(`Item ${q.itemId} not found`, PUR.ITEM_NOT_FOUND, 'itemId');
+    const [unit] = await db.$queryRaw<{ item_id: string; factor: Prisma.Decimal; unit_name: string | null }[]>`
+      SELECT iuc.iuc_item_id AS item_id, iuc.iuc_to_base_factor AS factor, u.unit_name
+        FROM inventory.item_unit_conversion iuc LEFT JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
+       WHERE iuc.iuc_id = ${q.uomId}::uuid AND NOT iuc.iuc_is_deleted`;
+    if (!unit || unit.item_id !== q.itemId) purRefuse("The unit is not one of this item's units.", PUR.UNIT_NOT_FOUND, 'uomId', HttpStatus.BAD_REQUEST);
+    // B5's "later": after the draft's own date / time, else the bill's date (today: now; another day: its end)
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    let docDate = q.docDate ? q.docDate.slice(0, 10) : null;
+    let docDatetime: Date | null = null;
+    if (q.piId && q.accYear) {
+      const [d] = await db.$queryRaw<{ d: string; t: Date | null }[]>`
+        SELECT to_char(pi_doc_date, 'YYYY-MM-DD') AS d, pi_doc_datetime AS t FROM purchase.pur_invoice
+         WHERE pi_id = ${q.piId}::uuid AND pi_acc_year = ${q.accYear}::bpchar AND NOT pi_is_deleted`;
+      if (d && (!docDate || docDate === d.d)) { docDate = d.d; docDatetime = d.t; }
+    }
+    docDate = docDate ?? today;
+    docDatetime = docDatetime ?? (docDate === today ? new Date() : new Date(`${docDate}T23:59:59.999+05:30`));
+    const settings = await loadPurchaseSettings(db, q.companyId, q.branchId);
+    const got = await this.priceStep.itemPriceRows(db, {
+      companyId: q.companyId, branchId: q.branchId, itemId: q.itemId, itemName: item.item_name ?? '', uomId: q.uomId, unitName: unit.unit_name,
+      factor: D(unit.factor), mrp: q.mrp !== undefined && q.mrp > 0 ? D(q.mrp) : null, salePrice: q.salePrice !== undefined && q.salePrice > 0 ? D(q.salePrice) : null,
+      piId: q.piId ?? null, docDate, docDatetime, isHq: isHqUserType(this.requestContext.getUserType()),
+    });
+    return {
+      itemId: q.itemId, uomId: q.uomId,
+      // the tax the rows are worked on, as the item card has it (decision 7): GST %, cess % and cess a unit, state cess folded in
+      tax: { gstPct: got.tax.gstPerc.toNumber(), cessPct: got.tax.cessPerc.toNumber(), cessPerUnit: got.tax.cessQty.toNumber() },
+      levels: got.levels,
+      settings: { priceUpdate: settings.priceUpdate, skipMrp: got.settings.skipMrp, belowCostPrice: got.settings.belowCost, defaultLevel: got.settings.defaultLevel },
+      rows: got.rows,
+    };
+  }
+
   /** The purchase.* settings in force for a branch — what the screen needs to know (WARN / REFUSE, prices). */
   async settings(companyId: string, branchId: string) {
     return loadPurchaseSettings(this.prisma as unknown as Tx, companyId, branchId);
@@ -537,13 +593,18 @@ export class PurchaseInvoiceService {
       const pieces = g ? D(l.receivedQty).plus(D(l.damagedQty)).plus(D(l.freeQty)) : rows.reduce((a, r) => a.plus(r.qty).plus(r.freeQty), ZERO);
       return {
         index: i, lineNo: l.lineNo, itemId: l.itemId, itemName: it.item_name, factor: D(it.iuc_to_base_factor), billed, taxable: o.taxable,
-        costInclUnit: billed.greaterThan(0) ? o.total.dividedBy(billed) : null, pieces,
+        // PIP-12 — the cost the line shows (Cost incl. by the new rule)
+        costInclUnit: billed.greaterThan(0) && p.info[i].costInclUnit !== null ? D(p.info[i].costInclUnit) : null, pieces,
         srcType: g ? 'GRN' : po ? 'PURCHASE_ORDER' : null, srcItemId: g?.gri_id ?? po?.poi_id ?? null,
         serials: rows.map((r) => r.serialNo).filter((x): x is string => !!x),
         mrps: [l.mrp, ...rows.map((r) => r.mrp)].filter((x): x is number => x !== null && x !== undefined).map((x) => D(x)),
         sellA: l.sellA !== null && l.sellA !== undefined ? D(l.sellA) : null,
         sells: sellsOf([l.sellA, l.sellB, l.sellC, l.sellD]), minPrice: p.minPrices[i],
         pendingShort: o.pendingShortQty, shortValue: o.shortValue, gstOnShort: o.itcPending, priceUpdateResult: null,
+        priceLevels: priceLevelFacts(p.info[i].priceRows, {
+          uomId: l.uomId, unitName: null, costInclUnit: p.info[i].costInclUnit !== null ? D(p.info[i].costInclUnit) : null,
+          mrps: [l.mrp, ...rows.map((r) => r.mrp)].filter((x): x is number => x !== null && x !== undefined).map((x) => D(x)),
+          typedMin: savedMinPrice(l.minPrice), shownMin: p.minPrices[i] }),
       };
     });
   }
@@ -553,9 +614,10 @@ export class PurchaseInvoiceService {
     return lines.map((l, i) => {
       const rows = allocs.filter((a) => a.piaLineId === l.piiId);
       const pieces = l.piiSrcDocType === 'GRN' ? l.piiReceivedQty.plus(l.piiDamagedQty).plus(l.piiFreeQty) : rows.reduce((a, r) => a.plus(r.piaQty).plus(r.piaFreeQty), ZERO);
+      const costInclUnit = l.piiBilledQty.greaterThan(0) ? storedCostIncl(l) : null;
       return {
         index: i, lineNo: l.piiLineNo, itemId: l.piiItemId, itemName: names.get(l.piiItemId) ?? null, factor: l.piiToBaseFactor, billed: l.piiBilledQty, taxable: l.piiTaxableAmt,
-        costInclUnit: l.piiBilledQty.greaterThan(0) ? l.piiTotalAmt.dividedBy(l.piiBilledQty) : null, pieces,
+        costInclUnit, pieces,
         srcType: l.piiSrcDocType ?? null, srcItemId: l.piiSrcItemId ?? null,
         serials: rows.map((r) => r.piaSerialNo).filter((x): x is string => !!x),
         mrps: [l.piiMrp, ...rows.map((r) => r.piaMrp)].filter((x): x is Prisma.Decimal => !!x),
@@ -563,6 +625,10 @@ export class PurchaseInvoiceService {
         pendingShort: l.piiShortQty,
         shortValue: l.piiBilledQty.isZero() ? ZERO : l.piiTaxableAmt.times(l.piiShortQty).dividedBy(l.piiBilledQty).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
         gstOnShort: l.piiItcPendingAmt, priceUpdateResult: l.piiPriceUpdateResult ?? null,
+        priceLevels: priceLevelFacts(priceRowsOf(l.piiPriceRows), {
+          uomId: l.piiUomId, unitName: null, costInclUnit,
+          mrps: [l.piiMrp, ...rows.map((r) => r.piaMrp)].filter((x): x is Prisma.Decimal => !!x),
+          typedMin: l.piiMinPrice ?? null, shownMin: null }),
       };
     });
   }
@@ -635,14 +701,22 @@ export class PurchaseInvoiceService {
                 agentName: extra?.agent ?? null,
                 billFromGstin: gstin || null, billFromAddrId: billFrom?.addr_id ?? null, billFromStateCode: billFromState,
                 posStateName: extra?.pos_name ?? null, interState: !!billFromState && !!pos && billFromState !== pos,
-                reverseChargeReason: header.piIsReverseCharge ? 'supplier ledger is marked reverse charge'
+                // PI item card prices §5.3 — the tick as saved (piIsGstBill rides in the row too) and why the screen locks it
+                gstBill: header.piIsGstBill,
+                gstBillLocked: header.piSupplierGstType === 'COMPOSITION' || header.piSupplierGstType === 'UNREGISTERED' ? 'SUPPLIER'
+                  : header.piSourceKind === 'SISTER_SALE' ? 'SISTER_SALE' : null,
+                reverseChargeReason: !header.piIsGstBill && header.piSupplierGstType === 'REGULAR' ? 'not a GST bill'
+                  : header.piIsReverseCharge ? 'supplier ledger is marked reverse charge'
                   : header.piSupplierGstType === 'COMPOSITION' ? 'composition supplier' : header.piSupplierGstType === 'UNREGISTERED' ? 'unregistered supplier, no notified goods' : 'regular supplier',
                 transport: band || header.piVehicleNo || header.piDriverName ? { vehicleNo: header.piVehicleNo ?? null, driverName: header.piDriverName ?? null, mode: band?.mode ?? null, transporterId: band?.transporterId ?? null, transporterName: band?.transporterName ?? null,
                                     transporterGstin: band?.transporterGstin ?? null, lrNo: band?.lrNo ?? null, lrDate: band?.lrDate ? String(band.lrDate).slice(0, 10) : null,
                                     distanceKm: band?.distanceKm ?? null, remarks: band?.remarks ?? null, from: band?.from ?? null, to: band?.to ?? null } : null },
       // P2 review N5 — each line's OWN later bill (B5 live; null when none), so its LATER BILL chip names the right one
       lines: lines.map((l) => ({ ...l, allocs: byLine.get(l.piiId) ?? [], check: judged.checks.get(l.piiLineNo) ?? null,
-                                 laterBill: priceView.lineLaterBills.get(l.piiId) ?? null })),
+                                 laterBill: priceView.lineLaterBills.get(l.piiId) ?? null,
+                                 // PI item card prices §5.3 / §5.5 — Cost w/o and Cost incl. per billed unit (piiPriceRows rides in the row)
+                                 costWotUnit: costWotUnitOf(l.piiLandedCostWot, l.piiToBaseFactor).toFixed(6),
+                                 costInclUnit: storedCostIncl(l).toFixed(2) })),
       charges,
       totals,
       gstBreakup: breakupJson(breakup),
@@ -811,7 +885,18 @@ export class PurchaseInvoiceService {
     const taxMode = gt.startsWith('COMP') ? 'COMPOSITION' : gt.startsWith('UNREG') ? 'UNREGISTERED' : 'REGULAR';
     // S1 — reverse charge is DERIVED, never typed (plan §3.3 "auto from supplier + item / service"): the supplier's ledger is
     // marked reverse charge. Notified goods from an unregistered supplier never get here (R13 refuses them).
-    const reverseCharge = supplier.led_is_reverse_charge
+    // PI item card prices §3.4 (PIP-G1 / G5 / G6) — the GST Bill tick: a composition / unregistered supplier's bill has no GST
+    // anyway (saved false whatever is sent); a bill made from a sister company's sale carries its GST (refused unticked).
+    const sisterLine = dto.lines.find((l) => l.sisterSaleItemId);
+    // Review S5 — an edit that does not send the tick (an older desktop) keeps the draft's own; omitted = ticked only on New
+    const storedGstBill = h.gstBill === undefined && h.piId
+      ? (await tx.purInvoice.findFirst({ where: { piId: h.piId, piAccYear: h.accYear, piIsDeleted: false }, select: { piIsGstBill: true } }))?.piIsGstBill ?? null
+      : null;
+    const { gstBill, locked: gstBillLocked, refuse: sisterRefuse } = gstBillState(taxMode, h.gstBill, !!sisterLine, storedGstBill);
+    if (sisterRefuse) await this.refuseSisterGstBill(tx, sisterLine!.sisterSaleItemId!);
+    const reverseCharge = taxMode === 'REGULAR' && !gstBill
+      ? { value: false, reason: 'not a GST bill' }
+      : supplier.led_is_reverse_charge
       ? { value: true, reason: 'supplier ledger is marked reverse charge' }
       : { value: false, reason: taxMode === 'REGULAR' ? 'regular supplier' : taxMode === 'COMPOSITION' ? 'composition supplier' : 'unregistered supplier, no notified goods' };
     // S1 — agent: a purchase agent (pur_agent.pag_id = his ledger)
@@ -858,6 +943,10 @@ export class PurchaseInvoiceService {
     // a line without a tax id takes the item's default rate
     for (const l of dto.lines) if (!l.taxId) l.taxId = items.get(l.uomId)?.item_default_tax_id ?? undefined;
     await applyValueSlabs(tx, dto.lines, (u) => items.get(u)?.iuc_to_base_factor);   // ENT-09 / P15: value per piece picks the slab rate
+    // PIP-G2 — a bill without GST: every line saved with no tax id and GST / cess 0, whatever was sent
+    if (taxMode === 'REGULAR' && !gstBill) {
+      for (const l of dto.lines) { l.taxId = undefined; l.cessPct = 0; l.cessPerUnit = 0; }
+    }
     const taxIds = [...new Set(dto.lines.map((l) => l.taxId).filter((t): t is string => !!t))];
     const taxes = new Map(
       (
@@ -896,25 +985,8 @@ export class PurchaseInvoiceService {
     }
     if (problems.length) purRefuseMany(problems[0].message, problems);
 
-    // ENT-04: a typed cost incl. tax back-solves the rate — net of tax first, then the line's per-qty and % discounts undone
-    for (const l of dto.lines) {
-      if (l.costIncl === undefined || l.costIncl === null || !(l.costIncl > 0)) continue;
-      const tax = l.taxId ? taxes.get(l.taxId) : undefined;
-      const taxed = taxMode === 'REGULAR';
-      const net = rateFromInclusiveCost(l.costIncl, taxed ? (tax?.tax_rate_perc ?? 0) : 0,
-                                        taxed ? (l.cessPct ?? tax?.tax_cess_perc ?? 0) : 0, taxed ? (l.cessPerUnit ?? tax?.tax_cess_per_unit ?? 0) : 0);
-      const d = D(1).minus(D(l.discPct).dividedBy(100)), s = D(1).minus(D(l.schPct).dividedBy(100));
-      if (d.lessThanOrEqualTo(0) || s.lessThanOrEqualTo(0)) continue;
-      l.rate = Number(net.plus(D(l.schPerQty)).dividedBy(s).plus(D(l.discPerQty)).dividedBy(d).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP));
-    }
-
-    const calcIn: CalcIn = {
-      interState,
-      supplierTaxMode: taxMode,
-      tcsAmount: h.tcsAmount ?? 0,
-      roundOffStep: 1,
-      charges: calcCharges,
-      lines: dto.lines.map((l) => {
+    const linesIn = () =>
+      dto.lines.map((l) => {
         const it = items.get(l.uomId)!;
         const tax = l.taxId ? taxes.get(l.taxId) : undefined;
         return {
@@ -925,9 +997,18 @@ export class PurchaseInvoiceService {
           cessPct: l.cessPct ?? tax?.tax_cess_perc ?? 0, cessPerUnit: l.cessPerUnit ?? tax?.tax_cess_per_unit ?? 0,
           weight: l.weight ?? 0, itcClass: (it.item_itc_class as ItcClass | null) ?? 'ELIGIBLE', shortagePct: it.item_shortage_pct ?? 0,
         };
-      }),
+      });
+    const calcIn: CalcIn = {
+      interState,
+      supplierTaxMode: taxMode,
+      gstBill: taxMode === 'REGULAR' ? gstBill : null,
+      tcsAmount: h.tcsAmount ?? 0,
+      roundOffStep: 1,
+      charges: calcCharges,
+      lines: linesIn(),
     };
-    const calc = calcPurchase(calcIn);
+    // ENT-04 (PIP-11, plan §5.5): a typed Cost incl. back-solves the rate (solveTypedCostIncl); the answer's Cost incl. is what shows
+    const calc = solveTypedCostIncl(calcIn, dto.lines, taxMode === 'REGULAR' && gstBill, linesIn);
 
     // P9 — the MSP each line starts from: typed, else the item's current minimum on the price row Post would write (unit + MRP bucket)
     const current = await this.prices.currentMinPrices(tx, h.companyId, h.branchId,
@@ -953,8 +1034,14 @@ export class PurchaseInvoiceService {
       l.markupCPct = c.markupPct ? Number(c.markupPct.toFixed(4)) : undefined;
       l.markupDPct = d.markupPct ? Number(d.markupPct.toFixed(4)) : undefined;
       const billed = D(l.billedQty);
+      const ci = calcIn.lines[i], cessOn = !o.cess.isZero();
+      const wotUnit = costWotUnitOf(o.landedCostWot, items.get(l.uomId)!.iuc_to_base_factor);
+      const cessShare = cessShareOf(ci.cessPerUnit, billed, piecesOf(l.billedQty, l.receivedQty, l.damagedQty, l.freeQty));
+      const incl = costInclOf(wotUnit, o.gstPct, cessOn ? D(ci.cessPct) : ZERO, cessOn ? cessShare : ZERO, o.itcClass);
       return {
-        rate: l.rate, costIncl: billed.greaterThan(0) ? o.total.dividedBy(billed).toFixed(2) : null,
+        rate: l.rate, costIncl: billed.greaterThan(0) ? incl.toFixed(2) : null,
+        costWotUnit: wotUnit.toFixed(6), costInclUnit: incl.toFixed(2),
+        priceRows: null, priceRowsFrom: null,
         sellA: l.sellA ?? null, markupAPct: pct2(a.markupPct), marginAPct: pct2(a.marginPct),
         sellB: l.sellB ?? null, markupBPct: pct2(b.markupPct), marginBPct: pct2(b.marginPct),
         sellC: l.sellC ?? null, markupCPct: pct2(c.markupPct), marginCPct: pct2(c.marginPct),
@@ -1000,9 +1087,92 @@ export class PurchaseInvoiceService {
     });
     if (allocProblems.length) purRefuseMany(allocProblems[0].message, allocProblems);
 
+    // PI item card prices §5.2 (decision 13) — the rows each line holds: checked, then made the bill's (kept or re-worked)
+    if (dto.lines.some((l) => l.priceRows?.length)) {
+      await this.checkPriceRows(tx, dto, items);
+      const held = await this.priceStep.holdPriceRows(tx, {
+        companyId: h.companyId, branchId: h.branchId, isHq: isHqUserType(this.requestContext.getUserType()),
+        lines: dto.lines.map((l, i) => {
+          const it = items.get(l.uomId)!;
+          const factor = D(it.iuc_to_base_factor);
+          const g = grn.get(l.lineNo);
+          const rows = allocs.get(l.lineNo) ?? [];
+          const sells = [l.sellA, l.sellB, l.sellC, l.sellD].map((v) => (v === undefined || v === null ? null : D(v))) as [Prisma.Decimal | null, Prisma.Decimal | null, Prisma.Decimal | null, Prisma.Decimal | null];
+          // the keys the line brings in (as the post reads them: an allocation row's MRP / sale price, else the line's)
+          const keyed = new Map<string, { mrp: Prisma.Decimal | null; salePrice: Prisma.Decimal | null; baseQty: Prisma.Decimal }>();
+          for (const r of g || !rows.length ? [] : rows) {
+            const mrp = r.mrp === null ? null : D(r.mrp), sp = r.salePrice === null ? null : D(r.salePrice);
+            const k = `${mrp?.toFixed(6) ?? ''}|${sp?.toFixed(6) ?? ''}`;
+            const cur = keyed.get(k) ?? { mrp, salePrice: sp, baseQty: ZERO };
+            cur.baseQty = cur.baseQty.plus(r.qty.plus(r.freeQty).times(factor));
+            keyed.set(k, cur);
+          }
+          const billed = D(l.billedQty), dmg = D(l.damagedQty);
+          const recd = l.receivedQty === undefined || l.receivedQty === null ? billed.minus(dmg) : D(l.receivedQty);
+          const portions = keyed.size ? [...keyed.values()]
+            : [{ mrp: l.mrp === undefined || l.mrp === null ? null : D(l.mrp), salePrice: sells[0], baseQty: recd.plus(dmg).plus(D(l.freeQty)).times(factor) }];
+          return {
+            lineNo: l.lineNo, itemId: l.itemId, itemName: it.item_name ?? '', uomId: l.uomId,
+            unitName: l.priceRows?.find((r) => r.kind === 'BOUGHT' && r.uomId === l.uomId)?.unitName ?? null,
+            factor, billedQty: billed, freeQty: D(l.freeQty), rate: D(l.rate), landedCostWot: calc.lines[i].landedCostWot,
+            mrp: l.mrp === undefined || l.mrp === null ? null : D(l.mrp), sells, portions,
+            priceRows: l.priceRows?.length ? (l.priceRows as unknown as PriceRow[]) : null,
+          };
+        }),
+      });
+      dto.lines.forEach((l, i) => {
+        const got = held.get(l.lineNo);
+        if (got) { info[i].priceRows = got.rows; info[i].priceRowsFrom = got.from; }
+      });
+    }
+
     return { supplier, interState, taxMode, items, taxes, charges, calc, allocs, grn, po, placeholder, info, minPrices,
              gstBreakup: gstBreakup(calcGstPieces(calcIn, calc)),
-             billFrom, supplierState: theirState || null, posStcd: ourState || null, reverseCharge, agent };
+             billFrom, supplierState: theirState || null, posStcd: ourState || null, reverseCharge, gstBill, gstBillLocked, agent };
+  }
+
+  /**
+   * PI item card prices §5.2 — each price row's unit is a unit of the line's item (else PUR_UNIT_NOT_FOUND rule=PRICE_ROW), its
+   * Profit Type and R.Off are the card's (else PUR_PRICE_ROW_BAD). All refusals at once (422).
+   */
+  private async checkPriceRows(tx: Tx, dto: SavePurchaseInvoiceDto, items: Map<string, ItemRow>) {
+    const ids = [...new Set(dto.lines.flatMap((l) => (l.priceRows ?? []).map((r) => r.uomId)))];
+    const units = new Map(
+      (await tx.$queryRaw<{ iuc_id: string; iuc_item_id: string; unit_name: string | null }[]>`
+        SELECT iuc.iuc_id, iuc.iuc_item_id, u.unit_name
+          FROM inventory.item_unit_conversion iuc LEFT JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
+         WHERE iuc.iuc_id = ANY(${ids}::uuid[]) AND NOT iuc.iuc_is_deleted`).map((r) => [r.iuc_id, r]),
+    );
+    const problems: PurErrorDetail[] = [];
+    dto.lines.forEach((l, i) => {
+      const item = items.get(l.uomId)?.item_name ?? '';
+      (l.priceRows ?? []).forEach((r, k) => {
+        const u = units.get(r.uomId);
+        const unit = u?.unit_name ?? r.unitName ?? r.uomId;
+        const params = { n: l.lineNo, item, unit };
+        if (!u || u.iuc_item_id !== l.itemId) {
+          problems.push({ field: `lines.${i}.priceRows.${k}.uomId`, code: PUR.UNIT_NOT_FOUND, rule: 'PRICE_ROW', params,
+                          message: `Line ${l.lineNo}: ${unit} is not a unit of ${item} any more, so its price row cannot be kept.` });
+        } else if (!knownProfitType(r.profitType) || !knownRoundOff(r.roundOff)) {
+          problems.push({ field: `lines.${i}.priceRows.${k}.${knownProfitType(r.profitType) ? 'roundOff' : 'profitType'}`, code: PUR.PRICE_ROW_BAD, params,
+                          message: `Line ${l.lineNo}: ${item} ${unit} has a Profit Type or R.Off the item card does not have.` });
+        }
+      });
+    });
+    if (problems.length) purRefuseMany(problems[0].message, problems);
+  }
+
+  /** PIP-G6 — a sister-sale bill unticked: 400 PUR_GST_BILL_LOCKED naming the sale and its company. */
+  private async refuseSisterGstBill(tx: Tx, saleItemId: string): Promise<never> {
+    const [s] = await tx.$queryRaw<{ refno: string | null; company: string | null }[]>`
+      SELECT sb.sb_bill_refno AS refno, c.comp_name AS company
+        FROM sales.sale_bill_item sbi
+        JOIN sales.sale_bill sb ON sb.sb_id = sbi.sbi_bill_id AND sb.sb_acc_year = sbi.sbi_acc_year
+        LEFT JOIN public.companys c ON c.comp_id = sb.sb_company_id
+       WHERE sbi.sbi_id = ${saleItemId}::uuid`;
+    const company = s?.company ?? 'the sister company', refno = (s?.refno ?? '').trim();
+    return purRefuseWith(`This bill is made from ${company}'s sale ${refno}, which carries GST, so it cannot be a bill without GST.`,
+                         PUR.GST_BILL_LOCKED, 'header.gstBill', { company, refno }, HttpStatus.BAD_REQUEST);
   }
 
   /** S2 — the supplier's GSTINs (common/purchase-bill-from). */
@@ -1255,6 +1425,8 @@ export class PurchaseInvoiceService {
       header: {
         billFromGstin: p.billFrom.gstin || null, billFromAddrId: p.billFrom.addr_id, billFromStateCode: p.supplierState,
         posStcd: p.posStcd, isReverseCharge: p.reverseCharge.value, reverseChargeReason: p.reverseCharge.reason,
+        // PI item card prices §5.2 — the GST Bill tick as it will be saved, and why the screen locks it
+        gstBill: p.gstBill, gstBillLocked: p.gstBillLocked,
         agentId: p.agent?.id ?? null, agentName: p.agent?.name ?? null,
         creditDays: dd.creditDays, goodsReceivedOn: dd.goodsReceivedOn, creditDueDate: dd.creditDue, msmeDueDate: dd.msmeDue, dueDate: dd.due,
         transport: h.transport ? this.bandInput(h.transport, dto, p) : null,
@@ -1336,7 +1508,7 @@ export class PurchaseInvoiceService {
       piGoodsReceivedOn: new Date(`${goodsReceivedOn}T00:00:00Z`),
       piSourceKind: p.grn.size ? 'GRN' : 'DIRECT', piSisterCompanyId: null, piGodownId: h.godownId, piInvoiceAmountPrinted: D(h.invoiceAmountPrinted), piMode: h.mode ?? 'CREDIT',
       piCreditDays: creditDays, piDueDate: new Date(`${due}T00:00:00Z`), piMsmeDueDate: msmeDue ? new Date(`${msmeDue}T00:00:00Z`) : null,
-      piIsReverseCharge: p.reverseCharge.value, piPosStcd: p.posStcd, piAgentId: p.agent?.id ?? null,
+      piIsReverseCharge: p.reverseCharge.value, piIsGstBill: p.gstBill, piPosStcd: p.posStcd, piAgentId: p.agent?.id ?? null,
       piEwbNo: h.ewbNo ?? null, piEwbDate: h.ewbDate ? new Date(`${h.ewbDate}T00:00:00Z`) : null, piIrn: h.irn ?? null, piAckNo: h.ackNo ?? null,
       piGrossAmt: c.gross, piDiscAmt: c.discount, piTaxableAmt: c.taxable, piCgstAmt: c.cgst, piSgstAmt: c.sgst, piIgstAmt: c.igst, piCessAmt: c.cess,
       piChargesOnBill: c.chargesOnBill, piTcsAmt: c.tcs, piRoundOff: c.roundOff, piNetPayable: c.netPayable, piOffbillCharges: c.offbillCharges,
@@ -1391,6 +1563,8 @@ export class PurchaseInvoiceService {
           piiSellA: l.sellA ?? null, piiSellB: l.sellB ?? null, piiSellC: l.sellC ?? null, piiSellD: l.sellD ?? null, piiMrp: l.mrp ?? null,
           // P2 §7.1 — OFF under Do nothing; else set by the post's price step
           piiPriceUpdateResult: (p.settings?.priceUpdate ?? 'NONE') === 'NONE' ? 'OFF' : null, piiRemarks: l.remarks ?? null, piiCreatedBy: actor,
+          // PI item card prices §4.1 — the item card rows the line holds (kept / re-worked at prepare); NULL = none (today's path)
+          piiPriceRows: p.info[i].priceRows ? (p.info[i].priceRows as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
         },
         select: { piiId: true },
       });
@@ -1429,7 +1603,7 @@ export class PurchaseInvoiceService {
           VALUES (${DOC_TYPE}, ${piId}::uuid, ${slnoC}::int, ${h.companyId}::uuid, ${h.branchId}::uuid, ${h.accYear}::bpchar, ${slno}::bigint,
             ${m.chg_id}::uuid, ${m.chg_name}, ${m.chg_role}, ${m.chg_method}, ${m.chg_type}, ${m.chg_cost_alloc ?? 'VALUE'}, ${m.chg_ledger_code}::uuid,
             ${m.chg_on_bill ? m.chg_landing_cost : true}, ${m.chg_cost_alloc}, ${m.chg_before_tax}, ${m.chg_tax_apl}, ${!m.chg_landing_cost},
-            ${ch.rate ?? m.chg_default_rate ?? 0}::numeric, ${r.amount.abs()}::numeric, ${m.tax_rate_perc ?? 0}::numeric,
+            ${ch.rate ?? m.chg_default_rate ?? 0}::numeric, ${r.amount.abs()}::numeric, ${p.taxMode === 'REGULAR' && !p.gstBill ? 0 : (m.tax_rate_perc ?? 0)}::numeric,
             ${rows.length === 1 ? out.cgst : ZERO}::numeric, ${rows.length === 1 ? out.sgst : ZERO}::numeric, ${rows.length === 1 ? out.igst : ZERO}::numeric,
             ${r.amount.abs()}::numeric, ${m.chg_on_bill}, ${r.partyId}::uuid, ${actor})`;
       }
@@ -1528,7 +1702,8 @@ export class PurchaseInvoiceService {
     if (refused.length) purRefuseMany(refused[0].message, refused.map((x) => ({ field: x.field, code: x.code, message: x.message })));
     {
       const [rc] = await tx.$queryRaw<{ rc: boolean | null }[]>`SELECT led_is_reverse_charge AS rc FROM accounts.acc_ledger_master WHERE led_id = ${pi.piSupplierId}::uuid`;
-      if (pi.piIsReverseCharge || rc?.rc) purRefuse('This supplier is a reverse-charge party — phase 1 posts no reverse-charge GST. Enter it through Expense Voucher (RCM).', 'PUR_RCM_NOT_SUPPORTED', 'header.supplierId');
+      // PIP-G6 — a bill without GST carries no reverse charge (pi_is_reverse_charge is saved false with it)
+      if (pi.piIsGstBill && (pi.piIsReverseCharge || rc?.rc)) purRefuse('This supplier is a reverse-charge party — phase 1 posts no reverse-charge GST. Enter it through Expense Voucher (RCM).', 'PUR_RCM_NOT_SUPPORTED', 'header.supplierId');
     }
 
     // ── 1 · stock: the shadow RECEIPT ───────────────────────────────────
@@ -1994,6 +2169,13 @@ export class PurchaseInvoiceService {
       event, fromStatus: from, toStatus: to, changedBy: actor, deviceId: dto.header.deviceId,
     });
   }
+}
+
+/** PIP-12 — Cost incl. of a saved line (its Cost w/o per unit and its own tax as saved). */
+function storedCostIncl(l: PurInvoiceItem): Prisma.Decimal {
+  const cessOn = !l.piiCessAmt.isZero();
+  const cessShare = cessShareOf(l.piiCessPerUnit, l.piiBilledQty, piecesOf(l.piiBilledQty, l.piiReceivedQty, l.piiDamagedQty, l.piiFreeQty));
+  return costInclOf(costWotUnitOf(l.piiLandedCostWot, l.piiToBaseFactor), l.piiGstPct, cessOn ? l.piiCessPct : ZERO, cessOn ? cessShare : ZERO, l.piiItcClass);
 }
 
 /** BigInt (pi_slno) → string, recursively: JSON cannot carry a BigInt. Decimals and dates serialise themselves. */

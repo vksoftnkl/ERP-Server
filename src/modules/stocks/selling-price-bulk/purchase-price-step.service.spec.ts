@@ -558,6 +558,40 @@ describe('PurchasePriceStepService', () => {
     expect(view.meta).toEqual({ items: 2, lines: 4, bought: 2, chain: 1, laterBill: 0, noPrice: 1, toChange: 4, latestLines: 4 });
   });
 
+  it('purchase-lines (PI item card prices §5.5, display only — Claude 21-12): the landing shown is the bill line\'s Cost incl.; proposed.cost (what is written) stays the card\'s', async () => {
+    jest.spyOn(bulk, 'assertCanEditPrices').mockResolvedValue(undefined);
+    jest.spyOn(bulk, 'assertBranchAllowed').mockResolvedValue(undefined);
+    const tax = (over: Partial<NonNullable<StepBillLine['tax']>> = {}): NonNullable<StepBillLine['tax']> => ({
+      gstBill: true, gstPct: D(5), cessPct: D(0), cessPerUnit: D(0), cessOn: false, itcClass: 'ELIGIBLE', pieces: D(10), ...over,
+    });
+    const view = async (t: NonNullable<StepBillLine['tax']>, over: Partial<StepBillLine> = {}) => {
+      lines = [billLine({ tax: t, ...over })];
+      return (await service.purchaseLines({ companyId: CO, branchId: BR, accYear: BILL.accYear, piId: BILL.piId })).items;
+    };
+    const shown = (items: Awaited<ReturnType<typeof view>>) =>
+      items.map((r) => [r.unitName, r.fromBill.landedCost, r.fromBill.landedCostTax, r.fromBill.proposed!.cost]);
+    // a GST bill, the line's tax the item's 5 %: as today, to the 6th place
+    let items = await view(tax());
+    expect(shown(items)).toEqual([['BOX', 1415.631, 'ADDED', 1415.631], ['PCS', 117.96925, 'ADDED', 117.96925]]);
+    expect(items[0].fromBill.words).toBe('10 BOX · rate 1,348.22 · landing 1,348.22 + GST 5 %');
+    // a bill without GST: Cost incl. = Cost w/o, the bought unit and its chain; what the post writes is unchanged
+    items = await view(tax({ gstBill: false, gstPct: D(0) }));
+    expect(shown(items)).toEqual([['BOX', 1348.22, 'NONE', 1415.631], ['PCS', 112.351667, 'NONE', 117.96925]]);
+    expect(items[0].fromBill.words).toBe('10 BOX · rate 1,348.22 · landing 1,348.22 · no GST on the bill');
+    // GST not claimable: the GST is in the cost w/o
+    items = await view(tax({ itcClass: 'INELIGIBLE' }));
+    expect(shown(items)[0]).toEqual(['BOX', 1348.22, 'IN_COST', 1415.631]);
+    expect(items[0].fromBill.words).toBe('10 BOX · rate 1,348.22 · landing 1,348.22 · GST not claimable (in the cost)');
+    // the line's own tax differs (12 % + cess 1 % + 2 a unit, 10 + 2 free): 1,348.22 × 1.13 + 2 × 10 ÷ 12 = 1,525.16; PCS ÷ 12
+    items = await view(tax({ gstPct: D(12), cessPct: D(1), cessPerUnit: D(2), cessOn: true, pieces: D(12) }));
+    expect(shown(items)).toEqual([['BOX', 1525.16, 'ADDED', 1415.631], ['PCS', 127.096667, 'ADDED', 117.96925]]);
+    expect(items[0].fromBill.words).toBe('10 BOX · rate 1,348.22 · landing 1,348.22 + GST 12 % + cess');
+    // the post writes as today, whatever the view shows
+    items = await view(tax({ gstBill: false, gstPct: D(0) }));
+    await run('UPDATE_PRICES');
+    expect(written(BOX)!.candidate).toMatchObject({ costRate: 1415.631, costWot: 1348.22 });
+  });
+
   it('purchase-lines: a LATER_BILL row carries the later bill and no proposal', async () => {
     later = [laterLine({ landedCostWot: D('112.5') })];
     jest.spyOn(bulk, 'assertCanEditPrices').mockResolvedValue(undefined);
@@ -1018,6 +1052,256 @@ describe('PurchasePriceStepService', () => {
       expect(both.lineLaterBills.get('L1')).toMatchObject({ refno: 'PI-00131' });
       expect(both.lineLaterBills.get('L2')).toMatchObject({ refno: 'PI-00140' });
       expect(both.state.laterBill).toMatchObject({ refno: 'PI-00140' });
+    });
+  });
+
+  // ── PI item card prices (plan pi-item-card-prices 2026-12-21 §5.1 / §5.2 / §5.4) ──────────────────────
+  describe('PI item card prices — the rows a bill line holds', () => {
+    type Row = import('./purchase-price-rows.rules').PriceRow;
+    const level = (lv: number, price: number, markupPerc: number | null = null, kept: number | null = null, typed = false) =>
+      ({ level: lv, price, wot: null, markupPerc, kept, typed });
+    const boxRow = (over: Partial<Row> = {}): Row => ({
+      kind: 'BOUGHT', uomId: BOX, unitName: 'BOX', ratio: null, ipmId: IPM_BOX, target: 'ALL', profitType: 'By Rs', roundOff: 0.5,
+      costWot: 1348.22, cost: 1415.631, edited: true, levels: [level(1, 1650, 16.555), level(2, 1700.5, 20.1)], maxPrice: null, minPrice: null, ...over,
+    });
+    const pcsRow = (over: Partial<Row> = {}): Row => ({
+      kind: 'CHAIN', uomId: PCS, unitName: 'PCS', ratio: '÷ 12', ipmId: IPM_PCS, target: 'ALL', profitType: 'By %', roundOff: 0.1,
+      costWot: 112.351667, cost: 117.96925, edited: false, levels: [level(1, 140), level(2, 146.2)], maxPrice: null, minPrice: null, ...over,
+    });
+    beforeEach(() => {
+      gateway.cessOfTaxes = jest.fn(async () => new Map());
+      gateway.levelCatalogue = jest.fn(async () => [
+        { level: 1, code: 'WS', name: 'Whole Sale', active: true }, { level: 2, code: 'RET', name: 'Retail', active: true },
+        { level: 3, code: 'BWH', name: 'Bulk Whole Sale', active: false }, { level: 4, code: 'HOT', name: 'Hotel', active: false },
+      ]);
+    });
+
+    it('post (UPDATE_PRICES) writes exactly the rows the bill holds: prices, markups, Rule and R.Off — nothing worked again', async () => {
+      lines = [billLine({ priceRows: [boxRow(), pcsRow()] })];
+      const out = await run('UPDATE_PRICES');
+      expect(pricesOf(BOX)).toEqual([[1, 1650], [2, 1700.5]]);
+      expect(pricesOf(PCS)).toEqual([[1, 140], [2, 146.2]]);
+      expect(written(BOX)!.candidate).toMatchObject({ costRate: 1415.631, costWot: 1348.22, profitType: 'By Rs', roundOff: 0.5 });
+      expect(written(PCS)!.candidate).toMatchObject({ costRate: 117.96925, costWot: 112.351667, profitType: 'By %', roundOff: 0.1 });
+      expect(out.lines.get('L1')!.result).toBe('UPDATED');
+    });
+
+    it('post: a row of 0 over a stored price keeps the stored one; a level the row does not hold keeps its price', async () => {
+      lines = [billLine({ priceRows: [boxRow({ levels: [level(1, 0), level(3, 0)] })] })];
+      await run('UPDATE_PRICES');
+      expect(pricesOf(BOX)).toEqual([[1, 1565], [2, 1633]]);
+    });
+
+    it('post: COST_ONLY writes no price of the rows (cost only, as today)', async () => {
+      lines = [billLine({ priceRows: [boxRow(), pcsRow()] })];
+      await run('COST_ONLY');
+      expect(pricesOf(BOX)).toEqual([[1, 1565], [2, 1633]]);
+      expect(written(BOX)!.candidate).toMatchObject({ profitType: 'By %', roundOff: 1 });
+    });
+
+    it('review S2 — a Rule-only / R.Off-only change at the same cost and prices is written (not NONE)', async () => {
+      rows = oilRows({ lineCost: 1415.631, prices: [1628, 1699, 0, 0], stored: [15, 20] }, { lineCost: 117.96925, prices: [138.9, 144.5, 0, 0] });
+      const box = (over: Partial<Row> = {}) =>
+        boxRow({ profitType: 'By %', roundOff: 1, levels: [level(1, 1628, 15, 15, true), level(2, 1699, 20, 20, true)], ...over });
+      const pcs = pcsRow({ profitType: 'By Rs', levels: [level(1, 138.9), level(2, 144.5)] });
+      // as stored (edited, but nothing differs): no write
+      lines = [billLine({ priceRows: [box(), pcs] })];
+      let out = await run('UPDATE_PRICES');
+      expect(applied).toHaveLength(0);
+      expect(out.lines.get('L1')!.result).toBe('NONE');
+      // By % → By User only: ipm_profit_type is written; the prices and the cost stay
+      lines = [billLine({ priceRows: [box({ profitType: 'By User' }), pcs] })];
+      out = await run('UPDATE_PRICES');
+      expect(applied.map((a) => a.candidate.uomId)).toEqual([BOX]);
+      expect(written(BOX)!.candidate).toMatchObject({ profitType: 'By User', roundOff: 1, costRate: 1415.631 });
+      expect(pricesOf(BOX)).toEqual([[1, 1628], [2, 1699]]);
+      expect(out.lines.get('L1')!.result).toBe('UPDATED');
+      // R.Off 1 → 0.50 only: ipm_round_off is written
+      applied.length = 0;
+      lines = [billLine({ priceRows: [box({ roundOff: 0.5 }), pcs] })];
+      await run('UPDATE_PRICES');
+      expect(written(BOX)!.candidate).toMatchObject({ profitType: 'By %', roundOff: 0.5 });
+      // an edited row whose typed % moves while the price stays (15 → 15.002): the markup is written
+      applied.length = 0;
+      lines = [billLine({ priceRows: [box({ levels: [level(1, 1628, 15.002, 15.002, true), level(2, 1699, 20, 20, true)] }), pcs] })];
+      await run('UPDATE_PRICES');
+      expect(written(BOX)!.candidate.levels.map((l) => l.markupPerc)).toEqual([15.002, 20]);
+    });
+
+    it('review N1 — a refused write falls back to cost only with the line\'s own Rule and R.Off, never the held row\'s', async () => {
+      settings.belowCost = 'restrict';
+      lines = [billLine({ priceRows: [boxRow({ profitType: 'By User', roundOff: 0.5, levels: [level(1, 1400), level(2, 1700)] })] })];
+      const out = await run('UPDATE_PRICES');
+      expect(out.notes.filter((n) => n.code === 'PUR_PRICE_NOT_WRITTEN').map((n) => n.params?.level)).toEqual(['WS']);
+      expect(written(BOX)!.candidate).toMatchObject({ profitType: 'By %', roundOff: 1, costRate: 1415.631 });
+      expect(pricesOf(BOX)).toEqual([[1, 1565], [2, 1633]]);
+    });
+
+    it('post: a line with no rows takes today\'s path (E1 by the stored rules)', async () => {
+      lines = [billLine({ priceRows: null })];
+      await run('UPDATE_PRICES');
+      expect(pricesOf(BOX)).toEqual([[1, 1628], [2, 1699]]);
+      expect(pricesOf(PCS)).toEqual([[1, 138.9], [2, 144.5]]);
+    });
+
+    it('post: a rate-0 line (free only, or no rate) holding rows writes nothing — NONE, as today: no cost 0, no re-price', async () => {
+      for (const over of [{ rate: D(0), billedQty: D(10) }, { rate: D(0), billedQty: D(0), freeQty: D(10) }]) {
+        applied.length = 0;
+        lines = [billLine({ ...over, landedCostWot: D(0), priceRows: [boxRow({ costWot: 0, cost: 0 }), pcsRow({ costWot: 0, cost: 0 })] })];
+        const out = await run('UPDATE_PRICES');
+        expect(applied).toHaveLength(0);
+        expect(out.lines.get('L1')!.result).toBe('NONE');
+      }
+      // save: the rows of a rate-0 line are not re-priced from 0 (the card's cost move needs a cost above 0)
+      const held = await service.holdPriceRows(tx, {
+        companyId: CO, branchId: BR, isHq: true,
+        lines: [{ ...billLine({ rate: D(0), landedCostWot: D(0) }), priceRows: [boxRow({ profitType: 'By %', roundOff: 1, levels: [level(1, 1565, 15, 15, true), level(2, 1633, 20, 20, true)] })] }],
+      });
+      expect(held.get(1)!.rows[0].levels.map((l) => l.price)).toEqual([1565, 1633]);
+    });
+
+    it('post: the bill line\'s MSP / the row\'s MIN ride when they change the stored one', async () => {
+      lines = [billLine({ priceRows: [boxRow({ minPrice: 1500 }), pcsRow({ minPrice: 120 })] })];
+      await run('UPDATE_PRICES');
+      expect(written(BOX)!.candidate.minPrice).toBe(1500);
+      expect(written(PCS)!.candidate.minPrice).toBe(120);
+    });
+
+    it('Open Change Selling: fromBill takes the rows\' prices, Rule and R.Off (PIP-08); a line without rows → null', async () => {
+      jest.spyOn(bulk, 'assertCanEditPrices').mockResolvedValue(undefined);
+      jest.spyOn(bulk, 'assertBranchAllowed').mockResolvedValue(undefined);
+      lines = [billLine({ priceRows: [boxRow(), pcsRow()] })];
+      let view = await service.purchaseLines({ companyId: CO, branchId: BR, accYear: BILL.accYear, piId: BILL.piId });
+      expect(view.items.map((r) => [r.unitName, r.fromBill.profitType, r.fromBill.roundOff, r.fromBill.proposed!.levels.map((l) => l.price)])).toEqual([
+        ['BOX', 'By Rs', 0.5, [1650, 1700.5, 0, 0]],
+        ['PCS', 'By %', 0.1, [140, 146.2, 0, 0]],
+      ]);
+      lines = [billLine()];
+      view = await service.purchaseLines({ companyId: CO, branchId: BR, accYear: BILL.accYear, piId: BILL.piId });
+      expect(view.items.map((r) => [r.fromBill.profitType, r.fromBill.roundOff])).toEqual([[null, null], [null, null]]);
+    });
+
+    it('save (decision 13): a row on the bill\'s cost is kept as sent; ipmId / target are the post\'s', async () => {
+      const held = await service.holdPriceRows(tx, {
+        companyId: CO, branchId: BR, isHq: true,
+        lines: [{ ...billLine(), priceRows: [boxRow({ ipmId: null, target: null }), pcsRow({ ipmId: null })] }],
+      });
+      const got = held.get(1)!;
+      expect(got.from).toBeNull();
+      expect(got.rows.map((r) => [r.kind, r.ipmId, r.target, r.costWot, r.cost, r.levels.map((l) => l.price)])).toEqual([
+        ['BOUGHT', IPM_BOX, 'ALL', 1348.22, 1415.631, [1650, 1700.5]],
+        ['CHAIN', IPM_PCS, 'ALL', 112.351667, 117.96925, [140, 146.2]],
+      ]);
+    });
+
+    it('save (decision 13): a row worked on another cost is re-worked by the card (E1: BOX By % 15 / 20 → 1,628 / 1,699; PCS By Rs → 138.90 / 144.50)', async () => {
+      const old = boxRow({
+        profitType: 'By %', roundOff: 1, costWot: 1296.361905, cost: 1361.18,
+        levels: [level(1, 1565, 15, 15, true), level(2, 1633, 20, 20, true)],
+      });
+      const oldPcs = pcsRow({
+        profitType: 'By Rs', costWot: 108.028571, cost: 113.43, levels: [level(1, 134.4, null, 20.97), level(2, 140, null, 26.57)],
+      });
+      const held = await service.holdPriceRows(tx, { companyId: CO, branchId: BR, isHq: true, lines: [{ ...billLine(), priceRows: [old, oldPcs] }] });
+      const [box, pcs] = held.get(1)!.rows;
+      expect([box.costWot, box.cost, box.levels.map((l) => l.price), box.levels.map((l) => l.markupPerc)]).toEqual([1348.22, 1415.631, [1628, 1699], [15, 20]]);
+      expect([pcs.costWot, pcs.cost, pcs.levels.map((l) => l.price)]).toEqual([112.351667, 117.96925, [138.9, 144.5]]);
+    });
+
+    it('save (decision 13): the same key on two lines — one weighted cost, the LAST line\'s rows win (priceRowsFrom)', async () => {
+      const held = await service.holdPriceRows(tx, {
+        companyId: CO, branchId: BR, isHq: true,
+        lines: [
+          { ...billLine({ lineNo: 1 }), priceRows: [boxRow()] },
+          { ...billLine({ piiId: 'L2', lineNo: 2, landedCostWot: D('112.351667') }), priceRows: [boxRow({ levels: [level(1, 1660), level(2, 1710)] })] },
+        ],
+      });
+      expect(held.get(1)!.from).toBe(2);
+      expect(held.get(2)!.from).toBeNull();
+    });
+
+    describe('decision 7: an item whose tax carries cess — the card\'s tax (GST 5 % + cess 1 % + 2 a unit, state cess folded in)', () => {
+      const TAX = 'tax-cess';
+      beforeEach(() => {
+        jest.spyOn(bulk, 'resolveItemTaxRates').mockImplementation(async (_c, ids) =>
+          new Map(ids.map((id) => [id, { itemId: id, taxId: TAX, taxPerc: 5, inclTax: false, hasCess: true }])));
+        gateway.cessOfTaxes = jest.fn(async () => new Map([[TAX, { cessPerc: D(1), cessQty: D(2) }]]));
+      });
+
+      it('save re-works the rows by it (Python port Row.cost_move): BOX cost 1,431.1132, WS 1,645 / RET 1,717; PCS 121.092767, 142.10 / 147.70', async () => {
+        const old = boxRow({
+          profitType: 'By %', roundOff: 1, costWot: 1296.361905, cost: 1361.18,
+          levels: [level(1, 1565, 15, 15, true), level(2, 1633, 20, 20, true)],
+        });
+        const oldPcs = pcsRow({
+          profitType: 'By Rs', costWot: 108.028571, cost: 113.43, levels: [level(1, 134.4, null, 20.97), level(2, 140, null, 26.57)],
+        });
+        const held = await service.holdPriceRows(tx, { companyId: CO, branchId: BR, isHq: true, lines: [{ ...billLine(), priceRows: [old, oldPcs] }] });
+        const [box, pcs] = held.get(1)!.rows;
+        expect(gateway.cessOfTaxes).toHaveBeenCalledWith(tx, [TAX]);
+        expect([box.costWot, box.cost, box.levels.map((l) => [l.price, l.wot])]).toEqual([1348.22, 1431.1132, [[1645, 1550], [1717, 1617.924528]]]);
+        expect([pcs.costWot, pcs.cost, pcs.levels.map((l) => [l.price, l.wot])]).toEqual([112.351667, 121.092767, [[142.1, 132.169811], [147.7, 137.45283]]]);
+        // a row already on the bill's cost keeps its prices; its cost is the card's (cess and all)
+        const same = await service.holdPriceRows(tx, { companyId: CO, branchId: BR, isHq: true, lines: [{ ...billLine(), priceRows: [boxRow()] }] });
+        expect([same.get(1)!.rows[0].cost, same.get(1)!.rows[0].levels.map((l) => l.price)]).toEqual([1431.1132, [1650, 1700.5]]);
+      });
+
+      it('post writes the held row\'s cost (the card\'s, cess and all); item-price-rows answers the tax it works on', async () => {
+        lines = [billLine({ priceRows: [boxRow({ cost: 1431.1132 })] })];
+        await run('UPDATE_PRICES');
+        expect(written(BOX)!.candidate).toMatchObject({ costRate: 1431.1132, costWot: 1348.22 });
+        expect(pricesOf(BOX)).toEqual([[1, 1650], [2, 1700.5]]);
+        // review S3 — the wot is the card's ((price − 2) ÷ 1.06), not price ÷ 1.05; a held By Rs markup that is not what the
+        // price earns (16.555 / 20.1, worked on GST only) gives way to what it earns on the card's pair (% on the cost w/o tax)
+        expect(written(BOX)!.candidate.levels.map((l) => [l.level, l.price, l.priceWot, l.markupPerc])).toEqual([
+          [1, 1650, 1554.716981, 15.316], [2, 1700.5, 1602.358491, 18.85],
+        ]);
+        // the card's own By Rs markups ride untouched
+        applied.length = 0;
+        lines = [billLine({ priceRows: [boxRow({ cost: 1431.1132, levels: [level(1, 1650, 15.316), level(2, 1700.5, 18.85)] })] })];
+        await run('UPDATE_PRICES');
+        expect(written(BOX)!.candidate.levels.map((l) => [l.priceWot, l.markupPerc])).toEqual([[1554.716981, 15.316], [1602.358491, 18.85]]);
+        // review S3 — a typed By % 15 / 20 gives 1,645 / 1,717 by the card's tax (cess and all): written as typed, with the card's
+        // wot. toCandidate's GST-only basis (1,431.1132 × 1.15 → 1,646) would have replaced it with 14.945.
+        applied.length = 0;
+        lines = [billLine({ priceRows: [boxRow({ profitType: 'By %', roundOff: 1, cost: 1431.1132,
+          levels: [level(1, 1645, 15, 15, true), level(2, 1717, 20, 20, true)] })] })];
+        await run('UPDATE_PRICES');
+        expect(written(BOX)!.candidate).toMatchObject({ profitType: 'By %', roundOff: 1 });
+        expect(written(BOX)!.candidate.levels.map((l) => [l.level, l.price, l.priceWot, l.markupPerc])).toEqual([
+          [1, 1645, 1550, 15], [2, 1717, 1617.924528, 20],
+        ]);
+        const got = await service.itemPriceRows(tx, {
+          companyId: CO, branchId: BR, itemId: OIL, itemName: 'GOLD WINNER OIL 1L', uomId: BOX, unitName: 'BOX', factor: D(12),
+          mrp: null, salePrice: null, piId: null, docDate: '2026-11-12', docDatetime: new Date('2026-11-12T10:00:00+05:30'), isHq: true,
+        });
+        expect([got.tax.gstPerc.toNumber(), got.tax.cessPerc.toNumber(), got.tax.cessQty.toNumber()]).toEqual([5, 1, 2]);
+        // the stored 15 / 20 % still reproduce 1,565 / 1,633 on the old cost by the card's tax → kept as typed
+        expect(got.rows[0].levels.slice(0, 2).map((l) => [l.kept, l.typed])).toEqual([[15, true], [20, true]]);
+      });
+    });
+
+    it('item-price-rows (§5.1): the bought row and the units that follow, as they stand, with the card\'s kept figures', async () => {
+      const got = await service.itemPriceRows(tx, {
+        companyId: CO, branchId: BR, itemId: OIL, itemName: 'GOLD WINNER OIL 1L', uomId: BOX, unitName: 'BOX', factor: D(12),
+        mrp: null, salePrice: null, piId: null, docDate: '2026-11-12', docDatetime: new Date('2026-11-12T10:00:00+05:30'), isHq: true,
+      });
+      expect(got.gstPerc.toNumber()).toBe(5);
+      expect(got.levels.map((l) => l.code)).toEqual(['WS', 'RET', 'BWH', 'HOT']);
+      expect(got.rows.map((r) => [r.kind, r.unitName, r.ratio, r.ipmId, r.target, r.scopeLabel, r.profitType, r.roundOff, r.cost, r.costWot])).toEqual([
+        ['BOUGHT', 'BOX', null, IPM_BOX, 'ALL', 'all branches', 'By %', 1, 1361.18, 1296.361905],
+        ['CHAIN', 'PCS', '÷ 12', IPM_PCS, 'ALL', 'all branches', 'By Rs', 0.1, 113.43, 108.028571],
+      ]);
+      // BOX By %: the stored 15 / 20 reproduce the prices → kept as typed; PCS By Rs: the ₹ on the cost
+      expect(got.rows[0].levels.slice(0, 2).map((l) => [l.price, l.kept, l.typed, l.markupPerc])).toEqual([[1565, 15, true, 15], [1633, 20, true, 20]]);
+      expect(got.rows[1].levels.slice(0, 2).map((l) => [l.price, l.kept, l.typed])).toEqual([[134.4, 20.97, false], [140, 26.57, false]]);
+      expect(got.rows[0].laterBill).toBeNull();
+      later = [laterLine()];
+      const again = await service.itemPriceRows(tx, {
+        companyId: CO, branchId: BR, itemId: OIL, itemName: 'GOLD WINNER OIL 1L', uomId: BOX, unitName: 'BOX', factor: D(12),
+        mrp: null, salePrice: null, piId: null, docDate: '2026-11-12', docDatetime: new Date('2026-11-12T10:00:00+05:30'), isHq: true,
+      });
+      expect(again.rows[0].laterBill).toMatchObject({ refno: 'PI-00131', docDate: '2026-11-15' });
     });
   });
 });

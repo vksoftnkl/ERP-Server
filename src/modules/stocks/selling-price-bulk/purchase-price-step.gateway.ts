@@ -50,7 +50,27 @@ export interface StepBillLine {
   minPrice: Dec | null;
   result: string | null;
   oldPrices: unknown;
+  /**
+   * PI item card prices (plan 2026-12-21 §4.1) — pii_price_rows: the item card's rows the bill holds for this line (the
+   * bought unit + the units that follow). Null = a line saved before it (today's Sell A–D path).
+   */
+  priceRows?: unknown;
+  /** PI item card prices (§5.5, display only) — the line's own tax as saved, for the Cost incl. menu 30's view shows. */
+  tax?: StepLineTax | null;
   portions: StepPortion[];
+}
+
+/** A saved bill line's tax (pur_invoice_item) and its bill's GST Bill tick — what its Cost incl. is worked from. */
+export interface StepLineTax {
+  gstBill: boolean;
+  gstPct: Dec;
+  cessPct: Dec;
+  cessPerUnit: Dec;
+  /** The line carries a cess (pii_cess_amt ≠ 0), as the bill's Cost incl. reads it. */
+  cessOn: boolean;
+  itcClass: string | null;
+  /** received + damaged + free, in the line's unit. */
+  pieces: Dec;
 }
 
 /** One line of a POSTED bill later than ours (B5), per bucket key. */
@@ -199,6 +219,13 @@ export class PurchasePriceStepGateway {
         minPrice: Dec | null;
         result: string | null;
         oldPrices: unknown;
+        priceRows: unknown;
+        gstBill: boolean | null;
+        gstPct: string | null;
+        cessPct: string | null;
+        cessPerUnit: string | null;
+        cessAmt: string | null;
+        itcClass: string | null;
         portions: Array<{ mrp: string | null; sp: string | null; qty: string }> | null;
       }>
     >`
@@ -220,6 +247,14 @@ export class PurchasePriceStepGateway {
              l.pii_min_price       AS "minPrice",
              l.pii_price_update_result AS "result",
              l.pii_old_prices      AS "oldPrices",
+             l.pii_price_rows      AS "priceRows",
+             (SELECT h.pi_is_gst_bill FROM purchase.pur_invoice h
+               WHERE h.pi_id = l.pii_pi_id AND h.pi_acc_year = l.pii_acc_year) AS "gstBill",
+             l.pii_gst_pct::text   AS "gstPct",
+             l.pii_cess_pct::text  AS "cessPct",
+             l.pii_cess_per_unit::text AS "cessPerUnit",
+             l.pii_cess_amt::text  AS "cessAmt",
+             l.pii_itc_class       AS "itcClass",
              (SELECT json_agg(json_build_object('mrp', k.mrp::text, 'sp', k.sp::text, 'qty', k.qty::text))
                 FROM (SELECT COALESCE(a.pia_mrp, l.pii_mrp) AS mrp,
                              COALESCE(a.pia_sale_price, l.pii_sell_a) AS sp,
@@ -265,6 +300,16 @@ export class PurchasePriceStepGateway {
         minPrice: row.minPrice === null ? null : D(row.minPrice),
         result: row.result,
         oldPrices: row.oldPrices,
+        priceRows: row.priceRows ?? null,
+        tax: {
+          gstBill: row.gstBill !== false,
+          gstPct: D(row.gstPct ?? 0),
+          cessPct: D(row.cessPct ?? 0),
+          cessPerUnit: D(row.cessPerUnit ?? 0),
+          cessOn: !D(row.cessAmt ?? 0).isZero(),
+          itcClass: row.itcClass,
+          pieces: D(row.receivedQty).plus(D(row.damagedQty)).plus(D(row.freeQty)),
+        },
         portions: portions.length
           ? portions
           : [
@@ -403,6 +448,50 @@ export class PurchasePriceStepGateway {
        ORDER BY l.ipcl_item_id, l.ipcl_unit_id, COALESCE(l.ipcl_bucket_mrp, -1), COALESCE(l.ipcl_bucket_sp, -1),
                 (l.ipcl_company_id IS NULL), l.ipcl_changed_on DESC
     `;
+  }
+
+  /**
+   * PI item card prices (plan decision 7) — the cess of each tax rate as the item card folds it (fetchItemTax): cess % =
+   * tax_cess_perc + tax_acess_perc, cess a unit = tax_cess_per_unit + tax_acess_per_unit. No deleted filter, as the tax
+   * resolver: the rate an item names is the rate it is taxed at.
+   */
+  async cessOfTaxes(client: Client, taxIds: readonly string[]): Promise<Map<string, { cessPerc: Dec; cessQty: Dec }>> {
+    const ids = [...new Set(taxIds)];
+    if (!ids.length) {
+      return new Map();
+    }
+    const rows = await client.$queryRaw<Array<{ id: string; perc: Dec | null; qty: Dec | null }>>`
+      SELECT tax_id::text AS id,
+             COALESCE(tax_cess_perc, 0) + COALESCE(tax_acess_perc, 0) AS perc,
+             COALESCE(tax_cess_per_unit, 0) + COALESCE(tax_acess_per_unit, 0) AS qty
+        FROM inventory.tax_rate_master
+       WHERE tax_id = ANY(${ids}::uuid[])`;
+    return new Map(
+      rows.map((row) => [row.id, { cessPerc: new Prisma.Decimal(row.perc ?? 0), cessQty: new Prisma.Decimal(row.qty ?? 0) }]),
+    );
+  }
+
+  /**
+   * PI item card prices (plan 2026-12-21 §5.1) — Price A–D as the screen heads them: fixed.price_levels 1–4, short code
+   * (WS), full name (Whole Sale), and whether the company uses it.
+   */
+  async levelCatalogue(client: Client): Promise<Array<{ level: number; code: string; name: string; active: boolean }>> {
+    const rows = await client.$queryRaw<Array<{ id: number; name: string | null; short: string | null; active: boolean | null }>>`
+      SELECT price_lvl_id::int AS id, price_lvl_name AS name, price_lvl_short AS short,
+             (price_lvl_is_active IS TRUE AND "price_lvl_isDeleted" IS NOT TRUE) AS active
+        FROM fixed.price_levels
+       WHERE price_lvl_id BETWEEN 1 AND 4`;
+    const byId = new Map(rows.map((row) => [Number(row.id), row]));
+    return [1, 2, 3, 4].map((level) => {
+      const row = byId.get(level);
+      const fallback = `Price ${'ABCD'[level - 1]}`;
+      return {
+        level,
+        code: row?.short?.trim() || row?.name?.trim() || fallback,
+        name: row?.name?.trim() || row?.short?.trim() || fallback,
+        active: row?.active === true,
+      };
+    });
   }
 
   /**

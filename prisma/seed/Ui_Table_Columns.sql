@@ -1,4 +1,4 @@
--- Seed: fixed.ui_table_columns -- the column layout of every entry-screen item grid (2971 rows).
+-- Seed: fixed.ui_table_columns -- the column layout of every entry-screen item grid (2981 rows).
 --
 -- Purchase 56-59 / 62 and Supplier Dues 65 / 66 as migration 20261029140000 left them, and 56 / 57
 -- as 20261102140000 left them (56: + 45..53, 57: + 23..27), and 59 as 20261104120000 left it
@@ -177,6 +177,12 @@
 -- 36 · Rate (9) 10 · Amount (10) 14 · GST (27) 17 = 95.00 (room for the "#" gutter), focus on Charge, Rate,
 -- Amount; the other 30 hidden. And 22's 106 UnloadPerQty (7.63) / 107 UnloadAmt (8.18) (ids 3085 / 3086, D8),
 -- hidden, at positions 106 / 107 after the last column.
+-- 56 PURCHASE INVOICE - LINES as 20261221140000_purchase_invoice_item_card_prices leaves it (plan
+-- pi-item-card-prices-2026-12-21 rev 2 §4.2): 33-36 Sell A-D titled Price A-D and 43 / 49-51 Markup A-D titled
+-- Profit A-D (shown; the screen heads them "<level code> Price" / "<level code> Profit"), 41 Cost incl. shown,
+-- new 62 Profit Type (3.3) and 63 R.Off (2.5) shown, 64-67 Margin A-D (3.0) and 68-71 Wot A-D (3.6) hidden
+-- (ids 3087-3096); after Cost w/o (33): Cost incl., Profit Type, R.Off, per level Profit, Margin, Wot, Price,
+-- then MRP, MSP at 34-54; the columns after them 10 places on (Check 55 ... Decimals 71).
 -- 2026-12-03: 51-55, 60, 61, 63, 64 are carried now, and the layouts later migrations and
 -- saved layouts changed are written as the reference database holds them.
 --
@@ -1915,51 +1921,61 @@ SELECT v.* FROM (VALUES
     ,(2060, 56  , 14 , 'Tax'                   , 4.55             , true , false, 30 , false, NULL, NULL, true , false, 'system')
     ,(2061, 56  , 15 , 'Total'                 , 5.3              , true , false, 32 , false, NULL, NULL, true , false, 'system')
     ,(2062, 56  , 16 , 'Cost w/o'              , 4.55             , true , false, 33 , false, NULL, NULL, true , false, 'system')
-    ,(2063, 56  , 17 , 'MRP'                   , 3.79             , true , false, 35 , false, NULL, NULL, true , false, 'system')
-    ,(2064, 56  , 18 , 'Check'                 , 7.58             , true , false, 45 , false, NULL, NULL, true , false, 'system')
-    ,(2065, 56  , 19 , 'ItemId'                , 0                , false, false, 48 , false, NULL, NULL, true , false, 'system')
-    ,(2066, 56  , 20 , 'UomId'                 , 0                , false, false, 49 , false, NULL, NULL, true , false, 'system')
-    ,(2067, 56  , 21 , 'Factor'                , 0                , false, false, 50 , false, NULL, NULL, true , false, 'system')
-    ,(2068, 56  , 22 , 'Signature'             , 0                , false, false, 51 , false, NULL, NULL, true , false, 'system')
-    ,(2069, 56  , 23 , 'LineId'                , 0                , false, false, 52 , false, NULL, NULL, true , false, 'system')
-    ,(2150, 56  , 24 , 'PO / GRN ref'          , 4.55             , false, false, 47 , false, NULL, NULL, true , false, 'system')
-    ,(2151, 56  , 25 , 'GrnItemId'             , 0                , false, false, 53 , false, NULL, NULL, true , false, 'system')
-    ,(2152, 56  , 26 , 'GrnYear'               , 0                , false, false, 54 , false, NULL, NULL, true , false, 'system')
-    ,(2177, 56  , 27 , 'Allocs'                , 0                , false, false, 55 , false, NULL, NULL, true , false, 'system')
+    ,(2063, 56  , 17 , 'MRP'                   , 3.79             , true , false, 53 , false, NULL, NULL, true , false, 'system')
+    ,(2064, 56  , 18 , 'Check'                 , 7.58             , true , false, 55 , false, NULL, NULL, true , false, 'system')
+    ,(2065, 56  , 19 , 'ItemId'                , 0                , false, false, 58 , false, NULL, NULL, true , false, 'system')
+    ,(2066, 56  , 20 , 'UomId'                 , 0                , false, false, 59 , false, NULL, NULL, true , false, 'system')
+    ,(2067, 56  , 21 , 'Factor'                , 0                , false, false, 60 , false, NULL, NULL, true , false, 'system')
+    ,(2068, 56  , 22 , 'Signature'             , 0                , false, false, 61 , false, NULL, NULL, true , false, 'system')
+    ,(2069, 56  , 23 , 'LineId'                , 0                , false, false, 62 , false, NULL, NULL, true , false, 'system')
+    ,(2150, 56  , 24 , 'PO / GRN ref'          , 4.55             , false, false, 57 , false, NULL, NULL, true , false, 'system')
+    ,(2151, 56  , 25 , 'GrnItemId'             , 0                , false, false, 63 , false, NULL, NULL, true , false, 'system')
+    ,(2152, 56  , 26 , 'GrnYear'               , 0                , false, false, 64 , false, NULL, NULL, true , false, 'system')
+    ,(2177, 56  , 27 , 'Allocs'                , 0                , false, false, 65 , false, NULL, NULL, true , false, 'system')
     ,(2178, 56  , 28 , 'Size'                  , 3.03             , false, false, 5  , false, NULL, NULL, true , false, 'system')
-    ,(2179, 56  , 29 , 'SizeId'                , 0                , false, false, 56 , false, NULL, NULL, true , false, 'system')
+    ,(2179, 56  , 29 , 'SizeId'                , 0                , false, false, 66 , false, NULL, NULL, true , false, 'system')
     ,(2180, 56  , 30 , 'Colour'                , 3.79             , false, false, 6  , false, NULL, NULL, true , false, 'system')
-    ,(2181, 56  , 31 , 'ColourId'              , 0                , false, false, 57 , false, NULL, NULL, true , false, 'system')
+    ,(2181, 56  , 31 , 'ColourId'              , 0                , false, false, 67 , false, NULL, NULL, true , false, 'system')
     ,(2182, 56  , 32 , 'Model / design'        , 5.3              , false, false, 4  , false, NULL, NULL, true , false, 'system')
-    ,(2188, 56  , 33 , 'Sell A'                , 4.55             , true , false, 38 , false, NULL, NULL, true , false, 'system')
-    ,(2189, 56  , 34 , 'Sell B'                , 3.79             , true , false, 40 , false, NULL, NULL, true , false, 'system')
-    ,(2190, 56  , 35 , 'Sell C'                , 3.79             , true , false, 42 , false, NULL, NULL, true , false, 'system')
-    ,(2191, 56  , 36 , 'Sell D'                , 3.79             , true , false, 44 , false, NULL, NULL, true , false, 'system')
-    ,(2199, 56  , 37 , 'PoItemId'              , 0                , false, false, 58 , false, NULL, NULL, true , false, 'system')
-    ,(2200, 56  , 38 , 'PoYear'                , 0                , false, false, 59 , false, NULL, NULL, true , false, 'system')
+    ,(2188, 56  , 33 , 'Price A'               , 4.55             , true , false, 40 , false, NULL, NULL, true , false, 'system')
+    ,(2189, 56  , 34 , 'Price B'               , 3.79             , true , false, 44 , false, NULL, NULL, true , false, 'system')
+    ,(2190, 56  , 35 , 'Price C'               , 3.79             , true , false, 48 , false, NULL, NULL, true , false, 'system')
+    ,(2191, 56  , 36 , 'Price D'               , 3.79             , true , false, 52 , false, NULL, NULL, true , false, 'system')
+    ,(2199, 56  , 37 , 'PoItemId'              , 0                , false, false, 68 , false, NULL, NULL, true , false, 'system')
+    ,(2200, 56  , 38 , 'PoYear'                , 0                , false, false, 69 , false, NULL, NULL, true , false, 'system')
     ,(2201, 56  , 39 , 'Sch %'                 , 3.03             , true , false, 23 , false, NULL, NULL, true , false, 'system')
     ,(2202, 56  , 40 , 'Extra disc'            , 3.79             , true , false, 25 , false, NULL, NULL, true , false, 'system')
-    ,(2203, 56  , 41 , 'Cost incl.'            , 4.55             , false, false, 34 , false, NULL, NULL, true , false, 'system')
-    ,(2204, 56  , 42 , 'CostTyped'             , 0                , false, false, 60 , false, NULL, NULL, true , false, 'system')
-    ,(2205, 56  , 43 , 'Markup A'              , 4.55             , true , false, 37 , false, NULL, NULL, true , false, 'system')
+    ,(2203, 56  , 41 , 'Cost incl.'            , 4.55             , true , false, 34 , false, NULL, NULL, true , false, 'system')
+    ,(2204, 56  , 42 , 'CostTyped'             , 0                , false, false, 70 , false, NULL, NULL, true , false, 'system')
+    ,(2205, 56  , 43 , 'Profit A'              , 4.55             , true , false, 37 , false, NULL, NULL, true , false, 'system')
     ,(2206, 56  , 44 , 'ITC'                   , 4.55             , true , false, 29 , false, NULL, NULL, true , false, 'system')
     ,(2297, 56  , 45 , 'Disc'                  , 3.79             , true , false, 22 , false, NULL, NULL, true , false, 'system')
     ,(2298, 56  , 46 , 'Sch'                   , 3.79             , true , false, 24 , false, NULL, NULL, true , false, 'system')
     ,(2299, 56  , 47 , 'HSN'                   , 4.55             , false, false, 2  , false, NULL, NULL, true , false, 'system')
-    ,(2300, 56  , 48 , 'MSP'                   , 3.79             , true , false, 36 , false, NULL, NULL, true , false, 'system')
-    ,(2301, 56  , 49 , 'Markup B'              , 3.79             , true , false, 39 , false, NULL, NULL, true , false, 'system')
-    ,(2302, 56  , 50 , 'Markup C'              , 3.79             , true , false, 41 , false, NULL, NULL, true , false, 'system')
-    ,(2303, 56  , 51 , 'Markup D'              , 3.79             , true , false, 43 , false, NULL, NULL, true , false, 'system')
+    ,(2300, 56  , 48 , 'MSP'                   , 3.79             , true , false, 54 , false, NULL, NULL, true , false, 'system')
+    ,(2301, 56  , 49 , 'Profit B'              , 3.79             , true , false, 41 , false, NULL, NULL, true , false, 'system')
+    ,(2302, 56  , 50 , 'Profit C'              , 3.79             , true , false, 45 , false, NULL, NULL, true , false, 'system')
+    ,(2303, 56  , 51 , 'Profit D'              , 3.79             , true , false, 49 , false, NULL, NULL, true , false, 'system')
     ,(2304, 56  , 52 , 'Chrg before tax'       , 4.55             , true , false, 26 , false, NULL, NULL, true , false, 'system')
     ,(2305, 56  , 53 , 'Chrg after tax'        , 4.55             , true , false, 31 , false, NULL, NULL, true , false, 'system')
-    ,(2318, 56  , 54 , 'Remarks'               , 7.58             , true , false, 46 , false, NULL, NULL, true , false, 'system')
+    ,(2318, 56  , 54 , 'Remarks'               , 7.58             , true , false, 56 , false, NULL, NULL, true , false, 'system')
     ,(2319, 56  , 55 , 'Weight'                , 3.79             , false, false, 18 , false, NULL, NULL, true , false, 'system')
     ,(2320, 56  , 56 , 'Stock'                 , 3.79             , true , false, 9  , false, NULL, NULL, true , false, 'system')
     ,(2321, 56  , 57 , 'PO / GRN qty'          , 3.79             , true , true , 10 , true , NULL, NULL, true , false, 'system')
     ,(2322, 56  , 58 , 'PO / GRN rate'         , 4.55             , true , false, 19 , false, NULL, NULL, true , false, 'system')
-    ,(2323, 56  , 59 , 'Decimals'              , 0                , false, false, 61 , false, NULL, NULL, true , false, 'system')
+    ,(2323, 56  , 59 , 'Decimals'              , 0                , false, false, 71 , false, NULL, NULL, true , false, 'system')
     ,(2324, 56  , 60 , 'Wastage / qty'         , 4.55             , true , false, 15 , false, NULL, NULL, true , false, 'system')
     ,(2325, 56  , 61 , 'Wastage'               , 3.79             , true , false, 16 , false, NULL, NULL, true , false, 'system')
+    ,(3087, 56  , 62 , 'Profit Type'           , 3.3              , true , false, 35 , false, NULL, NULL, true , false, 'system')
+    ,(3088, 56  , 63 , 'R.Off'                 , 2.5              , true , false, 36 , false, NULL, NULL, true , false, 'system')
+    ,(3089, 56  , 64 , 'Margin A'              , 3.0              , false, false, 38 , false, NULL, NULL, true , false, 'system')
+    ,(3090, 56  , 65 , 'Margin B'              , 3.0              , false, false, 42 , false, NULL, NULL, true , false, 'system')
+    ,(3091, 56  , 66 , 'Margin C'              , 3.0              , false, false, 46 , false, NULL, NULL, true , false, 'system')
+    ,(3092, 56  , 67 , 'Margin D'              , 3.0              , false, false, 50 , false, NULL, NULL, true , false, 'system')
+    ,(3093, 56  , 68 , 'Wot A'                 , 3.6              , false, false, 39 , false, NULL, NULL, true , false, 'system')
+    ,(3094, 56  , 69 , 'Wot B'                 , 3.6              , false, false, 43 , false, NULL, NULL, true , false, 'system')
+    ,(3095, 56  , 70 , 'Wot C'                 , 3.6              , false, false, 47 , false, NULL, NULL, true , false, 'system')
+    ,(3096, 56  , 71 , 'Wot D'                 , 3.6              , false, false, 51 , false, NULL, NULL, true , false, 'system')
     -- ============ PURCHASE ORDER - LINES (id 57) ============
     ,(2070, 57  , 0  , 'Barcode'               , 5.02             , true , false, 0  , false, NULL, NULL, true , false, 'system')
     ,(2071, 57  , 1  , 'Item'                  , 14.99            , true , false, 1  , true , NULL, NULL, true , false, 'system')

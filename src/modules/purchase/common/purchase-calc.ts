@@ -106,6 +106,12 @@ export interface CalcIn {
   interState: boolean;
   /** COMPOSITION | UNREGISTERED supplier → bill of supply, no tax on any line. */
   supplierTaxMode?: 'REGULAR' | 'COMPOSITION' | 'UNREGISTERED' | null;
+  /**
+   * PI item card prices plan §3.4 (PIP-G2) — 3.0's "GST Bill" tick. false = the supplier's bill carries no GST: the
+   * same no-tax switch as a composition / unregistered supplier, for THIS bill — every line and on-bill charge at 0 %
+   * GST and cess, no ITC — but each line keeps its own ITC class (no new class). Omitted / true = as before.
+   */
+  gstBill?: boolean | null;
   lines: CalcLineIn[];
   charges?: CalcChargeIn[];
   tcsAmount?: Prisma.Decimal.Value | null;
@@ -201,6 +207,8 @@ function gst(taxable: Prisma.Decimal, pct: Prisma.Decimal, interState: boolean) 
 
 export function calcPurchase(input: CalcIn): CalcOut {
   const noTaxSupplier = input.supplierTaxMode === 'COMPOSITION' || input.supplierTaxMode === 'UNREGISTERED';
+  // the no-tax switch: a bill of supply, or a bill the operator marked "not a GST bill" (the line keeps its ITC class)
+  const noTax = noTaxSupplier || input.gstBill === false;
 
   // ── 1 · lines to net gross ──────────────────────────────────────────────
   const base = input.lines.map((l) => {
@@ -268,8 +276,8 @@ export function calcPurchase(input: CalcIn): CalcOut {
       }
     });
 
-    // own GST: after-tax, on-bill, tax-applicable (never on a bill of supply)
-    const own = c.onBill && !c.beforeTax && !noTaxSupplier && !D(c.taxPct).isZero()
+    // own GST: after-tax, on-bill, tax-applicable (never on a bill of supply, nor on a bill that is not a GST bill)
+    const own = c.onBill && !c.beforeTax && !noTax && !D(c.taxPct).isZero()
       ? gst(signed, D(c.taxPct), input.interState)
       : { cgst: ZERO, sgst: ZERO, igst: ZERO };
 
@@ -293,7 +301,7 @@ export function calcPurchase(input: CalcIn): CalcOut {
   const linesOut: CalcLineOut[] = base.map((b) => {
     const s = share.get(b.l.key)!;
     const taxable = b.netGross.plus(s.before);
-    const taxed = !(b.itcClass === 'COMPOSITION' || b.itcClass === 'UNREGISTERED' || b.itcClass === 'RCM');
+    const taxed = !noTax && !(b.itcClass === 'COMPOSITION' || b.itcClass === 'UNREGISTERED' || b.itcClass === 'RCM');
     const gstPct = taxed ? D(b.l.gstPct) : ZERO;
     const t = gst(taxable, gstPct, input.interState);
     const cess = taxed
@@ -459,7 +467,7 @@ export function gstBreakup(
 
 /** The GST break-up pieces of one calculation: every line, and every after-tax on-bill charge with its own GST. */
 export function calcGstPieces(input: CalcIn, out: CalcOut) {
-  const noTaxSupplier = input.supplierTaxMode === 'COMPOSITION' || input.supplierTaxMode === 'UNREGISTERED';
+  const noTaxSupplier = input.supplierTaxMode === 'COMPOSITION' || input.supplierTaxMode === 'UNREGISTERED' || input.gstBill === false;
   const lines = out.lines.map((l) => ({ gstPct: l.gstPct, taxable: l.taxable, cgst: l.cgst, sgst: l.sgst, igst: l.igst, cess: l.cess }));
   const charges = out.charges.flatMap((c, i) => {
     const ci = (input.charges ?? [])[i];

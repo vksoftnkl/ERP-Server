@@ -38,7 +38,18 @@ export interface StepBillLine {
     minPrice: Dec | null;
     result: string | null;
     oldPrices: unknown;
+    priceRows?: unknown;
+    tax?: StepLineTax | null;
     portions: StepPortion[];
+}
+export interface StepLineTax {
+    gstBill: boolean;
+    gstPct: Dec;
+    cessPct: Dec;
+    cessPerUnit: Dec;
+    cessOn: boolean;
+    itcClass: string | null;
+    pieces: Dec;
 }
 export interface LaterLine {
     piId: string;
@@ -104,6 +115,16 @@ export declare class PurchasePriceStepGateway {
         after: Date;
         exceptBill?: string;
     }): Promise<NewerChange[]>;
+    cessOfTaxes(client: Client, taxIds: readonly string[]): Promise<Map<string, {
+        cessPerc: Dec;
+        cessQty: Dec;
+    }>>;
+    levelCatalogue(client: Client): Promise<Array<{
+        level: number;
+        code: string;
+        name: string;
+        active: boolean;
+    }>>;
     stepSettings(client: Client, companyId: string, branchId: string): Promise<{
         belowCost: 'restrict' | 'warning' | 'allow';
         skipMrp: boolean;

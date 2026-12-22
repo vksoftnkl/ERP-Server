@@ -49,6 +49,10 @@
 -- Unloading Rs a bag) and 82 POPUP - CHARGE MASTER (7: # and Role hidden; Charge, Add / Less, How, Taxed,
 -- Default shown, the new ones pinned 01a1b2c0-0820-...-000000008203 - ...07) as migration
 -- 20261221100000_sales_bill_r3_charges leaves them (Sales Bill rework R3); 74 lost From Weight, To Weight and Freight.
+-- 189 MAIN LIST - PURCHASE INVOICE: column 18 GST Bill (pi_gst_bill, Yes / No; Text, 6.00, Center, shown, filter on;
+-- pinned uuid 01a2129c-1890-7000-8000-000000189018) as migration 20261221140000_purchase_invoice_item_card_prices
+-- adds it (plan pi-item-card-prices-2026-12-21 rev 2 §4.3), and Our No / Supplier 15.00 -> 12.00 (owner 21-12), so
+-- the shown widths add up to 100.00 again.
 --
 -- grid_column_id is the primary key (uuidv7 by default) and is exported as-is, so a
 -- re-run conflicts on it and does nothing. On top of that, a grid that ALREADY HAS
@@ -3054,11 +3058,11 @@ SELECT v.* FROM (VALUES
     ,('01a17d2f-44f6-71cb-b3df-0bff43ef69ce', 189, 2 , 'Company'                , 'pi_company_id'             , 'Text'          , 0.00  , 2.00 , 'left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d2f-44f6-7ba8-826e-bfac7db93787', 189, 3 , 'Branch'                 , 'pi_branch_id'              , 'Text'          , 0.00  , 3.00 , 'left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d2f-44f7-75d3-901b-f4bc830b8e01', 189, 4 , 'Year'                   , 'pi_acc_year'               , 'Text'          , 0.00  , 4.00 , 'left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('01a17d2f-44f7-7fc8-be43-d48b4dfe880f', 189, 5 , 'Our No'                 , 'pi_refno'                  , 'Text'          , 15.00 , 5.00 , 'left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a17d2f-44f7-7fc8-be43-d48b4dfe880f', 189, 5 , 'Our No'                 , 'pi_refno'                  , 'Text'          , 12.00 , 5.00 , 'left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d2f-44f8-7930-86f7-b4b25f7e7bc1', 189, 6 , 'Supplier Inv'           , 'pi_supplier_inv_no'        , 'Text'          , 9.00  , 6.00 , 'left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d2f-44f9-71fe-8003-c16f780f8a2c', 189, 7 , 'Inv Date'               , 'pi_supplier_inv_date'      , 'Date'          , 7.00  , 7.00 , 'left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d2f-44f9-7a06-8b16-9618c8d141ea', 189, 8 , 'Entry Date'             , 'pi_doc_date'               , 'Date'          , 7.00  , 8.00 , 'left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('01a17d2f-44fa-7299-aafe-d8f33812873f', 189, 9 , 'Supplier'               , 'sup_name'                  , 'Text'          , 15.00 , 9.00 , 'left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a17d2f-44fa-7299-aafe-d8f33812873f', 189, 9 , 'Supplier'               , 'sup_name'                  , 'Text'          , 12.00 , 9.00 , 'left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d2f-44fa-7a6a-b624-9819249b5723', 189, 10, 'Taxable'                , 'pi_taxable_amt'            , 'Currency'      , 8.00  , 10.00, 'right' , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d2f-44fb-7216-a5d1-114298230657', 189, 11, 'Tax'                    , 'tax_amt'                   , 'Currency'      , 7.00  , 11.00, 'right' , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d2f-44fb-79ff-be1c-1dc8f8bc9cca', 189, 12, 'Net Payable'            , 'pi_net_payable'            , 'Currency'      , 8.00  , 12.00, 'right' , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
@@ -3067,6 +3071,7 @@ SELECT v.* FROM (VALUES
     ,('01a17d2f-44fc-7f34-b0f1-ef663322d8af', 189, 15, 'Hold'                   , 'pi_payment_hold'           , 'Boolean'       , 4.00  , 15.00, 'left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d2f-44fd-774b-9362-3e3da039c25d', 189, 16, 'Remarks'                , 'pi_remarks'                , 'Text'          , 8.00  , 16.00, 'left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d2f-44fe-7004-925f-6834ac56fd33', 189, 17, 'Created On'             , 'pi_created_on'             , 'DateTime'      , 0.00  , 17.00, 'left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a2129c-1890-7000-8000-000000189018', 189, 18, 'GST Bill'               , 'pi_gst_bill'               , 'Text'          , 6.00  , 18.00, 'Center', true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     -- ============ MAIN LIST - PURCHASE ORDER (id 190) ============
     ,('01a17d70-dd30-7fa2-96fe-28486d72af09', 190, 1 , '#'                      , 'po_id'                     , 'Text'          , 0.00  , 1.00 , 'left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a17d70-dd31-7fe1-a4c2-4458f31f0462', 190, 2 , 'Company'                , 'po_company_id'             , 'Text'          , 0.00  , 2.00 , 'left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')

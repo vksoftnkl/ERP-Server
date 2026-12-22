@@ -33,6 +33,8 @@ const price_bucket_gateway_1 = require("./price-bucket.gateway");
 const selling_price_scope_helper_1 = require("./selling-price-scope.helper");
 const selling_price_bulk_service_1 = require("./selling-price-bulk.service");
 const purchase_price_step_gateway_1 = require("./purchase-price-step.gateway");
+const purchase_invoice_cost_1 = require("../../purchase/invoice/purchase-invoice-cost");
+const purchase_price_rows_rules_1 = require("./purchase-price-rows.rules");
 const purchase_price_step_rules_1 = require("./purchase-price-step.rules");
 const selling_price_bulk_types_1 = require("./types/selling-price-bulk.types");
 const D = (v) => new client_1.Prisma.Decimal(v ?? 0);
@@ -40,6 +42,8 @@ const ZERO = D(0);
 const n2 = (v) => v.toDecimalPlaces(2, client_1.Prisma.Decimal.ROUND_HALF_UP).toNumber();
 const n6 = (v) => v.toDecimalPlaces(6, client_1.Prisma.Decimal.ROUND_HALF_UP).toNumber();
 const LEVELS = [1, 2, 3, 4];
+const n3 = (v) => v.toDecimalPlaces(3, client_1.Prisma.Decimal.ROUND_HALF_UP).toNumber();
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 let PurchasePriceStepService = class PurchasePriceStepService {
     prisma;
     requestContext;
@@ -105,6 +109,8 @@ let PurchasePriceStepService = class PurchasePriceStepService {
                         landedWot: ZERO,
                         cost: ZERO,
                         costWot: ZERO,
+                        priceRows: null,
+                        priceRowsLine: null,
                     };
                     groupAt.set(id, group);
                     groups.push(group);
@@ -121,6 +127,15 @@ let PurchasePriceStepService = class PurchasePriceStepService {
                     }
                     if (line.mrp !== null && line.mrp.greaterThan(0)) {
                         group.billMrp = line.mrp;
+                    }
+                    const held = (0, purchase_price_rows_rules_1.priceRowsOf)(line.priceRows);
+                    if (held) {
+                        const ownMrp = trackMrp && line.mrp !== null && line.mrp.greaterThan(0) ? line.mrp : null;
+                        const ownSp = trackSalePrice && line.sells[0] !== null && line.sells[0].greaterThan(0) ? line.sells[0] : null;
+                        if (line.portions.length === 1 || ((0, purchase_price_step_rules_1.sameKey)(mrp, ownMrp) && (0, purchase_price_step_rules_1.sameKey)(salePrice, ownSp))) {
+                            group.priceRows = held;
+                            group.priceRowsLine = line.lineNo;
+                        }
                     }
                 }
                 portions.set(id, [...(portions.get(id) ?? []), { landedCostWot: line.landedCostWot, baseQty: portion.baseQty }]);
@@ -308,6 +323,283 @@ let PurchasePriceStepService = class PurchasePriceStepService {
             : null;
         return { levels, minPrice, maxPrice };
     }
+    priceRowOf(target) {
+        const rows = target.group.priceRows;
+        if (!rows) {
+            return null;
+        }
+        const kind = target.kind === 'CHAIN' ? 'CHAIN' : 'BOUGHT';
+        const same = rows.filter((row) => row.kind === kind && row.uomId === target.row.uomId);
+        const exact = target.kind !== 'NO_PRICE' && target.row.bucketId ? same.find((row) => row.ipmId === target.row.bucketId) : undefined;
+        return exact ?? same[0] ?? null;
+    }
+    proposeFromRow(target, held, defaultLevel) {
+        const row = target.row;
+        const bought = target.kind !== 'CHAIN';
+        const locked = row.lineKind === 'SOLD_AT' ? defaultLevel : null;
+        const levels = this.currentLevels(row).map((current) => {
+            const level = held.levels.find((entry) => entry.level === current.level);
+            const price = level && Number.isFinite(level.price) ? (0, purchase_price_step_rules_1.dp6)(D(level.price)) : null;
+            if (price === null || current.level === locked || (price.isZero() && current.price.greaterThan(0))) {
+                return {
+                    level: current.level,
+                    price: current.price,
+                    from: 'KEPT',
+                    keptPercent: null,
+                    why: current.level === locked ? 'the stock sells at this level' : 'not on the bill',
+                };
+            }
+            const typed = bought && (target.group.sells[current.level - 1]?.greaterThan(0) ?? false);
+            const from = typed ? 'BILL' : price.equals(current.price) ? 'KEPT' : 'RULE';
+            const markup = level?.markupPerc;
+            return {
+                level: current.level,
+                price,
+                from,
+                keptPercent: markup !== null && markup !== undefined && Number.isFinite(markup) ? D(markup) : null,
+                why: from === 'KEPT' ? 'as the bill shows' : null,
+            };
+        });
+        const figure = (value) => value !== null && value !== undefined && Number.isFinite(value) ? D(value) : null;
+        const minPick = bought && target.group.minPrice !== null ? target.group.minPrice : figure(held.minPrice);
+        const minPrice = minPick !== null && !minPick.equals(D(row.minPrice ?? 0)) ? minPick : null;
+        const plain = row.mrp === null && !row.trackMrp;
+        const maxPick = bought && target.group.billMrp !== null ? target.group.billMrp : figure(held.maxPrice);
+        const maxPrice = plain && maxPick !== null && maxPick.greaterThan(0) && !maxPick.equals(D(row.maxPrice ?? 0)) ? maxPick : null;
+        return { levels, minPrice, maxPrice };
+    }
+    async itemPriceRows(client, q) {
+        const bill = {
+            piId: q.piId ?? NIL_UUID,
+            accYear: '',
+            refno: '',
+            companyId: q.companyId,
+            branchId: q.branchId,
+            branchName: null,
+            status: 'DRAFT',
+            docDate: q.docDate,
+            docDatetime: q.docDatetime,
+            supplierInvNo: null,
+            supplierName: null,
+            deviceId: null,
+            policy: null,
+        };
+        const line = {
+            piiId: NIL_UUID,
+            lineNo: 1,
+            itemId: q.itemId,
+            itemName: q.itemName,
+            uomId: q.uomId,
+            unitName: q.unitName,
+            factor: q.factor,
+            billedQty: D(1),
+            freeQty: ZERO,
+            rate: ZERO,
+            landedCostWot: ZERO,
+            mrp: q.mrp,
+            sells: [q.salePrice, null, null, null],
+            minPrice: null,
+            result: null,
+            oldPrices: null,
+            priceRows: null,
+            portions: [{ mrp: q.mrp, salePrice: q.salePrice, baseQty: q.factor }],
+        };
+        const settings = await this.gateway.stepSettings(client, q.companyId, q.branchId);
+        const levels = await this.gateway.levelCatalogue(client);
+        const { targets, rows } = await this.resolveTargets(client, bill, [line], { isHq: q.isHq, withSpread: false });
+        await this.applyLater(client, bill, targets);
+        const gstPerc = targets[0]?.group.gstPerc ?? D(rows.find((row) => row.itemId === q.itemId)?.taxPerc ?? 0);
+        const tax = { gstPerc, ...((await this.cardCess(client, [q.itemId])).get(q.itemId) ?? { cessPerc: ZERO, cessQty: ZERO }) };
+        return {
+            gstPerc,
+            tax,
+            settings,
+            levels,
+            rows: targets.map((target) => this.itemPriceRowOf(target, tax, settings.defaultLevel)),
+        };
+    }
+    async cardCess(client, itemIds) {
+        const rates = await this.bulk.resolveItemTaxRates(client, itemIds);
+        const cess = await this.gateway.cessOfTaxes(client, [...rates.values()].map((rate) => rate.taxId).filter((id) => !!id));
+        const out = new Map();
+        for (const [itemId, rate] of rates) {
+            const found = rate.taxId ? cess.get(rate.taxId) : undefined;
+            if (found) {
+                out.set(itemId, found);
+            }
+        }
+        return out;
+    }
+    rowCostOf(target, tax) {
+        return (0, purchase_price_step_rules_1.cessFree)(tax) ? { cost: target.cost, costWot: target.costWot } : (0, purchase_price_rows_rules_1.rowCostPair)(target.costWot, tax);
+    }
+    itemPriceRowOf(target, gstPerc, defaultLevel) {
+        const row = target.row;
+        const type = (0, purchase_price_step_rules_1.cardTypeOf)(row.profitType);
+        const step = D(row.roundOff ?? 0);
+        const cost = row.lineCost !== null && row.lineCost > 0 ? D(row.lineCost) : null;
+        const costWot = row.lineCostWot !== null && row.lineCostWot > 0 ? D(row.lineCostWot) : cost !== null ? (0, purchase_price_step_rules_1.dp6)((0, purchase_price_step_rules_1.withoutTax)(cost, gstPerc)) : null;
+        const levels = LEVELS.map((level) => {
+            const found = row.levels.find((entry) => entry.level === level);
+            const price = D(found?.price ?? 0);
+            const wot = found && found.priceWot !== null && found.priceWot !== undefined ? D(found.priceWot) : (0, purchase_price_step_rules_1.withoutTax)(price, gstPerc);
+            const stored = found && found.storedMarkupPerc !== null && found.storedMarkupPerc !== undefined ? D(found.storedMarkupPerc) : null;
+            const kept = (0, purchase_price_step_rules_1.cardKeptFigure)({ type, price, oldCost: cost, gstPerc, step, storedMarkup: stored });
+            const earns = costWot !== null && costWot.greaterThan(0) && !price.isZero() ? wot.minus(costWot).dividedBy(costWot).times(100) : null;
+            const markup = kept?.typed ? kept.figure : earns;
+            return {
+                level,
+                price: n6(price),
+                wot: n6(wot),
+                markupPerc: markup === null ? null : n3(markup),
+                kept: kept === null ? null : n6(kept.figure),
+                typed: kept?.typed ?? false,
+            };
+        });
+        const soldAt = row.lineKind === 'SOLD_AT';
+        return {
+            kind: target.kind === 'CHAIN' ? 'CHAIN' : 'BOUGHT',
+            uomId: row.uomId,
+            unitName: row.unitName,
+            unitFactor: n6(target.unitFactor),
+            ratio: target.chainFrom
+                ? `${target.chainFrom.way === 'SMALLER' ? '÷' : '×'} ${(0, purchase_price_step_rules_1.ratioText)(D(target.chainFrom.factor))}`
+                : null,
+            ipmId: target.kind === 'NO_PRICE' ? null : row.bucketId,
+            target: target.target,
+            scopeLabel: target.scope.label,
+            mrp: target.mrp === null ? null : n6(target.mrp),
+            salePrice: target.salePrice === null ? null : n6(target.salePrice),
+            profitType: row.profitType?.trim() || 'By User',
+            roundOff: row.roundOff ?? 0,
+            cost: cost === null ? 0 : n6(cost),
+            costWot: costWot === null ? 0 : n6(costWot),
+            edited: false,
+            levels,
+            maxPrice: row.maxPrice > 0 ? row.maxPrice : null,
+            minPrice: row.minPrice > 0 ? row.minPrice : null,
+            locked: {
+                mrp: row.mrp !== null || row.trackMrp,
+                levels: soldAt ? [defaultLevel] : [],
+                reason: soldAt
+                    ? `this line is the stock sold at ${(0, purchase_price_step_rules_1.money)(D(row.salePrice ?? 0))}: its default level stays`
+                    : row.mrp !== null || row.trackMrp
+                        ? 'the MRP is the stock key'
+                        : null,
+            },
+            laterBill: target.later
+                ? {
+                    piId: target.later.piId,
+                    accYear: target.later.accYear,
+                    refno: target.later.refno,
+                    docDate: target.later.docDate,
+                    branchName: target.later.branchName,
+                    cost: n2(target.later.cost),
+                }
+                : null,
+        };
+    }
+    async holdPriceRows(client, q) {
+        const out = new Map();
+        if (!q.lines.some((line) => line.priceRows && line.priceRows.length)) {
+            return out;
+        }
+        const bill = {
+            piId: NIL_UUID,
+            accYear: '',
+            refno: '',
+            companyId: q.companyId,
+            branchId: q.branchId,
+            branchName: null,
+            status: 'DRAFT',
+            docDate: '1900-01-01',
+            docDatetime: new Date(0),
+            supplierInvNo: null,
+            supplierName: null,
+            deviceId: null,
+            policy: null,
+        };
+        const stepLines = q.lines.map((line, index) => ({
+            piiId: `line-${index}`,
+            lineNo: line.lineNo,
+            itemId: line.itemId,
+            itemName: line.itemName,
+            uomId: line.uomId,
+            unitName: line.unitName,
+            factor: line.factor,
+            billedQty: line.billedQty,
+            freeQty: line.freeQty,
+            rate: line.rate,
+            landedCostWot: line.landedCostWot,
+            mrp: line.mrp,
+            sells: line.sells,
+            minPrice: null,
+            result: null,
+            oldPrices: null,
+            priceRows: line.priceRows,
+            portions: line.portions,
+        }));
+        const settings = await this.gateway.stepSettings(client, q.companyId, q.branchId);
+        const activeLevels = (await this.gateway.levelCatalogue(client)).filter((level) => level.active).map((level) => level.level);
+        const { targets } = await this.resolveTargets(client, bill, stepLines, { isHq: q.isHq, withSpread: false });
+        const cessOf = await this.cardCess(client, [...new Set(q.lines.filter((line) => line.priceRows?.length).map((line) => line.itemId))]);
+        q.lines.forEach((line, index) => {
+            if (!line.priceRows || !line.priceRows.length) {
+                return;
+            }
+            const stepLine = stepLines[index];
+            const mine = [...new Set(targets.filter((target) => target.group.lines.includes(stepLine)).map((target) => target.group))];
+            const group = mine.find((entry) => entry.priceRowsLine !== null) ?? mine[0] ?? null;
+            const groupTargets = group ? targets.filter((target) => target.group === group) : [];
+            const rows = line.priceRows.map((sent) => {
+                const kind = sent.kind === 'CHAIN' ? 'CHAIN' : 'BOUGHT';
+                const target = groupTargets.find((t) => (t.kind === 'CHAIN' ? 'CHAIN' : 'BOUGHT') === kind && t.row.uomId === sent.uomId) ?? null;
+                const clean = {
+                    kind,
+                    uomId: sent.uomId,
+                    unitName: sent.unitName ?? target?.row.unitName ?? null,
+                    ratio: sent.ratio ?? null,
+                    ipmId: target && target.kind !== 'NO_PRICE' ? target.row.bucketId : null,
+                    target: target ? target.target : null,
+                    profitType: sent.profitType.trim(),
+                    roundOff: sent.roundOff,
+                    costWot: sent.costWot,
+                    cost: sent.cost,
+                    edited: sent.edited === true,
+                    levels: sent.levels.map((level) => ({
+                        level: level.level,
+                        price: level.price,
+                        wot: level.wot ?? null,
+                        markupPerc: level.markupPerc ?? null,
+                        kept: level.kept ?? null,
+                        typed: level.typed === true,
+                    })),
+                    maxPrice: sent.maxPrice ?? null,
+                    minPrice: sent.minPrice ?? null,
+                };
+                if (!target) {
+                    return clean;
+                }
+                const tax = { gstPerc: target.group.gstPerc, ...(cessOf.get(line.itemId) ?? { cessPerc: ZERO, cessQty: ZERO }) };
+                const pair = this.rowCostOf(target, tax);
+                if ((0, purchase_price_rows_rules_1.sameRowCost)(clean, pair.costWot)) {
+                    return { ...clean, cost: n6(pair.cost), costWot: n6(pair.costWot) };
+                }
+                return (0, purchase_price_rows_rules_1.reworkPriceRow)(clean, {
+                    cost: pair.cost,
+                    costWot: pair.costWot,
+                    tax,
+                    activeLevels,
+                    lockedLevel: target.row.lineKind === 'SOLD_AT' ? settings.defaultLevel : null,
+                });
+            });
+            out.set(line.lineNo, {
+                rows,
+                from: group && group.priceRowsLine !== null && group.priceRowsLine !== line.lineNo ? group.priceRowsLine : null,
+            });
+        });
+        return out;
+    }
     async purchaseLines(q) {
         await this.bulk.assertCanEditPrices();
         await (0, rights_1.assertMenuRight)(this.prisma, {
@@ -410,10 +702,32 @@ let PurchasePriceStepService = class PurchasePriceStepService {
         }
         return bill;
     }
+    billLineCost(target) {
+        const group = target.group;
+        const line = group.lines.find((entry) => entry.lineNo === group.priceRowsLine) ?? group.lines[group.lines.length - 1];
+        const t = line?.tax ?? null;
+        if (!t) {
+            return { cost: target.cost, tax: 'ADDED', gstPct: null, cess: false };
+        }
+        if (!t.gstBill) {
+            return { cost: target.costWot, tax: 'NONE', gstPct: null, cess: false };
+        }
+        if (t.itcClass === 'INELIGIBLE' || t.itcClass === 'BLOCKED_17_5') {
+            return { cost: target.costWot, tax: 'IN_COST', gstPct: null, cess: false };
+        }
+        const gstPct = t.gstPct.toDecimalPlaces(2).toString();
+        if (t.gstPct.equals(group.gstPerc) && !t.cessOn) {
+            return { cost: target.cost, tax: 'ADDED', gstPct, cess: false };
+        }
+        const bought = (0, purchase_invoice_cost_1.costInclOf)(group.costWot, t.gstPct, t.cessOn ? t.cessPct : ZERO, t.cessOn ? (0, purchase_invoice_cost_1.cessShareOf)(t.cessPerUnit, line.billedQty, t.pieces) : ZERO, t.itcClass);
+        const cost = group.factor.greaterThan(0) ? (0, purchase_price_step_rules_1.dp6)(bought.times(target.unitFactor).dividedBy(group.factor)) : bought;
+        return { cost, tax: 'ADDED', gstPct, cess: t.cessOn };
+    }
     fromBillOf(target, defaultLevel, levelNames, changedSince = null) {
         const group = target.group;
         const kind = target.later ? 'LATER_BILL' : target.kind;
-        const proposal = target.later ? null : this.propose(target, defaultLevel);
+        const held = this.priceRowOf(target);
+        const proposal = target.later ? null : held ? this.proposeFromRow(target, held, defaultLevel) : this.propose(target, defaultLevel);
         const row = target.row;
         const sameAsNow = proposal !== null &&
             target.kind !== 'NO_PRICE' &&
@@ -423,6 +737,7 @@ let PurchasePriceStepService = class PurchasePriceStepService {
             proposal.maxPrice === null &&
             proposal.levels.every((level) => level.price.equals(D(row.levels.find((l) => l.level === level.level)?.price ?? 0)));
         const gst = group.gstPerc.toDecimalPlaces(2).toString();
+        const shown = this.billLineCost(target);
         const billLevels = proposal?.levels.filter((level) => level.from === 'BILL').map((level) => levelNames.get(level.level) ?? `Price ${'ABCD'[level.level - 1]}`) ?? [];
         let words;
         if (kind === 'LATER_BILL' && target.later) {
@@ -440,7 +755,12 @@ let PurchasePriceStepService = class PurchasePriceStepService {
             const wins = billLevels.length
                 ? ` · the bill's ${billLevels.length === 1 ? billLevels[0] : `${billLevels.slice(0, -1).join(', ')} and ${billLevels[billLevels.length - 1]}`} ${billLevels.length === 1 ? 'wins' : 'win'}`
                 : '';
-            words = `${(0, purchase_price_step_rules_1.qtyText)(group.qty)} ${group.unitName ?? ''}${free}${at} · rate ${(0, purchase_price_step_rules_1.money)(group.rate)} · landing ${(0, purchase_price_step_rules_1.money)(group.costWot)} + GST ${gst} %${wins}`;
+            const taxWords = shown.tax === 'NONE'
+                ? ' · no GST on the bill'
+                : shown.tax === 'IN_COST'
+                    ? ' · GST not claimable (in the cost)'
+                    : ` + GST ${shown.gstPct ?? gst} %${shown.cess ? ' + cess' : ''}`;
+            words = `${(0, purchase_price_step_rules_1.qtyText)(group.qty)} ${group.unitName ?? ''}${free}${at} · rate ${(0, purchase_price_step_rules_1.money)(group.rate)} · landing ${(0, purchase_price_step_rules_1.money)(group.costWot)}${taxWords}${wins}`;
         }
         return {
             kind,
@@ -450,7 +770,8 @@ let PurchasePriceStepService = class PurchasePriceStepService {
             unitName: group.unitName,
             rate: n2(group.rate),
             landedCostWot: n6(target.costWot),
-            landedCost: n6(target.cost),
+            landedCost: n6(shown.cost),
+            landedCostTax: shown.tax,
             chainFrom: target.chainFrom,
             laterBill: target.later
                 ? {
@@ -474,6 +795,8 @@ let PurchasePriceStepService = class PurchasePriceStepService {
             sameAsNow,
             words,
             changedSince,
+            profitType: held ? held.profitType : null,
+            roundOff: held ? held.roundOff : null,
         };
     }
     async saveFromPurchase(dto) {
@@ -650,6 +973,14 @@ let PurchasePriceStepService = class PurchasePriceStepService {
         const levelNames = new Map(levels.map((level) => [level.level, level.name]));
         const activeLevels = levels.filter((level) => level.active).map((level) => level.level);
         const taxRates = await this.bulk.resolveItemTaxRates(tx, [...new Set(live.map((t) => t.group.itemId))]);
+        const heldTaxIds = args.mode === 'UPDATE_PRICES'
+            ? [...new Set(live.filter((t) => this.priceRowOf(t) !== null).map((t) => taxRates.get(t.group.itemId)?.taxId))].filter((id) => !!id)
+            : [];
+        const taxCess = heldTaxIds.length ? await this.gateway.cessOfTaxes(tx, heldTaxIds) : new Map();
+        const cardTaxFor = (target) => {
+            const taxId = taxRates.get(target.group.itemId)?.taxId;
+            return { gstPerc: target.group.gstPerc, ...((taxId ? taxCess.get(taxId) : undefined) ?? { cessPerc: ZERO, cessQty: ZERO }) };
+        };
         const origin = (target) => ({
             source: 'PURCHASE',
             menuId: price_change_log_types_1.PRICE_MENU_ID.PURCHASE_ENTRY,
@@ -692,8 +1023,9 @@ let PurchasePriceStepService = class PurchasePriceStepService {
                 this.keptNewerNote(outcome, target, n, changed);
                 continue;
             }
-            const proposal = this.propose(target, settings.defaultLevel);
-            const typedAny = target.group.sells.some((sell) => sell !== null && sell.greaterThan(0));
+            const held = args.mode === 'UPDATE_PRICES' ? this.priceRowOf(target) : null;
+            const proposal = held ? this.proposeFromRow(target, held, settings.defaultLevel) : this.propose(target, settings.defaultLevel);
+            const typedAny = target.group.sells.some((sell) => sell !== null && sell.greaterThan(0)) || held?.edited === true;
             if (target.kind === 'NO_PRICE') {
                 if (args.mode !== 'UPDATE_PRICES' || !typedAny) {
                     setBought('NO_LINE');
@@ -702,7 +1034,8 @@ let PurchasePriceStepService = class PurchasePriceStepService {
                 }
             }
             const isNew = target.kind === 'NO_PRICE';
-            const write = this.levelsToWrite(target, args.mode, proposal, isNew);
+            const write = this.levelsToWrite(target, args.mode, proposal, isNew, held);
+            const rowCost = held && Number.isFinite(held.cost) && held.cost > 0 && (0, purchase_price_rows_rules_1.sameRowCost)(held, target.costWot) ? (0, purchase_price_step_rules_1.dp6)(D(held.cost)) : target.cost;
             const rowDto = {
                 lineNo: n,
                 itemId: target.group.itemId,
@@ -712,7 +1045,7 @@ let PurchasePriceStepService = class PurchasePriceStepService {
                 mrp: target.mrp === null ? null : target.mrp.toNumber(),
                 salePrice: target.salePrice === null ? null : target.salePrice.toNumber(),
                 levels: write.levels,
-                costPrice: n6(target.cost),
+                costPrice: n6(rowCost),
                 minPrice: null,
                 roundOff: write.roundOff,
                 profitType: write.profitType,
@@ -720,18 +1053,21 @@ let PurchasePriceStepService = class PurchasePriceStepService {
             };
             const [cost] = await this.priceGateway.loadRowCosts(tx, [{ itemId: rowDto.itemId, uomId: rowDto.uomId, mrp: rowDto.mrp, salePrice: rowDto.salePrice }], bill.companyId, bill.branchId, undefined, taxRates);
             const resolution = resolutions.get(target);
-            const keyed = { costRate: n6(target.cost), costWot: n6(target.costWot) };
+            const keyed = { costRate: n6(rowCost), costWot: n6(target.costWot) };
             const build = (withPrices) => {
                 const dto = {
                     ...rowDto,
                     levels: withPrices ? write.levels : write.keepLevels,
+                    roundOff: withPrices ? write.roundOff : target.row.roundOff,
+                    profitType: withPrices ? write.profitType : target.row.profitType,
                     minPrice: withPrices && proposal.minPrice !== null ? proposal.minPrice.toNumber() : null,
                     maxPrice: withPrices && proposal.maxPrice !== null ? proposal.maxPrice.toNumber() : null,
                 };
-                return this.bulk.toCandidate(dto, 0, bill.companyId, args.actor, taxRates, cost, {
+                const made = this.bulk.toCandidate(dto, 0, bill.companyId, args.actor, taxRates, cost, {
                     keepCost: () => keyed,
                     ownCostOnly: () => true,
                 });
+                return withPrices && held ? this.heldFigures(made, held, cardTaxFor(target)) : made;
             };
             let candidate = build(args.mode === 'UPDATE_PRICES');
             let result = args.mode === 'UPDATE_PRICES' ? 'UPDATED' : 'COST_ONLY';
@@ -778,7 +1114,7 @@ let PurchasePriceStepService = class PurchasePriceStepService {
                     }
                 }
             }
-            if (!isNew && this.sameAsLine(target, candidate)) {
+            if (!isNew && this.sameAsLine(target, candidate, result === 'UPDATED' ? held : null)) {
                 setBought('NONE');
                 continue;
             }
@@ -868,9 +1204,21 @@ let PurchasePriceStepService = class PurchasePriceStepService {
         }
         return this.finishOutcome(outcome, lines, groups, groupResult, groupEntries);
     }
-    levelsToWrite(target, mode, proposal, isNew) {
+    levelsToWrite(target, mode, proposal, isNew, held = null) {
         const current = this.currentLevels(target.row);
         const keepLevels = current.filter((level) => level.price.greaterThan(0)).map((level) => ({ level: level.level, price: n6(level.price) }));
+        if (isNew && held) {
+            return {
+                levels: proposal.levels.filter((level) => level.price.greaterThan(0)).map((level) => ({
+                    level: level.level,
+                    price: n6(level.price),
+                    ...(level.keptPercent !== null ? { markupPerc: n6(level.keptPercent) } : {}),
+                })),
+                keepLevels: [],
+                roundOff: held.roundOff,
+                profitType: held.profitType,
+            };
+        }
         if (isNew) {
             const start = target.startFrom;
             const made = (0, purchase_price_step_rules_1.proposeNewLine)({
@@ -908,9 +1256,12 @@ let PurchasePriceStepService = class PurchasePriceStepService {
                 ...(level.keptPercent !== null ? { markupPerc: n6(level.keptPercent) } : {}),
             }))
             : keepLevels;
+        if (held && mode === 'UPDATE_PRICES') {
+            return { levels, keepLevels, roundOff: held.roundOff, profitType: held.profitType };
+        }
         return { levels, keepLevels, roundOff: target.row.roundOff, profitType: target.row.profitType };
     }
-    sameAsLine(target, candidate) {
+    sameAsLine(target, candidate, held = null) {
         const row = target.row;
         if (row.lineCost === null || !(0, purchase_price_step_rules_1.dp6)(D(row.lineCost)).equals((0, purchase_price_step_rules_1.dp6)(D(candidate.costRate)))) {
             return false;
@@ -918,7 +1269,55 @@ let PurchasePriceStepService = class PurchasePriceStepService {
         if (candidate.minPrice !== null || (candidate.maxPrice !== undefined && candidate.maxPrice !== null)) {
             return false;
         }
+        if (held) {
+            if ((0, purchase_price_step_rules_1.cardTypeOf)(candidate.profitType ?? row.profitType) !== (0, purchase_price_step_rules_1.cardTypeOf)(row.profitType)) {
+                return false;
+            }
+            if (!D(candidate.roundOff ?? 0).equals(D(row.roundOff ?? 0))) {
+                return false;
+            }
+            const stored = (level) => row.levels.find((l) => l.level === level)?.storedMarkupPerc ?? null;
+            if (held.edited &&
+                candidate.levels.some((level) => {
+                    const was = stored(level.level);
+                    return was === null || !D(level.markupPerc).toDecimalPlaces(3, client_1.Prisma.Decimal.ROUND_HALF_UP).equals(D(was));
+                })) {
+                return false;
+            }
+        }
         return candidate.levels.every((level) => D(level.price).equals(D(row.levels.find((l) => l.level === level.level)?.price ?? 0)));
+    }
+    heldFigures(candidate, held, tax) {
+        const costWot = (0, purchase_price_step_rules_1.dp6)(D(candidate.costWot));
+        const cost = (0, purchase_price_step_rules_1.dp6)(D(candidate.costRate));
+        const type = (0, purchase_price_step_rules_1.cardTypeOf)(held.profitType);
+        const step = D(held.roundOff ?? 0);
+        const n3 = (v) => v.toDecimalPlaces(3, client_1.Prisma.Decimal.ROUND_HALF_UP);
+        return {
+            ...candidate,
+            levels: candidate.levels.map((level) => {
+                const own = held.levels.find((entry) => entry.level === level.level);
+                const price = D(level.price);
+                if (!own || !Number.isFinite(own.price) || !price.greaterThan(0) || !(0, purchase_price_step_rules_1.dp6)(D(own.price)).equals(price)) {
+                    return level;
+                }
+                const wot = (0, purchase_price_step_rules_1.cessFree)(tax) ? D(level.priceWot) : (0, purchase_price_step_rules_1.dp6)((0, purchase_price_step_rules_1.withoutTax)(price, tax));
+                const earns = costWot.greaterThan(0) && !wot.isZero() ? n3(wot.minus(costWot).dividedBy(costWot).times(100)) : null;
+                const sent = own.markupPerc;
+                const m = sent !== null && sent !== undefined && Number.isFinite(sent) && Math.abs(sent) < 1e6 ? n3(D(sent)) : null;
+                const describes = m !== null &&
+                    ((earns !== null && m.equals(earns)) ||
+                        (type !== 'BY_RUPEES' &&
+                            costWot.greaterThan(0) &&
+                            (0, purchase_price_step_rules_1.cardPriceFor)('BY_PERCENT', cost, costWot, m, step, tax).minus(price).abs().lessThan(D('0.005'))));
+                const markup = describes ? m : earns;
+                return {
+                    ...level,
+                    priceWot: n6(wot),
+                    markupPerc: markup === null ? level.markupPerc : markup.toNumber(),
+                };
+            }),
+        };
     }
     noLineNote(outcome, target, n, defaultLevel) {
         const start = target.startFrom;

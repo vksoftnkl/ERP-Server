@@ -4,15 +4,23 @@ type Dec = Prisma.Decimal;
 export declare function dp6(value: Dec): Dec;
 export type CardType = 'BY_PERCENT' | 'BY_RUPEES' | 'BY_USER';
 export declare function cardTypeOf(label: string | null | undefined): CardType;
-export declare function withTax(wot: Dec, gstPerc: Dec): Dec;
-export declare function withoutTax(value: Dec, gstPerc: Dec): Dec;
+export interface CardTax {
+    gstPerc: Dec;
+    cessPerc: Dec;
+    cessQty: Dec;
+}
+export type TaxIn = Dec | CardTax;
+export declare function cardTaxOf(tax: TaxIn): CardTax;
+export declare function cessFree(tax: TaxIn): boolean;
+export declare function withTax(wot: Dec, tax: TaxIn): Dec;
+export declare function withoutTax(value: Dec, tax: TaxIn): Dec;
 export declare function roundToStep(value: Dec, step: Dec): Dec;
-export declare function cardPriceFor(type: CardType, cost: Dec, costWot: Dec, figure: Dec, step: Dec, gstPerc: Dec): Dec;
+export declare function cardPriceFor(type: CardType, cost: Dec, costWot: Dec, figure: Dec, step: Dec, gstPerc: TaxIn): Dec;
 export declare function cardKeptFigure(args: {
     type: CardType;
     price: Dec;
     oldCost: Dec | null;
-    gstPerc: Dec;
+    gstPerc: TaxIn;
     step: Dec;
     storedMarkup: Dec | null;
 }): {

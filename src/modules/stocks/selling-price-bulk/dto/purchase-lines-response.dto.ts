@@ -105,8 +105,19 @@ export class FromBillDto {
   @ApiProperty({ example: 1348.22, description: "The bill's landing cost of ONE of THIS row's unit, w/o GST." })
   landedCostWot!: number;
 
-  @ApiProperty({ example: 1415.631 })
+  @ApiProperty({
+    example: 1415.631,
+    description:
+      "As the bill line's Cost incl. shows it (display only): + the line's GST on a GST bill; = landedCostWot on a bill " +
+      'without GST or with GST not claimable. What the post writes is proposed.cost.',
+  })
   landedCost!: number;
+
+  @ApiProperty({
+    enum: ['ADDED', 'NONE', 'IN_COST'],
+    description: "How landedCost carries GST: ADDED (+ the line's GST), NONE (a bill without GST), IN_COST (GST not claimable, in the cost).",
+  })
+  landedCostTax!: 'ADDED' | 'NONE' | 'IN_COST';
 
   @ApiPropertyOptional({ type: FromBillChainDto, nullable: true })
   chainFrom!: FromBillChainDto | null;
@@ -131,6 +142,12 @@ export class FromBillDto {
       'rule, not applied here: Save overwrites it). Null when none, and on a NO_PRICE row.',
   })
   changedSince!: FromBillChangeDto | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true, example: 'By %', description: "PI item card prices (PIP-08) — the Rule of the item card row the bill line holds; null when it holds none (the line's own stays)." })
+  profitType!: string | null;
+
+  @ApiPropertyOptional({ type: Number, nullable: true, example: 1, description: "PI item card prices (PIP-08) — the R.Off of the row the bill line holds; null when it holds none." })
+  roundOff!: number | null;
 }
 
 export class PurchaseViewRowDto extends SellingPriceLineRowDto {

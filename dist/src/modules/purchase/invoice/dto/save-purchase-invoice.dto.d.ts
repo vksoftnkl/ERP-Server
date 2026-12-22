@@ -14,6 +14,36 @@ export declare class PurchaseAllocDto {
     qty: number;
     freeQty?: number;
 }
+export declare class PurchasePriceRowLevelDto {
+    level: number;
+    price: number;
+    wot?: number | null;
+    markupPerc?: number | null;
+    kept?: number | null;
+    typed?: boolean;
+}
+export declare class PurchasePriceRowDto {
+    kind: 'BOUGHT' | 'CHAIN';
+    uomId: string;
+    unitName?: string | null;
+    ratio?: string | null;
+    unitFactor?: number | null;
+    ipmId?: string | null;
+    target?: string | null;
+    scopeLabel?: string | null;
+    mrp?: number | null;
+    salePrice?: number | null;
+    profitType: string;
+    roundOff: number;
+    costWot: number;
+    cost?: number;
+    edited?: boolean;
+    levels: PurchasePriceRowLevelDto[];
+    maxPrice?: number | null;
+    minPrice?: number | null;
+    locked?: Record<string, unknown> | null;
+    laterBill?: Record<string, unknown> | null;
+}
 export declare class PurchaseInvoiceLineDto {
     lineNo: number;
     itemId: string;
@@ -53,6 +83,7 @@ export declare class PurchaseInvoiceLineDto {
     minPrice?: number | null;
     remarks?: string;
     allocs?: PurchaseAllocDto[];
+    priceRows?: PurchasePriceRowDto[];
 }
 export declare class PurchaseChargePayeeDto {
     partyId: string;
@@ -104,6 +135,7 @@ export declare class PurchaseInvoiceHeaderDto {
     overrideWarnings?: boolean;
     overrideReason?: string;
     post?: boolean;
+    gstBill?: boolean;
 }
 export declare class SavePurchaseInvoiceDto {
     header: PurchaseInvoiceHeaderDto;
@@ -137,6 +169,17 @@ export declare class PurchaseInvoiceHoldDto {
     accYear: string;
     hold: boolean;
     reason: string;
+}
+export declare class PurchaseItemPriceRowsQueryDto {
+    companyId: string;
+    branchId: string;
+    itemId: string;
+    uomId: string;
+    mrp?: number;
+    salePrice?: number;
+    piId?: string;
+    accYear?: string;
+    docDate?: string;
 }
 export declare class PurchaseSettingsQueryDto {
     companyId: string;

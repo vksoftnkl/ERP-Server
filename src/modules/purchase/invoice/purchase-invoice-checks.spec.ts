@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
-import { judgeLines, type LineFact, type RateRef } from './purchase-invoice-checks';
+import type { PriceRow } from 'src/modules/stocks/selling-price-bulk/purchase-price-rows.rules';
+import { judgeLines, priceLevelFacts, type LineFact, type PriceLevelNames, type RateRef } from './purchase-invoice-checks';
 
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
 const fact = (over: Partial<LineFact> = {}): LineFact => ({
@@ -71,5 +72,75 @@ describe('purchase invoice checks (S4 / S7)', () => {
     expect(judgeLines([fact({ sells, minPrice: null })], new Map(), 2, none, new Map()).issues).toEqual([]);
     expect(judgeLines([fact({ sells, minPrice: D(0) })], new Map(), 2, none, new Map()).issues).toEqual([]);
     expect(judgeLines([fact({ sells, minPrice: D(110) })], new Map(), 2, none, new Map()).issues).toEqual([]);
+  });
+
+  // PI item card prices (plan 2026-12-21 §5.2, PIP-09) — every level of every row the line holds, named; WARN as before
+  describe('price rows: level-wise warnings (rule=LEVEL)', () => {
+    const names: PriceLevelNames = new Map([[1, { code: 'WS', active: true }], [2, { code: 'RET', active: true }], [3, { code: 'BWH', active: false }]]);
+    const lvl = (row: number, unit: string, level: number, price: number, extra: { cost?: number; mrps?: number[]; min?: number } = {}) => ({
+      row, unit, level, price: D(price), cost: extra.cost === undefined ? null : D(extra.cost), mrps: (extra.mrps ?? []).map(D), min: extra.min === undefined ? null : D(extra.min),
+    });
+
+    it('below cost / above MRP / below minimum: one WARN per level per row (incl. the units that follow), with the wording params', () => {
+      const f = fact({
+        itemName: 'GOLD WINNER OIL 1L', sellA: D(1), mrps: [D(0.5)],
+        priceLevels: [
+          lvl(0, 'BOX', 1, 1940, { cost: 1960, mrps: [2220], min: 1850 }),
+          lvl(0, 'BOX', 2, 2250, { cost: 1960, mrps: [2220], min: 1850 }),
+          lvl(1, 'PCS', 1, 150, { cost: 154, mrps: [185], min: 160 }),
+          lvl(1, 'PCS', 3, 100, { cost: 154 }),   // a level the company does not use: not judged
+          lvl(1, 'PCS', 2, 0, { cost: 154 }),     // no price: not judged
+        ],
+      });
+      const { issues } = judgeLines([f], new Map(), 2, none, new Map(), names);
+      expect(issues.map((i) => [i.code, i.rule, i.level, i.field, i.params])).toEqual([
+        ['PUR_PRICE_BELOW_COST', 'LEVEL', 'WARN', 'lines.0.priceRows.0.levels.1', { n: 1, item: 'GOLD WINNER OIL 1L', unit: 'BOX', level: 'WS', price: '1,940.00', cost: '1,960.00' }],
+        ['PUR_PRICE_ABOVE_MRP', 'LEVEL', 'WARN', 'lines.0.priceRows.0.levels.2', { n: 1, item: 'GOLD WINNER OIL 1L', unit: 'BOX', level: 'RET', price: '2,250.00', mrp: '2,220.00' }],
+        ['PUR_PRICE_BELOW_COST', 'LEVEL', 'WARN', 'lines.0.priceRows.1.levels.1', { n: 1, item: 'GOLD WINNER OIL 1L', unit: 'PCS', level: 'WS', price: '150.00', cost: '154.00' }],
+        ['PUR_PRICE_BELOW_MSP', 'LEVEL', 'WARN', 'lines.0.priceRows.1.levels.1', { n: 1, item: 'GOLD WINNER OIL 1L', unit: 'PCS', level: 'WS', price: '150.00', min: '160.00' }],
+      ]);
+      expect(issues[0].message).toBe('Line 1: WS price 1,940.00 of GOLD WINNER OIL 1L BOX is below its cost 1,960.00.');
+      expect(issues[1].message).toBe('Line 1: RET price 2,250.00 of GOLD WINNER OIL 1L BOX is above the MRP 2,220.00.');
+      expect(issues[3].message).toBe('Line 1: WS price 150.00 of GOLD WINNER OIL 1L PCS is below its minimum 160.00.');
+      // the line's Sell A checks are left out when it holds rows (its Sell A 1 is below the cost 118 and above the MRP 0.50)
+      expect(issues.some((i) => !i.rule)).toBe(false);
+    });
+
+    it('the bought row is judged by what Post writes: the line\'s typed MSP, else the row\'s MIN, else the MSP the line shows; MRP: the line\'s, else the row\'s', () => {
+      type Row = PriceRow;
+      const row = (over: Partial<Row> = {}): Row => ({
+        kind: 'BOUGHT', uomId: 'box', unitName: 'BOX', ratio: null, ipmId: null, target: 'ALL', profitType: 'By %', roundOff: 1,
+        costWot: 1800, cost: 1890, edited: true, levels: [{ level: 1, price: 1950, wot: null, markupPerc: null, kept: null, typed: true }],
+        maxPrice: null, minPrice: null, ...over,
+      });
+      type Line = Parameters<typeof priceLevelFacts>[1];
+      const line = (over: Partial<Line> = {}): Line => ({
+        uomId: 'box', unitName: 'BOX', costInclUnit: D(1890), mrps: [], typedMin: null, shownMin: null, ...over,
+      });
+      const codes = (rows: Row[], l = line()) =>
+        judgeLines([fact({ itemName: 'ZT OIL', priceLevels: priceLevelFacts(rows, l) })], new Map(), 2, none, new Map(), names).issues
+          .map((i) => [i.code, i.params?.min ?? i.params?.mrp ?? null]);
+      // the api-tester case: MIN 2000 on the row only, WS 1,950 above the cost 1,890 → below the minimum the Post writes
+      expect(codes([row({ minPrice: 2000 })])).toEqual([['PUR_PRICE_BELOW_MSP', '2,000.00']]);
+      // the item's minimum today (shown, not typed) gives way to the row's MIN, which Post writes
+      expect(codes([row({ minPrice: 2000 })], line({ shownMin: D(1500) }))).toEqual([['PUR_PRICE_BELOW_MSP', '2,000.00']]);
+      expect(codes([row({ minPrice: 0 })], line({ shownMin: D(2000) }))).toEqual([]);   // MIN 0 clears it: nothing to judge
+      expect(codes([row()], line({ shownMin: D(2000) }))).toEqual([['PUR_PRICE_BELOW_MSP', '2,000.00']]);   // no row MIN: today's
+      // a typed MSP on the line is what Post writes first
+      expect(codes([row({ minPrice: 2000 })], line({ typedMin: D(1900) }))).toEqual([]);
+      expect(codes([row({ minPrice: 1900 })], line({ typedMin: D(2000) }))).toEqual([['PUR_PRICE_BELOW_MSP', '2,000.00']]);
+      // MRP: the line's when it has one, else the row's MAX (a plain item's MAX, as Post writes it)
+      expect(codes([row({ maxPrice: 1900 })])).toEqual([['PUR_PRICE_ABOVE_MRP', '1,900.00']]);
+      expect(codes([row({ maxPrice: 1900 })], line({ mrps: [D(2000)] }))).toEqual([]);
+      expect(codes([row({ maxPrice: 2000 })], line({ mrps: [D(1900)] }))).toEqual([['PUR_PRICE_ABOVE_MRP', '1,900.00']]);
+      // a following unit: its own row's MIN / MAX
+      expect(codes([row({ kind: 'CHAIN', uomId: 'pcs', unitName: 'PCS', cost: 157.5, minPrice: 2000, maxPrice: 1900 })], line({ typedMin: D(1000) })))
+        .toEqual([['PUR_PRICE_ABOVE_MRP', '1,900.00'], ['PUR_PRICE_BELOW_MSP', '2,000.00']]);
+    });
+
+    it('a line without rows keeps today\'s Sell A wording', () => {
+      const { issues } = judgeLines([fact({ sellA: D(100) })], new Map(), 2, none, new Map(), names);
+      expect(issues.map((i) => [i.code, i.rule])).toEqual([['PUR_PRICE_BELOW_COST', undefined]]);
+    });
   });
 });

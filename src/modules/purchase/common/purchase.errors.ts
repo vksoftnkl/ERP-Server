@@ -81,6 +81,13 @@ export const PUR = {
    *  of a PI / PO / GRN / return / shortage receipt whose request names another company or branch than the stored row's: the
    *  document stays where it is (owner 16-12, option A; refuseOtherBranchResave; catalogue 2026-12-16.3). */
   DOC_OTHER_BRANCH: 'PUR_DOC_OTHER_BRANCH',
+  // PI item card prices (Shared/Prathap/purchase/pi-item-card-prices-2026-12-21 plan rev 2 §4.4 / §5; catalogue 2026-12-21.2)
+  /** 422 lines.{i}.priceRows.{k}, params {n, item, unit} — a price row's Profit Type is not By % / By Rs / By User, or its R.Off
+   *  not 0 / 0.01 / 0.05 / 0.10 / 0.50 / 1.00 / 5.00 (save / validate). A unit that is not the item's is PUR_UNIT_NOT_FOUND rule=PRICE_ROW. */
+  PRICE_ROW_BAD: 'PUR_PRICE_ROW_BAD',
+  /** 400 header.gstBill, params {company, refno} — a bill made from a sister company's sale (SISTER_SALE) carries GST: it cannot be
+   *  saved with gstBill false. */
+  GST_BILL_LOCKED: 'PUR_GST_BILL_LOCKED',
 } as const;
 
 export interface PurErrorDetail {

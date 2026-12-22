@@ -44,6 +44,7 @@ export interface CalcChargeIn {
 export interface CalcIn {
     interState: boolean;
     supplierTaxMode?: 'REGULAR' | 'COMPOSITION' | 'UNREGISTERED' | null;
+    gstBill?: boolean | null;
     lines: CalcLineIn[];
     charges?: CalcChargeIn[];
     tcsAmount?: Prisma.Decimal.Value | null;

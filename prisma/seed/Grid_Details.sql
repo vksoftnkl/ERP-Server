@@ -106,6 +106,12 @@
 -- 82 the Add charge picker with Add / Less, How, Taxed, Default and the optional token iskip_roles
 -- ('' or unsent = none left out), in display order then name. Their 7 / 8 / 7 columns are in Grid_Columns.sql.
 --
+-- 189 MAIN LIST - PURCHASE INVOICE as migrations 20261221140000_purchase_invoice_item_card_prices (plan
+-- pi-item-card-prices-2026-12-21 rev 2 §4.3) and 20261221190000_purchase_invoice_list_gst_bill_label (its P4 review
+-- S4) leave it: + pi_gst_bill, Yes only for a ticked GST bill of a regular supplier (pi_is_gst_bill, and
+-- pi_supplier_gst_type not COMP... / UNREG..., as the server maps it), else No; its column 18 GST Bill is in
+-- Grid_Columns.sql.
+--
 -- grid_sql is user-configurable SQL executed by the grid "run" endpoint through the
 -- read-only pool, with p_* named tokens bound as parameters (bindGridParams). It is
 -- dollar-quoted below ($seed$...$seed$) so quotes and newlines survive verbatim --
@@ -4274,10 +4280,14 @@ HAVING (NULLIF('ipending', '') IS NULL
          SELECT 1 FROM stock.stock_reason_master o
           WHERE o.srm_company_id::text = 'icompany_id' AND o.srm_code = r.srm_code AND o.srm_is_deleted = false))
  ORDER BY r.srm_sort_order, r.srm_code$seed$)
-    ,(189, 'MAIN LIST - PURCHASE INVOICE', 'Purchase invoices (purchase.pur_invoice) for the Purchase Entry list, menu 24. istatus = DRAFT / POSTED / CANCELLED or ''''.', 'pi_doc_date'      , 'Descending', 'Desktop', true , false, 'system', $seed$SELECT pi.pi_id, pi.pi_company_id, pi.pi_branch_id, pi.pi_acc_year,
+    ,(189, 'MAIN LIST - PURCHASE INVOICE', 'Purchase invoices (purchase.pur_invoice) for the Purchase Entry list, menu 24. istatus = DRAFT / POSTED / CANCELLED or ''''. pi_gst_bill = Yes for a GST bill of a regular supplier (pi_is_gst_bill ticked and pi_supplier_gst_type not COMPOSITION / UNREGISTERED), else No (a bill of supply, or GST Bill unticked).', 'pi_doc_date'      , 'Descending', 'Desktop', true , false, 'system', $seed$SELECT pi.pi_id, pi.pi_company_id, pi.pi_branch_id, pi.pi_acc_year,
        pi.pi_refno, pi.pi_supplier_inv_no, pi.pi_supplier_inv_date, pi.pi_doc_date,
        s.sup_name, pi.pi_taxable_amt, pi.pi_cgst_amt + pi.pi_sgst_amt + pi.pi_igst_amt + pi.pi_cess_amt AS tax_amt,
-       pi.pi_net_payable, pi.pi_short_value, pi.pi_status, pi.pi_payment_hold, pi.pi_remarks, pi.pi_created_on
+       pi.pi_net_payable, pi.pi_short_value, pi.pi_status, pi.pi_payment_hold, pi.pi_remarks, pi.pi_created_on,
+       CASE WHEN pi.pi_is_gst_bill
+             AND left(upper(coalesce(pi.pi_supplier_gst_type, '')), 4) <> 'COMP'
+             AND left(upper(coalesce(pi.pi_supplier_gst_type, '')), 5) <> 'UNREG'
+            THEN 'Yes' ELSE 'No' END AS pi_gst_bill
   FROM purchase.pur_invoice pi
   JOIN purchase.suppliers s ON s.sup_id = pi.pi_supplier_id
  WHERE pi.pi_is_deleted = false

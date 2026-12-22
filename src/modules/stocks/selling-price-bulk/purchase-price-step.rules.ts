@@ -46,15 +46,40 @@ export function cardTypeOf(label: string | null | undefined): CardType {
   return 'BY_USER';
 }
 
-/** wot × (1 + GST %). */
-export function withTax(wot: Dec, gstPerc: Dec): Dec {
-  return wot.plus(wot.times(gstPerc).dividedBy(HUNDRED));
+/**
+ * The item card's tax (ItemPriceRule::Tax, item_price_rule.h; item_price_grid_controller.cpp fetchItemTax): GST %, the
+ * cess % (the state cess % folded in) and the cess a unit (the state cess a unit folded in). The card applies the same
+ * cess a unit on every unit's row. A bare GST % (menu 30 and the price step's own proposals) is the same tax with no cess.
+ */
+export interface CardTax {
+  gstPerc: Dec;
+  cessPerc: Dec;
+  cessQty: Dec;
+}
+export type TaxIn = Dec | CardTax;
+
+/** A bare GST % → the card's tax with no cess. */
+export function cardTaxOf(tax: TaxIn): CardTax {
+  return Prisma.Decimal.isDecimal(tax) ? { gstPerc: tax as Dec, cessPerc: ZERO, cessQty: ZERO } : (tax as CardTax);
 }
 
-/** value ÷ (1 + GST %); 0 when the divisor is 0. */
-export function withoutTax(value: Dec, gstPerc: Dec): Dec {
-  const divisor = D(1).plus(gstPerc.dividedBy(HUNDRED));
-  return divisor.isZero() ? ZERO : value.dividedBy(divisor);
+/** True when the tax carries no cess at all (the card's figures are then GST-only, to the paisa). */
+export function cessFree(tax: TaxIn): boolean {
+  const t = cardTaxOf(tax);
+  return t.cessPerc.isZero() && t.cessQty.isZero();
+}
+
+/** ItemPriceRule::withTax — wot + wot × (GST % + cess %) ÷ 100 + cess a unit. */
+export function withTax(wot: Dec, tax: TaxIn): Dec {
+  const t = cardTaxOf(tax);
+  return wot.plus(wot.times(t.gstPerc.plus(t.cessPerc)).dividedBy(HUNDRED)).plus(t.cessQty);
+}
+
+/** ItemPriceRule::withoutTax — (value − cess a unit) ÷ (1 + (GST % + cess %) ÷ 100); 0 when the divisor is 0. */
+export function withoutTax(value: Dec, tax: TaxIn): Dec {
+  const t = cardTaxOf(tax);
+  const divisor = D(1).plus(t.gstPerc.plus(t.cessPerc).dividedBy(HUNDRED));
+  return divisor.isZero() ? ZERO : value.minus(t.cessQty).dividedBy(divisor);
 }
 
 /**
@@ -77,7 +102,7 @@ export function cardPriceFor(
   costWot: Dec,
   figure: Dec,
   step: Dec,
-  gstPerc: Dec,
+  gstPerc: TaxIn,
 ): Dec {
   if (type === 'BY_RUPEES') {
     return roundToStep(cost.plus(figure), step);
@@ -95,7 +120,7 @@ export function cardKeptFigure(args: {
   type: CardType;
   price: Dec;
   oldCost: Dec | null;
-  gstPerc: Dec;
+  gstPerc: TaxIn;
   step: Dec;
   storedMarkup: Dec | null;
 }): { figure: Dec; typed: boolean } | null {

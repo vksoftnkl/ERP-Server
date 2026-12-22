@@ -397,6 +397,7 @@ let CompanyMasterService = class CompanyMasterService {
                     },
                 });
                 const compMainBranch = await this.branchMasterService.seedMainBranch(tx, created, actor, now);
+                await tx.$queryRaw `SELECT accounts.fn_seed_default_tenders(${created.compId}::uuid, ${actor}) AS added`;
                 const payload = {
                     ...this.toPayload(created, undefined, fiscalYear),
                     compMainBranch,

@@ -5,7 +5,7 @@ import { assertMenuRight, type MenuRight } from 'src/common/posting/rights';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { PurchaseInvoiceService } from './purchase-invoice.service';
-import { CancelPurchaseInvoiceDto, GetPurchaseInvoiceQueryDto, GrnLinesQueryDto, PostPurchaseInvoiceDto, PurchaseInvoiceHoldDto, PurchaseSettingsQueryDto, SavePurchaseInvoiceDto } from './dto/save-purchase-invoice.dto';
+import { CancelPurchaseInvoiceDto, GetPurchaseInvoiceQueryDto, GrnLinesQueryDto, PostPurchaseInvoiceDto, PurchaseInvoiceHoldDto, PurchaseItemPriceRowsQueryDto, PurchaseSettingsQueryDto, SavePurchaseInvoiceDto } from './dto/save-purchase-invoice.dto';
 
 /** Menu 24 — Purchase Entry. One right per route (code prefix PUR). plan-purchase-backend.md B6. */
 export const PURCHASE_INVOICE_MENU_ID = 24;
@@ -77,6 +77,15 @@ export class PurchaseInvoiceController {
   async settings(@Query() q: PurchaseSettingsQueryDto) {
     await this.right('view', 'read the purchase settings');
     return { success: true, message: 'Purchase settings', data: await this.service.settings(q.companyId, q.branchId) };
+  }
+
+  @Get('item-price-rows')
+  @Version(API_VERSION)
+  @ApiOperation({ summary: "PI item card prices (plan 2026-12-21 §5.1): the item card rows a bill line starts from — the bought unit's row (this branch / all branches / → this branch, as the post would write) and one row for each unit that follows it — with Rule, R.Off, cost, prices, MRP / MIN as they stand, the item's sales tax, the price levels and the step's settings.",
+    description: 'Query: companyId, branchId, itemId, uomId (iuc_id), mrp? / salePrice? (the line\'s stock key), piId? + accYear? (a draft), docDate? (the bill\'s date for the later-bill test). Refusals: 404 PUR_ITEM_NOT_FOUND (field itemId), 400 PUR_UNIT_NOT_FOUND (field uomId), 403 PUR_RIGHT_VIEW. Reads only.' })
+  async itemPriceRows(@Query() q: PurchaseItemPriceRowsQueryDto) {
+    await this.right('view', 'read the item card prices of a purchase line');
+    return { success: true, message: 'Item card prices', data: await this.service.itemPriceRows(q) };
   }
 
   @Get('grn-lines')

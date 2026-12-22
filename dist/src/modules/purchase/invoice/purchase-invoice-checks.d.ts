@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { type Tx } from '../common/purchase-doc.helpers';
+import type { PriceRow } from "../../stocks/selling-price-bulk/purchase-price-rows.rules";
 export type IssueLevel = 'WARN' | 'REFUSE';
 export interface PurIssue {
     code: string;
@@ -46,7 +47,21 @@ export interface LineFact {
     shortValue: Prisma.Decimal;
     gstOnShort: Prisma.Decimal;
     priceUpdateResult: string | null;
+    priceLevels?: PriceLevelFact[];
 }
+export interface PriceLevelFact {
+    row: number;
+    unit: string;
+    level: number;
+    price: Prisma.Decimal;
+    cost: Prisma.Decimal | null;
+    mrps: Prisma.Decimal[];
+    min: Prisma.Decimal | null;
+}
+export type PriceLevelNames = Map<number, {
+    code: string;
+    active: boolean;
+}>;
 export interface RateRef {
     basis: 'PO' | 'LAST';
     refno: string;
@@ -82,10 +97,20 @@ export declare function stockMrps(tx: Tx, companyId: string, branchId: string, i
 export declare function judgeLines(facts: LineFact[], refs: Map<number, RateRef>, tolerancePct: Prisma.Decimal.Value, serial: {
     tracked: Set<string>;
     onHand: Set<string>;
-}, mrps: Map<string, Prisma.Decimal[]>): {
+}, mrps: Map<string, Prisma.Decimal[]>, levelNames?: PriceLevelNames): {
     issues: PurIssue[];
     checks: Map<number, LineCheck>;
 };
+export declare function levelIssues(f: LineFact, levelNames: PriceLevelNames): PurIssue[];
+export declare function priceLevelFacts(rows: PriceRow[] | null, line: {
+    uomId: string;
+    unitName: string | null;
+    costInclUnit: Prisma.Decimal | null;
+    mrps: Prisma.Decimal[];
+    typedMin: Prisma.Decimal | null;
+    shownMin: Prisma.Decimal | null;
+}): PriceLevelFact[] | undefined;
+export declare function priceLevelNames(tx: Tx): Promise<PriceLevelNames>;
 export declare function checkLines(tx: Tx, scope: {
     companyId: string;
     branchId: string;

@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PurchaseSettingsQueryDto = exports.PurchaseInvoiceHoldDto = exports.GrnLinesQueryDto = exports.CancelPurchaseInvoiceDto = exports.PostPurchaseInvoiceDto = exports.GetPurchaseInvoiceQueryDto = exports.SavePurchaseInvoiceDto = exports.PurchaseInvoiceHeaderDto = exports.PurchaseTransportDto = exports.PurchaseChargeDto = exports.PurchaseChargePayeeDto = exports.PurchaseInvoiceLineDto = exports.PurchaseAllocDto = void 0;
+exports.PurchaseSettingsQueryDto = exports.PurchaseItemPriceRowsQueryDto = exports.PurchaseInvoiceHoldDto = exports.GrnLinesQueryDto = exports.CancelPurchaseInvoiceDto = exports.PostPurchaseInvoiceDto = exports.GetPurchaseInvoiceQueryDto = exports.SavePurchaseInvoiceDto = exports.PurchaseInvoiceHeaderDto = exports.PurchaseTransportDto = exports.PurchaseChargeDto = exports.PurchaseChargePayeeDto = exports.PurchaseInvoiceLineDto = exports.PurchasePriceRowDto = exports.PurchasePriceRowLevelDto = exports.PurchaseAllocDto = void 0;
 const swagger_1 = require("@nestjs/swagger");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -118,6 +118,200 @@ __decorate([
     (0, class_validator_1.Min)(0),
     __metadata("design:type", Number)
 ], PurchaseAllocDto.prototype, "freeQty", void 0);
+class PurchasePriceRowLevelDto {
+    level;
+    price;
+    wot;
+    markupPerc;
+    kept;
+    typed;
+}
+exports.PurchasePriceRowLevelDto = PurchasePriceRowLevelDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ description: '1–4 = Price A–D (fixed.price_levels).' }),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(1),
+    (0, class_validator_1.Max)(4),
+    __metadata("design:type", Number)
+], PurchasePriceRowLevelDto.prototype, "level", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ description: 'The price with tax (the item\'s sales GST), rounded to the row\'s R.Off.' }),
+    (0, class_validator_1.IsNumber)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Number)
+], PurchasePriceRowLevelDto.prototype, "price", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'The price w/o tax (the server works it again from the price).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    __metadata("design:type", Object)
+], PurchasePriceRowLevelDto.prototype, "wot", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'What the card saves in ipm_price_x_markup_perc: the typed % (By % / By User), else what the price earns on the cost w/o tax.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    __metadata("design:type", Object)
+], PurchasePriceRowLevelDto.prototype, "markupPerc", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'The card\'s kept figure: % on a By % / By User row, ₹ on a By Rs row (with tax). Null = no figure yet.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    __metadata("design:type", Object)
+], PurchasePriceRowLevelDto.prototype, "kept", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'The kept figure was typed (shown as typed on reopen).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], PurchasePriceRowLevelDto.prototype, "typed", void 0);
+class PurchasePriceRowDto {
+    kind;
+    uomId;
+    unitName;
+    ratio;
+    unitFactor;
+    ipmId;
+    target;
+    scopeLabel;
+    mrp;
+    salePrice;
+    profitType;
+    roundOff;
+    costWot;
+    cost;
+    edited;
+    levels;
+    maxPrice;
+    minPrice;
+    locked;
+    laterBill;
+}
+exports.PurchasePriceRowDto = PurchasePriceRowDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ enum: ['BOUGHT', 'CHAIN'] }),
+    (0, class_validator_1.IsIn)(['BOUGHT', 'CHAIN']),
+    __metadata("design:type", String)
+], PurchasePriceRowDto.prototype, "kind", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ description: 'item_unit_conversion.iuc_id of the row\'s unit (a unit of the line\'s item).' }),
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", String)
+], PurchasePriceRowDto.prototype, "uomId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: String, nullable: true }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(60),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "unitName", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: String, nullable: true, description: 'CHAIN: "÷ 12" / "× 24".' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(30),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "ratio", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'The row unit\'s factor to the base unit (as item-price-rows gives it).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "unitFactor", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: String, nullable: true, description: 'Echo of item-price-rows; the server sets it again at save.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "ipmId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ enum: ['OWN', 'ALL', 'NONE'], nullable: true, description: 'Echo of item-price-rows; the server sets it again at save.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)(['OWN', 'ALL', 'NONE']),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "target", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: String, nullable: true, description: 'Echo of item-price-rows (not stored).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(60),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "scopeLabel", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: "Echo of item-price-rows: the row's stock key MRP (not stored; the line's MRP is the key)." }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "mrp", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: "Echo of item-price-rows: the row's sale price key (not stored)." }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "salePrice", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ description: 'The row\'s Rule: By % / By Rs / By User (else PUR_PRICE_ROW_BAD).' }),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(20),
+    __metadata("design:type", String)
+], PurchasePriceRowDto.prototype, "profitType", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ description: 'The row\'s R.Off: 0, 0.01, 0.05, 0.10, 0.50, 1.00 or 5.00 (else PUR_PRICE_ROW_BAD).' }),
+    (0, class_validator_1.IsNumber)(),
+    __metadata("design:type", Number)
+], PurchasePriceRowDto.prototype, "roundOff", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ description: 'The row\'s cost w/o tax (one of its unit) the prices were worked on.' }),
+    (0, class_validator_1.IsNumber)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Number)
+], PurchasePriceRowDto.prototype, "costWot", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'Cost with the item\'s sales GST (the server works it again).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Number)
+], PurchasePriceRowDto.prototype, "cost", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'A figure of the row was typed on the bill.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], PurchasePriceRowDto.prototype, "edited", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ type: [PurchasePriceRowLevelDto] }),
+    (0, class_validator_1.IsArray)(),
+    (0, class_validator_1.ArrayMaxSize)(4),
+    (0, class_validator_1.ValidateNested)({ each: true }),
+    (0, class_transformer_1.Type)(() => PurchasePriceRowLevelDto),
+    __metadata("design:type", Array)
+], PurchasePriceRowDto.prototype, "levels", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'MRP (ipm_max_price).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "maxPrice", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'MIN (ipm_min_price).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "minPrice", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Object, nullable: true, description: 'Echo of item-price-rows (not stored).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsObject)(),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "locked", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Object, nullable: true, description: 'Echo of item-price-rows (not stored).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsObject)(),
+    __metadata("design:type", Object)
+], PurchasePriceRowDto.prototype, "laterBill", void 0);
 class PurchaseInvoiceLineDto {
     lineNo;
     itemId;
@@ -157,6 +351,7 @@ class PurchaseInvoiceLineDto {
     minPrice;
     remarks;
     allocs;
+    priceRows;
 }
 exports.PurchaseInvoiceLineDto = PurchaseInvoiceLineDto;
 __decorate([
@@ -396,6 +591,15 @@ __decorate([
     (0, class_transformer_1.Type)(() => PurchaseAllocDto),
     __metadata("design:type", Array)
 ], PurchaseInvoiceLineDto.prototype, "allocs", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: [PurchasePriceRowDto], description: 'PI item card prices (plan 2026-12-21 §5.2): the item card rows the line shows — the bought unit + the units that follow (GET item-price-rows). Omit = today\'s Sell A–D / Markup path. Post (Update cost and prices) writes them as held.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsArray)(),
+    (0, class_validator_1.ArrayMaxSize)(20),
+    (0, class_validator_1.ValidateNested)({ each: true }),
+    (0, class_transformer_1.Type)(() => PurchasePriceRowDto),
+    __metadata("design:type", Array)
+], PurchaseInvoiceLineDto.prototype, "priceRows", void 0);
 class PurchaseChargePayeeDto {
     partyId;
     amount;
@@ -552,6 +756,7 @@ class PurchaseInvoiceHeaderDto {
     overrideWarnings;
     overrideReason;
     post;
+    gstBill;
 }
 exports.PurchaseInvoiceHeaderDto = PurchaseInvoiceHeaderDto;
 __decorate([
@@ -717,6 +922,12 @@ __decorate([
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], PurchaseInvoiceHeaderDto.prototype, "post", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ default: true, description: "PI item card prices (plan 2026-12-21 §3.4) — 3.0's GST Bill tick. false = the supplier's bill carries no GST: every line and on-bill charge at 0 % GST / cess, no tax id, no input GST, reverse charge off. A COMPOSITION / UNREGISTERED supplier's bill is saved false whatever is sent; a sister-sale bill cannot be false (PUR_GST_BILL_LOCKED)." }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], PurchaseInvoiceHeaderDto.prototype, "gstBill", void 0);
 class SavePurchaseInvoiceDto {
     header;
     lines;
@@ -888,6 +1099,73 @@ __decorate([
     (0, class_validator_1.MaxLength)(250),
     __metadata("design:type", String)
 ], PurchaseInvoiceHoldDto.prototype, "reason", void 0);
+class PurchaseItemPriceRowsQueryDto {
+    companyId;
+    branchId;
+    itemId;
+    uomId;
+    mrp;
+    salePrice;
+    piId;
+    accYear;
+    docDate;
+}
+exports.PurchaseItemPriceRowsQueryDto = PurchaseItemPriceRowsQueryDto;
+__decorate([
+    (0, swagger_1.ApiProperty)(),
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", String)
+], PurchaseItemPriceRowsQueryDto.prototype, "companyId", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)(),
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", String)
+], PurchaseItemPriceRowsQueryDto.prototype, "branchId", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)(),
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", String)
+], PurchaseItemPriceRowsQueryDto.prototype, "itemId", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ description: 'item_unit_conversion.iuc_id — the unit the line buys in.' }),
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", String)
+], PurchaseItemPriceRowsQueryDto.prototype, "uomId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: "The line's MRP (a stock-bucket item gets its bucket's row)." }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsNumber)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Number)
+], PurchaseItemPriceRowsQueryDto.prototype, "mrp", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: "The line's sale price key (a sale-price-tracked item)." }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsNumber)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Number)
+], PurchaseItemPriceRowsQueryDto.prototype, "salePrice", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'The draft being edited (its own lines are not a later bill).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", String)
+], PurchaseItemPriceRowsQueryDto.prototype, "piId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)(),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(9),
+    __metadata("design:type", String)
+], PurchaseItemPriceRowsQueryDto.prototype, "accYear", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: "The bill's date (YYYY-MM-DD), for the later-bill test. Default: the draft's, else today." }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsDateString)(),
+    __metadata("design:type", String)
+], PurchaseItemPriceRowsQueryDto.prototype, "docDate", void 0);
 class PurchaseSettingsQueryDto {
     companyId;
     branchId;

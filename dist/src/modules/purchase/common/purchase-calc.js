@@ -44,6 +44,7 @@ function gst(taxable, pct, interState) {
 }
 function calcPurchase(input) {
     const noTaxSupplier = input.supplierTaxMode === 'COMPOSITION' || input.supplierTaxMode === 'UNREGISTERED';
+    const noTax = noTaxSupplier || input.gstBill === false;
     const base = input.lines.map((l) => {
         const billed = D(l.billedQty);
         const damaged = D(l.damagedQty);
@@ -113,7 +114,7 @@ function calcPurchase(input) {
                     s.afterNotLanding = s.afterNotLanding.plus(parts[i]);
             }
         });
-        const own = c.onBill && !c.beforeTax && !noTaxSupplier && !D(c.taxPct).isZero()
+        const own = c.onBill && !c.beforeTax && !noTax && !D(c.taxPct).isZero()
             ? gst(signed, D(c.taxPct), input.interState)
             : { cgst: ZERO, sgst: ZERO, igst: ZERO };
         let payees = [];
@@ -131,7 +132,7 @@ function calcPurchase(input) {
     const linesOut = base.map((b) => {
         const s = share.get(b.l.key);
         const taxable = b.netGross.plus(s.before);
-        const taxed = !(b.itcClass === 'COMPOSITION' || b.itcClass === 'UNREGISTERED' || b.itcClass === 'RCM');
+        const taxed = !noTax && !(b.itcClass === 'COMPOSITION' || b.itcClass === 'UNREGISTERED' || b.itcClass === 'RCM');
         const gstPct = taxed ? D(b.l.gstPct) : ZERO;
         const t = gst(taxable, gstPct, input.interState);
         const cess = taxed
@@ -246,7 +247,7 @@ function gstBreakup(pieces) {
         .sort((a, b) => a.gstPct.comparedTo(b.gstPct));
 }
 function calcGstPieces(input, out) {
-    const noTaxSupplier = input.supplierTaxMode === 'COMPOSITION' || input.supplierTaxMode === 'UNREGISTERED';
+    const noTaxSupplier = input.supplierTaxMode === 'COMPOSITION' || input.supplierTaxMode === 'UNREGISTERED' || input.gstBill === false;
     const lines = out.lines.map((l) => ({ gstPct: l.gstPct, taxable: l.taxable, cgst: l.cgst, sgst: l.sgst, igst: l.igst, cess: l.cess }));
     const charges = out.charges.flatMap((c, i) => {
         const ci = (input.charges ?? [])[i];

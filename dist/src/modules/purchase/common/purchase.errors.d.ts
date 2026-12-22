@@ -44,6 +44,8 @@ export declare const PUR: {
     readonly GRN_NO_VALUE: "PUR_GRN_NO_VALUE";
     readonly NUMBER_TAKEN: "SEQUENCE_NUMBER_TAKEN";
     readonly DOC_OTHER_BRANCH: "PUR_DOC_OTHER_BRANCH";
+    readonly PRICE_ROW_BAD: "PUR_PRICE_ROW_BAD";
+    readonly GST_BILL_LOCKED: "PUR_GST_BILL_LOCKED";
 };
 export interface PurErrorDetail {
     field: string;

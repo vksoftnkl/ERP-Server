@@ -7,9 +7,31 @@ import { PriceBucketGateway } from './price-bucket.gateway';
 import { SellingPriceBulkService } from './selling-price-bulk.service';
 import type { SaveSellingPriceBulkDto } from './dto/save-selling-price-bulk.dto';
 import { PurchasePriceStepGateway, type LaterLine, type NewerChange } from './purchase-price-step.gateway';
+import { type PriceRow } from './purchase-price-rows.rules';
+import { type CardTax } from './purchase-price-step.rules';
 import { type AfterPurchaseState, type PurchaseOldPriceEntry, type PurchasePriceMode, type PurchasePriceResult, type PurchaseViewResult, type SellingPriceSaveResult } from './types/selling-price-bulk.types';
 type Dec = Prisma.Decimal;
 type Tx = Prisma.TransactionClient;
+export interface ItemPriceRowAnswer extends Omit<PriceRow, 'target'> {
+    target: 'OWN' | 'ALL' | 'NONE';
+    unitFactor: number;
+    scopeLabel: string;
+    mrp: number | null;
+    salePrice: number | null;
+    locked: {
+        mrp: boolean;
+        levels: number[];
+        reason: string | null;
+    };
+    laterBill: {
+        piId: string;
+        accYear: string;
+        refno: string;
+        docDate: string;
+        branchName: string | null;
+        cost: number;
+    } | null;
+}
 export interface PurchasePriceNote {
     code: string;
     field: string;
@@ -38,6 +60,69 @@ export declare class PurchasePriceStepService {
     private applyLater;
     private currentLevels;
     private propose;
+    private priceRowOf;
+    private proposeFromRow;
+    itemPriceRows(client: Tx, q: {
+        companyId: string;
+        branchId: string;
+        itemId: string;
+        itemName: string;
+        uomId: string;
+        unitName: string | null;
+        factor: Dec;
+        mrp: Dec | null;
+        salePrice: Dec | null;
+        piId: string | null;
+        docDate: string;
+        docDatetime: Date;
+        isHq: boolean;
+    }): Promise<{
+        gstPerc: Dec;
+        tax: CardTax;
+        settings: {
+            belowCost: 'restrict' | 'warning' | 'allow';
+            skipMrp: boolean;
+            defaultLevel: number;
+        };
+        levels: Array<{
+            level: number;
+            code: string;
+            name: string;
+            active: boolean;
+        }>;
+        rows: ItemPriceRowAnswer[];
+    }>;
+    private cardCess;
+    private rowCostOf;
+    private itemPriceRowOf;
+    holdPriceRows(client: Tx, q: {
+        companyId: string;
+        branchId: string;
+        isHq: boolean;
+        lines: Array<{
+            lineNo: number;
+            itemId: string;
+            itemName: string;
+            uomId: string;
+            unitName: string | null;
+            factor: Dec;
+            billedQty: Dec;
+            freeQty: Dec;
+            rate: Dec;
+            landedCostWot: Dec;
+            mrp: Dec | null;
+            sells: [Dec | null, Dec | null, Dec | null, Dec | null];
+            portions: Array<{
+                mrp: Dec | null;
+                salePrice: Dec | null;
+                baseQty: Dec;
+            }>;
+            priceRows: PriceRow[] | null;
+        }>;
+    }): Promise<Map<number, {
+        rows: PriceRow[];
+        from: number | null;
+    }>>;
     purchaseLines(q: {
         companyId: string;
         branchId: string;
@@ -46,6 +131,7 @@ export declare class PurchasePriceStepService {
     }): Promise<PurchaseViewResult>;
     private changesSince;
     private postedBill;
+    private billLineCost;
     private fromBillOf;
     saveFromPurchase(dto: SaveSellingPriceBulkDto): Promise<SellingPriceSaveResult>;
     private assertLatest;
@@ -60,6 +146,7 @@ export declare class PurchasePriceStepService {
     }): Promise<AfterPurchaseOutcome>;
     private levelsToWrite;
     private sameAsLine;
+    private heldFigures;
     private noLineNote;
     private notWrittenNotes;
     private keptNewerNote;

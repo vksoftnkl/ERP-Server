@@ -562,9 +562,16 @@ export interface FromBill {
   unitName: string | null;
   /** The bill line's rate (bought unit). */
   rate: number;
-  /** The bill's landing cost of ONE of THIS row's unit: without GST, and with the item's GST. */
+  /**
+   * The bill's landing cost of ONE of THIS row's unit: without GST, and as the bill line's Cost incl. shows it (PI item card
+   * prices §5.5, display only — Claude 21-12): + the line's GST on a GST bill (the price step's own figure when the line's
+   * tax is the item's GST, no cess), = the cost w/o on a bill without GST or with GST not claimable. What is written stays
+   * `proposed.cost`.
+   */
   landedCostWot: number;
   landedCost: number;
+  /** How landedCost carries GST: ADDED (+ the line's GST), NONE (a bill without GST), IN_COST (GST not claimable, in the cost w/o). */
+  landedCostTax: 'ADDED' | 'NONE' | 'IN_COST';
   chainFrom: FromBillChain | null;
   laterBill: FromBillLaterBill | null;
   proposed: FromBillProposal | null;
@@ -580,6 +587,12 @@ export interface FromBill {
   changedSince: FromBillChange | null;
   /** The server's words for the "From the bill" column (after the pill). */
   words: string;
+  /**
+   * PI item card prices (plan 2026-12-21 §5.4, PIP-08) — the Rule and R.Off of the item card row the bill line holds
+   * (pii_price_rows); null when the line holds none (a bill saved before it: the line's own stay).
+   */
+  profitType: string | null;
+  roundOff: number | null;
 }
 
 /** A row of the purchase view: every key of a P1 GET /stock/price-bulk line, plus fromBill. */

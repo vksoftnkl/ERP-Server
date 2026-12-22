@@ -144,12 +144,15 @@ class FromBillDto {
     rate;
     landedCostWot;
     landedCost;
+    landedCostTax;
     chainFrom;
     laterBill;
     proposed;
     sameAsNow;
     words;
     changedSince;
+    profitType;
+    roundOff;
 }
 exports.FromBillDto = FromBillDto;
 __decorate([
@@ -184,9 +187,20 @@ __decorate([
     __metadata("design:type", Number)
 ], FromBillDto.prototype, "landedCostWot", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({ example: 1415.631 }),
+    (0, swagger_1.ApiProperty)({
+        example: 1415.631,
+        description: "As the bill line's Cost incl. shows it (display only): + the line's GST on a GST bill; = landedCostWot on a bill " +
+            'without GST or with GST not claimable. What the post writes is proposed.cost.',
+    }),
     __metadata("design:type", Number)
 ], FromBillDto.prototype, "landedCost", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        enum: ['ADDED', 'NONE', 'IN_COST'],
+        description: "How landedCost carries GST: ADDED (+ the line's GST), NONE (a bill without GST), IN_COST (GST not claimable, in the cost).",
+    }),
+    __metadata("design:type", String)
+], FromBillDto.prototype, "landedCostTax", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({ type: FromBillChainDto, nullable: true }),
     __metadata("design:type", Object)
@@ -216,6 +230,14 @@ __decorate([
     }),
     __metadata("design:type", Object)
 ], FromBillDto.prototype, "changedSince", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: String, nullable: true, example: 'By %', description: "PI item card prices (PIP-08) — the Rule of the item card row the bill line holds; null when it holds none (the line's own stays)." }),
+    __metadata("design:type", Object)
+], FromBillDto.prototype, "profitType", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, example: 1, description: "PI item card prices (PIP-08) — the R.Off of the row the bill line holds; null when it holds none." }),
+    __metadata("design:type", Object)
+], FromBillDto.prototype, "roundOff", void 0);
 class PurchaseViewRowDto extends selling_price_bulk_response_dto_1.SellingPriceLineRowDto {
     fromBill;
 }

@@ -1,7 +1,7 @@
 import { RequestContextService } from "../../../common/request-context/request-context.service";
 import { PrismaService } from "../../../database/prisma/prisma.service";
 import { PurchaseInvoiceService } from './purchase-invoice.service';
-import { CancelPurchaseInvoiceDto, GetPurchaseInvoiceQueryDto, GrnLinesQueryDto, PostPurchaseInvoiceDto, PurchaseInvoiceHoldDto, PurchaseSettingsQueryDto, SavePurchaseInvoiceDto } from './dto/save-purchase-invoice.dto';
+import { CancelPurchaseInvoiceDto, GetPurchaseInvoiceQueryDto, GrnLinesQueryDto, PostPurchaseInvoiceDto, PurchaseInvoiceHoldDto, PurchaseItemPriceRowsQueryDto, PurchaseSettingsQueryDto, SavePurchaseInvoiceDto } from './dto/save-purchase-invoice.dto';
 export declare const PURCHASE_INVOICE_MENU_ID = 24;
 export declare class PurchaseInvoiceController {
     private readonly service;
@@ -23,6 +23,8 @@ export declare class PurchaseInvoiceController {
                 billFromStateCode: string | null;
                 posStateName: string | null;
                 interState: boolean;
+                gstBill: boolean;
+                gstBillLocked: string | null;
                 reverseChargeReason: string;
                 transport: {
                     vehicleNo: string | null;
@@ -104,6 +106,7 @@ export declare class PurchaseInvoiceController {
                 piModifiedBy: string | null;
                 piVehicleNo: string | null;
                 piDriverName: string | null;
+                piIsGstBill: boolean;
             };
             lines: {
                 allocs: {
@@ -147,6 +150,8 @@ export declare class PurchaseInvoiceController {
                     refno: string;
                     docDate: string;
                 } | null;
+                costWotUnit: string;
+                costInclUnit: string;
                 piiId: string;
                 piiPiId: string;
                 piiCompanyId: string;
@@ -223,6 +228,7 @@ export declare class PurchaseInvoiceController {
                 piiWastageQty: import("@prisma/client/runtime/library").Decimal;
                 piiSrcQty: import("@prisma/client/runtime/library").Decimal | null;
                 piiSrcRate: import("@prisma/client/runtime/library").Decimal | null;
+                piiPriceRows: import("@prisma/client/runtime/library").JsonValue | null;
             }[];
             charges: Record<string, unknown>[];
             totals: {
@@ -281,6 +287,8 @@ export declare class PurchaseInvoiceController {
                 posStcd: string | null;
                 isReverseCharge: boolean;
                 reverseChargeReason: string;
+                gstBill: boolean;
+                gstBillLocked: "SUPPLIER" | "SISTER_SALE" | null;
                 agentId: string | null;
                 agentName: string | null;
                 creditDays: number;
@@ -309,6 +317,10 @@ export declare class PurchaseInvoiceController {
                 marginDPct: string | null;
                 hsn: string | null;
                 minPrice: string | null;
+                costWotUnit: string | null;
+                costInclUnit: string | null;
+                priceRows: import("../../stocks/selling-price-bulk/purchase-price-rows.rules").PriceRow[] | null;
+                priceRowsFrom: number | null;
                 amount: string;
                 rejectedQty: string;
                 lineNo: number;
@@ -359,6 +371,8 @@ export declare class PurchaseInvoiceController {
                 billFromStateCode: string | null;
                 posStateName: string | null;
                 interState: boolean;
+                gstBill: boolean;
+                gstBillLocked: string | null;
                 reverseChargeReason: string;
                 transport: {
                     vehicleNo: string | null;
@@ -440,6 +454,7 @@ export declare class PurchaseInvoiceController {
                 piModifiedBy: string | null;
                 piVehicleNo: string | null;
                 piDriverName: string | null;
+                piIsGstBill: boolean;
             };
             lines: {
                 allocs: {
@@ -483,6 +498,8 @@ export declare class PurchaseInvoiceController {
                     refno: string;
                     docDate: string;
                 } | null;
+                costWotUnit: string;
+                costInclUnit: string;
                 piiId: string;
                 piiPiId: string;
                 piiCompanyId: string;
@@ -559,6 +576,7 @@ export declare class PurchaseInvoiceController {
                 piiWastageQty: import("@prisma/client/runtime/library").Decimal;
                 piiSrcQty: import("@prisma/client/runtime/library").Decimal | null;
                 piiSrcRate: import("@prisma/client/runtime/library").Decimal | null;
+                piiPriceRows: import("@prisma/client/runtime/library").JsonValue | null;
             }[];
             charges: Record<string, unknown>[];
             totals: {
@@ -614,6 +632,8 @@ export declare class PurchaseInvoiceController {
                 billFromStateCode: string | null;
                 posStateName: string | null;
                 interState: boolean;
+                gstBill: boolean;
+                gstBillLocked: string | null;
                 reverseChargeReason: string;
                 transport: {
                     vehicleNo: string | null;
@@ -695,6 +715,7 @@ export declare class PurchaseInvoiceController {
                 piModifiedBy: string | null;
                 piVehicleNo: string | null;
                 piDriverName: string | null;
+                piIsGstBill: boolean;
             };
             lines: {
                 allocs: {
@@ -738,6 +759,8 @@ export declare class PurchaseInvoiceController {
                     refno: string;
                     docDate: string;
                 } | null;
+                costWotUnit: string;
+                costInclUnit: string;
                 piiId: string;
                 piiPiId: string;
                 piiCompanyId: string;
@@ -814,6 +837,7 @@ export declare class PurchaseInvoiceController {
                 piiWastageQty: import("@prisma/client/runtime/library").Decimal;
                 piiSrcQty: import("@prisma/client/runtime/library").Decimal | null;
                 piiSrcRate: import("@prisma/client/runtime/library").Decimal | null;
+                piiPriceRows: import("@prisma/client/runtime/library").JsonValue | null;
             }[];
             charges: Record<string, unknown>[];
             totals: {
@@ -869,6 +893,8 @@ export declare class PurchaseInvoiceController {
                 billFromStateCode: string | null;
                 posStateName: string | null;
                 interState: boolean;
+                gstBill: boolean;
+                gstBillLocked: string | null;
                 reverseChargeReason: string;
                 transport: {
                     vehicleNo: string | null;
@@ -950,6 +976,7 @@ export declare class PurchaseInvoiceController {
                 piModifiedBy: string | null;
                 piVehicleNo: string | null;
                 piDriverName: string | null;
+                piIsGstBill: boolean;
             };
             lines: {
                 allocs: {
@@ -993,6 +1020,8 @@ export declare class PurchaseInvoiceController {
                     refno: string;
                     docDate: string;
                 } | null;
+                costWotUnit: string;
+                costInclUnit: string;
                 piiId: string;
                 piiPiId: string;
                 piiCompanyId: string;
@@ -1069,6 +1098,7 @@ export declare class PurchaseInvoiceController {
                 piiWastageQty: import("@prisma/client/runtime/library").Decimal;
                 piiSrcQty: import("@prisma/client/runtime/library").Decimal | null;
                 piiSrcRate: import("@prisma/client/runtime/library").Decimal | null;
+                piiPriceRows: import("@prisma/client/runtime/library").JsonValue | null;
             }[];
             charges: Record<string, unknown>[];
             totals: {
@@ -1115,6 +1145,32 @@ export declare class PurchaseInvoiceController {
         success: boolean;
         message: string;
         data: import("../common/purchase-settings").PurchaseSettings;
+    }>;
+    itemPriceRows(q: PurchaseItemPriceRowsQueryDto): Promise<{
+        success: boolean;
+        message: string;
+        data: {
+            itemId: string;
+            uomId: string;
+            tax: {
+                gstPct: number;
+                cessPct: number;
+                cessPerUnit: number;
+            };
+            levels: {
+                level: number;
+                code: string;
+                name: string;
+                active: boolean;
+            }[];
+            settings: {
+                priceUpdate: "NONE" | "COST_ONLY" | "UPDATE_PRICES" | "OPEN_CHANGE_SELLING";
+                skipMrp: boolean;
+                belowCostPrice: "warning" | "restrict" | "allow";
+                defaultLevel: number;
+            };
+            rows: import("../../stocks/selling-price-bulk/purchase-price-step.service").ItemPriceRowAnswer[];
+        };
     }>;
     grnLines(q: GrnLinesQueryDto): Promise<{
         success: boolean;
@@ -1218,6 +1274,8 @@ export declare class PurchaseInvoiceController {
                 billFromStateCode: string | null;
                 posStateName: string | null;
                 interState: boolean;
+                gstBill: boolean;
+                gstBillLocked: string | null;
                 reverseChargeReason: string;
                 transport: {
                     vehicleNo: string | null;
@@ -1299,6 +1357,7 @@ export declare class PurchaseInvoiceController {
                 piModifiedBy: string | null;
                 piVehicleNo: string | null;
                 piDriverName: string | null;
+                piIsGstBill: boolean;
             };
             lines: {
                 allocs: {
@@ -1342,6 +1401,8 @@ export declare class PurchaseInvoiceController {
                     refno: string;
                     docDate: string;
                 } | null;
+                costWotUnit: string;
+                costInclUnit: string;
                 piiId: string;
                 piiPiId: string;
                 piiCompanyId: string;
@@ -1418,6 +1479,7 @@ export declare class PurchaseInvoiceController {
                 piiWastageQty: import("@prisma/client/runtime/library").Decimal;
                 piiSrcQty: import("@prisma/client/runtime/library").Decimal | null;
                 piiSrcRate: import("@prisma/client/runtime/library").Decimal | null;
+                piiPriceRows: import("@prisma/client/runtime/library").JsonValue | null;
             }[];
             charges: Record<string, unknown>[];
             totals: {

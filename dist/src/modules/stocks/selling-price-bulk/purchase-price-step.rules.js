@@ -2,6 +2,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.dp6 = dp6;
 exports.cardTypeOf = cardTypeOf;
+exports.cardTaxOf = cardTaxOf;
+exports.cessFree = cessFree;
 exports.withTax = withTax;
 exports.withoutTax = withoutTax;
 exports.roundToStep = roundToStep;
@@ -41,12 +43,21 @@ function cardTypeOf(label) {
     }
     return 'BY_USER';
 }
-function withTax(wot, gstPerc) {
-    return wot.plus(wot.times(gstPerc).dividedBy(HUNDRED));
+function cardTaxOf(tax) {
+    return client_1.Prisma.Decimal.isDecimal(tax) ? { gstPerc: tax, cessPerc: ZERO, cessQty: ZERO } : tax;
 }
-function withoutTax(value, gstPerc) {
-    const divisor = D(1).plus(gstPerc.dividedBy(HUNDRED));
-    return divisor.isZero() ? ZERO : value.dividedBy(divisor);
+function cessFree(tax) {
+    const t = cardTaxOf(tax);
+    return t.cessPerc.isZero() && t.cessQty.isZero();
+}
+function withTax(wot, tax) {
+    const t = cardTaxOf(tax);
+    return wot.plus(wot.times(t.gstPerc.plus(t.cessPerc)).dividedBy(HUNDRED)).plus(t.cessQty);
+}
+function withoutTax(value, tax) {
+    const t = cardTaxOf(tax);
+    const divisor = D(1).plus(t.gstPerc.plus(t.cessPerc).dividedBy(HUNDRED));
+    return divisor.isZero() ? ZERO : value.minus(t.cessQty).dividedBy(divisor);
 }
 function roundToStep(value, step) {
     if (!step.greaterThan(0)) {

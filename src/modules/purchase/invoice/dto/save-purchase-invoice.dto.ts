@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsBoolean,
@@ -8,9 +9,11 @@ import {
   IsIn,
   IsInt,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
@@ -32,6 +35,53 @@ export class PurchaseAllocDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(60) model?: string;
   @ApiProperty() @IsNumber() @Min(0) qty!: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Min(0) freeQty?: number;
+}
+
+/** PI item card prices (plan 2026-12-21 §4.1) — one level of a price row: as the item card holds it. */
+export class PurchasePriceRowLevelDto {
+  @ApiProperty({ description: '1–4 = Price A–D (fixed.price_levels).' }) @IsInt() @Min(1) @Max(4) level!: number;
+  @ApiProperty({ description: 'The price with tax (the item\'s sales GST), rounded to the row\'s R.Off.' }) @IsNumber() @Min(0) price!: number;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'The price w/o tax (the server works it again from the price).' })
+  @IsOptional() @IsNumber() wot?: number | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'What the card saves in ipm_price_x_markup_perc: the typed % (By % / By User), else what the price earns on the cost w/o tax.' })
+  @IsOptional() @IsNumber() markupPerc?: number | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'The card\'s kept figure: % on a By % / By User row, ₹ on a By Rs row (with tax). Null = no figure yet.' })
+  @IsOptional() @IsNumber() kept?: number | null;
+  @ApiPropertyOptional({ description: 'The kept figure was typed (shown as typed on reopen).' }) @IsOptional() @IsBoolean() typed?: boolean;
+}
+
+/**
+ * PI item card prices (plan 2026-12-21 §4.1, §5.2) — one item card row the line holds: the bought unit's (BOUGHT) or a
+ * unit that follows it (CHAIN). Send the rows of GET /purchase/invoices/item-price-rows as the screen shows them; the
+ * server re-works a row whose cost is not the bill's (decision 13) and stores them on the line (pii_price_rows).
+ */
+export class PurchasePriceRowDto {
+  @ApiProperty({ enum: ['BOUGHT', 'CHAIN'] }) @IsIn(['BOUGHT', 'CHAIN']) kind!: 'BOUGHT' | 'CHAIN';
+  @ApiProperty({ description: 'item_unit_conversion.iuc_id of the row\'s unit (a unit of the line\'s item).' }) @IsUUID() uomId!: string;
+  @ApiPropertyOptional({ type: String, nullable: true }) @IsOptional() @IsString() @MaxLength(60) unitName?: string | null;
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'CHAIN: "÷ 12" / "× 24".' }) @IsOptional() @IsString() @MaxLength(30) ratio?: string | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'The row unit\'s factor to the base unit (as item-price-rows gives it).' })
+  @IsOptional() @IsNumber() unitFactor?: number | null;
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'Echo of item-price-rows; the server sets it again at save.' }) @IsOptional() @IsUUID() ipmId?: string | null;
+  @ApiPropertyOptional({ enum: ['OWN', 'ALL', 'NONE'], nullable: true, description: 'Echo of item-price-rows; the server sets it again at save.' })
+  @IsOptional() @IsIn(['OWN', 'ALL', 'NONE']) target?: string | null;
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'Echo of item-price-rows (not stored).' }) @IsOptional() @IsString() @MaxLength(60) scopeLabel?: string | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: "Echo of item-price-rows: the row's stock key MRP (not stored; the line's MRP is the key)." })
+  @IsOptional() @IsNumber() mrp?: number | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: "Echo of item-price-rows: the row's sale price key (not stored)." })
+  @IsOptional() @IsNumber() salePrice?: number | null;
+  @ApiProperty({ description: 'The row\'s Rule: By % / By Rs / By User (else PUR_PRICE_ROW_BAD).' }) @IsString() @MaxLength(20) profitType!: string;
+  @ApiProperty({ description: 'The row\'s R.Off: 0, 0.01, 0.05, 0.10, 0.50, 1.00 or 5.00 (else PUR_PRICE_ROW_BAD).' }) @IsNumber() roundOff!: number;
+  @ApiProperty({ description: 'The row\'s cost w/o tax (one of its unit) the prices were worked on.' }) @IsNumber() @Min(0) costWot!: number;
+  @ApiPropertyOptional({ description: 'Cost with the item\'s sales GST (the server works it again).' }) @IsOptional() @IsNumber() @Min(0) cost?: number;
+  @ApiPropertyOptional({ description: 'A figure of the row was typed on the bill.' }) @IsOptional() @IsBoolean() edited?: boolean;
+  @ApiProperty({ type: [PurchasePriceRowLevelDto] })
+  @IsArray() @ArrayMaxSize(4) @ValidateNested({ each: true }) @Type(() => PurchasePriceRowLevelDto)
+  levels!: PurchasePriceRowLevelDto[];
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'MRP (ipm_max_price).' }) @IsOptional() @IsNumber() @Min(0) maxPrice?: number | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'MIN (ipm_min_price).' }) @IsOptional() @IsNumber() @Min(0) minPrice?: number | null;
+  @ApiPropertyOptional({ type: Object, nullable: true, description: 'Echo of item-price-rows (not stored).' }) @IsOptional() @IsObject() locked?: Record<string, unknown> | null;
+  @ApiPropertyOptional({ type: Object, nullable: true, description: 'Echo of item-price-rows (not stored).' }) @IsOptional() @IsObject() laterBill?: Record<string, unknown> | null;
 }
 
 export class PurchaseInvoiceLineDto {
@@ -84,6 +134,9 @@ export class PurchaseInvoiceLineDto {
   @ApiPropertyOptional({ type: [PurchaseAllocDto] })
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => PurchaseAllocDto)
   allocs?: PurchaseAllocDto[];
+  @ApiPropertyOptional({ type: [PurchasePriceRowDto], description: 'PI item card prices (plan 2026-12-21 §5.2): the item card rows the line shows — the bought unit + the units that follow (GET item-price-rows). Omit = today\'s Sell A–D / Markup path. Post (Update cost and prices) writes them as held.' })
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => PurchasePriceRowDto)
+  priceRows?: PurchasePriceRowDto[];
 }
 
 export class PurchaseChargePayeeDto {
@@ -150,6 +203,8 @@ export class PurchaseInvoiceHeaderDto {
   @IsOptional() @IsBoolean() overrideWarnings?: boolean;
   @ApiPropertyOptional({ description: 'Why the warnings were overridden — kept in the trail.' }) @IsOptional() @IsString() @MaxLength(250) overrideReason?: string;
   @ApiPropertyOptional({ description: 'Save and post in one transaction.' }) @IsOptional() @IsBoolean() post?: boolean;
+  @ApiPropertyOptional({ default: true, description: "PI item card prices (plan 2026-12-21 §3.4) — 3.0's GST Bill tick. false = the supplier's bill carries no GST: every line and on-bill charge at 0 % GST / cess, no tax id, no input GST, reverse charge off. A COMPOSITION / UNREGISTERED supplier's bill is saved false whatever is sent; a sister-sale bill cannot be false (PUR_GST_BILL_LOCKED)." })
+  @IsOptional() @IsBoolean() gstBill?: boolean;
 }
 
 export class SavePurchaseInvoiceDto {
@@ -202,6 +257,22 @@ export class PurchaseInvoiceHoldDto {
   @ApiProperty() @IsString() @MaxLength(9) accYear!: string;
   @ApiProperty({ description: 'true = put on payment hold; false = release (needs the Override right on menu 24).' }) @IsBoolean() hold!: boolean;
   @ApiProperty({ description: 'Why — kept on the bill and in its trail.' }) @IsString() @MaxLength(250) reason!: string;
+}
+
+/** PI item card prices (plan 2026-12-21 §5.1) — GET /purchase/invoices/item-price-rows. */
+export class PurchaseItemPriceRowsQueryDto {
+  @ApiProperty() @IsUUID() companyId!: string;
+  @ApiProperty() @IsUUID() branchId!: string;
+  @ApiProperty() @IsUUID() itemId!: string;
+  @ApiProperty({ description: 'item_unit_conversion.iuc_id — the unit the line buys in.' }) @IsUUID() uomId!: string;
+  @ApiPropertyOptional({ description: "The line's MRP (a stock-bucket item gets its bucket's row)." })
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(0) mrp?: number;
+  @ApiPropertyOptional({ description: "The line's sale price key (a sale-price-tracked item)." })
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(0) salePrice?: number;
+  @ApiPropertyOptional({ description: 'The draft being edited (its own lines are not a later bill).' }) @IsOptional() @IsUUID() piId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(9) accYear?: string;
+  @ApiPropertyOptional({ description: "The bill's date (YYYY-MM-DD), for the later-bill test. Default: the draft's, else today." })
+  @IsOptional() @IsDateString() docDate?: string;
 }
 
 export class PurchaseSettingsQueryDto {

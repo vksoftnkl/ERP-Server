@@ -41,8 +41,21 @@ import {
   type StepBill,
   type StepBillLine,
 } from './purchase-price-step.gateway';
+import { cessShareOf, costInclOf } from '../../purchase/invoice/purchase-invoice-cost';
+import {
+  priceRowsOf,
+  reworkPriceRow,
+  rowCostPair,
+  sameRowCost,
+  type PriceRow,
+  type PriceRowLevel,
+} from './purchase-price-rows.rules';
 import {
   billCost,
+  cardKeptFigure,
+  cardPriceFor,
+  cardTypeOf,
+  cessFree,
   chainCost,
   chainKey,
   displayDate,
@@ -58,10 +71,13 @@ import {
   sameKey,
   strongestResult,
   weightedLandedWot,
+  withoutTax,
   withTax,
+  type CardTax,
   type CurrentLevel,
   type ProposedLevel,
   type PurchaseTargetScope,
+  type TaxIn,
 } from './purchase-price-step.rules';
 import {
   PURCHASE_PRICE_RESULTS,
@@ -89,6 +105,24 @@ const ZERO = D(0);
 const n2 = (v: Dec) => v.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
 const n6 = (v: Dec) => v.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber();
 const LEVELS: PriceLevel[] = [1, 2, 3, 4];
+const n3 = (v: Dec) => v.toDecimalPlaces(3, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+/** A bill / line id that matches nothing (item-price-rows of a new bill; save's synthetic lines). */
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+
+/**
+ * PI item card prices (plan 2026-12-21 §5.1) — one row of GET /purchase/invoices/item-price-rows: the §4.1 keys the line
+ * holds (and sends back in `priceRows`), plus what the screen shows beside them.
+ */
+export interface ItemPriceRowAnswer extends Omit<PriceRow, 'target'> {
+  target: 'OWN' | 'ALL' | 'NONE';
+  unitFactor: number;
+  scopeLabel: string;
+  /** The row's stock key (the bucket's MRP / sale price; a chain unit's per its ratio). */
+  mrp: number | null;
+  salePrice: number | null;
+  locked: { mrp: boolean; levels: number[]; reason: string | null };
+  laterBill: { piId: string; accYear: string; refno: string; docDate: string; branchName: string | null; cost: number } | null;
+}
 
 /** A note the purchase post / cancel answers in `warnings[]` (the house PurIssue shape, plus words). */
 export interface PurchasePriceNote {
@@ -133,6 +167,12 @@ interface BoughtGroup {
   landedWot: Dec;
   cost: Dec;
   costWot: Dec;
+  /**
+   * PI item card prices (plan 2026-12-21 §5.2 / §5.4) — the item card rows the LAST line of the key that holds any
+   * holds (decision 13), and that line's number. Null = no line holds rows (today's Sell A–D path).
+   */
+  priceRows: PriceRow[] | null;
+  priceRowsLine: number | null;
 }
 
 /** One price line the bill moves (or would): the bought key's line, a chain unit's, a missing one. */
@@ -243,6 +283,8 @@ export class PurchasePriceStepService {
             landedWot: ZERO,
             cost: ZERO,
             costWot: ZERO,
+            priceRows: null,
+            priceRowsLine: null,
           };
           groupAt.set(id, group);
           groups.push(group);
@@ -260,6 +302,17 @@ export class PurchasePriceStepService {
           }
           if (line.mrp !== null && line.mrp.greaterThan(0)) {
             group.billMrp = line.mrp;
+          }
+          // PI item card prices — the line's rows price ITS key: the line's own MRP / sale price (a line split over
+          // several MRPs by its allocation rows holds the rows of its own MRP only).
+          const held = priceRowsOf(line.priceRows);
+          if (held) {
+            const ownMrp = trackMrp && line.mrp !== null && line.mrp.greaterThan(0) ? line.mrp : null;
+            const ownSp = trackSalePrice && line.sells[0] !== null && line.sells[0].greaterThan(0) ? line.sells[0] : null;
+            if (line.portions.length === 1 || (sameKey(mrp, ownMrp) && sameKey(salePrice, ownSp))) {
+              group.priceRows = held;
+              group.priceRowsLine = line.lineNo;
+            }
           }
         }
         portions.set(id, [...(portions.get(id) ?? []), { landedCostWot: line.landedCostWot, baseQty: portion.baseQty }]);
@@ -485,6 +538,390 @@ export class PurchasePriceStepService {
     return { levels, minPrice, maxPrice };
   }
 
+  /**
+   * PI item card prices (plan 2026-12-21 §5.4) — the price row the bill holds for a target: same kind (the bought key /
+   * a unit that follows it) and unit, the row of the target's own line first (ipmId, set at save). Null = none (today's
+   * path).
+   */
+  private priceRowOf(target: Target): PriceRow | null {
+    const rows = target.group.priceRows;
+    if (!rows) {
+      return null;
+    }
+    const kind = target.kind === 'CHAIN' ? 'CHAIN' : 'BOUGHT';
+    const same = rows.filter((row) => row.kind === kind && row.uomId === target.row.uomId);
+    const exact =
+      target.kind !== 'NO_PRICE' && target.row.bucketId ? same.find((row) => row.ipmId === target.row.bucketId) : undefined;
+    return exact ?? same[0] ?? null;
+  }
+
+  /**
+   * PI item card prices (plan §3.3 / §5.4, PIP-06) — the proposal IS the row the bill holds: every level's price as held
+   * (nothing is worked out again at Post), its markup as the card saves it. A level the row does not price, a price of 0
+   * over a stored price, or a stock bucket's locked level keeps the line's. MIN / MRP: the bill line's typed MSP / MRP
+   * first (bought unit, as today), else the row's when it differs from the stored one (MRP on a plain line only).
+   */
+  private proposeFromRow(
+    target: Target,
+    held: PriceRow,
+    defaultLevel: number,
+  ): { levels: ProposedLevel[]; minPrice: Dec | null; maxPrice: Dec | null } {
+    const row = target.row;
+    const bought = target.kind !== 'CHAIN';
+    const locked = row.lineKind === 'SOLD_AT' ? defaultLevel : null;
+    const levels = this.currentLevels(row).map((current): ProposedLevel => {
+      const level = held.levels.find((entry) => entry.level === current.level);
+      const price = level && Number.isFinite(level.price) ? dp6(D(level.price)) : null;
+      if (price === null || current.level === locked || (price.isZero() && current.price.greaterThan(0))) {
+        return {
+          level: current.level,
+          price: current.price,
+          from: 'KEPT',
+          keptPercent: null,
+          why: current.level === locked ? 'the stock sells at this level' : 'not on the bill',
+        };
+      }
+      const typed = bought && (target.group.sells[current.level - 1]?.greaterThan(0) ?? false);
+      const from = typed ? 'BILL' : price.equals(current.price) ? 'KEPT' : 'RULE';
+      const markup = level?.markupPerc;
+      return {
+        level: current.level,
+        price,
+        from,
+        keptPercent: markup !== null && markup !== undefined && Number.isFinite(markup) ? D(markup) : null,
+        why: from === 'KEPT' ? 'as the bill shows' : null,
+      };
+    });
+    const figure = (value: number | null | undefined) =>
+      value !== null && value !== undefined && Number.isFinite(value) ? D(value) : null;
+    const minPick = bought && target.group.minPrice !== null ? target.group.minPrice : figure(held.minPrice);
+    const minPrice = minPick !== null && !minPick.equals(D(row.minPrice ?? 0)) ? minPick : null;
+    const plain = row.mrp === null && !row.trackMrp;
+    const maxPick = bought && target.group.billMrp !== null ? target.group.billMrp : figure(held.maxPrice);
+    const maxPrice =
+      plain && maxPick !== null && maxPick.greaterThan(0) && !maxPick.equals(D(row.maxPrice ?? 0)) ? maxPick : null;
+    return { levels, minPrice, maxPrice };
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  //  PI item card prices (plan pi-item-card-prices 2026-12-21 §5.1 / §5.2)
+  // ═══════════════════════════════════════════════════════════════════════
+
+  /**
+   * GET /purchase/invoices/item-price-rows (§5.1, PIP-01) — the item card rows the post would write for ONE bill line
+   * today: the bought unit's row (this branch / all branches / → this branch, as resolveTargets picks; NO_PRICE: what
+   * the stock sells at, ipmId null) and one row for each unit that follows it, each with its Rule, R.Off, cost and
+   * prices as they stand now, and B5's later bill. Reads only. The caller checks the item, the unit and the right.
+   */
+  async itemPriceRows(
+    client: Tx,
+    q: {
+      companyId: string;
+      branchId: string;
+      itemId: string;
+      itemName: string;
+      uomId: string;
+      unitName: string | null;
+      factor: Dec;
+      mrp: Dec | null;
+      salePrice: Dec | null;
+      piId: string | null;
+      docDate: string;
+      docDatetime: Date;
+      isHq: boolean;
+    },
+  ): Promise<{
+    gstPerc: Dec;
+    /** The tax the rows are worked on, as the item card has it (GST %, cess % and cess a unit, the state cess folded in). */
+    tax: CardTax;
+    settings: { belowCost: 'restrict' | 'warning' | 'allow'; skipMrp: boolean; defaultLevel: number };
+    levels: Array<{ level: number; code: string; name: string; active: boolean }>;
+    rows: ItemPriceRowAnswer[];
+  }> {
+    const bill: StepBill = {
+      piId: q.piId ?? NIL_UUID,
+      accYear: '',
+      refno: '',
+      companyId: q.companyId,
+      branchId: q.branchId,
+      branchName: null,
+      status: 'DRAFT',
+      docDate: q.docDate,
+      docDatetime: q.docDatetime,
+      supplierInvNo: null,
+      supplierName: null,
+      deviceId: null,
+      policy: null,
+    };
+    const line: StepBillLine = {
+      piiId: NIL_UUID,
+      lineNo: 1,
+      itemId: q.itemId,
+      itemName: q.itemName,
+      uomId: q.uomId,
+      unitName: q.unitName,
+      factor: q.factor,
+      billedQty: D(1),
+      freeQty: ZERO,
+      rate: ZERO,
+      landedCostWot: ZERO,
+      mrp: q.mrp,
+      sells: [q.salePrice, null, null, null],
+      minPrice: null,
+      result: null,
+      oldPrices: null,
+      priceRows: null,
+      portions: [{ mrp: q.mrp, salePrice: q.salePrice, baseQty: q.factor }],
+    };
+    const settings = await this.gateway.stepSettings(client, q.companyId, q.branchId);
+    const levels = await this.gateway.levelCatalogue(client);
+    const { targets, rows } = await this.resolveTargets(client, bill, [line], { isHq: q.isHq, withSpread: false });
+    await this.applyLater(client, bill, targets);
+    const gstPerc = targets[0]?.group.gstPerc ?? D(rows.find((row) => row.itemId === q.itemId)?.taxPerc ?? 0);
+    const tax: CardTax = { gstPerc, ...((await this.cardCess(client, [q.itemId])).get(q.itemId) ?? { cessPerc: ZERO, cessQty: ZERO }) };
+    return {
+      gstPerc,
+      tax,
+      settings,
+      levels,
+      rows: targets.map((target) => this.itemPriceRowOf(target, tax, settings.defaultLevel)),
+    };
+  }
+
+  /**
+   * PI item card prices (plan decision 7) — the cess the item card adds on each item's sales tax (the tax the price step
+   * reads, as of today), state cess folded in. Items with none: cess 0.
+   */
+  private async cardCess(client: Tx, itemIds: readonly string[]): Promise<Map<string, { cessPerc: Dec; cessQty: Dec }>> {
+    const rates = await this.bulk.resolveItemTaxRates(client, itemIds);
+    const cess = await this.gateway.cessOfTaxes(
+      client,
+      [...rates.values()].map((rate) => rate.taxId).filter((id): id is string => !!id),
+    );
+    const out = new Map<string, { cessPerc: Dec; cessQty: Dec }>();
+    for (const [itemId, rate] of rates) {
+      const found = rate.taxId ? cess.get(rate.taxId) : undefined;
+      if (found) {
+        out.set(itemId, found);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * A row's cost pair by the card's tax: the target's own pair when the tax has no cess (GST only, to the paisa as the
+   * price step works it), else withTax(Cost Wot) with GST % + cess %, + cess a unit (the card applies it on every row).
+   */
+  private rowCostOf(target: Target, tax: CardTax): { cost: Dec; costWot: Dec } {
+    return cessFree(tax) ? { cost: target.cost, costWot: target.costWot } : rowCostPair(target.costWot, tax);
+  }
+
+  /** One target as the item card row the bill line starts from (§4.1 keys + the strip's words). */
+  private itemPriceRowOf(target: Target, gstPerc: TaxIn, defaultLevel: number): ItemPriceRowAnswer {
+    const row = target.row;
+    const type = cardTypeOf(row.profitType);
+    const step = D(row.roundOff ?? 0);
+    const cost = row.lineCost !== null && row.lineCost > 0 ? D(row.lineCost) : null;
+    const costWot =
+      row.lineCostWot !== null && row.lineCostWot > 0 ? D(row.lineCostWot) : cost !== null ? dp6(withoutTax(cost, gstPerc)) : null;
+    const levels: PriceRowLevel[] = LEVELS.map((level) => {
+      const found = row.levels.find((entry) => entry.level === level);
+      const price = D(found?.price ?? 0);
+      const wot = found && found.priceWot !== null && found.priceWot !== undefined ? D(found.priceWot) : withoutTax(price, gstPerc);
+      const stored =
+        found && found.storedMarkupPerc !== null && found.storedMarkupPerc !== undefined ? D(found.storedMarkupPerc) : null;
+      const kept = cardKeptFigure({ type, price, oldCost: cost, gstPerc, step, storedMarkup: stored });
+      const earns =
+        costWot !== null && costWot.greaterThan(0) && !price.isZero() ? wot.minus(costWot).dividedBy(costWot).times(100) : null;
+      const markup = kept?.typed ? kept.figure : earns;
+      return {
+        level,
+        price: n6(price),
+        wot: n6(wot),
+        markupPerc: markup === null ? null : n3(markup),
+        kept: kept === null ? null : n6(kept.figure),
+        typed: kept?.typed ?? false,
+      };
+    });
+    const soldAt = row.lineKind === 'SOLD_AT';
+    return {
+      kind: target.kind === 'CHAIN' ? 'CHAIN' : 'BOUGHT',
+      uomId: row.uomId,
+      unitName: row.unitName,
+      unitFactor: n6(target.unitFactor),
+      ratio: target.chainFrom
+        ? `${target.chainFrom.way === 'SMALLER' ? '÷' : '×'} ${ratioText(D(target.chainFrom.factor))}`
+        : null,
+      ipmId: target.kind === 'NO_PRICE' ? null : row.bucketId,
+      target: target.target,
+      scopeLabel: target.scope.label,
+      mrp: target.mrp === null ? null : n6(target.mrp),
+      salePrice: target.salePrice === null ? null : n6(target.salePrice),
+      profitType: row.profitType?.trim() || 'By User',
+      roundOff: row.roundOff ?? 0,
+      cost: cost === null ? 0 : n6(cost),
+      costWot: costWot === null ? 0 : n6(costWot),
+      edited: false,
+      levels,
+      maxPrice: row.maxPrice > 0 ? row.maxPrice : null,
+      minPrice: row.minPrice > 0 ? row.minPrice : null,
+      locked: {
+        mrp: row.mrp !== null || row.trackMrp,
+        levels: soldAt ? [defaultLevel] : [],
+        reason: soldAt
+          ? `this line is the stock sold at ${money(D(row.salePrice ?? 0))}: its default level stays`
+          : row.mrp !== null || row.trackMrp
+            ? 'the MRP is the stock key'
+            : null,
+      },
+      laterBill: target.later
+        ? {
+            piId: target.later.piId,
+            accYear: target.later.accYear,
+            refno: target.later.refno,
+            docDate: target.later.docDate,
+            branchName: target.later.branchName,
+            cost: n2(target.later.cost),
+          }
+        : null,
+    };
+  }
+
+  /**
+   * POST /purchase/invoices/save and /validate (§5.2, decision 13) — the rows each bill line holds, made the bill's:
+   * every key's cost is the server's (bought = the key's weighted landed cost a base unit × the unit factor, a chain
+   * unit = that × its ratio; resolveTargets, the post's own); a row whose cost w/o tax is that to 6 places is kept as
+   * sent, else the card's cost move re-works it (purchase-price-rows.rules). Each row takes the ipmId / target the post
+   * will write to. The same key on two lines: both are re-worked to the key's one cost, and the LAST line's rows win
+   * (`from` = that line on the earlier ones). The unit / Rule / R.Off checks are the caller's (before this).
+   */
+  async holdPriceRows(
+    client: Tx,
+    q: {
+      companyId: string;
+      branchId: string;
+      isHq: boolean;
+      lines: Array<{
+        lineNo: number;
+        itemId: string;
+        itemName: string;
+        uomId: string;
+        unitName: string | null;
+        factor: Dec;
+        billedQty: Dec;
+        freeQty: Dec;
+        rate: Dec;
+        landedCostWot: Dec;
+        mrp: Dec | null;
+        sells: [Dec | null, Dec | null, Dec | null, Dec | null];
+        portions: Array<{ mrp: Dec | null; salePrice: Dec | null; baseQty: Dec }>;
+        priceRows: PriceRow[] | null;
+      }>;
+    },
+  ): Promise<Map<number, { rows: PriceRow[]; from: number | null }>> {
+    const out = new Map<number, { rows: PriceRow[]; from: number | null }>();
+    if (!q.lines.some((line) => line.priceRows && line.priceRows.length)) {
+      return out;
+    }
+    const bill: StepBill = {
+      piId: NIL_UUID,
+      accYear: '',
+      refno: '',
+      companyId: q.companyId,
+      branchId: q.branchId,
+      branchName: null,
+      status: 'DRAFT',
+      docDate: '1900-01-01',
+      docDatetime: new Date(0),
+      supplierInvNo: null,
+      supplierName: null,
+      deviceId: null,
+      policy: null,
+    };
+    const stepLines: StepBillLine[] = q.lines.map((line, index) => ({
+      piiId: `line-${index}`,
+      lineNo: line.lineNo,
+      itemId: line.itemId,
+      itemName: line.itemName,
+      uomId: line.uomId,
+      unitName: line.unitName,
+      factor: line.factor,
+      billedQty: line.billedQty,
+      freeQty: line.freeQty,
+      rate: line.rate,
+      landedCostWot: line.landedCostWot,
+      mrp: line.mrp,
+      sells: line.sells,
+      minPrice: null,
+      result: null,
+      oldPrices: null,
+      priceRows: line.priceRows,
+      portions: line.portions,
+    }));
+    const settings = await this.gateway.stepSettings(client, q.companyId, q.branchId);
+    const activeLevels = (await this.gateway.levelCatalogue(client)).filter((level) => level.active).map((level) => level.level);
+    const { targets } = await this.resolveTargets(client, bill, stepLines, { isHq: q.isHq, withSpread: false });
+    const cessOf = await this.cardCess(client, [...new Set(q.lines.filter((line) => line.priceRows?.length).map((line) => line.itemId))]);
+    q.lines.forEach((line, index) => {
+      if (!line.priceRows || !line.priceRows.length) {
+        return;
+      }
+      const stepLine = stepLines[index];
+      // the line's own key: the group its rows priced (resolveTargets), else the first group it is in
+      const mine = [...new Set(targets.filter((target) => target.group.lines.includes(stepLine)).map((target) => target.group))];
+      const group = mine.find((entry) => entry.priceRowsLine !== null) ?? mine[0] ?? null;
+      const groupTargets = group ? targets.filter((target) => target.group === group) : [];
+      const rows = line.priceRows!.map((sent) => {
+        const kind = sent.kind === 'CHAIN' ? 'CHAIN' : 'BOUGHT';
+        const target =
+          groupTargets.find((t) => (t.kind === 'CHAIN' ? 'CHAIN' : 'BOUGHT') === kind && t.row.uomId === sent.uomId) ?? null;
+        const clean: PriceRow = {
+          kind,
+          uomId: sent.uomId,
+          unitName: sent.unitName ?? target?.row.unitName ?? null,
+          ratio: sent.ratio ?? null,
+          ipmId: target && target.kind !== 'NO_PRICE' ? target.row.bucketId : null,
+          target: target ? target.target : null,
+          profitType: sent.profitType.trim(),
+          roundOff: sent.roundOff,
+          costWot: sent.costWot,
+          cost: sent.cost,
+          edited: sent.edited === true,
+          levels: sent.levels.map((level) => ({
+            level: level.level,
+            price: level.price,
+            wot: level.wot ?? null,
+            markupPerc: level.markupPerc ?? null,
+            kept: level.kept ?? null,
+            typed: level.typed === true,
+          })),
+          maxPrice: sent.maxPrice ?? null,
+          minPrice: sent.minPrice ?? null,
+        };
+        if (!target) {
+          return clean; // a unit with no price line at this key: held as sent, the post has nothing to write it to
+        }
+        const tax: CardTax = { gstPerc: target.group.gstPerc, ...(cessOf.get(line.itemId) ?? { cessPerc: ZERO, cessQty: ZERO }) };
+        const pair = this.rowCostOf(target, tax);
+        if (sameRowCost(clean, pair.costWot)) {
+          return { ...clean, cost: n6(pair.cost), costWot: n6(pair.costWot) };
+        }
+        return reworkPriceRow(clean, {
+          cost: pair.cost,
+          costWot: pair.costWot,
+          tax,
+          activeLevels,
+          lockedLevel: target.row.lineKind === 'SOLD_AT' ? settings.defaultLevel : null,
+        });
+      });
+      out.set(line.lineNo, {
+        rows,
+        from: group && group.priceRowsLine !== null && group.priceRowsLine !== line.lineNo ? group.priceRowsLine : null,
+      });
+    });
+    return out;
+  }
+
   // ═══════════════════════════════════════════════════════════════════════
   //  GET /stock/price-bulk/purchase-lines (§7.2)
   // ═══════════════════════════════════════════════════════════════════════
@@ -623,6 +1060,43 @@ export class PurchasePriceStepService {
     return bill;
   }
 
+  /**
+   * PI item card prices (plan §5.5, display only — Claude 21-12: the card's Cost = Wot × (1 + GST %), so writes stay) — the
+   * cost the view shows for the bill: the bill line's Cost incl., as the PI line shows it, for THIS row's unit.
+   *  - a bill without GST (pi_is_gst_bill false; a bill of supply is saved so): Cost incl. = Cost w/o → NONE;
+   *  - GST not claimable (INELIGIBLE / BLOCKED_17_5): the GST is in the cost w/o → IN_COST;
+   *  - else + the line's own GST (and cess, the cess a unit spread over the pieces) → ADDED; when the line's tax is the
+   *    item's GST with no cess that is the price step's own figure, to the paisa, so it is kept as it is.
+   * The line read is the one whose rows the key holds, else the last of the key. No tax read (a bare line): today's.
+   */
+  private billLineCost(target: Target): { cost: Dec; tax: 'ADDED' | 'NONE' | 'IN_COST'; gstPct: string | null; cess: boolean } {
+    const group = target.group;
+    const line = group.lines.find((entry) => entry.lineNo === group.priceRowsLine) ?? group.lines[group.lines.length - 1];
+    const t = line?.tax ?? null;
+    if (!t) {
+      return { cost: target.cost, tax: 'ADDED', gstPct: null, cess: false };
+    }
+    if (!t.gstBill) {
+      return { cost: target.costWot, tax: 'NONE', gstPct: null, cess: false };
+    }
+    if (t.itcClass === 'INELIGIBLE' || t.itcClass === 'BLOCKED_17_5') {
+      return { cost: target.costWot, tax: 'IN_COST', gstPct: null, cess: false };
+    }
+    const gstPct = t.gstPct.toDecimalPlaces(2).toString();
+    if (t.gstPct.equals(group.gstPerc) && !t.cessOn) {
+      return { cost: target.cost, tax: 'ADDED', gstPct, cess: false };
+    }
+    const bought = costInclOf(
+      group.costWot,
+      t.gstPct,
+      t.cessOn ? t.cessPct : ZERO,
+      t.cessOn ? cessShareOf(t.cessPerUnit, line.billedQty, t.pieces) : ZERO,
+      t.itcClass,
+    );
+    const cost = group.factor.greaterThan(0) ? dp6(bought.times(target.unitFactor).dividedBy(group.factor)) : bought;
+    return { cost, tax: 'ADDED', gstPct, cess: t.cessOn };
+  }
+
   /** One row's `fromBill` (§7.2): the kind, the bill's figures, the proposal, the words, S3's change. */
   private fromBillOf(
     target: Target,
@@ -632,7 +1106,9 @@ export class PurchasePriceStepService {
   ): FromBill {
     const group = target.group;
     const kind: FromBillKind = target.later ? 'LATER_BILL' : target.kind;
-    const proposal = target.later ? null : this.propose(target, defaultLevel);
+    // PI item card prices (plan §5.4, PIP-08) — the review's "From the bill" is the row the bill holds, Rule and R.Off too
+    const held = this.priceRowOf(target);
+    const proposal = target.later ? null : held ? this.proposeFromRow(target, held, defaultLevel) : this.propose(target, defaultLevel);
     const row = target.row;
     const sameAsNow =
       proposal !== null &&
@@ -643,6 +1119,7 @@ export class PurchasePriceStepService {
       proposal.maxPrice === null &&
       proposal.levels.every((level) => level.price.equals(D(row.levels.find((l) => l.level === level.level)?.price ?? 0)));
     const gst = group.gstPerc.toDecimalPlaces(2).toString();
+    const shown = this.billLineCost(target);
     const billLevels = proposal?.levels.filter((level) => level.from === 'BILL').map((level) => levelNames.get(level.level) ?? `Price ${'ABCD'[level.level - 1]}`) ?? [];
     let words: string;
     if (kind === 'LATER_BILL' && target.later) {
@@ -658,7 +1135,13 @@ export class PurchasePriceStepService {
       const wins = billLevels.length
         ? ` · the bill's ${billLevels.length === 1 ? billLevels[0] : `${billLevels.slice(0, -1).join(', ')} and ${billLevels[billLevels.length - 1]}`} ${billLevels.length === 1 ? 'wins' : 'win'}`
         : '';
-      words = `${qtyText(group.qty)} ${group.unitName ?? ''}${free}${at} · rate ${money(group.rate)} · landing ${money(group.costWot)} + GST ${gst} %${wins}`;
+      const taxWords =
+        shown.tax === 'NONE'
+          ? ' · no GST on the bill'
+          : shown.tax === 'IN_COST'
+            ? ' · GST not claimable (in the cost)'
+            : ` + GST ${shown.gstPct ?? gst} %${shown.cess ? ' + cess' : ''}`;
+      words = `${qtyText(group.qty)} ${group.unitName ?? ''}${free}${at} · rate ${money(group.rate)} · landing ${money(group.costWot)}${taxWords}${wins}`;
     }
     return {
       kind,
@@ -668,7 +1151,8 @@ export class PurchasePriceStepService {
       unitName: group.unitName,
       rate: n2(group.rate),
       landedCostWot: n6(target.costWot),
-      landedCost: n6(target.cost),
+      landedCost: n6(shown.cost),
+      landedCostTax: shown.tax,
       chainFrom: target.chainFrom,
       laterBill: target.later
         ? {
@@ -692,6 +1176,8 @@ export class PurchasePriceStepService {
       sameAsNow,
       words,
       changedSince,
+      profitType: held ? held.profitType : null,
+      roundOff: held ? held.roundOff : null,
     };
   }
 
@@ -952,6 +1438,19 @@ export class PurchasePriceStepService {
     // S4 (decision 36) — only the levels the company uses are judged.
     const activeLevels = levels.filter((level) => level.active).map((level) => level.level);
     const taxRates = await this.bulk.resolveItemTaxRates(tx, [...new Set(live.map((t) => t.group.itemId))]);
+    // PI item card prices (review S3) — the card's tax of an item a held row prices (decision 7: GST % + cess %, + cess a
+    // unit), for the figures written with the row's prices. Asked only when the bill holds rows.
+    const heldTaxIds =
+      args.mode === 'UPDATE_PRICES'
+        ? [...new Set(live.filter((t) => this.priceRowOf(t) !== null).map((t) => taxRates.get(t.group.itemId)?.taxId))].filter(
+            (id): id is string => !!id,
+          )
+        : [];
+    const taxCess = heldTaxIds.length ? await this.gateway.cessOfTaxes(tx, heldTaxIds) : new Map<string, { cessPerc: Dec; cessQty: Dec }>();
+    const cardTaxFor = (target: Target): CardTax => {
+      const taxId = taxRates.get(target.group.itemId)?.taxId;
+      return { gstPerc: target.group.gstPerc, ...((taxId ? taxCess.get(taxId) : undefined) ?? { cessPerc: ZERO, cessQty: ZERO }) };
+    };
     const origin = (target: Target): PriceWriteOrigin => ({
       source: 'PURCHASE',
       menuId: PRICE_MENU_ID.PURCHASE_ENTRY,
@@ -1001,8 +1500,10 @@ export class PurchasePriceStepService {
         this.keptNewerNote(outcome, target, n, changed);
         continue;
       }
-      const proposal = this.propose(target, settings.defaultLevel);
-      const typedAny = target.group.sells.some((sell) => sell !== null && sell.greaterThan(0));
+      // PI item card prices (plan §5.4) — UPDATE_PRICES writes the row the bill holds, as held; a line with none: today's
+      const held = args.mode === 'UPDATE_PRICES' ? this.priceRowOf(target) : null;
+      const proposal = held ? this.proposeFromRow(target, held, settings.defaultLevel) : this.propose(target, settings.defaultLevel);
+      const typedAny = target.group.sells.some((sell) => sell !== null && sell.greaterThan(0)) || held?.edited === true;
 
       if (target.kind === 'NO_PRICE') {
         if (args.mode !== 'UPDATE_PRICES' || !typedAny) {
@@ -1014,7 +1515,11 @@ export class PurchasePriceStepService {
 
       // ── the candidate ────────────────────────────────────────────────────
       const isNew = target.kind === 'NO_PRICE';
-      const write = this.levelsToWrite(target, args.mode, proposal, isNew);
+      const write = this.levelsToWrite(target, args.mode, proposal, isNew, held);
+      // PI item card prices — a held row's cost is the server's (holdPriceRows: the card's withTax, cess and all); the same
+      // figure as the target's for an item with no cess. A row held on another cost (never at a post) falls back to it.
+      const rowCost =
+        held && Number.isFinite(held.cost) && held.cost > 0 && sameRowCost(held, target.costWot) ? dp6(D(held.cost)) : target.cost;
       const rowDto = {
         lineNo: n,
         itemId: target.group.itemId,
@@ -1024,7 +1529,7 @@ export class PurchasePriceStepService {
         mrp: target.mrp === null ? null : target.mrp.toNumber(),
         salePrice: target.salePrice === null ? null : target.salePrice.toNumber(),
         levels: write.levels,
-        costPrice: n6(target.cost),
+        costPrice: n6(rowCost),
         minPrice: null as number | null,
         roundOff: write.roundOff,
         profitType: write.profitType,
@@ -1039,21 +1544,27 @@ export class PurchasePriceStepService {
         taxRates,
       );
       const resolution = resolutions.get(target)!;
-      const keyed = { costRate: n6(target.cost), costWot: n6(target.costWot) };
+      const keyed = { costRate: n6(rowCost), costWot: n6(target.costWot) };
       const build = (withPrices: boolean) => {
         const dto = {
           ...rowDto,
           levels: withPrices ? write.levels : write.keepLevels,
+          // Review N1 — cost only (COST_ONLY, or the fallback after a refused write): the line's own Rule and R.Off,
+          // never the held row's.
+          roundOff: withPrices ? write.roundOff : target.row.roundOff,
+          profitType: withPrices ? write.profitType : target.row.profitType,
           minPrice: withPrices && proposal.minPrice !== null ? proposal.minPrice.toNumber() : null,
           maxPrice: withPrices && proposal.maxPrice !== null ? proposal.maxPrice.toNumber() : null,
         } as unknown as SaveSellingPriceRowDto;
         // User 2026-11-27 — every purchase line is its own stock lot, so the bill's cost IS that
         // stock's cost: below cost is judged on it alone (ownCostOnly), not the higher of it and the
         // branch / MRP stock average.
-        return this.bulk.toCandidate(dto, 0, bill.companyId, args.actor, taxRates, cost, {
+        const made = this.bulk.toCandidate(dto, 0, bill.companyId, args.actor, taxRates, cost, {
           keepCost: () => keyed,
           ownCostOnly: () => true,
         });
+        // Review S3 — the held row's levels carry the card's wot / markup, not toCandidate's GST-only recompute.
+        return withPrices && held ? this.heldFigures(made, held, cardTaxFor(target)) : made;
       };
       let candidate = build(args.mode === 'UPDATE_PRICES');
       let result: PurchasePriceResult = args.mode === 'UPDATE_PRICES' ? 'UPDATED' : 'COST_ONLY';
@@ -1116,7 +1627,7 @@ export class PurchasePriceStepService {
       }
 
       // Nothing to change: no write (the cost and every price sent are the line's own).
-      if (!isNew && this.sameAsLine(target, candidate)) {
+      if (!isNew && this.sameAsLine(target, candidate, result === 'UPDATED' ? held : null)) {
         setBought('NONE');
         continue;
       }
@@ -1231,6 +1742,7 @@ export class PurchasePriceStepService {
     mode: PurchasePriceMode,
     proposal: { levels: ProposedLevel[] },
     isNew: boolean,
+    held: PriceRow | null = null,
   ): {
     levels: Array<{ level: number; price: number; markupPerc?: number }>;
     keepLevels: Array<{ level: number; price: number }>;
@@ -1239,6 +1751,19 @@ export class PurchasePriceStepService {
   } {
     const current = this.currentLevels(target.row);
     const keepLevels = current.filter((level) => level.price.greaterThan(0)).map((level) => ({ level: level.level, price: n6(level.price) }));
+    if (isNew && held) {
+      // PI item card prices — a new line (Q9) is the row the bill holds: its levels above 0, its Rule and R.Off
+      return {
+        levels: proposal.levels.filter((level) => level.price.greaterThan(0)).map((level) => ({
+          level: level.level,
+          price: n6(level.price),
+          ...(level.keptPercent !== null ? { markupPerc: n6(level.keptPercent) } : {}),
+        })),
+        keepLevels: [],
+        roundOff: held.roundOff,
+        profitType: held.profitType,
+      };
+    }
     if (isNew) {
       // Q9 — typed levels, the rest from the start-from line (its rule on the new cost).
       const start = target.startFrom;
@@ -1278,11 +1803,22 @@ export class PurchasePriceStepService {
               ...(level.keptPercent !== null ? { markupPerc: n6(level.keptPercent) } : {}),
             }))
         : keepLevels;
+    // PI item card prices (plan §5.4) — ipm_profit_type / ipm_round_off from the row the bill holds (UPDATE_PRICES)
+    if (held && mode === 'UPDATE_PRICES') {
+      return { levels, keepLevels, roundOff: held.roundOff, profitType: held.profitType };
+    }
     return { levels, keepLevels, roundOff: target.row.roundOff, profitType: target.row.profitType };
   }
 
-  /** The cost and every price the candidate sends equal the line as it stands. */
-  private sameAsLine(target: Target, candidate: BucketPriceCandidate & { maxPrice?: number | null }): boolean {
+  /**
+   * The cost and every price the candidate sends equal the line as it stands. Review S2 — a held row (UPDATE_PRICES) also
+   * carries its Rule and R.Off, and an edited one its markups: a change of those alone, at the same cost, is a write.
+   */
+  private sameAsLine(
+    target: Target,
+    candidate: BucketPriceCandidate & { maxPrice?: number | null; profitType?: string | null },
+    held: PriceRow | null = null,
+  ): boolean {
     const row = target.row;
     if (row.lineCost === null || !dp6(D(row.lineCost)).equals(dp6(D(candidate.costRate)))) {
       return false;
@@ -1290,9 +1826,69 @@ export class PurchasePriceStepService {
     if (candidate.minPrice !== null || (candidate.maxPrice !== undefined && candidate.maxPrice !== null)) {
       return false;
     }
+    if (held) {
+      if (cardTypeOf(candidate.profitType ?? row.profitType) !== cardTypeOf(row.profitType)) {
+        return false;
+      }
+      if (!D(candidate.roundOff ?? 0).equals(D(row.roundOff ?? 0))) {
+        return false;
+      }
+      const stored = (level: number) => row.levels.find((l) => l.level === level)?.storedMarkupPerc ?? null;
+      if (
+        held.edited &&
+        candidate.levels.some((level) => {
+          const was = stored(level.level);
+          return was === null || !D(level.markupPerc).toDecimalPlaces(3, Prisma.Decimal.ROUND_HALF_UP).equals(D(was));
+        })
+      ) {
+        return false;
+      }
+    }
     return candidate.levels.every((level) =>
       D(level.price).equals(D(row.levels.find((l) => l.level === level.level)?.price ?? 0)),
     );
+  }
+
+  /**
+   * PI item card prices (review S3) — a level the held row prices is written with the card's figures, not toCandidate's
+   * GST-only recompute (toCandidate is menu 30's too and stays as it is):
+   *   - wot: the price w/o tax by the card's tax (GST % + cess %, + cess a unit); with no cess the same figure as today;
+   *   - markup: the held one, as the card saves it (the typed %, else what the price earns), when it describes the price
+   *     (By % / By User: it gives the price by the card's rule; else it is what the price earns); otherwise what the price
+   *     earns on the card's pair (% on the cost w/o tax).
+   */
+  private heldFigures<C extends BucketPriceCandidate>(candidate: C, held: PriceRow, tax: CardTax): C {
+    const costWot = dp6(D(candidate.costWot));
+    const cost = dp6(D(candidate.costRate));
+    const type = cardTypeOf(held.profitType);
+    const step = D(held.roundOff ?? 0);
+    const n3 = (v: Dec) => v.toDecimalPlaces(3, Prisma.Decimal.ROUND_HALF_UP);
+    return {
+      ...candidate,
+      levels: candidate.levels.map((level) => {
+        const own = held.levels.find((entry) => entry.level === level.level);
+        const price = D(level.price);
+        if (!own || !Number.isFinite(own.price) || !price.greaterThan(0) || !dp6(D(own.price)).equals(price)) {
+          return level;
+        }
+        const wot = cessFree(tax) ? D(level.priceWot) : dp6(withoutTax(price, tax));
+        const earns = costWot.greaterThan(0) && !wot.isZero() ? n3(wot.minus(costWot).dividedBy(costWot).times(100)) : null;
+        const sent = own.markupPerc;
+        const m = sent !== null && sent !== undefined && Number.isFinite(sent) && Math.abs(sent) < 1e6 ? n3(D(sent)) : null;
+        const describes =
+          m !== null &&
+          ((earns !== null && m.equals(earns)) ||
+            (type !== 'BY_RUPEES' &&
+              costWot.greaterThan(0) &&
+              cardPriceFor('BY_PERCENT', cost, costWot, m, step, tax).minus(price).abs().lessThan(D('0.005'))));
+        const markup = describes ? m : earns;
+        return {
+          ...level,
+          priceWot: n6(wot),
+          markupPerc: markup === null ? level.markupPerc : markup.toNumber(),
+        };
+      }),
+    };
   }
 
   /**

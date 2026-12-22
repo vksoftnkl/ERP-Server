@@ -82,7 +82,7 @@ export declare class PendingPoLinesQueryDto {
 }
 type Db = Prisma.TransactionClient | PrismaService;
 export declare function poLineStatus(qty: Prisma.Decimal, received: Prisma.Decimal, shortClosed: Prisma.Decimal): "OPEN" | "DONE" | "SHORT_CLOSED" | "PART";
-export declare function poDocStatus(status: string, approval: string, lineStatuses: string[]): "CLOSED" | "RECEIVED" | "CANCELLED" | "DRAFT" | "AWAITING_APPROVAL" | "NOT_APPROVED" | "PART_RECEIVED" | "CONFIRMED";
+export declare function poDocStatus(status: string, approval: string, lineStatuses: string[]): "CLOSED" | "CONFIRMED" | "RECEIVED" | "CANCELLED" | "DRAFT" | "AWAITING_APPROVAL" | "NOT_APPROVED" | "PART_RECEIVED";
 export declare function poApprovalStatus(a: {
     limit: Prisma.Decimal;
     goods: {

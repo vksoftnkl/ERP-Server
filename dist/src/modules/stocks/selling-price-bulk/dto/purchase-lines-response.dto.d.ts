@@ -39,12 +39,15 @@ export declare class FromBillDto {
     rate: number;
     landedCostWot: number;
     landedCost: number;
+    landedCostTax: 'ADDED' | 'NONE' | 'IN_COST';
     chainFrom: FromBillChainDto | null;
     laterBill: FromBillLaterBillDto | null;
     proposed: FromBillProposalDto | null;
     sameAsNow: boolean;
     words: string;
     changedSince: FromBillChangeDto | null;
+    profitType: string | null;
+    roundOff: number | null;
 }
 export declare class PurchaseViewRowDto extends SellingPriceLineRowDto {
     fromBill: FromBillDto;

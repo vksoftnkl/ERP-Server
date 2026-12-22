@@ -5,10 +5,14 @@ exports.rateRefs = rateRefs;
 exports.serialFacts = serialFacts;
 exports.stockMrps = stockMrps;
 exports.judgeLines = judgeLines;
+exports.levelIssues = levelIssues;
+exports.priceLevelFacts = priceLevelFacts;
+exports.priceLevelNames = priceLevelNames;
 exports.checkLines = checkLines;
 const client_1 = require("@prisma/client");
 const stock_voucher_posting_helper_1 = require("../../stocks/stock-voucher/stock-voucher-posting.helper");
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
+const purchase_price_step_rules_1 = require("../../stocks/selling-price-bulk/purchase-price-step.rules");
 exports.PUR_CHECK = {
     RATE_ABOVE_PO: 'PUR_RATE_ABOVE_PO',
     RATE_ABOVE_LAST: 'PUR_RATE_ABOVE_LAST',
@@ -115,7 +119,7 @@ async function stockMrps(tx, companyId, branchId, itemIds) {
         out.set(r.item_id, [...(out.get(r.item_id) ?? []), (0, purchase_doc_helpers_1.D)(r.mrp)]);
     return out;
 }
-function judgeLines(facts, refs, tolerancePct, serial, mrps) {
+function judgeLines(facts, refs, tolerancePct, serial, mrps, levelNames = new Map()) {
     const tol = (0, purchase_doc_helpers_1.D)(tolerancePct);
     const issues = [];
     const checks = new Map();
@@ -171,7 +175,10 @@ function judgeLines(facts, refs, tolerancePct, serial, mrps) {
         const fresh = [...new Map(f.mrps.filter((m) => m.greaterThan(0)).map((m) => [m.toFixed(2), m])).values()].filter((m) => have.length && !have.some((h) => h.equals(m)));
         if (fresh.length)
             newMrp = { mrp: fresh.map((m) => m.toFixed(2)).join(', '), stockMrps: have.map((h) => h.toFixed(2)) };
-        if (f.sellA && f.sellA.greaterThan(0)) {
+        if (f.priceLevels) {
+            issues.push(...levelIssues(f, levelNames));
+        }
+        if (!f.priceLevels && f.sellA && f.sellA.greaterThan(0)) {
             if (f.costInclUnit && f.sellA.lessThan(f.costInclUnit)) {
                 issues.push({ code: 'PUR_PRICE_BELOW_COST', level: 'WARN', lineNo: f.lineNo, field: `lines.${f.index}.sellA`, needsRight: null,
                     message: `Line ${f.lineNo}${name}: Sell A ${f.sellA.toFixed(2)} is below the cost ${f.costInclUnit.toFixed(2)} (with tax).` });
@@ -182,7 +189,7 @@ function judgeLines(facts, refs, tolerancePct, serial, mrps) {
                     message: `Line ${f.lineNo}${name}: Sell A ${f.sellA.toFixed(2)} is above the MRP ${top.map((m) => m.toFixed(2)).join(' / ')}.` });
             }
         }
-        if (f.minPrice && f.minPrice.greaterThan(0)) {
+        if (!f.priceLevels && f.minPrice && f.minPrice.greaterThan(0)) {
             const low = (f.sells ?? []).filter((x) => x.price.greaterThan(0) && x.price.lessThan(f.minPrice));
             if (low.length) {
                 issues.push({ code: exports.PUR_CHECK.PRICE_BELOW_MSP, level: 'WARN', lineNo: f.lineNo, field: `lines.${f.index}.minPrice`, needsRight: null,
@@ -193,12 +200,65 @@ function judgeLines(facts, refs, tolerancePct, serial, mrps) {
     }
     return { issues, checks };
 }
+function levelIssues(f, levelNames) {
+    const out = [];
+    const item = f.itemName ?? '';
+    for (const x of f.priceLevels ?? []) {
+        const named = levelNames.get(x.level);
+        if (!x.price.greaterThan(0) || (named && !named.active))
+            continue;
+        const level = named?.code ?? `Price ${'ABCD'[x.level - 1] ?? x.level}`;
+        const base = { n: f.lineNo, item, unit: x.unit, level, price: money2(x.price) };
+        const at = `lines.${f.index}.priceRows.${x.row}.levels.${x.level}`;
+        if (x.cost && x.cost.greaterThan(0) && x.price.lessThan(x.cost)) {
+            out.push({ code: exports.PUR_CHECK.PRICE_BELOW_COST, level: 'WARN', lineNo: f.lineNo, field: at, needsRight: null, rule: 'LEVEL', params: { ...base, cost: money2(x.cost) },
+                message: `Line ${f.lineNo}: ${level} price ${money2(x.price)} of ${item} ${x.unit} is below its cost ${money2(x.cost)}.` });
+        }
+        const top = x.mrps.filter((m) => m.greaterThan(0));
+        const over = top.find((m) => x.price.greaterThan(m));
+        if (over) {
+            out.push({ code: exports.PUR_CHECK.PRICE_ABOVE_MRP, level: 'WARN', lineNo: f.lineNo, field: at, needsRight: null, rule: 'LEVEL', params: { ...base, mrp: money2(over) },
+                message: `Line ${f.lineNo}: ${level} price ${money2(x.price)} of ${item} ${x.unit} is above the MRP ${money2(over)}.` });
+        }
+        if (x.min && x.min.greaterThan(0) && x.price.lessThan(x.min)) {
+            out.push({ code: exports.PUR_CHECK.PRICE_BELOW_MSP, level: 'WARN', lineNo: f.lineNo, field: at, needsRight: null, rule: 'LEVEL', params: { ...base, min: money2(x.min) },
+                message: `Line ${f.lineNo}: ${level} price ${money2(x.price)} of ${item} ${x.unit} is below its minimum ${money2(x.min)}.` });
+        }
+    }
+    return out;
+}
+function priceLevelFacts(rows, line) {
+    if (!rows)
+        return undefined;
+    const figure = (v) => (v !== null && v !== undefined && Number.isFinite(v) ? new client_1.Prisma.Decimal(v) : null);
+    return rows.flatMap((r, k) => {
+        const bought = r.kind === 'BOUGHT' && r.uomId === line.uomId;
+        const cost = bought && line.costInclUnit ? line.costInclUnit : new client_1.Prisma.Decimal(r.cost ?? 0);
+        const rowMax = figure(r.maxPrice);
+        const mrps = bought && line.mrps.some((m) => m.greaterThan(0)) ? line.mrps : rowMax && rowMax.greaterThan(0) ? [rowMax] : [];
+        const min = bought ? (line.typedMin ?? figure(r.minPrice) ?? line.shownMin) : figure(r.minPrice);
+        return (r.levels ?? []).map((x) => ({
+            row: k, unit: r.unitName ?? (bought ? line.unitName : null) ?? '', level: x.level, price: new client_1.Prisma.Decimal(x.price), cost, mrps, min,
+        }));
+    });
+}
+function money2(v) {
+    return (0, purchase_price_step_rules_1.money)(v);
+}
+async function priceLevelNames(tx) {
+    const rows = await tx.$queryRaw `
+    SELECT price_lvl_id::int AS id, price_lvl_short AS code, price_lvl_name AS name,
+           (price_lvl_is_active IS TRUE AND "price_lvl_isDeleted" IS NOT TRUE) AS active
+      FROM fixed.price_levels WHERE price_lvl_id BETWEEN 1 AND 4`;
+    return new Map(rows.map((r) => [Number(r.id), { code: r.code?.trim() || r.name?.trim() || `Price ${'ABCD'[Number(r.id) - 1]}`, active: r.active === true }]));
+}
 async function checkLines(tx, scope, facts) {
-    const [refs, serial, mrps] = await Promise.all([
+    const [refs, serial, mrps, levelNames] = await Promise.all([
         rateRefs(tx, scope.companyId, scope.piId, facts),
         serialFacts(tx, scope.companyId, scope.branchId, scope.docDate, facts),
         stockMrps(tx, scope.companyId, scope.branchId, facts.map((f) => f.itemId)),
+        facts.some((f) => f.priceLevels) ? priceLevelNames(tx) : Promise.resolve(new Map()),
     ]);
-    return judgeLines(facts, refs, scope.tolerancePct, serial, mrps);
+    return judgeLines(facts, refs, scope.tolerancePct, serial, mrps, levelNames);
 }
 //# sourceMappingURL=purchase-invoice-checks.js.map

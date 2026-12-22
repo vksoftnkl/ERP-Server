@@ -36,8 +36,11 @@ const purchase_settings_1 = require("../common/purchase-settings");
 const purchase_calc_1 = require("../common/purchase-calc");
 const purchase_charges_1 = require("../common/purchase-charges");
 const purchase_errors_1 = require("../common/purchase.errors");
+const purchase_price_rows_rules_1 = require("../../stocks/selling-price-bulk/purchase-price-rows.rules");
+const common_2 = require("@nestjs/common");
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
 const purchase_invoice_checks_1 = require("./purchase-invoice-checks");
+const purchase_invoice_cost_1 = require("./purchase-invoice-cost");
 const purchase_invoice_msp_1 = require("./purchase-invoice-msp");
 const purchase_lookup_1 = require("../lookup/purchase-lookup");
 const purchase_bill_from_1 = require("../common/purchase-bill-from");
@@ -208,6 +211,46 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         }, { timeout: 30000, maxWait: 10000 });
         return this.get(dto.piId, dto.accYear);
     }
+    async itemPriceRows(q) {
+        const db = this.prisma;
+        const [item] = await db.$queryRaw `
+      SELECT item_name_en AS item_name FROM inventory.item_master WHERE item_id = ${q.itemId}::uuid AND NOT item_is_deleted`;
+        if (!item)
+            (0, purchase_errors_1.purNotFound)(`Item ${q.itemId} not found`, purchase_errors_1.PUR.ITEM_NOT_FOUND, 'itemId');
+        const [unit] = await db.$queryRaw `
+      SELECT iuc.iuc_item_id AS item_id, iuc.iuc_to_base_factor AS factor, u.unit_name
+        FROM inventory.item_unit_conversion iuc LEFT JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
+       WHERE iuc.iuc_id = ${q.uomId}::uuid AND NOT iuc.iuc_is_deleted`;
+        if (!unit || unit.item_id !== q.itemId)
+            (0, purchase_errors_1.purRefuse)("The unit is not one of this item's units.", purchase_errors_1.PUR.UNIT_NOT_FOUND, 'uomId', common_2.HttpStatus.BAD_REQUEST);
+        const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+        let docDate = q.docDate ? q.docDate.slice(0, 10) : null;
+        let docDatetime = null;
+        if (q.piId && q.accYear) {
+            const [d] = await db.$queryRaw `
+        SELECT to_char(pi_doc_date, 'YYYY-MM-DD') AS d, pi_doc_datetime AS t FROM purchase.pur_invoice
+         WHERE pi_id = ${q.piId}::uuid AND pi_acc_year = ${q.accYear}::bpchar AND NOT pi_is_deleted`;
+            if (d && (!docDate || docDate === d.d)) {
+                docDate = d.d;
+                docDatetime = d.t;
+            }
+        }
+        docDate = docDate ?? today;
+        docDatetime = docDatetime ?? (docDate === today ? new Date() : new Date(`${docDate}T23:59:59.999+05:30`));
+        const settings = await (0, purchase_settings_1.loadPurchaseSettings)(db, q.companyId, q.branchId);
+        const got = await this.priceStep.itemPriceRows(db, {
+            companyId: q.companyId, branchId: q.branchId, itemId: q.itemId, itemName: item.item_name ?? '', uomId: q.uomId, unitName: unit.unit_name,
+            factor: D(unit.factor), mrp: q.mrp !== undefined && q.mrp > 0 ? D(q.mrp) : null, salePrice: q.salePrice !== undefined && q.salePrice > 0 ? D(q.salePrice) : null,
+            piId: q.piId ?? null, docDate, docDatetime, isHq: (0, selling_price_bulk_types_1.isHqUserType)(this.requestContext.getUserType()),
+        });
+        return {
+            itemId: q.itemId, uomId: q.uomId,
+            tax: { gstPct: got.tax.gstPerc.toNumber(), cessPct: got.tax.cessPerc.toNumber(), cessPerUnit: got.tax.cessQty.toNumber() },
+            levels: got.levels,
+            settings: { priceUpdate: settings.priceUpdate, skipMrp: got.settings.skipMrp, belowCostPrice: got.settings.belowCost, defaultLevel: got.settings.defaultLevel },
+            rows: got.rows,
+        };
+    }
     async settings(companyId, branchId) {
         return (0, purchase_settings_1.loadPurchaseSettings)(this.prisma, companyId, branchId);
     }
@@ -332,13 +375,18 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             const pieces = g ? D(l.receivedQty).plus(D(l.damagedQty)).plus(D(l.freeQty)) : rows.reduce((a, r) => a.plus(r.qty).plus(r.freeQty), ZERO);
             return {
                 index: i, lineNo: l.lineNo, itemId: l.itemId, itemName: it.item_name, factor: D(it.iuc_to_base_factor), billed, taxable: o.taxable,
-                costInclUnit: billed.greaterThan(0) ? o.total.dividedBy(billed) : null, pieces,
+                costInclUnit: billed.greaterThan(0) && p.info[i].costInclUnit !== null ? D(p.info[i].costInclUnit) : null, pieces,
                 srcType: g ? 'GRN' : po ? 'PURCHASE_ORDER' : null, srcItemId: g?.gri_id ?? po?.poi_id ?? null,
                 serials: rows.map((r) => r.serialNo).filter((x) => !!x),
                 mrps: [l.mrp, ...rows.map((r) => r.mrp)].filter((x) => x !== null && x !== undefined).map((x) => D(x)),
                 sellA: l.sellA !== null && l.sellA !== undefined ? D(l.sellA) : null,
                 sells: sellsOf([l.sellA, l.sellB, l.sellC, l.sellD]), minPrice: p.minPrices[i],
                 pendingShort: o.pendingShortQty, shortValue: o.shortValue, gstOnShort: o.itcPending, priceUpdateResult: null,
+                priceLevels: (0, purchase_invoice_checks_1.priceLevelFacts)(p.info[i].priceRows, {
+                    uomId: l.uomId, unitName: null, costInclUnit: p.info[i].costInclUnit !== null ? D(p.info[i].costInclUnit) : null,
+                    mrps: [l.mrp, ...rows.map((r) => r.mrp)].filter((x) => x !== null && x !== undefined).map((x) => D(x)),
+                    typedMin: (0, purchase_invoice_msp_1.savedMinPrice)(l.minPrice), shownMin: p.minPrices[i]
+                }),
             };
         });
     }
@@ -346,9 +394,10 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         return lines.map((l, i) => {
             const rows = allocs.filter((a) => a.piaLineId === l.piiId);
             const pieces = l.piiSrcDocType === 'GRN' ? l.piiReceivedQty.plus(l.piiDamagedQty).plus(l.piiFreeQty) : rows.reduce((a, r) => a.plus(r.piaQty).plus(r.piaFreeQty), ZERO);
+            const costInclUnit = l.piiBilledQty.greaterThan(0) ? storedCostIncl(l) : null;
             return {
                 index: i, lineNo: l.piiLineNo, itemId: l.piiItemId, itemName: names.get(l.piiItemId) ?? null, factor: l.piiToBaseFactor, billed: l.piiBilledQty, taxable: l.piiTaxableAmt,
-                costInclUnit: l.piiBilledQty.greaterThan(0) ? l.piiTotalAmt.dividedBy(l.piiBilledQty) : null, pieces,
+                costInclUnit, pieces,
                 srcType: l.piiSrcDocType ?? null, srcItemId: l.piiSrcItemId ?? null,
                 serials: rows.map((r) => r.piaSerialNo).filter((x) => !!x),
                 mrps: [l.piiMrp, ...rows.map((r) => r.piaMrp)].filter((x) => !!x),
@@ -356,6 +405,11 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 pendingShort: l.piiShortQty,
                 shortValue: l.piiBilledQty.isZero() ? ZERO : l.piiTaxableAmt.times(l.piiShortQty).dividedBy(l.piiBilledQty).toDecimalPlaces(2, client_1.Prisma.Decimal.ROUND_HALF_UP),
                 gstOnShort: l.piiItcPendingAmt, priceUpdateResult: l.piiPriceUpdateResult ?? null,
+                priceLevels: (0, purchase_invoice_checks_1.priceLevelFacts)((0, purchase_price_rows_rules_1.priceRowsOf)(l.piiPriceRows), {
+                    uomId: l.piiUomId, unitName: null, costInclUnit,
+                    mrps: [l.piiMrp, ...rows.map((r) => r.piaMrp)].filter((x) => !!x),
+                    typedMin: l.piiMinPrice ?? null, shownMin: null
+                }),
             };
         });
     }
@@ -421,13 +475,19 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 agentName: extra?.agent ?? null,
                 billFromGstin: gstin || null, billFromAddrId: billFrom?.addr_id ?? null, billFromStateCode: billFromState,
                 posStateName: extra?.pos_name ?? null, interState: !!billFromState && !!pos && billFromState !== pos,
-                reverseChargeReason: header.piIsReverseCharge ? 'supplier ledger is marked reverse charge'
-                    : header.piSupplierGstType === 'COMPOSITION' ? 'composition supplier' : header.piSupplierGstType === 'UNREGISTERED' ? 'unregistered supplier, no notified goods' : 'regular supplier',
+                gstBill: header.piIsGstBill,
+                gstBillLocked: header.piSupplierGstType === 'COMPOSITION' || header.piSupplierGstType === 'UNREGISTERED' ? 'SUPPLIER'
+                    : header.piSourceKind === 'SISTER_SALE' ? 'SISTER_SALE' : null,
+                reverseChargeReason: !header.piIsGstBill && header.piSupplierGstType === 'REGULAR' ? 'not a GST bill'
+                    : header.piIsReverseCharge ? 'supplier ledger is marked reverse charge'
+                        : header.piSupplierGstType === 'COMPOSITION' ? 'composition supplier' : header.piSupplierGstType === 'UNREGISTERED' ? 'unregistered supplier, no notified goods' : 'regular supplier',
                 transport: band || header.piVehicleNo || header.piDriverName ? { vehicleNo: header.piVehicleNo ?? null, driverName: header.piDriverName ?? null, mode: band?.mode ?? null, transporterId: band?.transporterId ?? null, transporterName: band?.transporterName ?? null,
                     transporterGstin: band?.transporterGstin ?? null, lrNo: band?.lrNo ?? null, lrDate: band?.lrDate ? String(band.lrDate).slice(0, 10) : null,
                     distanceKm: band?.distanceKm ?? null, remarks: band?.remarks ?? null, from: band?.from ?? null, to: band?.to ?? null } : null },
             lines: lines.map((l) => ({ ...l, allocs: byLine.get(l.piiId) ?? [], check: judged.checks.get(l.piiLineNo) ?? null,
-                laterBill: priceView.lineLaterBills.get(l.piiId) ?? null })),
+                laterBill: priceView.lineLaterBills.get(l.piiId) ?? null,
+                costWotUnit: (0, purchase_invoice_cost_1.costWotUnitOf)(l.piiLandedCostWot, l.piiToBaseFactor).toFixed(6),
+                costInclUnit: storedCostIncl(l).toFixed(2) })),
             charges,
             totals,
             gstBreakup: breakupJson(breakup),
@@ -569,9 +629,18 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         const interState = !!ourState && !!theirState && ourState !== theirState;
         const gt = (supplier.sup_gst_type ?? 'REGULAR').toUpperCase();
         const taxMode = gt.startsWith('COMP') ? 'COMPOSITION' : gt.startsWith('UNREG') ? 'UNREGISTERED' : 'REGULAR';
-        const reverseCharge = supplier.led_is_reverse_charge
-            ? { value: true, reason: 'supplier ledger is marked reverse charge' }
-            : { value: false, reason: taxMode === 'REGULAR' ? 'regular supplier' : taxMode === 'COMPOSITION' ? 'composition supplier' : 'unregistered supplier, no notified goods' };
+        const sisterLine = dto.lines.find((l) => l.sisterSaleItemId);
+        const storedGstBill = h.gstBill === undefined && h.piId
+            ? (await tx.purInvoice.findFirst({ where: { piId: h.piId, piAccYear: h.accYear, piIsDeleted: false }, select: { piIsGstBill: true } }))?.piIsGstBill ?? null
+            : null;
+        const { gstBill, locked: gstBillLocked, refuse: sisterRefuse } = (0, purchase_invoice_cost_1.gstBillState)(taxMode, h.gstBill, !!sisterLine, storedGstBill);
+        if (sisterRefuse)
+            await this.refuseSisterGstBill(tx, sisterLine.sisterSaleItemId);
+        const reverseCharge = taxMode === 'REGULAR' && !gstBill
+            ? { value: false, reason: 'not a GST bill' }
+            : supplier.led_is_reverse_charge
+                ? { value: true, reason: 'supplier ledger is marked reverse charge' }
+                : { value: false, reason: taxMode === 'REGULAR' ? 'regular supplier' : taxMode === 'COMPOSITION' ? 'composition supplier' : 'unregistered supplier, no notified goods' };
         let agent = null;
         if (h.agentId) {
             const [a] = await tx.$queryRaw `
@@ -617,6 +686,13 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             if (!l.taxId)
                 l.taxId = items.get(l.uomId)?.item_default_tax_id ?? undefined;
         await (0, purchase_value_slab_1.applyValueSlabs)(tx, dto.lines, (u) => items.get(u)?.iuc_to_base_factor);
+        if (taxMode === 'REGULAR' && !gstBill) {
+            for (const l of dto.lines) {
+                l.taxId = undefined;
+                l.cessPct = 0;
+                l.cessPerUnit = 0;
+            }
+        }
         const taxIds = [...new Set(dto.lines.map((l) => l.taxId).filter((t) => !!t))];
         const taxes = new Map((taxIds.length
             ? await tx.$queryRaw `SELECT tax_id, tax_rate_perc, tax_cess_perc, tax_cess_per_unit FROM inventory.tax_rate_master WHERE tax_id = ANY(${taxIds}::uuid[])`
@@ -657,37 +733,28 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         }
         if (problems.length)
             (0, purchase_errors_1.purRefuseMany)(problems[0].message, problems);
-        for (const l of dto.lines) {
-            if (l.costIncl === undefined || l.costIncl === null || !(l.costIncl > 0))
-                continue;
+        const linesIn = () => dto.lines.map((l) => {
+            const it = items.get(l.uomId);
             const tax = l.taxId ? taxes.get(l.taxId) : undefined;
-            const taxed = taxMode === 'REGULAR';
-            const net = (0, purchase_calc_1.rateFromInclusiveCost)(l.costIncl, taxed ? (tax?.tax_rate_perc ?? 0) : 0, taxed ? (l.cessPct ?? tax?.tax_cess_perc ?? 0) : 0, taxed ? (l.cessPerUnit ?? tax?.tax_cess_per_unit ?? 0) : 0);
-            const d = D(1).minus(D(l.discPct).dividedBy(100)), s = D(1).minus(D(l.schPct).dividedBy(100));
-            if (d.lessThanOrEqualTo(0) || s.lessThanOrEqualTo(0))
-                continue;
-            l.rate = Number(net.plus(D(l.schPerQty)).dividedBy(s).plus(D(l.discPerQty)).dividedBy(d).toDecimalPlaces(4, client_1.Prisma.Decimal.ROUND_HALF_UP));
-        }
+            return {
+                key: String(l.lineNo), billedQty: l.billedQty, receivedQty: l.receivedQty ?? null, damagedQty: l.damagedQty ?? 0,
+                freeQty: l.freeQty ?? 0, toBaseFactor: it.iuc_to_base_factor, rate: l.rate,
+                discPct: l.discPct, discPerQty: l.discPerQty, discAmt: l.discAmt, schPct: l.schPct, schPerQty: l.schPerQty, schAmt: l.schAmt,
+                extraDiscAmt: l.extraDiscAmt, gstPct: tax?.tax_rate_perc ?? 0,
+                cessPct: l.cessPct ?? tax?.tax_cess_perc ?? 0, cessPerUnit: l.cessPerUnit ?? tax?.tax_cess_per_unit ?? 0,
+                weight: l.weight ?? 0, itcClass: it.item_itc_class ?? 'ELIGIBLE', shortagePct: it.item_shortage_pct ?? 0,
+            };
+        });
         const calcIn = {
             interState,
             supplierTaxMode: taxMode,
+            gstBill: taxMode === 'REGULAR' ? gstBill : null,
             tcsAmount: h.tcsAmount ?? 0,
             roundOffStep: 1,
             charges: calcCharges,
-            lines: dto.lines.map((l) => {
-                const it = items.get(l.uomId);
-                const tax = l.taxId ? taxes.get(l.taxId) : undefined;
-                return {
-                    key: String(l.lineNo), billedQty: l.billedQty, receivedQty: l.receivedQty ?? null, damagedQty: l.damagedQty ?? 0,
-                    freeQty: l.freeQty ?? 0, toBaseFactor: it.iuc_to_base_factor, rate: l.rate,
-                    discPct: l.discPct, discPerQty: l.discPerQty, discAmt: l.discAmt, schPct: l.schPct, schPerQty: l.schPerQty, schAmt: l.schAmt,
-                    extraDiscAmt: l.extraDiscAmt, gstPct: tax?.tax_rate_perc ?? 0,
-                    cessPct: l.cessPct ?? tax?.tax_cess_perc ?? 0, cessPerUnit: l.cessPerUnit ?? tax?.tax_cess_per_unit ?? 0,
-                    weight: l.weight ?? 0, itcClass: it.item_itc_class ?? 'ELIGIBLE', shortagePct: it.item_shortage_pct ?? 0,
-                };
-            }),
+            lines: linesIn(),
         };
-        const calc = (0, purchase_calc_1.calcPurchase)(calcIn);
+        const calc = (0, purchase_invoice_cost_1.solveTypedCostIncl)(calcIn, dto.lines, taxMode === 'REGULAR' && gstBill, linesIn);
         const current = await this.prices.currentMinPrices(tx, h.companyId, h.branchId, dto.lines.map((l) => ({ itemId: l.itemId, uomId: l.uomId, mrp: l.mrp ?? null })));
         const minPrices = dto.lines.map((l, i) => (0, purchase_invoice_msp_1.shownMinPrice)(l.minPrice, current[i]));
         const pct2 = (v) => (v ? v.toFixed(2) : null);
@@ -711,8 +778,14 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             l.markupCPct = c.markupPct ? Number(c.markupPct.toFixed(4)) : undefined;
             l.markupDPct = d.markupPct ? Number(d.markupPct.toFixed(4)) : undefined;
             const billed = D(l.billedQty);
+            const ci = calcIn.lines[i], cessOn = !o.cess.isZero();
+            const wotUnit = (0, purchase_invoice_cost_1.costWotUnitOf)(o.landedCostWot, items.get(l.uomId).iuc_to_base_factor);
+            const cessShare = (0, purchase_invoice_cost_1.cessShareOf)(ci.cessPerUnit, billed, (0, purchase_invoice_cost_1.piecesOf)(l.billedQty, l.receivedQty, l.damagedQty, l.freeQty));
+            const incl = (0, purchase_invoice_cost_1.costInclOf)(wotUnit, o.gstPct, cessOn ? D(ci.cessPct) : ZERO, cessOn ? cessShare : ZERO, o.itcClass);
             return {
-                rate: l.rate, costIncl: billed.greaterThan(0) ? o.total.dividedBy(billed).toFixed(2) : null,
+                rate: l.rate, costIncl: billed.greaterThan(0) ? incl.toFixed(2) : null,
+                costWotUnit: wotUnit.toFixed(6), costInclUnit: incl.toFixed(2),
+                priceRows: null, priceRowsFrom: null,
                 sellA: l.sellA ?? null, markupAPct: pct2(a.markupPct), marginAPct: pct2(a.marginPct),
                 sellB: l.sellB ?? null, markupBPct: pct2(b.markupPct), marginBPct: pct2(b.marginPct),
                 sellC: l.sellC ?? null, markupCPct: pct2(c.markupPct), marginCPct: pct2(c.marginPct),
@@ -762,9 +835,84 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         });
         if (allocProblems.length)
             (0, purchase_errors_1.purRefuseMany)(allocProblems[0].message, allocProblems);
+        if (dto.lines.some((l) => l.priceRows?.length)) {
+            await this.checkPriceRows(tx, dto, items);
+            const held = await this.priceStep.holdPriceRows(tx, {
+                companyId: h.companyId, branchId: h.branchId, isHq: (0, selling_price_bulk_types_1.isHqUserType)(this.requestContext.getUserType()),
+                lines: dto.lines.map((l, i) => {
+                    const it = items.get(l.uomId);
+                    const factor = D(it.iuc_to_base_factor);
+                    const g = grn.get(l.lineNo);
+                    const rows = allocs.get(l.lineNo) ?? [];
+                    const sells = [l.sellA, l.sellB, l.sellC, l.sellD].map((v) => (v === undefined || v === null ? null : D(v)));
+                    const keyed = new Map();
+                    for (const r of g || !rows.length ? [] : rows) {
+                        const mrp = r.mrp === null ? null : D(r.mrp), sp = r.salePrice === null ? null : D(r.salePrice);
+                        const k = `${mrp?.toFixed(6) ?? ''}|${sp?.toFixed(6) ?? ''}`;
+                        const cur = keyed.get(k) ?? { mrp, salePrice: sp, baseQty: ZERO };
+                        cur.baseQty = cur.baseQty.plus(r.qty.plus(r.freeQty).times(factor));
+                        keyed.set(k, cur);
+                    }
+                    const billed = D(l.billedQty), dmg = D(l.damagedQty);
+                    const recd = l.receivedQty === undefined || l.receivedQty === null ? billed.minus(dmg) : D(l.receivedQty);
+                    const portions = keyed.size ? [...keyed.values()]
+                        : [{ mrp: l.mrp === undefined || l.mrp === null ? null : D(l.mrp), salePrice: sells[0], baseQty: recd.plus(dmg).plus(D(l.freeQty)).times(factor) }];
+                    return {
+                        lineNo: l.lineNo, itemId: l.itemId, itemName: it.item_name ?? '', uomId: l.uomId,
+                        unitName: l.priceRows?.find((r) => r.kind === 'BOUGHT' && r.uomId === l.uomId)?.unitName ?? null,
+                        factor, billedQty: billed, freeQty: D(l.freeQty), rate: D(l.rate), landedCostWot: calc.lines[i].landedCostWot,
+                        mrp: l.mrp === undefined || l.mrp === null ? null : D(l.mrp), sells, portions,
+                        priceRows: l.priceRows?.length ? l.priceRows : null,
+                    };
+                }),
+            });
+            dto.lines.forEach((l, i) => {
+                const got = held.get(l.lineNo);
+                if (got) {
+                    info[i].priceRows = got.rows;
+                    info[i].priceRowsFrom = got.from;
+                }
+            });
+        }
         return { supplier, interState, taxMode, items, taxes, charges, calc, allocs, grn, po, placeholder, info, minPrices,
             gstBreakup: (0, purchase_calc_1.gstBreakup)((0, purchase_calc_1.calcGstPieces)(calcIn, calc)),
-            billFrom, supplierState: theirState || null, posStcd: ourState || null, reverseCharge, agent };
+            billFrom, supplierState: theirState || null, posStcd: ourState || null, reverseCharge, gstBill, gstBillLocked, agent };
+    }
+    async checkPriceRows(tx, dto, items) {
+        const ids = [...new Set(dto.lines.flatMap((l) => (l.priceRows ?? []).map((r) => r.uomId)))];
+        const units = new Map((await tx.$queryRaw `
+        SELECT iuc.iuc_id, iuc.iuc_item_id, u.unit_name
+          FROM inventory.item_unit_conversion iuc LEFT JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
+         WHERE iuc.iuc_id = ANY(${ids}::uuid[]) AND NOT iuc.iuc_is_deleted`).map((r) => [r.iuc_id, r]));
+        const problems = [];
+        dto.lines.forEach((l, i) => {
+            const item = items.get(l.uomId)?.item_name ?? '';
+            (l.priceRows ?? []).forEach((r, k) => {
+                const u = units.get(r.uomId);
+                const unit = u?.unit_name ?? r.unitName ?? r.uomId;
+                const params = { n: l.lineNo, item, unit };
+                if (!u || u.iuc_item_id !== l.itemId) {
+                    problems.push({ field: `lines.${i}.priceRows.${k}.uomId`, code: purchase_errors_1.PUR.UNIT_NOT_FOUND, rule: 'PRICE_ROW', params,
+                        message: `Line ${l.lineNo}: ${unit} is not a unit of ${item} any more, so its price row cannot be kept.` });
+                }
+                else if (!(0, purchase_price_rows_rules_1.knownProfitType)(r.profitType) || !(0, purchase_price_rows_rules_1.knownRoundOff)(r.roundOff)) {
+                    problems.push({ field: `lines.${i}.priceRows.${k}.${(0, purchase_price_rows_rules_1.knownProfitType)(r.profitType) ? 'roundOff' : 'profitType'}`, code: purchase_errors_1.PUR.PRICE_ROW_BAD, params,
+                        message: `Line ${l.lineNo}: ${item} ${unit} has a Profit Type or R.Off the item card does not have.` });
+                }
+            });
+        });
+        if (problems.length)
+            (0, purchase_errors_1.purRefuseMany)(problems[0].message, problems);
+    }
+    async refuseSisterGstBill(tx, saleItemId) {
+        const [s] = await tx.$queryRaw `
+      SELECT sb.sb_bill_refno AS refno, c.comp_name AS company
+        FROM sales.sale_bill_item sbi
+        JOIN sales.sale_bill sb ON sb.sb_id = sbi.sbi_bill_id AND sb.sb_acc_year = sbi.sbi_acc_year
+        LEFT JOIN public.companys c ON c.comp_id = sb.sb_company_id
+       WHERE sbi.sbi_id = ${saleItemId}::uuid`;
+        const company = s?.company ?? 'the sister company', refno = (s?.refno ?? '').trim();
+        return (0, purchase_errors_1.purRefuseWith)(`This bill is made from ${company}'s sale ${refno}, which carries GST, so it cannot be a bill without GST.`, purchase_errors_1.PUR.GST_BILL_LOCKED, 'header.gstBill', { company, refno }, common_2.HttpStatus.BAD_REQUEST);
     }
     billFromOptions(db, supplierId) { return (0, purchase_bill_from_1.supplierBillFrom)(db, supplierId); }
     async resolveBillFrom(tx, supplier, wanted) {
@@ -997,6 +1145,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             header: {
                 billFromGstin: p.billFrom.gstin || null, billFromAddrId: p.billFrom.addr_id, billFromStateCode: p.supplierState,
                 posStcd: p.posStcd, isReverseCharge: p.reverseCharge.value, reverseChargeReason: p.reverseCharge.reason,
+                gstBill: p.gstBill, gstBillLocked: p.gstBillLocked,
                 agentId: p.agent?.id ?? null, agentName: p.agent?.name ?? null,
                 creditDays: dd.creditDays, goodsReceivedOn: dd.goodsReceivedOn, creditDueDate: dd.creditDue, msmeDueDate: dd.msmeDue, dueDate: dd.due,
                 transport: h.transport ? this.bandInput(h.transport, dto, p) : null,
@@ -1066,7 +1215,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             piGoodsReceivedOn: new Date(`${goodsReceivedOn}T00:00:00Z`),
             piSourceKind: p.grn.size ? 'GRN' : 'DIRECT', piSisterCompanyId: null, piGodownId: h.godownId, piInvoiceAmountPrinted: D(h.invoiceAmountPrinted), piMode: h.mode ?? 'CREDIT',
             piCreditDays: creditDays, piDueDate: new Date(`${due}T00:00:00Z`), piMsmeDueDate: msmeDue ? new Date(`${msmeDue}T00:00:00Z`) : null,
-            piIsReverseCharge: p.reverseCharge.value, piPosStcd: p.posStcd, piAgentId: p.agent?.id ?? null,
+            piIsReverseCharge: p.reverseCharge.value, piIsGstBill: p.gstBill, piPosStcd: p.posStcd, piAgentId: p.agent?.id ?? null,
             piEwbNo: h.ewbNo ?? null, piEwbDate: h.ewbDate ? new Date(`${h.ewbDate}T00:00:00Z`) : null, piIrn: h.irn ?? null, piAckNo: h.ackNo ?? null,
             piGrossAmt: c.gross, piDiscAmt: c.discount, piTaxableAmt: c.taxable, piCgstAmt: c.cgst, piSgstAmt: c.sgst, piIgstAmt: c.igst, piCessAmt: c.cess,
             piChargesOnBill: c.chargesOnBill, piTcsAmt: c.tcs, piRoundOff: c.roundOff, piNetPayable: c.netPayable, piOffbillCharges: c.offbillCharges,
@@ -1117,6 +1266,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                     piiMinPrice: (0, purchase_invoice_msp_1.savedMinPrice)(l.minPrice),
                     piiSellA: l.sellA ?? null, piiSellB: l.sellB ?? null, piiSellC: l.sellC ?? null, piiSellD: l.sellD ?? null, piiMrp: l.mrp ?? null,
                     piiPriceUpdateResult: (p.settings?.priceUpdate ?? 'NONE') === 'NONE' ? 'OFF' : null, piiRemarks: l.remarks ?? null, piiCreatedBy: actor,
+                    piiPriceRows: p.info[i].priceRows ? p.info[i].priceRows : client_1.Prisma.DbNull,
                 },
                 select: { piiId: true },
             });
@@ -1153,7 +1303,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
           VALUES (${DOC_TYPE}, ${piId}::uuid, ${slnoC}::int, ${h.companyId}::uuid, ${h.branchId}::uuid, ${h.accYear}::bpchar, ${slno}::bigint,
             ${m.chg_id}::uuid, ${m.chg_name}, ${m.chg_role}, ${m.chg_method}, ${m.chg_type}, ${m.chg_cost_alloc ?? 'VALUE'}, ${m.chg_ledger_code}::uuid,
             ${m.chg_on_bill ? m.chg_landing_cost : true}, ${m.chg_cost_alloc}, ${m.chg_before_tax}, ${m.chg_tax_apl}, ${!m.chg_landing_cost},
-            ${ch.rate ?? m.chg_default_rate ?? 0}::numeric, ${r.amount.abs()}::numeric, ${m.tax_rate_perc ?? 0}::numeric,
+            ${ch.rate ?? m.chg_default_rate ?? 0}::numeric, ${r.amount.abs()}::numeric, ${p.taxMode === 'REGULAR' && !p.gstBill ? 0 : (m.tax_rate_perc ?? 0)}::numeric,
             ${rows.length === 1 ? out.cgst : ZERO}::numeric, ${rows.length === 1 ? out.sgst : ZERO}::numeric, ${rows.length === 1 ? out.igst : ZERO}::numeric,
             ${r.amount.abs()}::numeric, ${m.chg_on_bill}, ${r.partyId}::uuid, ${actor})`;
             }
@@ -1244,7 +1394,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             (0, purchase_errors_1.purRefuseMany)(refused[0].message, refused.map((x) => ({ field: x.field, code: x.code, message: x.message })));
         {
             const [rc] = await tx.$queryRaw `SELECT led_is_reverse_charge AS rc FROM accounts.acc_ledger_master WHERE led_id = ${pi.piSupplierId}::uuid`;
-            if (pi.piIsReverseCharge || rc?.rc)
+            if (pi.piIsGstBill && (pi.piIsReverseCharge || rc?.rc))
                 (0, purchase_errors_1.purRefuse)('This supplier is a reverse-charge party — phase 1 posts no reverse-charge GST. Enter it through Expense Voucher (RCM).', 'PUR_RCM_NOT_SUPPORTED', 'header.supplierId');
         }
         const stockAllocs = allocs.filter((a) => a.piaQty.plus(a.piaFreeQty).greaterThan(0));
@@ -1672,6 +1822,11 @@ exports.PurchaseInvoiceService = PurchaseInvoiceService = __decorate([
         purchase_price_step_service_1.PurchasePriceStepService,
         txn_date_service_1.TxnDateService])
 ], PurchaseInvoiceService);
+function storedCostIncl(l) {
+    const cessOn = !l.piiCessAmt.isZero();
+    const cessShare = (0, purchase_invoice_cost_1.cessShareOf)(l.piiCessPerUnit, l.piiBilledQty, (0, purchase_invoice_cost_1.piecesOf)(l.piiBilledQty, l.piiReceivedQty, l.piiDamagedQty, l.piiFreeQty));
+    return (0, purchase_invoice_cost_1.costInclOf)((0, purchase_invoice_cost_1.costWotUnitOf)(l.piiLandedCostWot, l.piiToBaseFactor), l.piiGstPct, cessOn ? l.piiCessPct : ZERO, cessOn ? cessShare : ZERO, l.piiItcClass);
+}
 function jsonSafe(v) {
     if (typeof v === 'bigint')
         return v.toString();

@@ -15,7 +15,7 @@ export declare class DeliveriesService {
         sbBillRefno: string | null;
         sbDeliveryMode: string;
         sbDeliveryModeBefore: string;
-        sbDeliveryStatus: "PENDING" | "OUT" | "NA" | "RETURNED" | "PART" | "DELIVERED";
+        sbDeliveryStatus: "PENDING" | "RETURNED" | "NA" | "OUT" | "DELIVERED" | "PART";
         changed: boolean;
     }>;
     exceptions(q: DeliveryExceptionsQueryDto): Promise<{

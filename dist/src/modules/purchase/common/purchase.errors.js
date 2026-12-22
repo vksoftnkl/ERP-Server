@@ -53,6 +53,8 @@ exports.PUR = {
     GRN_NO_VALUE: 'PUR_GRN_NO_VALUE',
     NUMBER_TAKEN: 'SEQUENCE_NUMBER_TAKEN',
     DOC_OTHER_BRANCH: 'PUR_DOC_OTHER_BRANCH',
+    PRICE_ROW_BAD: 'PUR_PRICE_ROW_BAD',
+    GST_BILL_LOCKED: 'PUR_GST_BILL_LOCKED',
 };
 function body(message, errors) {
     return { success: false, message, errors };

@@ -235,12 +235,15 @@ export interface FromBill {
     rate: number;
     landedCostWot: number;
     landedCost: number;
+    landedCostTax: 'ADDED' | 'NONE' | 'IN_COST';
     chainFrom: FromBillChain | null;
     laterBill: FromBillLaterBill | null;
     proposed: FromBillProposal | null;
     sameAsNow: boolean;
     changedSince: FromBillChange | null;
     words: string;
+    profitType: string | null;
+    roundOff: number | null;
 }
 export type PurchaseViewRow = SellingPriceLineRow & {
     fromBill: FromBill;
