@@ -727,6 +727,7 @@ function derive(input) {
         }
     }
     else {
+        refuseRepeatedBillParty(ctx, type, partyLegs);
         const moneyMode = settlementModeOf(typed, partyLedgerIds);
         const perBill = new Map();
         for (const a of input.allocations) {
@@ -890,6 +891,37 @@ function derive(input) {
         allocations,
         postDated,
     };
+}
+function refuseRepeatedBillParty(ctx, type, partyLegs) {
+    if ((type.billwiseMode !== 'RAISE' && type.billwiseMode !== 'OPTIONAL') || !type.raiseBillType) {
+        return;
+    }
+    const byParty = new Map();
+    for (const leg of partyLegs) {
+        if (type.billwiseMode === 'OPTIONAL' && !leg.ledger.isBillByBill) {
+            continue;
+        }
+        byParty.set(leg.ledger.ledId, [...(byParty.get(leg.ledger.ledId) ?? []), leg]);
+    }
+    const doc = type.typeName.toLowerCase();
+    for (const legs of byParty.values()) {
+        if (legs.length < 2) {
+            continue;
+        }
+        const [first, second] = [...legs].sort((a, b) => a.lineRowNo - b.lineRowNo);
+        const party = first.ledger.name;
+        const opts = {
+            field: `lines.${second.lineRowNo}.ledgerId`,
+            line: second.lineRowNo,
+            params: { party },
+        };
+        if (legs.some((l) => l.side !== first.side)) {
+            (0, vouchers_errors_1.refuse)(ctx, vouchers_errors_1.VCH.JOURNAL_PARTY_BOTH_SIDES, `Row ${second.lineRowNo}: ${party} is debited and credited in this ${doc} against the same bill — net the two amounts into one line, or post them as two ${doc}s`, opts);
+        }
+        else {
+            (0, vouchers_errors_1.refuse)(ctx, vouchers_errors_1.VCH.JOURNAL_PARTY_TWICE, `Row ${second.lineRowNo}: ${party} is on two ${first.side === 'DR' ? 'debit' : 'credit'} lines of this ${doc}, and both would raise the same bill — put the two amounts in one line`, opts);
+        }
+    }
 }
 const CONTRA_TYPE_CODE = 'Con';
 const CASH_TYPE_ID = 1;

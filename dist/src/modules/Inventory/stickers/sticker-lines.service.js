@@ -376,6 +376,7 @@ let StickerLinesService = class StickerLinesService {
         line.unitName = unit.unit_name;
         line.isDefaultUnit = unit.is_default;
         built.facts.unitHasDecimals = unit.decimals > 0;
+        built.facts.unitFactor = unit.factor;
         const total = ctx.totals.get(item.item_id);
         line.stockQty = total ? Number(total.dividedBy(unit.factor).toFixed(3)) : 0;
         const last = ctx.lastPrinted.get(`${item.item_id}|${unit.iuc_id}`);
@@ -403,6 +404,11 @@ let StickerLinesService = class StickerLinesService {
             line.batchNo = lot.batch_no;
             line.mfgDate = lot.mfg_date;
             line.expiryDate = lot.expiry_date;
+            if (input.docFacts) {
+                line.mfgDate = input.docFacts.mfgDate ?? line.mfgDate;
+                line.expiryDate = input.docFacts.expiryDate ?? line.expiryDate;
+                line.batchNo = line.batchNo ?? input.docFacts.batchNo;
+            }
             built.facts.supplierCode = lot.supplier_id
                 ? lot.supplier_code
                 : (scope.docSupplierCode ?? null);
@@ -467,8 +473,8 @@ let StickerLinesService = class StickerLinesService {
         if (barcode && barcode.length > sticker_rules_1.STICKER_BARCODE_MAX) {
             return fail(new sticker_errors_1.StickerRefusal(sticker_error_codes_1.STICKER_ERROR.BARCODE_TOO_LONG, `The barcode "${barcode}" is longer than ${sticker_rules_1.STICKER_BARCODE_MAX} characters`, 'barcode'));
         }
-        if (lot?.batch_no && lot.batch_no.length > sticker_rules_1.STICKER_BATCH_MAX) {
-            return fail(new sticker_errors_1.StickerRefusal(sticker_error_codes_1.STICKER_ERROR.BATCH_TOO_LONG, `The batch "${lot.batch_no}" is longer than ${sticker_rules_1.STICKER_BATCH_MAX} characters`, 'lotId'));
+        if (line.batchNo && line.batchNo.length > sticker_rules_1.STICKER_BATCH_MAX) {
+            return fail(new sticker_errors_1.StickerRefusal(sticker_error_codes_1.STICKER_ERROR.BATCH_TOO_LONG, `The batch "${line.batchNo}" is longer than ${sticker_rules_1.STICKER_BATCH_MAX} characters`, 'lotId'));
         }
         if (!Number.isInteger(line.labels) ||
             line.labels < 1 ||

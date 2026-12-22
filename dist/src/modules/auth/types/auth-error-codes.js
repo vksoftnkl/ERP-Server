@@ -27,6 +27,9 @@ var AuthErrorCode;
     AuthErrorCode["CURRENT_PASSWORD_WRONG"] = "AUTH_CURRENT_PASSWORD_WRONG";
     AuthErrorCode["NEW_PASSWORD_TOO_SHORT"] = "AUTH_NEW_PASSWORD_TOO_SHORT";
     AuthErrorCode["NEW_PASSWORD_SAME"] = "AUTH_NEW_PASSWORD_SAME";
+    AuthErrorCode["COMPANY_NOT_ALLOWED"] = "AUTH_COMPANY_NOT_ALLOWED";
+    AuthErrorCode["BRANCH_NOT_ALLOWED"] = "AUTH_BRANCH_NOT_ALLOWED";
+    AuthErrorCode["CLOCK_SKEW"] = "AUTH_CLOCK_SKEW";
 })(AuthErrorCode || (exports.AuthErrorCode = AuthErrorCode = {}));
 function authErrorBody(message, field, code, extra = {}) {
     return (0, module_shared_utils_1.buildErrorResponse)(message, [{ field, message, code, ...extra }]);

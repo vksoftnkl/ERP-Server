@@ -56,6 +56,15 @@ let TextMeasurer = class TextMeasurer {
         });
         return (0, units_1.pointsToMm)((face.ascent / face.unitsPerEm) * font.sizePt);
     }
+    capHeightMm(font) {
+        const face = this.fonts.resolve({
+            family: font.family,
+            bold: font.bold,
+            italic: font.italic,
+        });
+        const cap = face.font.capHeight > 0 ? face.font.capHeight : face.ascent;
+        return (0, units_1.pointsToMm)((cap / face.unitsPerEm) * font.sizePt);
+    }
     wrap(text, maxWidthMm, font) {
         const lineHeightMm = this.lineHeightMm(font);
         if (!text) {

@@ -5,6 +5,7 @@ import { AuthEpochService } from '../app-version/services/auth-epoch.service';
 import { BuildPolicyService } from '../app-version/services/build-policy.service';
 import { ClientTrackingService } from '../app-version/services/client-tracking.service';
 import { AuditLogService } from '../audit-log/audit-log.service';
+import { ClockService } from '../clock/clock.service';
 import { ChangePasswordDto, ChangePasswordResultDto } from './dto/change-password.dto';
 import { LoginAuthDto } from './dto/login-auth.dto';
 import { LoginResponseDto } from './dto/login-response.dto';
@@ -14,6 +15,7 @@ type LoginRequestMetadata = {
     userAgent: string | null;
     appVersion: string | null;
     client?: ClientInfo | null;
+    clientTime?: string | null;
 };
 export declare const LEGACY_LOGIN_APP_VERSION_FIELD = "auth.login.app_version";
 export declare const MIN_NEW_PASSWORD_LENGTH = 4;
@@ -26,8 +28,9 @@ export declare class AuthService {
     private readonly buildPolicy;
     private readonly authEpoch;
     private readonly auditLogService;
+    private readonly clock?;
     private readonly logger;
-    constructor(tokenService: TokenService, authSessionService: AuthSessionService, prisma: PrismaService, requestContextService: RequestContextService, clientTracking: ClientTrackingService, buildPolicy: BuildPolicyService, authEpoch: AuthEpochService, auditLogService: AuditLogService);
+    constructor(tokenService: TokenService, authSessionService: AuthSessionService, prisma: PrismaService, requestContextService: RequestContextService, clientTracking: ClientTrackingService, buildPolicy: BuildPolicyService, authEpoch: AuthEpochService, auditLogService: AuditLogService, clock?: ClockService | undefined);
     login(loginAuthDto: LoginAuthDto, requestMetadata?: LoginRequestMetadata): Promise<LoginResponseDto>;
     refresh(refreshToken: string, client?: ClientInfo | null): Promise<LoginResponseDto>;
     changePassword(dto: ChangePasswordDto): Promise<ChangePasswordResultDto>;

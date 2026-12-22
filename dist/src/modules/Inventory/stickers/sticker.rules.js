@@ -89,11 +89,8 @@ function labelsFromStock(stockInUnit, unitHasDecimals) {
     if (!stock.greaterThan(0)) {
         return 0;
     }
-    if (unitHasDecimals) {
-        return 1;
-    }
     const whole = stock.floor().toNumber();
-    return Math.min(exports.STICKER_MAX_LABELS_PER_LINE, Math.max(0, whole));
+    return Math.min(exports.STICKER_MAX_LABELS_PER_LINE, Math.max(unitHasDecimals ? 1 : 0, whole));
 }
 function pickLot(lots) {
     if (lots.length === 0) {

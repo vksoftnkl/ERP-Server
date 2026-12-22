@@ -12,6 +12,7 @@ export declare const PRICE_LEVELS: readonly [1, 2, 3, 4];
 export type PriceLevel = (typeof PRICE_LEVELS)[number];
 export declare const LEVEL_COLUMN_SUFFIX: Readonly<Record<PriceLevel, 'a' | 'b' | 'c' | 'd'>>;
 export declare const BELOW_COST_PRICE_SETTING_KEY = "inventory.below_cost_price";
+export declare const SKIP_MRP_SETTING_KEY = "inventory.skip_mrp";
 export declare const BELOW_COST_POLICIES: readonly ["restrict", "warning", "allow"];
 export type BelowCostPolicy = (typeof BELOW_COST_POLICIES)[number];
 export declare const DEFAULT_BELOW_COST_POLICY: BelowCostPolicy;

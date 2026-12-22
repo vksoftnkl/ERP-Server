@@ -14,3 +14,4 @@ export declare enum GridRunErrorCode {
 export interface GridRunErrorDetail extends ModuleErrorDetail {
     code: GridRunErrorCode;
 }
+export declare const GRIDS_SERVED_ELSEWHERE: ReadonlyMap<bigint, string>;

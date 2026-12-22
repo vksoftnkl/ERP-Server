@@ -11,12 +11,12 @@ const till_errors_1 = require("./till-errors");
 const till_enum_1 = require("./types/till-enum");
 async function businessDateNow(client, cutoff) {
     const [row] = await client.$queryRaw `
-    SELECT to_char(now() - ${`${cutoff}:00`}::interval, 'YYYY-MM-DD') AS d`;
+    SELECT to_char((now() AT TIME ZONE 'Asia/Kolkata') - ${`${cutoff}:00`}::interval, 'YYYY-MM-DD') AS d`;
     return row.d;
 }
 async function businessDateAt(client, at, cutoff) {
     const [row] = await client.$queryRaw `
-    SELECT to_char(${at}::timestamptz - ${`${cutoff}:00`}::interval, 'YYYY-MM-DD') AS d`;
+    SELECT to_char((${at}::timestamptz AT TIME ZONE 'Asia/Kolkata') - ${`${cutoff}:00`}::interval, 'YYYY-MM-DD') AS d`;
     return row.d;
 }
 function accYearOf(isoDate) {

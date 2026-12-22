@@ -136,6 +136,9 @@ export interface RowCost {
     lineRoundOff?: number | null;
     stockCostWot?: number | null;
     stockCostBasis?: 'MRP' | 'ITEM' | null;
+    storedMaxPrice?: number | null;
+    exactLine?: boolean;
+    headlineMaxPrice?: number | null;
 }
 export interface BucketLevelWrite {
     level: PriceLevel;
@@ -199,6 +202,7 @@ export declare class PriceBucketGateway {
         active: boolean;
     }>>;
     branchLabels(client: Pick<Prisma.TransactionClient, '$queryRaw'>, ids: readonly string[]): Promise<Map<string, string>>;
+    branchOfCompany(client: Pick<Prisma.TransactionClient, '$queryRaw'>, companyId: string, branchId: string): Promise<boolean>;
     taxNames(client: Pick<Prisma.TransactionClient, '$queryRaw'>, ids: readonly string[]): Promise<Map<string, string>>;
     userBranchId(client: Pick<Prisma.TransactionClient, '$queryRaw'>, userId: string): Promise<string | null>;
     findBucketRowForUpdate(tx: Prisma.TransactionClient, candidate: BucketPriceCandidate, scope: ScopeResolution, onDate?: string): Promise<LockedPriceRow | null>;
@@ -212,8 +216,14 @@ export declare class PriceBucketGateway {
         today: string;
         latest: string;
     }>;
+    scheduledRowOwner(client: Pick<Prisma.TransactionClient, '$queryRaw'>, ipmId: string): Promise<{
+        companyId: string | null;
+        branchId: string | null;
+        isDeleted: boolean;
+    } | null>;
     lockScheduledRow(tx: Prisma.TransactionClient, ipmId: string): Promise<{
         ipmId: string;
+        companyId: string | null;
         branchId: string | null;
         isDeleted: boolean;
         started: boolean;

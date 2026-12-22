@@ -11,6 +11,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.BillReadService = void 0;
 const delivery_constants_1 = require("../delivery/core/delivery.constants");
+const business_day_1 = require("../../txn-date/business-day");
 const delivery_pending_service_1 = require("../delivery/core/delivery-pending.service");
 const bill_delivery_read_1 = require("./bill-delivery-read");
 const common_1 = require("@nestjs/common");
@@ -308,7 +309,7 @@ let BillReadService = class BillReadService {
         }));
     }
     async partyContext(q) {
-        const billDate = q.billDate ?? (0, sales_doc_utils_1.isoToday)();
+        const billDate = q.billDate ?? (await (0, business_day_1.businessTodayFor)(this.prisma, { companyId: q.companyId, branchId: q.branchId }));
         const settings = await this.salesContext.settings(q.companyId, q.branchId);
         const [cus] = await this.prisma.$queryRaw `
       SELECT c.cus_id, c.cus_name, c.cus_gst_type, c.cus_gst_no, c.cus_state_code, c.cus_pan_no,
@@ -536,7 +537,8 @@ let BillReadService = class BillReadService {
        WHERE t.td_src_module = 'SALES' AND t.td_src_doc_type = 'SALE_BILL' AND t.td_src_doc_id = ${keys.sbId}::uuid
          AND t.td_acc_year = ${keys.sbAccYear}::char(9) AND t.td_is_deleted = false
        ORDER BY t.td_row_no`;
-        const billDate = (0, sales_doc_utils_1.isoDate)(bill.sbBillDate) ?? (0, sales_doc_utils_1.isoToday)();
+        const billDate = (0, sales_doc_utils_1.isoDate)(bill.sbBillDate) ??
+            (await (0, business_day_1.businessTodayFor)(this.prisma, { companyId: bill.sbCompanyId, branchId: bill.sbBranchId }));
         const dayClosed = await (0, sales_guards_1.loadDayClosed)(this.prisma, bill.sbCompanyId, bill.sbBranchId, billDate);
         const reason = bill.sbStatus === 'CANCELLED' ? 'bill cancelled' : dayClosed ? 'day closed' : null;
         return {

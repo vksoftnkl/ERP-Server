@@ -3,6 +3,7 @@ export declare class VoucherErrorDetailDto {
     message: string;
     code: string;
     line?: number;
+    params?: Record<string, string>;
 }
 export declare class VoucherErrorResponseDto {
     success: false;

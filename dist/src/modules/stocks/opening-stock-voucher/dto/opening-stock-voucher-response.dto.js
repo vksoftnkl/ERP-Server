@@ -1013,6 +1013,7 @@ class OpeningStockValidateSuccessDto {
     success;
     message;
     data;
+    dateRefusals;
 }
 exports.OpeningStockValidateSuccessDto = OpeningStockValidateSuccessDto;
 __decorate([
@@ -1027,6 +1028,14 @@ __decorate([
     (0, swagger_1.ApiProperty)({ type: OpeningStockLineProblemDto, isArray: true }),
     __metadata("design:type", Array)
 ], OpeningStockValidateSuccessDto.prototype, "data", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        description: 'Txn date rule P2-2: the date refusals the POST of this DRAFT would meet — { field (docDate | lines.{i}.mfgDate), code, message, params, rule?, lineNo?, sviId?, user { title, line, todo } }. Empty for a posted / cancelled document.',
+        type: 'array',
+        items: { type: 'object' },
+    }),
+    __metadata("design:type", Array)
+], OpeningStockValidateSuccessDto.prototype, "dateRefusals", void 0);
 class OpeningStockPostSuccessDto {
     success;
     message;

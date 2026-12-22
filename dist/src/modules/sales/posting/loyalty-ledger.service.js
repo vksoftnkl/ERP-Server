@@ -11,6 +11,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var LoyaltyLedgerService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LoyaltyLedgerService = void 0;
+exports.lotExpiry = lotExpiry;
 const node_crypto_1 = require("node:crypto");
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
@@ -542,6 +543,114 @@ let LoyaltyLedgerService = LoyaltyLedgerService_1 = class LoyaltyLedgerService {
        ORDER BY s.lsc_priority DESC, s.lsc_created_on DESC
        LIMIT 1`;
         return rows.length === 0 ? null : toScheme(rows[0]);
+    }
+    async enrol(tx, input) {
+        const memberId = await this.resolveMember(tx, {
+            companyId: input.companyId,
+            branchId: input.branchId,
+            accYear: input.accYear,
+            custId: input.custId,
+            docDate: input.enrolledOn,
+        }, { autoEnrol: true, isWalkIn: false, createdBy: input.createdBy ?? 'SYSTEM' });
+        if (!memberId) {
+            throw new Error(`No loyalty wallet could be opened for customer ${input.custId}`);
+        }
+        const cardNo = input.cardNo?.trim() ? input.cardNo.trim() : null;
+        await tx.$executeRaw `
+      UPDATE sales.loyalty_member
+         SET lmb_lsc_id      = COALESCE(lmb_lsc_id, ${input.schemeId}::uuid),
+             lmb_card_no     = COALESCE(${cardNo}::varchar, lmb_card_no),
+             lmb_modified_on = now(),
+             lmb_modified_by = ${input.createdBy ?? 'SYSTEM'}
+       WHERE lmb_id = ${memberId}::uuid`;
+        return memberId;
+    }
+    async opening(tx, input) {
+        if (!Number.isFinite(input.points) || input.points <= 0) {
+            (0, sales_errors_1.throwSalesInvalid)('Opening points must be more than zero', posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, 'points');
+        }
+        if (input.expiresOn && input.expiresOn < input.txnDate) {
+            (0, sales_errors_1.throwSalesInvalid)('A lot cannot lapse before the day it is given', posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, 'expiresOn');
+        }
+        const member = await this.lockMember(tx, input.memberId, input.companyId, ['CLOSED', 'MERGED']);
+        const docId = deterministicUuid(`OPENING|${input.memberId}|${input.srcKey}`);
+        const already = await tx.$queryRaw `
+      SELECT lld_id, lld_acc_year, lld_points,
+             to_char(lld_expires_on, 'YYYY-MM-DD') AS expires_on
+        FROM sales.loyalty_ledger
+       WHERE lld_src_doc_type = 'OTHER'
+         AND lld_src_doc_id   = ${docId}::uuid
+         AND lld_txn_type     = 'OPENING'
+         AND lld_is_deleted   = false
+       LIMIT 1`;
+        if (already.length > 0) {
+            return {
+                ledgerId: already[0].lld_id,
+                accYear: already[0].lld_acc_year,
+                docId,
+                points: Number(already[0].lld_points),
+                expiresOn: already[0].expires_on,
+                rowsWritten: 0,
+                balance: await this.balance(input.memberId, tx),
+            };
+        }
+        const scheme = await this.schemeById(tx, input.schemeId, input.companyId);
+        const expiresOn = input.expiresOn ?? lotExpiry(scheme, input.txnDate);
+        if (expiresOn && expiresOn < input.txnDate) {
+            (0, sales_errors_1.throwSalesInvalid)(`Program "${scheme.name}" would lapse these points on ${expiresOn}, before ${input.txnDate}`, posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, 'expiresOn');
+        }
+        const points = round(input.points, 4);
+        const [written] = await this.writeLedgerRows(tx, [
+            {
+                compId: input.companyId,
+                branchId: input.branchId,
+                accYear: input.accYear,
+                memberId: input.memberId,
+                custId: member.custId,
+                lscId: scheme.lscId,
+                txnType: 'OPENING',
+                rowNo: 1,
+                points,
+                txnDate: input.txnDate,
+                expiresOn,
+                activeFrom: null,
+                srcModule: input.srcModule ?? 'SALES',
+                srcDocType: 'OTHER',
+                srcDocId: docId,
+                srcAccYear: input.accYear,
+                srcDocRefno: input.srcRefno.slice(0, 100),
+                remarks: input.remarks ? input.remarks.slice(0, 250) : null,
+                userId: input.userId ?? null,
+                deviceId: input.deviceId ?? null,
+                createdBy: input.createdBy ?? 'SYSTEM',
+            },
+        ]);
+        await tx.$executeRaw `
+      UPDATE sales.loyalty_member
+         SET lmb_lsc_id = ${scheme.lscId}::uuid
+       WHERE lmb_id = ${input.memberId}::uuid
+         AND lmb_lsc_id IS NULL`;
+        return {
+            ledgerId: written.id,
+            accYear: written.accYear,
+            docId,
+            points,
+            expiresOn,
+            rowsWritten: 1,
+            balance: await this.balance(input.memberId, tx),
+        };
+    }
+    async schemeById(tx, lscId, companyId) {
+        const rows = await tx.$queryRaw `
+      SELECT s.*
+        FROM sales.loyalty_scheme s
+       WHERE s.lsc_id         = ${lscId}::uuid
+         AND s.lsc_comp_id    = ${companyId}::uuid
+         AND s.lsc_is_deleted = false`;
+        if (rows.length === 0) {
+            (0, sales_errors_1.throwSalesInvalid)(`Loyalty program ${lscId} does not exist in this company`, posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, 'schemeId');
+        }
+        return toScheme(rows[0]);
     }
     async earn(tx, bill, opts = {}) {
         const empty = (reason) => ({

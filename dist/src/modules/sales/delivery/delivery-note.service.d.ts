@@ -110,6 +110,7 @@ export declare class DeliveryNoteService {
     private resolve;
     private writeDraft;
     private outByLine;
+    private today;
     private correctionDoc;
     private correctionLineOf;
     private step;

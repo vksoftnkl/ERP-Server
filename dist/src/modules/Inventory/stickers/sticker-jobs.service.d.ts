@@ -157,6 +157,9 @@ export declare class StickerJobsService {
     private labelDocOf;
     private labelInput;
     private frozenLabelRow;
+    private packValues;
+    private packInputOf;
+    private frozenPackValues;
 }
 export declare function testLabelBands(spec: {
     widthMm: number;

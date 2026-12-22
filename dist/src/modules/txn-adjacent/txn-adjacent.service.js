@@ -30,7 +30,7 @@ let TxnAdjacentService = class TxnAdjacentService {
         this.requestContext = requestContext;
     }
     async adjacent(q) {
-        const spec = txn_adjacent_registry_1.TXN_DOC_REGISTRY[q.docType];
+        const spec = txn_adjacent_registry_1.TXN_DOC_REGISTRY[await this.walkedDocType(q)];
         const userId = this.requestContext.getUserId();
         if (q.status && !spec.statuses.includes(q.status)) {
             refuse(`No ${spec.label} has the status '${q.status}' (${spec.statuses.join(', ')})`, 'status', txn_adjacent_errors_1.TXN_ADJ.STATUS_NOT_IN_DOC);
@@ -175,6 +175,26 @@ let TxnAdjacentService = class TxnAdjacentService {
                 status: r.status,
             })),
         };
+    }
+    async walkedDocType(q) {
+        const fallback = txn_adjacent_registry_1.TXN_LEGACY_ANCHOR_FALLBACK[q.docType];
+        if (!fallback || !q.docId) {
+            return q.docType;
+        }
+        const spec = txn_adjacent_registry_1.TXN_DOC_REGISTRY[fallback];
+        const h = (column) => client_1.Prisma.raw(`h.${column}`);
+        const anchor = await this.prisma.$queryRaw `
+      SELECT 1 AS found
+        FROM ${client_1.Prisma.raw(spec.table)} h
+        ${spec.join ? client_1.Prisma.raw(spec.join) : client_1.Prisma.empty}
+       WHERE ${h(spec.id)}      = ${q.docId}::uuid
+         AND ${h(spec.company)} = ${q.companyId}::uuid
+         AND ${h(spec.branch)}  = ${q.branchId}::uuid
+         AND ${h(spec.year)}    = ${q.accYear}::bpchar
+         AND ${h(spec.deleted)} = false
+         ${ownRowsSql(spec)}
+       LIMIT 1`;
+        return anchor.length > 0 ? fallback : q.docType;
     }
     async assertCanView(spec, typeCode, userId) {
         if (typeCode && spec.types && !spec.types.includes(typeCode)) {

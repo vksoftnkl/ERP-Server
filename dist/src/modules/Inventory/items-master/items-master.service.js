@@ -191,7 +191,7 @@ let ItemsMasterService = class ItemsMasterService {
         }
         return this.createItem(saveItemDto, tx);
     }
-    async saveComposite(dto) {
+    async saveComposite(dto, options = {}) {
         await this.itemHsnCheck?.assertHsn(dto);
         const before = dto.item_id ? await this.getComposite(dto.item_id).catch(() => null) : null;
         return this.prisma.$transaction(async (tx) => {
@@ -200,7 +200,7 @@ let ItemsMasterService = class ItemsMasterService {
                     childrenFollow: true,
                     unitConversions: dto.unit_conversions,
                 })
-                : { payload: await this.createItem(dto, tx), before: null };
+                : { payload: await this.createItem(dto, tx, options.auditNote ?? null), before: null };
             const itemId = saved.payload.item_id;
             const children = await this.itemMasterUpdateService.syncChildren(itemId, dto, tx);
             const recipe = this.itemRecipe
@@ -230,11 +230,11 @@ let ItemsMasterService = class ItemsMasterService {
             }
             const item = await this.alignBaseUnit(tx, saved.payload, dto, children.unit_conversions);
             const result = { item, ...children, scheduled_prices, ...recipe };
-            await this.writeItemRevision(tx, before, result);
+            await this.writeItemRevision(tx, before, result, dto.item_id ? null : (options.auditNote ?? null));
             return result;
         }, COMPOSITE_TRANSACTION_OPTIONS);
     }
-    async writeItemRevision(tx, before, saved) {
+    async writeItemRevision(tx, before, saved, auditNote = null) {
         const after = (0, item_revision_1.itemRevisionSnapshot)(await this.resolveCompositeNames(saved));
         const was = before ? (0, item_revision_1.itemRevisionSnapshot)(before) : null;
         if ((0, item_revision_1.sameRevision)(was, after)) {
@@ -248,6 +248,7 @@ let ItemsMasterService = class ItemsMasterService {
             before: was,
             after,
             branchId: saved.item.item_branch_id ?? null,
+            ...(auditNote ? { notes: auditNote } : {}),
         }, tx);
     }
     async getById(itemId) {
@@ -788,7 +789,7 @@ let ItemsMasterService = class ItemsMasterService {
             : [];
         return { unit_conversions, prices, ean_codes, reorders };
     }
-    async createItem(saveItemDto, tx) {
+    async createItem(saveItemDto, tx, auditNote = null) {
         const itemNameEn = saveItemDto.item_name_en?.trim();
         if (!itemNameEn) {
             (0, module_service_utils_2.throwInventoryBadRequest)('Validation failed', [
@@ -844,7 +845,7 @@ let ItemsMasterService = class ItemsMasterService {
                 originalRecord: null,
                 modifiedRecord: payload,
                 userId: createdBy,
-                notes: 'Item created',
+                notes: auditNote ?? 'Item created',
             }, client);
             return payload;
         };

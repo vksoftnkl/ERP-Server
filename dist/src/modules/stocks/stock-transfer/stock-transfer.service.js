@@ -10,6 +10,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.StockTransferService = void 0;
+exports.expectedOnErrors = expectedOnErrors;
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
@@ -21,6 +22,23 @@ const stock_error_codes_1 = require("../types/stock-error-codes");
 const stock_voucher_posting_helper_1 = require("../stock-voucher/stock-voucher-posting.helper");
 const stock_voucher_service_1 = require("../stock-voucher/stock-voucher.service");
 const stock_transfer_types_1 = require("./types/stock-transfer.types");
+const business_day_1 = require("../../txn-date/business-day");
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+function expectedOnErrors(expectedOn, docDate) {
+    const expected = expectedOn?.trim().slice(0, 10) ?? '';
+    const dated = docDate?.trim().slice(0, 10) ?? '';
+    if (!ISO_DAY.test(expected) || !ISO_DAY.test(dated) || expected >= dated) {
+        return [];
+    }
+    return [
+        {
+            field: 'expectedOn',
+            code: stock_error_codes_1.StockErrorCode.TRANSFER_EXPECTED_BEFORE_DOC_DATE,
+            message: `Expected on ${expected} is before the transfer's date ${dated}. Goods are expected on or after the day they are despatched.`,
+            params: { expectedOn: (0, business_day_1.ddmmyyyy)(expected), docDate: (0, business_day_1.ddmmyyyy)(dated) },
+        },
+    ];
+}
 let StockTransferService = class StockTransferService {
     prisma;
     stockVoucherService;
@@ -86,6 +104,7 @@ let StockTransferService = class StockTransferService {
                 });
             }
         });
+        errors.push(...expectedOnErrors(header.expectedOn, header.docDate));
         if (!sameBranch) {
             const bySourceKey = new Map();
             const bucketsSeen = new Map();
@@ -247,22 +266,38 @@ let StockTransferService = class StockTransferService {
         const { svhId, accYear, companyId, branchId } = args;
         const actor = (0, module_service_utils_1.resolveActor)(args.userId, this.requestContextService.getUserId());
         const hasLorry = args.lrNo !== undefined || args.vehicleNo !== undefined || args.expectedOn !== undefined;
-        const posted = await this.stockVoucherService.post(rules, svhId, accYear, companyId, branchId, args.userId, hasLorry
-            ? async (tx) => {
-                await tx.stockTransit.updateMany({
-                    where: { sttOutVoucherId: svhId, sttOutAccYear: accYear, sttIsDeleted: false },
-                    data: {
-                        ...(args.lrNo !== undefined ? { sttLrNo: args.lrNo } : {}),
-                        ...(args.vehicleNo !== undefined ? { sttVehicleNo: args.vehicleNo } : {}),
-                        ...(args.expectedOn !== undefined
-                            ? { sttExpectedOn: args.expectedOn ? new Date(args.expectedOn) : null }
-                            : {}),
-                        sttModifiedOn: new Date(),
-                        sttModifiedBy: actor,
-                    },
-                });
-            }
-            : undefined);
+        const posted = await this.stockVoucherService.post(rules, svhId, accYear, companyId, branchId, args.userId, {
+            beforePost: async (tx) => {
+                if (!args.expectedOn) {
+                    return;
+                }
+                const rows = await tx.$queryRaw `
+            SELECT svh_doc_date::text AS doc_date
+              FROM stock.stock_voucher
+             WHERE svh_id = ${svhId}::uuid
+               AND svh_acc_year = ${accYear}::bpchar`;
+                const errors = expectedOnErrors(args.expectedOn, rows[0]?.doc_date);
+                if (errors.length) {
+                    (0, module_service_utils_1.throwStockUnprocessable)('This transfer cannot be despatched', errors);
+                }
+            },
+            afterPost: hasLorry
+                ? async (tx) => {
+                    await tx.stockTransit.updateMany({
+                        where: { sttOutVoucherId: svhId, sttOutAccYear: accYear, sttIsDeleted: false },
+                        data: {
+                            ...(args.lrNo !== undefined ? { sttLrNo: args.lrNo } : {}),
+                            ...(args.vehicleNo !== undefined ? { sttVehicleNo: args.vehicleNo } : {}),
+                            ...(args.expectedOn !== undefined
+                                ? { sttExpectedOn: args.expectedOn ? new Date(args.expectedOn) : null }
+                                : {}),
+                            sttModifiedOn: new Date(),
+                            sttModifiedBy: actor,
+                        },
+                    });
+                }
+                : undefined,
+        });
         const transit = await this.loadTransitRows(svhId, accYear);
         return {
             ...posted,
@@ -272,6 +307,19 @@ let StockTransferService = class StockTransferService {
             transitRows: transit.length,
             transit,
         };
+    }
+    async documentKind(svhId, accYear, companyId, branchId) {
+        const rows = await this.prisma.$queryRaw `
+      SELECT svh_branch_id, svh_to_branch_id
+        FROM stock.stock_voucher
+       WHERE svh_id = ${svhId}::uuid
+         AND svh_acc_year = ${accYear}::bpchar
+         AND svh_company_id = ${companyId}::uuid
+         AND svh_branch_id = ${branchId}::uuid
+         AND svh_voucher_type = 'TRANSFER_OUT'
+       LIMIT 1`;
+        const row = rows[0];
+        return row ? (0, stock_transfer_types_1.transferKindOf)(row.svh_to_branch_id, row.svh_branch_id) : null;
     }
     async getOne(rules, svhId, accYear, companyId, branchId) {
         const document = await this.stockVoucherService.getById(rules, svhId, accYear, companyId, branchId);

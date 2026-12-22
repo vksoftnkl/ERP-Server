@@ -18,6 +18,9 @@ import { AuditLogService } from "../../audit-log/audit-log.service";
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 export declare const ITEM_DELETE_REFERENCES: readonly LiveReference[];
 export declare const PACKING_LIST_USERS_WORDS = "packing lists of other items";
+export interface ItemCompositeSaveOptions {
+    auditNote?: string;
+}
 export declare class ItemsMasterService {
     private readonly prisma;
     private readonly auditLogService;
@@ -33,7 +36,7 @@ export declare class ItemsMasterService {
     private readonly itemRecipe?;
     constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, itemUnitConversionService: ItemUnitConversionService, itemsPriceMasterService: ItemsPriceMasterService, itemsEanCodeMasterService: ItemsEanCodeMasterService, itemsReorderMasterService: ItemsReorderMasterService, itemMasterUpdateService: ItemMasterUpdateService, stockTrackPolicyService: StockTrackPolicyService, priceBucketService: PriceBucketService, itemHsnCheck?: ItemHsnCheckService | undefined, itemRecipe?: ItemRecipeService | undefined);
     save(saveItemDto: SaveItemDto, tx?: Prisma.TransactionClient): Promise<ItemPayload>;
-    saveComposite(dto: SaveItemCompositeDto): Promise<ItemCompositePayload>;
+    saveComposite(dto: SaveItemCompositeDto, options?: ItemCompositeSaveOptions): Promise<ItemCompositePayload>;
     private writeItemRevision;
     getById(itemId: string): Promise<ItemPayload>;
     getComposite(itemId: string): Promise<ItemCompositePayload>;

@@ -17,4 +17,7 @@ export declare class ItemPriceLookup {
     private resolveStockBuckets;
     private throwPriceMiss;
     getItemPriceLookup(query: ItemPriceLookupQueryDto): Promise<ItemPriceLookupPayload>;
+    private resolveSaleGodownId;
+    private countBatchLots;
+    private resolveLastSale;
 }

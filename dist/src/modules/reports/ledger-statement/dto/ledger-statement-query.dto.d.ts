@@ -14,6 +14,7 @@ export declare class LedgerStatementExportDto extends LedgerStatementRangeDto {
     includeCancelled?: boolean;
     withBillRefs?: boolean;
     withLegs?: boolean;
+    voucherTypeIds?: string;
 }
 export declare class LedgerStatementVouchersDto extends LedgerStatementExportDto {
     page?: number;
@@ -24,11 +25,20 @@ export declare class LedgerStatementLedgersDto {
     search?: string;
     groupId?: string;
     limit?: number;
+    around?: string;
     includeDeleted?: boolean;
+    withBalance?: boolean;
+    accYear?: string;
 }
 export declare class LedgerStatementVoucherLegsDto {
     companyId: string;
     accYear: string;
     voucherId: string;
     ledgerId: string;
+}
+export declare class LedgerStatementMonthlyDto extends LedgerStatementScopeDto {
+    fromDate?: string;
+    toDate?: string;
+    includeCancelled?: boolean;
+    voucherTypeIds?: string;
 }

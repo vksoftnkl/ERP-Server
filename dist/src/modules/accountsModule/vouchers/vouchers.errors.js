@@ -77,6 +77,8 @@ exports.VCH = {
     MONEY_LINE_NO_TENDER: 'VCH_MONEY_LINE_NO_TENDER',
     NO_TENDER_FOR_LEDGER: 'VCH_NO_TENDER_FOR_LEDGER',
     MONEY_LEDGER_NOT_ALLOWED: 'VCH_MONEY_LEDGER_NOT_ALLOWED',
+    JOURNAL_PARTY_BOTH_SIDES: 'VCH_JOURNAL_PARTY_BOTH_SIDES',
+    JOURNAL_PARTY_TWICE: 'VCH_JOURNAL_PARTY_TWICE',
 };
 function newGuardContext(opts) {
     return {
@@ -88,7 +90,13 @@ function newGuardContext(opts) {
     };
 }
 function refuse(ctx, code, message, opts = {}) {
-    ctx.refusals.push({ code, message, field: opts.field, line: opts.line });
+    ctx.refusals.push({
+        code,
+        message,
+        field: opts.field,
+        line: opts.line,
+        ...(opts.params ? { params: opts.params } : {}),
+    });
 }
 function warn(ctx, code, message, opts = {}) {
     const overridable = opts.overridable ?? true;
@@ -112,6 +120,7 @@ function throwRefusals(message, refusals) {
         message: r.message,
         code: r.code,
         ...(r.line === undefined ? {} : { line: r.line }),
+        ...(r.params ? { params: r.params } : {}),
     })));
 }
 function throwRefused(message, code, field = 'document') {

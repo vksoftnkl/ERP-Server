@@ -14,6 +14,8 @@ exports.undeliveredWarnings = undeliveredWarnings;
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 const loose_search_1 = require("../../../common/search/loose-search");
+const txn_date_service_1 = require("../../txn-date/txn-date.service");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const request_context_service_1 = require("../../../common/request-context/request-context.service");
@@ -53,11 +55,13 @@ let StockVoucherService = class StockVoucherService {
     auditLogService;
     requestContextService;
     stockPosting;
-    constructor(prisma, auditLogService, requestContextService, stockPosting) {
+    txnDate;
+    constructor(prisma, auditLogService, requestContextService, stockPosting, txnDate) {
         this.prisma = prisma;
         this.auditLogService = auditLogService;
         this.requestContextService = requestContextService;
         this.stockPosting = stockPosting;
+        this.txnDate = txnDate;
     }
     async save(rules, dto, hooks) {
         const { header } = dto;
@@ -72,6 +76,15 @@ let StockVoucherService = class StockVoucherService {
                 const existing = await this.loadForWrite(tx, rules, header.svhId, header.accYear, header.companyId, header.branchId);
                 this.assertDraft(rules, existing);
             }
+            await this.assertTxnDate(tx, rules, {
+                companyId: header.companyId,
+                branchId: header.branchId,
+                accYear: header.accYear,
+                docDate: header.docDate,
+                userId: actor,
+                mode: 'NEW',
+                lines: dto.lines,
+            });
             if (rules.allowsCount && header.freezeStock && header.freezeFrom && header.freezeTo) {
                 await this.assertFreezeNotHeld(tx, header);
             }
@@ -335,7 +348,7 @@ let StockVoucherService = class StockVoucherService {
             errors.push({ field: 'lines', code: stock_error_codes_1.StockErrorCode.LINES_REQUIRED, message: 'A document must have at least one line.' });
         }
         const dateYear = accYearOfDate(header.docDate);
-        if (dateYear !== header.accYear.trim()) {
+        if (!rules.txnDateKind && dateYear !== header.accYear.trim()) {
             errors.push({
                 field: 'docDate',
                 code: stock_error_codes_1.StockErrorCode.DOC_DATE_OUTSIDE_YEAR,
@@ -1313,7 +1326,7 @@ let StockVoucherService = class StockVoucherService {
     holdingKey(lotId, godownId, bucket) {
         return `${lotId ?? ''}|${godownId}|${bucket ?? 'SALEABLE'}`;
     }
-    async list(rules, query) {
+    async list(rules, query, scope = client_1.Prisma.empty) {
         const limit = this.clamp(query.limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT);
         const offset = Math.max(query.offset ?? 0, 0);
         const rows = await this.prisma.$queryRaw `
@@ -1354,6 +1367,7 @@ let StockVoucherService = class StockVoucherService {
          AND svh.svh_acc_year     = ${query.accYear}::bpchar
          AND svh.svh_voucher_type = ${rules.voucherType}
          AND svh.svh_is_deleted   = false
+         ${scope}
          AND (${query.status ?? null}::varchar IS NULL OR svh.svh_status = ${query.status ?? null}::varchar)
          AND (${query.fromDate ?? null}::date IS NULL OR svh.svh_doc_date >= ${query.fromDate ?? null}::date)
          AND (${query.toDate ?? null}::date   IS NULL OR svh.svh_doc_date <= ${query.toDate ?? null}::date)
@@ -1518,6 +1532,7 @@ let StockVoucherService = class StockVoucherService {
              itm.item_code,
              itm.item_name_en AS item_name,
              unt.unit_name,
+             unt.unit_decimal_count,
              svi.svi_uom_id,
              svi.svi_base_uom_id,
              svi.svi_to_base_factor,
@@ -1984,6 +1999,15 @@ let StockVoucherService = class StockVoucherService {
             const locked = await this.loadForWrite(tx, rules, svhId, accYear, companyId, branchId);
             this.assertDraft(rules, locked);
             this.assertDocDateInYear(rules, locked.docDate, accYear);
+            await this.assertTxnDate(tx, rules, {
+                companyId,
+                branchId,
+                accYear,
+                docDate: locked.docDate,
+                userId: actor,
+                mode: 'NEW',
+                lines: rules.txnDateKind ? await this.storedLineMfgDates(tx, svhId, accYear) : undefined,
+            });
             await this.lockForPreflight(tx, rules, svhId, accYear);
             await beforePost?.(tx, svhId);
             await this.assertPostable(rules, svhId, accYear, companyId, branchId, tx);
@@ -2081,6 +2105,16 @@ let StockVoucherService = class StockVoucherService {
         }
         const cancelledOn = new Date();
         const rowsReversed = await this.prisma.$transaction(async (tx) => {
+            if (rules.txnDateKind && !isDraft) {
+                await this.assertTxnDate(tx, rules, {
+                    companyId,
+                    branchId,
+                    accYear,
+                    docDate: existing.svhDocDate.toISOString().slice(0, 10),
+                    userId: actor,
+                    mode: 'CANCEL',
+                });
+            }
             let reversed;
             if (isDraft) {
                 reversed = await (0, stock_voucher_posting_helper_1.cancelDraftVoucher)(tx, {
@@ -2649,7 +2683,71 @@ let StockVoucherService = class StockVoucherService {
         }
         await (0, stock_voucher_posting_helper_1.lockVoucherItems)(tx, svhId, accYear);
     }
+    async assertTxnDate(client, rules, c) {
+        const refusals = await this.txnDateRefusals(client, rules, c);
+        if (refusals.length > 0) {
+            (0, txn_date_errors_1.throwTxnDate)(refusals);
+        }
+    }
+    async txnDateRefusals(client, rules, c) {
+        if (!rules.txnDateKind) {
+            return [];
+        }
+        const docDate = c.docDate.slice(0, 10);
+        const out = (await this.txnDate.checkDocDate(client, {
+            companyId: c.companyId,
+            branchId: c.branchId,
+            accYear: c.accYear.trim(),
+            docDate,
+            field: 'docDate',
+            userId: c.userId,
+            kind: rules.txnDateKind,
+            mode: c.mode,
+            storedDate: c.mode === 'CANCEL' ? docDate : null,
+        })).filter((r) => !r.warning);
+        if (c.mode !== 'CANCEL') {
+            (c.lines ?? []).forEach((line, index) => {
+                out.push(...this.txnDate.checkPartyDate({ docDate, partyDate: line.mfgDate?.slice(0, 10) ?? null, field: `lines.${index}.mfgDate`, label: 'mfg date' }));
+            });
+        }
+        return out;
+    }
+    async storedLineMfgDates(client, svhId, accYear) {
+        const rows = await client.$queryRaw `
+      SELECT svi_id, svi_line_no AS line_no, to_char(svi_mfg_date, 'YYYY-MM-DD') AS mfg
+        FROM stock.stock_voucher_item
+       WHERE svi_voucher_id = ${svhId}::uuid AND svi_acc_year = ${accYear}::bpchar AND svi_is_deleted = false
+       ORDER BY svi_line_no, svi_split_no`;
+        return rows.map((r) => ({ sviId: r.svi_id, lineNo: Number(r.line_no), mfgDate: r.mfg }));
+    }
+    async validateDates(rules, svhId, accYear, companyId, branchId) {
+        if (!rules.txnDateKind) {
+            return [];
+        }
+        const head = await this.loadHeaderOrThrow(rules, svhId, accYear, companyId, branchId);
+        if (head.svhStatus !== 'DRAFT') {
+            return [];
+        }
+        const lines = await this.storedLineMfgDates(this.prisma, svhId, accYear);
+        const refusals = await this.txnDateRefusals(this.prisma, rules, {
+            companyId,
+            branchId,
+            accYear,
+            docDate: head.svhDocDate.toISOString().slice(0, 10),
+            userId: this.actorOf(undefined),
+            mode: 'NEW',
+            lines,
+        });
+        return refusals.map((r) => {
+            const m = /^lines\.(\d+)\./.exec(r.field);
+            const line = m ? lines[Number(m[1])] : undefined;
+            return line ? { ...r, lineNo: line.lineNo, sviId: line.sviId } : r;
+        });
+    }
     assertDocDateInYear(rules, docDate, accYear) {
+        if (rules.txnDateKind) {
+            return;
+        }
         const dateYear = accYearOfDate(docDate);
         if (dateYear !== accYear.trim()) {
             (0, module_service_utils_1.throwStockUnprocessable)(`This ${rules.displayName.toLowerCase()} cannot be posted`, [
@@ -2721,6 +2819,7 @@ let StockVoucherService = class StockVoucherService {
                 svhCompanyId: true,
                 svhBranchId: true,
                 svhToBranchId: true,
+                svhDocDate: true,
                 svhTenantId: true,
                 svhDeviceId: true,
                 svhSessionId: true,
@@ -2838,6 +2937,7 @@ let StockVoucherService = class StockVoucherService {
             itemCode: row.item_code,
             itemName: row.item_name,
             unitName: row.unit_name,
+            unitDecimalCount: row.unit_decimal_count ?? null,
             uomId: row.svi_uom_id,
             baseUomId: row.svi_base_uom_id,
             toBaseFactor: (0, module_service_utils_1.toNumber)(row.svi_to_base_factor),
@@ -3002,7 +3102,8 @@ exports.StockVoucherService = StockVoucherService = __decorate([
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         audit_log_service_1.AuditLogService,
         request_context_service_1.RequestContextService,
-        stock_posting_service_1.StockPostingService])
+        stock_posting_service_1.StockPostingService,
+        txn_date_service_1.TxnDateService])
 ], StockVoucherService);
 function accYearOfDate(date) {
     const [year, month] = date.split('-').map(Number);

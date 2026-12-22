@@ -5,7 +5,13 @@ import { RequestContextService } from "../../../common/request-context/request-c
 import { PrismaService } from "../../../database/prisma/prisma.service";
 import { StockPostingService } from "../../stocks/posting/stock-posting.service";
 import { PurchaseAllocDto } from '../invoice/dto/save-purchase-invoice.dto';
+import { TxnDateService } from "../../txn-date/txn-date.service";
 export declare const SHORTAGE_MENU_ID = 195;
+export declare const SHR_DATE_FIELD: {
+    readonly DOC: "header.docDate";
+    readonly EVENT: "docDate";
+    readonly EVENT_CN: "cnDate";
+};
 export declare const SHORTAGE_CLAIM_SETTLE_DOC = "SHORTAGE_CLAIM_SETTLEMENT";
 export declare function nextShortageCloseRef(prefix: string, taken: string[]): string;
 export declare const SHORTAGE_CLAIM_ACTIONS: readonly ["CREDIT", "SHORT_SETTLED", "REJECTED"];
@@ -106,7 +112,11 @@ export declare class PurchaseShortageService {
     private readonly ctx;
     private readonly vouchers;
     private readonly stockPosting;
-    constructor(prisma: PrismaService, ctx: RequestContextService, vouchers: VoucherPostingService, stockPosting: StockPostingService);
+    private readonly txnDate;
+    constructor(prisma: PrismaService, ctx: RequestContextService, vouchers: VoucherPostingService, stockPosting: StockPostingService, txnDate: TxnDateService);
+    private shortageSources;
+    private lockedDraft;
+    private assertStoredDraftDates;
     private actor;
     private rules;
     private facts;

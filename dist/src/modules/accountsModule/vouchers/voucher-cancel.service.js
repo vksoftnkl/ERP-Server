@@ -21,6 +21,7 @@ const voucher_posting_service_1 = require("../../../common/posting/voucher-posti
 const txn_status_log_helper_1 = require("../../../common/txn-status-log/txn-status-log.helper");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
 const receipt_guards_1 = require("../receipt/receipt.guards");
+const business_day_1 = require("../../txn-date/business-day");
 const receipt_cheque_links_1 = require("../receipt/receipt-cheque-links");
 const bill_balance_recompute_service_1 = require("../billBalance/bill-balance-recompute.service");
 const voucher_billwise_helper_1 = require("./voucher-billwise.helper");
@@ -105,19 +106,22 @@ let VoucherCancelService = class VoucherCancelService {
                     date: v.avhVoucherDate,
                 })),
             ];
-            const today = new Date().toISOString().slice(0, 10);
+            const today = await (0, business_day_1.businessTodayFor)(tx, {
+                companyId: stored.avh_company_id,
+                branchId: stored.avh_branch_id,
+            });
+            const lock = await (0, business_day_1.readBooksLockDate)(tx, stored.avh_company_id);
             for (const v of vouchers) {
                 const [fy] = await tx.$queryRaw `
-          SELECT fy_status, fy_lock_date FROM public.fiscal_years
+          SELECT fy_status FROM public.fiscal_years
            WHERE comp_id = ${stored.avh_company_id}::uuid AND fy_year_name = ${v.accYear}::char(9)
              AND is_deleted = false LIMIT 1`;
                 if (fy && fy.fy_status.trim().toUpperCase() !== 'OPEN') {
                     (0, vouchers_errors_1.throwRefused)(`Accounting year ${v.accYear} is ${fy.fy_status.trim()}`, vouchers_errors_1.VCH.YEAR_CLOSED, 'accYear');
                 }
-                const lock = fy?.fy_lock_date ? fy.fy_lock_date.toISOString().slice(0, 10) : null;
                 const voucherDate = v.date.toISOString().slice(0, 10);
                 if (lock && (today <= lock || voucherDate <= lock)) {
-                    (0, vouchers_errors_1.throwRefused)(`${v.accYear} is locked up to ${lock}`, vouchers_errors_1.VCH.PERIOD_LOCKED, 'voucherId');
+                    (0, vouchers_errors_1.throwRefused)(`The books are locked up to ${lock}`, vouchers_errors_1.VCH.PERIOD_LOCKED, 'voucherId');
                 }
                 await (0, receipt_guards_1.assertVoucherPartitionExists)(tx, v.accYear, 'accYear');
             }

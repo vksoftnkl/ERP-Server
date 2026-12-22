@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ListBatchPrefixQueryDto = void 0;
+exports.ListBatchPrefixQueryDto = exports.BATCH_PREFIX_LIST_MAX_PAGE = void 0;
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
 const swagger_1 = require("@nestjs/swagger");
@@ -20,6 +20,7 @@ const toOptionalNumber = (value) => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : value;
 };
+exports.BATCH_PREFIX_LIST_MAX_PAGE = 1_000_000;
 class ListBatchPrefixQueryDto {
     search;
     page;
@@ -33,11 +34,12 @@ __decorate([
     __metadata("design:type", String)
 ], ListBatchPrefixQueryDto.prototype, "search", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ minimum: 1, default: 1 }),
+    (0, swagger_1.ApiPropertyOptional)({ minimum: 1, maximum: exports.BATCH_PREFIX_LIST_MAX_PAGE, default: 1 }),
     (0, class_validator_1.IsOptional)(),
     (0, class_transformer_1.Transform)(({ value }) => toOptionalNumber(value)),
     (0, class_validator_1.IsInt)(),
     (0, class_validator_1.Min)(1),
+    (0, class_validator_1.Max)(exports.BATCH_PREFIX_LIST_MAX_PAGE),
     __metadata("design:type", Number)
 ], ListBatchPrefixQueryDto.prototype, "page", void 0);
 __decorate([

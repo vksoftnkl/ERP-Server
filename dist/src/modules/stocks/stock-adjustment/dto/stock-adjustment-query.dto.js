@@ -9,12 +9,13 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PickStockQueryDto = exports.CancelStockAdjustmentDto = exports.StockAdjustmentRefDto = exports.StockAdjustmentRefQueryDto = exports.StockAdjustmentScopeQueryDto = void 0;
+exports.PickStockQueryDto = exports.CancelStockAdjustmentDto = exports.StockAdjustmentRefDto = exports.StockAdjustmentRefQueryDto = exports.StockAdjustmentScopeQueryDto = exports.PICK_STOCK_MENU_IDS = void 0;
 const swagger_1 = require("@nestjs/swagger");
 const class_validator_1 = require("class-validator");
 const dtoDecorators_1 = require("../../../../common/dto/dtoDecorators");
 const stock_voucher_types_1 = require("../../stock-voucher/types/stock-voucher.types");
 const ACC_YEAR_PATTERN = /^\d{4}-\d{4}$/;
+exports.PICK_STOCK_MENU_IDS = [264, 41, 192];
 class StockAdjustmentScopeQueryDto {
     companyId;
     branchId;
@@ -99,6 +100,7 @@ class PickStockQueryDto {
     search;
     batchNo;
     limit;
+    menuId;
 }
 exports.PickStockQueryDto = PickStockQueryDto;
 __decorate([
@@ -148,4 +150,16 @@ __decorate([
     (0, dtoDecorators_1.OptionalInteger)(1, 1000),
     __metadata("design:type", Number)
 ], PickStockQueryDto.prototype, "limit", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        enum: exports.PICK_STOCK_MENU_IDS,
+        default: 264,
+        description: 'The screen asking, whose View right the picker is judged on (GT-J07 / BO-I06, 13-12): 264 Stock Adjustment (the default, absent), 41 Godown Transfer, 192 Branch Outward. Any other value is 400 VALIDATION_IS_IN. A refusal is 403 ADJ_RIGHT_VIEW on 264, TRF_RIGHT_VIEW on 41 / 192, naming the menu.',
+    }),
+    (0, dtoDecorators_1.OptionalInteger)(),
+    (0, class_validator_1.IsIn)(exports.PICK_STOCK_MENU_IDS, {
+        message: `menuId must be one of ${exports.PICK_STOCK_MENU_IDS.join(', ')} (Stock Adjustment, Godown Transfer, Branch Outward)`,
+    }),
+    __metadata("design:type", Number)
+], PickStockQueryDto.prototype, "menuId", void 0);
 //# sourceMappingURL=stock-adjustment-query.dto.js.map

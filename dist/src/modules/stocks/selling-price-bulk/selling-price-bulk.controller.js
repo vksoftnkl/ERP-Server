@@ -135,7 +135,9 @@ __decorate([
     (0, swagger_1.ApiBadRequestResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto }),
     (0, swagger_1.ApiForbiddenResponse)({
         type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto,
-        description: 'STOCK_PRICE_RIGHT_EDIT (no Edit on menu 30) · STOCK_PRICE_BRANCH_HQ_ONLY.',
+        description: 'STOCK_PRICE_RIGHT_EDIT (no Edit on menu 30) · AUTH_COMPANY_NOT_ALLOWED (field companyId: not ' +
+            'the company this login works in — CSP test fixes S3, 2026-12-03) · AUTH_BRANCH_NOT_ALLOWED ' +
+            '(field branchId: not a branch of that company, S3b) · STOCK_PRICE_BRANCH_HQ_ONLY.',
     }),
     __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
@@ -163,7 +165,8 @@ __decorate([
     (0, swagger_1.ApiBadRequestResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto }),
     (0, swagger_1.ApiForbiddenResponse)({
         type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto,
-        description: 'STOCK_PRICE_RIGHT_EDIT · PUR_RIGHT_VIEW · STOCK_PRICE_BRANCH_HQ_ONLY.',
+        description: 'STOCK_PRICE_RIGHT_EDIT · PUR_RIGHT_VIEW · AUTH_COMPANY_NOT_ALLOWED (field companyId, S3) · ' +
+            'AUTH_BRANCH_NOT_ALLOWED (field branchId, S3b) · STOCK_PRICE_BRANCH_HQ_ONLY.',
     }),
     (0, swagger_1.ApiNotFoundResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto, description: 'STOCK_PRICE_BILL_NOT_FOUND.' }),
     (0, swagger_1.ApiUnprocessableEntityResponse)({
@@ -195,8 +198,9 @@ __decorate([
     (0, swagger_1.ApiNotFoundResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto }),
     (0, swagger_1.ApiForbiddenResponse)({
         type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto,
-        description: 'P1: STOCK_PRICE_RIGHT_EDIT (no Edit on menu 30) · STOCK_PRICE_BRANCH_HQ_ONLY (another ' +
-            'branch, not head office).',
+        description: 'P1: STOCK_PRICE_RIGHT_EDIT (no Edit on menu 30) · AUTH_COMPANY_NOT_ALLOWED (field ' +
+            'companyId, S3) · AUTH_BRANCH_NOT_ALLOWED (field branchId, S3b) · STOCK_PRICE_BRANCH_HQ_ONLY ' +
+            '(another branch, not head office).',
     }),
     __param(0, (0, common_1.Param)()),
     __param(1, (0, common_1.Query)()),
@@ -219,19 +223,29 @@ __decorate([
             "price are blanked by the item's stock track policy first, so a row with neither is the " +
             'headline, saved by the same statements. Two rows naming one bucket at one scope are a ' +
             '422. Missing attributes of a new bucket row (godown, cess, loading, freight, loyalty) ' +
-            'are copied from the headline.',
+            'are copied from the headline. CSP test fixes (owner 2026-12-03): the body company must be ' +
+            'the one this login works in (403 AUTH_COMPANY_NOT_ALLOWED, S3) and the body branch one of ' +
+            'its branches (403 AUTH_BRANCH_NOT_ALLOWED, S3b); every level sent needs a ' +
+            'price above 0 (422 STOCK_PRICE_ZERO, field rows.<lineNo>.levels.<level>.price) and every ' +
+            'row a level (422 STOCK_PRICE_NO_LEVELS, field rows.<lineNo>.levels) — S1; a level above a ' +
+            "plain line's MRP (the maxPrice sent, else the stored one) is 422 STOCK_PRICE_ABOVE_MRP " +
+            'rule TYPED_MRP unless inventory.skip_mrp — S2. All three also on a scheduled save, the ' +
+            'Ctrl+R popup (originMenuId) and the purchase view (fromPurchase).',
     }),
     (0, swagger_1.ApiOkResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceSaveSuccessDto }),
     (0, swagger_1.ApiBadRequestResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto }),
     (0, swagger_1.ApiForbiddenResponse)({
         type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto,
-        description: "STOCK_PRICE_RIGHT_EDIT · STOCK_PRICE_BRANCH_HQ_ONLY (branchId not the login's own, not " +
+        description: 'STOCK_PRICE_RIGHT_EDIT · AUTH_COMPANY_NOT_ALLOWED (field companyId: not the company this ' +
+            "login works in, S3) · AUTH_BRANCH_NOT_ALLOWED (field branchId: not a branch of that company, " +
+            "S3b) · STOCK_PRICE_BRANCH_HQ_ONLY (branchId not the login's own, not " +
             'head office) · STOCK_PRICE_CHAIN_HQ_ONLY (scope or rows[].scope CHAIN from a caller whose ' +
             'user type is not HQ; never downgraded silently).',
     }),
     (0, swagger_1.ApiUnprocessableEntityResponse)({
         type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto,
-        description: 'STOCK_PRICE_ABOVE_MRP · STOCK_PRICE_BELOW_MIN · STOCK_PRICE_BELOW_COST under restrict ' +
+        description: 'STOCK_PRICE_ZERO · STOCK_PRICE_NO_LEVELS (S1) · STOCK_PRICE_ABOVE_MRP (an MRP line; rule ' +
+            'TYPED_MRP: a plain line above its MRP, S2) · STOCK_PRICE_BELOW_MIN · STOCK_PRICE_BELOW_COST under restrict ' +
             '(rule LINE_COST / STOCK_COST / BRANCHES, params) · STOCK_PRICE_LINE_EXISTS (isNew on a ' +
             'key already lined; params unit, mrp, branch, n; existingIpmId) · ' +
             'STOCK_PRICE_BUCKET_MRP_ZERO (isNew on an MRP item without an MRP) · ' +
@@ -259,7 +273,9 @@ __decorate([
             'reason "Back to all branches", one audit row each — so the branch reads the All ' +
             'branches price again. A stale ipmId (the item card rewrote the line) finds the live ' +
             'line by its key. Needs Edit AND Delete on menu 30 (403 STOCK_PRICE_RIGHT_EDIT / ' +
-            'STOCK_PRICE_RIGHT_DELETE); a store user for his own branch only (403 ' +
+            'STOCK_PRICE_RIGHT_DELETE); the company this login works in only (403 ' +
+            'AUTH_COMPANY_NOT_ALLOWED, S3) and its branches (403 AUTH_BRANCH_NOT_ALLOWED, S3b); a store ' +
+            'user for his own branch only (403 ' +
             'STOCK_PRICE_BRANCH_HQ_ONLY). 422 STOCK_PRICE_BACK_NOT_OWN on an All branches line (or ' +
             "another branch's line); 422 STOCK_PRICE_BACK_NOTHING_LEFT when no All branches line " +
             'of the key and no headline would price the unit there (params item, unit, branch); 404 ' +
@@ -287,10 +303,14 @@ __decorate([
             'effectiveTo and previous: the prices of the row it replaces — the row of the same ' +
             'key ending the day before, else what priced the bucket at this branch that day — ' +
             'so the screen can show "110 → 118 from 23-10". Levels use the tax in force on the ' +
-            "day the row starts; stock and cost are today's. itemId narrows to one item.",
+            "day the row starts; stock and cost are today's. itemId narrows to one item. Edit on menu " +
+            '30 (403 STOCK_PRICE_RIGHT_EDIT); the company this login works in only (403 ' +
+            'AUTH_COMPANY_NOT_ALLOWED, field companyId, S3) and its branches (403 AUTH_BRANCH_NOT_ALLOWED, ' +
+            'field branchId, S3b); another branch is head office only.',
     }),
     (0, swagger_1.ApiOkResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceScheduleSuccessDto }),
     (0, swagger_1.ApiBadRequestResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto }),
+    (0, swagger_1.ApiForbiddenResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto }),
     __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [price_schedule_query_dto_1.PriceScheduleQueryDto]),
@@ -305,7 +325,11 @@ __decorate([
             "started) the cancelled row's end back, so the price in force today simply carries on. " +
             'Both writes are audited like a price save. 409 STOCK_PRICE_SCHEDULE_STARTED when the ' +
             'row is already in force; 404 STOCK_PRICE_SCHEDULE_NOT_FOUND when there is no live row; ' +
-            '403 STOCK_PRICE_CHAIN_HQ_ONLY for a chain row from a non-HQ caller.',
+            '403 STOCK_PRICE_CHAIN_HQ_ONLY for a chain row from a non-HQ caller; 403 ' +
+            'AUTH_COMPANY_NOT_ALLOWED (field usrCompanyId) for a login working in no company. A row of ' +
+            'another company, or at a branch of another company (a shared row too), answers the same ' +
+            '404 STOCK_PRICE_SCHEDULE_NOT_FOUND as an id with no row (CSP review R3 / R7); a row every ' +
+            'company reads, at no branch or one of this company, may be cancelled.',
     }),
     (0, swagger_1.ApiOkResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceScheduleCancelSuccessDto }),
     (0, swagger_1.ApiForbiddenResponse)({ type: selling_price_bulk_response_dto_1.SellingPriceErrorResponseDto }),

@@ -22,6 +22,7 @@ export declare const ACC: {
     readonly ROLE_UNMAPPED: "ACC_ROLE_UNMAPPED";
     readonly OTHER_LINE_UNFUNDED: "ACC_OTHER_LINE_UNFUNDED";
     readonly INVALID: "ACC_INVALID";
+    readonly NO_LINES: "ACC_NO_LINES";
     readonly CHEQUE_BACKDATED: "ACC_CHEQUE_BACKDATED";
     readonly BOOK_NOT_USABLE: "ACC_BOOK_NOT_USABLE";
     readonly PARTY_IS_CASH: "ACC_PARTY_IS_CASH";

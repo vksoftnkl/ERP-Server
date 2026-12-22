@@ -933,6 +933,7 @@ let PrintTemplateService = class PrintTemplateService {
                 ptdSourceKind: effective.ptdSourceKind,
                 ptdProviderCode: effective.ptdProviderCode,
                 ptdSql: effective.ptdSql,
+                ptdRequiresCompany: typeof plan.row.ptdRequiresCompany === 'boolean' ? plan.row.ptdRequiresCompany : true,
                 ptdParentNo: effective.ptdParentNo,
                 ptdLinkFields: effective.ptdLinkFields,
                 ptdRowLimit: effective.ptdRowLimit,
@@ -970,6 +971,8 @@ let PrintTemplateService = class PrintTemplateService {
             data.ptdProviderCode = effective.ptdProviderCode;
         if ((0, module_service_utils_1.isPresentField)(row, 'ptdSql'))
             data.ptdSql = effective.ptdSql;
+        if (typeof row.ptdRequiresCompany === 'boolean')
+            data.ptdRequiresCompany = row.ptdRequiresCompany;
         if ((0, module_service_utils_1.isPresentField)(row, 'ptdParentNo'))
             data.ptdParentNo = effective.ptdParentNo;
         if ((0, module_service_utils_1.isPresentField)(row, 'ptdLinkFields'))

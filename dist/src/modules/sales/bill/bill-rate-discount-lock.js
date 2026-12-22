@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.RATE_TOLERANCE = void 0;
 exports.lineDiscountBase = lineDiscountBase;
 exports.priorOf = priorOf;
+exports.rateKeptOnNewQty = rateKeptOnNewQty;
 exports.linesNeedingNormal = linesNeedingNormal;
 exports.judgeRateDiscount = judgeRateDiscount;
 exports.readRateLockUser = readRateLockUser;
@@ -27,6 +28,7 @@ const HUNDRED = new client_1.Prisma.Decimal(100);
 exports.RATE_TOLERANCE = new client_1.Prisma.Decimal('0.01');
 const PAISA = new client_1.Prisma.Decimal('0.01');
 const RELATIVE_TOLERANCE = new client_1.Prisma.Decimal('0.0001');
+const QTY_TOLERANCE = new client_1.Prisma.Decimal('0.0001');
 const dec = (v) => {
     if (v === null || v === undefined || v === '') {
         return ZERO;
@@ -68,6 +70,14 @@ function priorOf(line, prior) {
     const found = byId ?? prior.find((p) => p.lineNo === line.lineNo && p.itemId === line.itemId);
     return found && found.itemId === line.itemId && found.unitId === line.unitId ? found : null;
 }
+function rateKept(line, prior) {
+    return !!prior && line.rate.minus(prior.rate).abs().lte(exports.RATE_TOLERANCE);
+}
+function rateKeptOnNewQty(line, prior) {
+    return (rateKept(line, prior) &&
+        (line.billQty.minus(prior.billQty).abs().gt(QTY_TOLERANCE) ||
+            line.netQty.minus(prior.netQty).abs().gt(QTY_TOLERANCE)));
+}
 function levelChanged(user, line, prior, allowedLevels) {
     return (!user.editRate &&
         !line.isPromo &&
@@ -82,9 +92,7 @@ function linesNeedingNormal(user, input, allowedLevels = new Set()) {
             return;
         }
         const prior = priorOf(line, input.priorLines);
-        const rateChanged = !user.editRate &&
-            !line.isPromo &&
-            !(prior && line.rate.minus(prior.rate).abs().lte(exports.RATE_TOLERANCE));
+        const rateChanged = !user.editRate && !line.isPromo && (!rateKept(line, prior) || rateKeptOnNewQty(line, prior));
         const base = lineDiscountBase(line, input.header.discAlterBase);
         const disc = lineDisc(line);
         const discChanged = disc.gt(amountTolerance(base)) &&
@@ -128,16 +136,28 @@ function judgeRateDiscount(user, input, normals, chargeRules, allowedLevels = ne
                 line: line.lineNo,
             });
         }
-        if (!user.editRate &&
+        const near = (r) => line.rate.minus(r).abs().lte(exports.RATE_TOLERANCE);
+        const offRates = !user.editRate &&
             !line.isPromo &&
-            !(prior && line.rate.minus(prior.rate).abs().lte(exports.RATE_TOLERANCE)) &&
             normal &&
             !normal.skipRate &&
             normal.rates.length > 0 &&
-            !normal.rates.some((r) => line.rate.minus(r).abs().lte(exports.RATE_TOLERANCE))) {
+            !normal.rates.some(near);
+        if (offRates && !rateKept(line, prior)) {
             refusals.push({
                 code: posting_types_1.SALES_ERROR_CODES.RATE_CHANGE_NOT_ALLOWED,
                 message: `Line ${line.lineNo}: you may not change the rate (${line.rate.toString()})`,
+                field: 'items',
+                line: line.lineNo,
+            });
+        }
+        else if (offRates &&
+            rateKeptOnNewQty(line, prior) &&
+            (normal.priorSlabRates ?? []).some(near)) {
+            refusals.push({
+                code: posting_types_1.SALES_ERROR_CODES.RATE_CHANGE_NOT_ALLOWED,
+                message: `Line ${line.lineNo}: the qty ${line.billQty.toString()} does not reach the slab ` +
+                    `rate ${line.rate.toString()}; the rate must be the item's`,
                 field: 'items',
                 line: line.lineNo,
             });
@@ -327,7 +347,7 @@ async function sourceFactsOf(client, lines) {
         },
     ]));
 }
-async function readLineNormals(client, header, lines, indexes, qtyPriceSetting) {
+async function readLineNormals(client, header, lines, indexes, qtyPriceSetting, priorLines = []) {
     const out = new Map();
     if (!indexes.length) {
         return out;
@@ -373,23 +393,34 @@ async function readLineNormals(client, header, lines, indexes, qtyPriceSetting) 
                 if (!basePrice.equals(sales) && basePrice.gt(0)) {
                     normal.rates.push(basePrice);
                 }
-                const slabs = await (0, sale_line_price_1.rankedQtySlabs)(client, {
-                    itemId: line.itemId,
-                    iucId: answer.rate.itemUnitConversion.iucId,
-                    companyId: header.companyId,
-                    branchId: header.branchId,
-                    partyId: header.custId,
-                    priceLevel: line.priceLevel,
-                    onDate: header.billDate,
-                }, qtyPriceSetting);
-                for (const qty of [line.billQty, line.netQty]) {
+                const slabs = answer.priceFromLot
+                    ? []
+                    : await (0, sale_line_price_1.rankedQtySlabs)(client, {
+                        itemId: line.itemId,
+                        iucId: answer.rate.itemUnitConversion.iucId,
+                        companyId: header.companyId,
+                        branchId: header.branchId,
+                        partyId: header.custId,
+                        priceLevel: line.priceLevel,
+                        onDate: header.billDate,
+                    }, qtyPriceSetting);
+                const slabRateAt = (qty) => {
                     const slab = slabs.length ? (0, qty_slab_rules_1.pickSlab)(slabs, qty) : null;
-                    const slabRate = slab
+                    return slab
                         ? (0, qty_slab_rules_1.slabLineRate)(sales, slab, { inclTax: line.isTaxIncl, taxPerc: line.taxPerc })
                         : null;
+                };
+                for (const qty of [line.billQty, line.netQty]) {
+                    const slabRate = slabRateAt(qty);
                     if (slabRate) {
                         normal.rates.push(slabRate);
                     }
+                }
+                const prior = priorLines.length ? priorOf(line, priorLines) : null;
+                if (prior && rateKeptOnNewQty(line, prior)) {
+                    normal.priorSlabRates = [prior.billQty, prior.netQty]
+                        .map(slabRateAt)
+                        .filter((r) => r !== null);
                 }
             }
             else if (!source) {
@@ -460,7 +491,7 @@ async function rateDiscountRefusalsFor(client, user, input, options = {}) {
         : await readAllowedLevels(client, input.header, options.defaultPriceLevel);
     const indexes = linesNeedingNormal(user, input, allowedLevels);
     const [normals, chargeRules, sourceCharges] = await Promise.all([
-        readLineNormals(client, input.header, input.lines, indexes, options.qtyPriceSetting),
+        readLineNormals(client, input.header, input.lines, indexes, options.qtyPriceSetting, input.priorLines),
         readChargeRules(client, input.charges),
         readSourceCharges(client, input.charges),
     ]);

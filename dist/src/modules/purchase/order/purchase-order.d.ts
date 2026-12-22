@@ -4,7 +4,11 @@ import { PrismaService } from "../../../database/prisma/prisma.service";
 import { AuditLogService } from "../../audit-log/audit-log.service";
 import { PurchaseChargeDto } from '../invoice/dto/save-purchase-invoice.dto';
 import { type PurErrorDetail } from '../common/purchase.errors';
+import { TxnDateService } from "../../txn-date/txn-date.service";
 export declare const PURCHASE_ORDER_MENU_ID = 23;
+export declare const PO_DATE_FIELD: {
+    readonly DOC: "header.docDate";
+};
 export declare class PurchaseOrderLineDto {
     lineNo: number;
     itemId: string;
@@ -77,8 +81,8 @@ export declare class PendingPoLinesQueryDto {
     supplierId: string;
 }
 type Db = Prisma.TransactionClient | PrismaService;
-export declare function poLineStatus(qty: Prisma.Decimal, received: Prisma.Decimal, shortClosed: Prisma.Decimal): "PART" | "OPEN" | "DONE" | "SHORT_CLOSED";
-export declare function poDocStatus(status: string, approval: string, lineStatuses: string[]): "DRAFT" | "CLOSED" | "RECEIVED" | "CANCELLED" | "CONFIRMED" | "AWAITING_APPROVAL" | "NOT_APPROVED" | "PART_RECEIVED";
+export declare function poLineStatus(qty: Prisma.Decimal, received: Prisma.Decimal, shortClosed: Prisma.Decimal): "OPEN" | "DONE" | "SHORT_CLOSED" | "PART";
+export declare function poDocStatus(status: string, approval: string, lineStatuses: string[]): "CLOSED" | "RECEIVED" | "CANCELLED" | "DRAFT" | "AWAITING_APPROVAL" | "NOT_APPROVED" | "PART_RECEIVED" | "CONFIRMED";
 export declare function poApprovalStatus(a: {
     limit: Prisma.Decimal;
     goods: {
@@ -119,7 +123,8 @@ export declare class PurchaseOrderService {
     private readonly prisma;
     private readonly ctx;
     private readonly audit;
-    constructor(prisma: PrismaService, ctx: RequestContextService, audit: AuditLogService);
+    private readonly txnDate;
+    constructor(prisma: PrismaService, ctx: RequestContextService, audit: AuditLogService, txnDate: TxnDateService);
     private actor;
     private compute;
     private agentOf;
@@ -186,6 +191,7 @@ export declare class PurchaseOrderService {
             amount: string;
             landedValue: string;
         };
+        refusals: import("../invoice/purchase-invoice-checks").PurIssue[];
     }>;
     save(dto: SavePurchaseOrderDto): Promise<{
         header: Record<string, unknown>;
@@ -366,6 +372,7 @@ export declare class PurchaseOrderController {
                 amount: string;
                 landedValue: string;
             };
+            refusals: import("../invoice/purchase-invoice-checks").PurIssue[];
         };
     }>;
     get(q: PurchaseOrderRefDto): Promise<{

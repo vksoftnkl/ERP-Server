@@ -1,6 +1,8 @@
 import { PrismaService } from "../../../database/prisma/prisma.service";
+import { PackLabelChecks } from './pack-label-checks';
 import { PrintTemplateAssignmentService } from '../print-template-assignment/print-template-assignment.service';
 import { DatasetRunnerService } from './data/dataset-runner.service';
+import { LabelRunBinds } from './data/label-sql-binds';
 import { LabelSheetSpec } from './engine/label/label-sheet';
 import { OutputMode, TemplateDefinition } from './definition/template-definition.schema';
 import { LayoutEngine } from './engine/layout/layout.engine';
@@ -43,6 +45,8 @@ export interface RecordPrintRequest {
 export interface LabelRunRow {
     readonly row: Record<string, unknown>;
     readonly labels: number;
+    readonly lineNo?: number;
+    readonly binds?: LabelRunBinds;
 }
 export interface LabelRenderRequest {
     readonly versionId: string;
@@ -53,6 +57,8 @@ export interface LabelRenderRequest {
     readonly body?: Record<string, unknown>;
     readonly singleLabel?: boolean;
     readonly bands?: TemplateDefinition['bands'];
+    readonly packChecks?: boolean;
+    readonly params?: Record<string, unknown>;
 }
 export interface LabelRenderOutcome extends RenderOutcome {
     readonly labelCount: number;
@@ -76,13 +82,23 @@ export declare class PrintRenderService {
     private readonly assignments;
     private readonly printLog;
     private readonly layout;
+    private readonly packChecks?;
     private readonly logger;
     private readonly renderers;
     private readonly pdfRenderer;
-    constructor(prisma: PrismaService, datasetRunner: DatasetRunnerService, assignments: PrintTemplateAssignmentService, printLog: PrintLogService, layout: LayoutEngine, pdf: PdfKitRenderer, escpos: EscPosRenderer, escp: EscPRenderer);
+    constructor(prisma: PrismaService, datasetRunner: DatasetRunnerService, assignments: PrintTemplateAssignmentService, printLog: PrintLogService, layout: LayoutEngine, pdf: PdfKitRenderer, escpos: EscPosRenderer, escp: EscPRenderer, packChecks?: PackLabelChecks | undefined);
     preview(request: PreviewRequest): Promise<RenderOutcome>;
     renderLabels(request: LabelRenderRequest): Promise<LabelRenderOutcome>;
     private renderLabelBundle;
+    private assertLabelBarcodesFit;
+    private refuseBarcodeTooWide;
+    private labelSqlRun;
+    private firstLabelRows;
+    private rowsOfValue;
+    private drivingSqlDataset;
+    private labelLineName;
+    private resolveLineParams;
+    private refuseLabelSqlNoRow;
     print(request: PrintRequest): Promise<PrintOutcome>;
     renderForWhatsApp(request: {
         purposeCode: string;

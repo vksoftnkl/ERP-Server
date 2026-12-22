@@ -60,6 +60,7 @@ export declare class BranchMasterService {
     private resolveRelatedNames;
     private ensureCompanyExists;
     private ensureNameIsUnique;
+    private ensureBillPrefixIsUnique;
     private lockCodeSeriesFor;
     private ensureCodeIsUnique;
     private clearDefaultBranch;

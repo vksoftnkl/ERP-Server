@@ -14,6 +14,7 @@ const swagger_1 = require("@nestjs/swagger");
 const class_validator_1 = require("class-validator");
 const dtoDecorators_1 = require("../../../../common/dto/dtoDecorators");
 const ACC_YEAR_PATTERN = /^\d{4}-\d{4}$/;
+const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 class StockTransferRefDto {
     svhId;
     accYear;
@@ -68,8 +69,15 @@ __decorate([
     __metadata("design:type", Object)
 ], DespatchStockTransferDto.prototype, "vehicleNo", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ type: 'string', format: 'date', example: '2026-09-12' }),
+    (0, swagger_1.ApiPropertyOptional)({
+        type: 'string',
+        format: 'date',
+        example: '2026-09-12',
+        description: 'A calendar day, yyyy-MM-dd: another form is 400 VALIDATION_MATCHES, a day that does not exist (2026-02-30) 400 VALIDATION_IS_ISO8601, both on expectedOn, nothing posted. BO-G06 (13-12): not before the transfer\'s document date — 422 STOCK_TRANSFER_EXPECTED_BEFORE_DOC_DATE, field expectedOn. The same day is allowed.',
+    }),
     (0, dtoDecorators_1.NullableStringStrict)(10),
+    (0, class_validator_1.IsISO8601)({ strict: true, strictSeparator: true }, { message: 'expectedOn must be a calendar date' }),
+    (0, class_validator_1.Matches)(ISO_DAY_PATTERN, { message: 'expectedOn must be yyyy-MM-dd' }),
     __metadata("design:type", Object)
 ], DespatchStockTransferDto.prototype, "expectedOn", void 0);
 class CancelStockTransferDto extends StockTransferRefDto {

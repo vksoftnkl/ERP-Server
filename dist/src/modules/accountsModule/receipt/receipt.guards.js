@@ -26,7 +26,7 @@ async function assertAccYearWritable(client, companyId, accYear, field) {
     }
     const year = await client.fiscalYear.findFirst({
         where: { compId: companyId, fyYearName: accYear, isDeleted: false },
-        select: { fyStatus: true, fyLockDate: true, fyYearName: true },
+        select: { fyStatus: true, fyYearName: true },
     });
     if (!year) {
         return;
@@ -37,17 +37,6 @@ async function assertAccYearWritable(client, companyId, accYear, field) {
                 field,
                 code: vouchers_errors_1.VCH.YEAR_CLOSED,
                 message: `Accounting year ${year.fyYearName} is ${year.fyStatus} and cannot be written to`,
-            },
-        ]);
-    }
-    if (year.fyLockDate && year.fyLockDate.getTime() <= Date.now()) {
-        (0, module_service_utils_1.throwAccountsBadRequest)('Validation failed', [
-            {
-                field,
-                code: vouchers_errors_1.VCH.PERIOD_LOCKED,
-                message: `Accounting year ${year.fyYearName} was locked on ${year.fyLockDate
-                    .toISOString()
-                    .slice(0, 10)} and cannot be written to`,
             },
         ]);
     }

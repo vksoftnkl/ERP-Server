@@ -10,6 +10,14 @@ import type { SavePurchaseInvoiceDto, CancelPurchaseInvoiceDto, GrnLinesQueryDto
 import { type LineCheck, type PurIssue } from './purchase-invoice-checks';
 import { type BillFromRow } from '../common/purchase-bill-from';
 import { TransportBandService, type TransportBandInput } from "../../sales/posting/transport-band.service";
+import { TxnDateService } from "../../txn-date/txn-date.service";
+export declare const PE_DATE_FIELD: {
+    readonly DOC: "header.docDate";
+    readonly SUPPLIER_INV: "header.supplierInvDate";
+    readonly GOODS_RECEIVED: "header.goodsReceivedOn";
+    readonly EWB: "header.ewbDate";
+    readonly LR: "header.transport.lrDate";
+};
 type Tx = Prisma.TransactionClient;
 export declare function grnOpenFigures(g: {
     gri_received_qty: Prisma.Decimal;
@@ -38,7 +46,14 @@ export declare class PurchaseInvoiceService {
     private readonly prices;
     private readonly transportBand;
     private readonly priceStep;
-    constructor(prisma: PrismaService, requestContext: RequestContextService, vouchers: VoucherPostingService, stockPosting: StockPostingService, prices: SellingPriceBulkService, transportBand: TransportBandService, priceStep: PurchasePriceStepService);
+    private readonly txnDate;
+    constructor(prisma: PrismaService, requestContext: RequestContextService, vouchers: VoucherPostingService, stockPosting: StockPostingService, prices: SellingPriceBulkService, transportBand: TransportBandService, priceStep: PurchasePriceStepService, txnDate: TxnDateService);
+    private saveDateRefusals;
+    private headerPartyDates;
+    private grnSources;
+    private dateIssues;
+    private assertStoredDraftDates;
+    private lockedDraft;
     preview(dto: SavePurchaseInvoiceDto): Promise<{
         warnings: PurIssue[];
         refusals: PurIssue[];
@@ -1435,7 +1450,6 @@ export declare class PurchaseInvoiceService {
     private assertNotDuplicate;
     private duplicateOf;
     private assertPrintedAmount;
-    private allocateNumber;
     private writeDocument;
     private dueDates;
     private bandInput;

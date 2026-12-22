@@ -10,10 +10,13 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 };
 var StockConversionService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.StockConversionService = void 0;
+exports.StockConversionService = exports.SCV_DATE_FIELD = void 0;
 exports.normalize = normalize;
 exports.refuse = refuse;
 const common_1 = require("@nestjs/common");
+const business_day_1 = require("../../txn-date/business-day");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
+const txn_date_service_1 = require("../../txn-date/txn-date.service");
 const client_1 = require("@prisma/client");
 const voucher_posting_service_1 = require("../../../common/posting/voucher-posting.service");
 const request_context_service_1 = require("../../../common/request-context/request-context.service");
@@ -33,6 +36,7 @@ const stock_conversion_rules_1 = require("./stock-conversion.rules");
 const stock_conversion_store_1 = require("./stock-conversion.store");
 const stock_conversion_worker_1 = require("./stock-conversion.worker");
 const TX_OPTS = { timeout: 120_000, maxWait: 15_000 };
+exports.SCV_DATE_FIELD = 'header.docDate';
 let StockConversionService = StockConversionService_1 = class StockConversionService {
     prisma;
     requestContext;
@@ -44,8 +48,9 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
     cogs;
     prices;
     audit;
+    txnDate;
     logger = new common_1.Logger(StockConversionService_1.name);
-    constructor(prisma, requestContext, worker, gateway, store, stockPosting, voucherPosting, cogs, prices, audit) {
+    constructor(prisma, requestContext, worker, gateway, store, stockPosting, voucherPosting, cogs, prices, audit, txnDate) {
         this.prisma = prisma;
         this.requestContext = requestContext;
         this.worker = worker;
@@ -56,6 +61,7 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
         this.cogs = cogs;
         this.prices = prices;
         this.audit = audit;
+        this.txnDate = txnDate;
     }
     actor() {
         return this.requestContext.getUserId() ?? module_shared_utils_1.DEFAULT_ACTOR;
@@ -74,8 +80,15 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
                 doc.deviceCode = stored.deviceCode;
             }
         }
+        const dates = (await this.dateRefusals(this.prisma, {
+            companyId: stored?.companyId ?? doc.companyId,
+            branchId: stored?.branchId ?? doc.branchId,
+            accYear: doc.accYear,
+            docDate: doc.docDate,
+            mode: 'NEW',
+        })).map(dateProblem);
         const work = await this.build(this.prisma, doc);
-        work.problems.unshift(...extra);
+        work.problems.unshift(...extra, ...dates);
         return (0, stock_conversion_present_1.presentWork)(work, stored && !extra.length ? this.store.storedHeader(stored) : null, { problems: true });
     }
     async save(dto) {
@@ -105,6 +118,14 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
         else {
             doc.deviceCode = await (0, stock_voucher_numbering_helper_1.resolveDeviceCode)(tx, doc.deviceId);
         }
+        await this.assertDate(tx, {
+            companyId: stored?.companyId ?? doc.companyId,
+            branchId: stored?.branchId ?? doc.branchId,
+            accYear: doc.accYear,
+            docDate: doc.docDate,
+            mode: 'NEW',
+            userId: actor,
+        });
         const before = stored ? await this.document(tx, stored.scvId, stored.accYear) : null;
         let refno = stored?.refno ?? null;
         if (!stored) {
@@ -221,6 +242,7 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
         const h = (await this.store.header(tx, scvId, accYear, true));
         if (h.status !== 'DRAFT')
             refuse([notDraft(h)], {});
+        await this.assertDate(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, docDate: h.docDate, mode: 'NEW', userId: actor });
         const before = await this.document(tx, scvId, accYear);
         const c = await this.store.children(tx, scvId, accYear);
         const doc = this.store.toNormal(h, c, confirm);
@@ -334,7 +356,13 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
                     throw new Error(`Stock conversion ${h.refno} line ${l.lineNo}: ledger ${v.toFixed(2)} ≠ value ${l.value.toFixed(2)}`);
             });
         }
-        const q4 = make ? await this.prices.apply(tx, work, { refno: h.refno, actor, today: todayIst() }) : { oldPrices: new Map(), notes: [] };
+        const q4 = make
+            ? await this.prices.apply(tx, work, {
+                refno: h.refno,
+                actor,
+                today: await (0, business_day_1.businessTodayFor)(tx, { companyId: h.companyId, branchId: h.branchId }),
+            })
+            : { oldPrices: new Map(), notes: [] };
         const oldPrices = q4.oldPrices;
         const voucherId = await this.accountsVoucher(tx, h, work, actor);
         const scrapLots = new Map();
@@ -457,6 +485,16 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
                 refuse([notFound(dto.scvId)], {});
             if (h.status === 'CANCELLED')
                 refuse([notDraft(h)], {});
+            if (h.status === 'POSTED') {
+                await this.assertDate(tx, {
+                    companyId: h.companyId,
+                    branchId: h.branchId,
+                    accYear: h.accYear,
+                    docDate: h.docDate,
+                    mode: 'CANCEL',
+                    userId: actor,
+                });
+            }
             const before = await this.document(tx, h.scvId, h.accYear);
             const now = new Date();
             if (h.status === 'POSTED') {
@@ -543,6 +581,26 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
         return make
             ? this.prices.undo(tx, c.items.map((i) => ({ lineNo: i.scviLineNo, oldPrices: i.scviOldPrices })), { refno: h.refno, actor })
             : [];
+    }
+    async dateRefusals(client, c) {
+        const docDate = c.docDate.slice(0, 10);
+        const all = await this.txnDate.checkDocDate(client, {
+            companyId: c.companyId,
+            branchId: c.branchId,
+            accYear: c.accYear.trim(),
+            docDate,
+            field: exports.SCV_DATE_FIELD,
+            userId: c.userId ?? this.actor(),
+            kind: 'OTHER',
+            mode: c.mode,
+            storedDate: c.mode === 'CANCEL' ? docDate : null,
+        });
+        return all.filter((r) => !r.warning);
+    }
+    async assertDate(tx, c) {
+        const refusals = await this.dateRefusals(tx, c);
+        if (refusals.length)
+            (0, txn_date_errors_1.throwTxnDate)(refusals);
     }
     build(client, doc) {
         return doc.mode === 'MAKE' ? this.worker.buildMake(client, doc) : this.worker.buildBreak(client, doc);
@@ -646,7 +704,8 @@ exports.StockConversionService = StockConversionService = StockConversionService
         voucher_posting_service_1.VoucherPostingService,
         stock_cogs_mode_service_1.StockCogsModeService,
         stock_conversion_prices_1.StockConversionPrices,
-        audit_log_service_1.AuditLogService])
+        audit_log_service_1.AuditLogService,
+        txn_date_service_1.TxnDateService])
 ], StockConversionService);
 function normalize(dto) {
     const h = dto.header;
@@ -702,6 +761,18 @@ function defaultBatch(doc) {
 function sameScope(h, companyId, branchId) {
     return h.companyId.toLowerCase() === companyId.toLowerCase() && h.branchId.toLowerCase() === branchId.toLowerCase();
 }
+function dateProblem(r) {
+    return {
+        code: r.code,
+        field: r.field,
+        line: null,
+        message: r.message,
+        params: r.params,
+        ...(r.rule ? { rule: r.rule } : {}),
+        status: 422,
+        stage: 'SAVE',
+    };
+}
 function notFound(scvId) {
     return { code: stock_conversion_constants_1.ScvErrorCode.NOT_FOUND, field: 'scvId', line: null, message: `No stock conversion ${scvId} in this branch.`, status: 404, stage: 'SAVE' };
 }
@@ -716,9 +787,6 @@ function notDraft(h) {
         status: 409,
         stage: 'SAVE',
     };
-}
-function todayIst() {
-    return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 }
 function refuse(problems, confirm) {
     const live = problems.filter((p) => !(p.confirm === 'LOSS' && confirm.confirmAboveLoss) && !(p.confirm === 'COST' && confirm.confirmBelowCost));

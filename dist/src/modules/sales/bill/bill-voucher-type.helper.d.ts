@@ -21,6 +21,7 @@ export interface OfferedBillType {
     vchrTypeShort: string | null;
     vchrParentId: number | null;
     vchrNoPrefix: string | null;
+    vchrNoSuffix: string | null;
     vchrSortOrder: number;
     vchrDeliveryMode: string | null;
 }
@@ -33,7 +34,9 @@ export declare function billSeriesDeviceCode(p: {
     billMode: string | null | undefined;
     posSeriesPerDevice: boolean;
     deviceId: string | null | undefined;
+    formatPrintsDevice?: boolean;
 }): string | null;
+export declare function billTypePrintsDevice(client: RawClient, vchrTypeId: number): Promise<boolean>;
 export declare function activeBillChildCount(client: RawClient, companyId: string): Promise<number>;
 export declare function offeredBillTypes(client: RawClient, companyId: string, offerBase: boolean, offlineSite?: boolean): Promise<OfferedBillType[]>;
 export declare function billTypeChoices(client: RawClient, values: BillSettingValues, scope: {

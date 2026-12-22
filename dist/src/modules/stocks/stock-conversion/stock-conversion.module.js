@@ -13,6 +13,7 @@ const audit_log_module_1 = require("../../audit-log/audit-log.module");
 const item_price_log_module_1 = require("../../Inventory/item-price-log/item-price-log.module");
 const item_recipe_module_1 = require("../../Inventory/item-recipe/item-recipe.module");
 const app_settings_module_1 = require("../../settings/appSettings/app-settings.module");
+const txn_date_module_1 = require("../../txn-date/txn-date.module");
 const stock_cogs_mode_service_1 = require("../posting/stock-cogs-mode.service");
 const stock_posting_module_1 = require("../posting/stock-posting.module");
 const selling_price_bulk_module_1 = require("../selling-price-bulk/selling-price-bulk.module");
@@ -36,6 +37,7 @@ exports.StockConversionModule = StockConversionModule = __decorate([
             selling_price_bulk_module_1.SellingPriceBulkModule,
             item_price_log_module_1.ItemPriceLogModule,
             audit_log_module_1.AuditLogModule,
+            txn_date_module_1.TxnDateModule,
         ],
         controllers: [stock_conversion_controller_1.StockConversionController],
         providers: [

@@ -1,7 +1,8 @@
-import { SaveSellingPriceRowDto } from '../../../stocks/selling-price-bulk/dto/save-selling-price-bulk.dto';
+import { SaveSellingPriceLevelStrictDto, SaveSellingPriceRowDto } from '../../../stocks/selling-price-bulk/dto/save-selling-price-bulk.dto';
 import { SaveItemQtyPriceDto } from '../../items-qty-price-master/dto/save-item-qty-price.dto';
-declare const SaveQtyRatesCardRowDto_base: import("@nestjs/common").Type<Omit<SaveSellingPriceRowDto, "itemId">>;
+declare const SaveQtyRatesCardRowDto_base: import("@nestjs/common").Type<Omit<SaveSellingPriceRowDto, "itemId" | "levels">>;
 export declare class SaveQtyRatesCardRowDto extends SaveQtyRatesCardRowDto_base {
+    levels: SaveSellingPriceLevelStrictDto[];
 }
 export declare class SaveQtyRatesCardDto {
     rows: SaveQtyRatesCardRowDto[];

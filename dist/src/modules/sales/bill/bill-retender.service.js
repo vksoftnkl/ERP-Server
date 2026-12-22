@@ -67,7 +67,7 @@ let BillRetenderService = class BillRetenderService {
             if (!ctx.rights.retender) {
                 (0, sales_errors_1.throwSalesRight)('This user may not re-tender on this menu (um_can_retender is false)', posting_types_1.SALES_ERROR_CODES.RIGHT_RETENDER);
             }
-            const docDate = (0, sales_doc_utils_1.isoDate)(bill.sbBillDate) ?? (0, sales_doc_utils_1.isoToday)();
+            const docDate = (0, sales_doc_utils_1.isoDate)(bill.sbBillDate) ?? ctx.businessToday;
             if (await (0, sales_guards_1.loadDayClosed)(tx, bill.sbCompanyId, bill.sbBranchId, docDate)) {
                 (0, sales_errors_1.throwSalesLocked)(`The books for ${docDate} are closed — correct the day book instead`, posting_types_1.SALES_ERROR_CODES.DAY_CLOSED, 'sbBillDate');
             }
@@ -285,7 +285,7 @@ let BillRetenderService = class BillRetenderService {
                         tenantId: bill.sbTenantId,
                         accYear: bill.sbAccYear,
                         voucherTypeId: sales_doc_utils_1.SALES_VOUCHER_TYPE.TENDER_CHANGE,
-                        voucherDate: (0, sales_doc_utils_1.isoToday)(),
+                        voucherDate: ctx.businessToday,
                         srcModule: 'SALES',
                         srcDocType: 'SALE_BILL_RETENDER',
                         srcDocId: replaces,

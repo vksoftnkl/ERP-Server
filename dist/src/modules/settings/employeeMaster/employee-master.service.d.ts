@@ -4,15 +4,19 @@ import { SaveEmployeeMasterDto } from './dto/save-employee-master.dto';
 import { EmployeeLedgerBackfillReport, EmployeeMasterPayload } from './types/employee-master-api.types';
 import { StaffAdvanceLedgerService } from './staff-advance-ledger.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
+export declare const EMPLOYEE_MASTER_MENU_ID = 57;
+export declare const EMPLOYEE_NAME_LOOKUP_MENU_IDS: number[];
 export declare class EmployeeMasterService {
     private readonly prisma;
     private readonly auditLogService;
     private readonly requestContextService;
     private readonly staffAdvanceLedgers;
     constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, staffAdvanceLedgers: StaffAdvanceLedgerService);
+    private assertMenuRight;
     save(saveEmployeeMasterDto: SaveEmployeeMasterDto): Promise<EmployeeMasterPayload>;
     getById(empId: string): Promise<EmployeeMasterPayload>;
     private resolveRelatedNames;
+    private assertNotInUse;
     softDelete(empId: string): Promise<{
         empId: string;
         deleted: true;

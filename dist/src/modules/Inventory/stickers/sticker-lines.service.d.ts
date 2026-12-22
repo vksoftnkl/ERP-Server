@@ -28,6 +28,11 @@ export interface StickerLineInput {
     lotId?: string | null;
     templateId?: string | null;
     labels?: number | null;
+    docFacts?: {
+        mfgDate: string | null;
+        expiryDate: string | null;
+        batchNo: string | null;
+    };
 }
 export interface DesignRow {
     ptl_id: string;

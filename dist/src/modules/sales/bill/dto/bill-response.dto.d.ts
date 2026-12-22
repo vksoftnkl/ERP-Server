@@ -38,6 +38,7 @@ export declare class BillItemPayloadDto {
     sbiHsnCode: string | null;
     sbiPriceLevel: number;
     sbiEanCode: string | null;
+    sbiQtyPriceId: string | null;
     sbiSize: string | null;
     sbiSizeUom: string | null;
     sbiGodownId: string;

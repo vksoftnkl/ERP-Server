@@ -20,6 +20,7 @@ const request_context_service_1 = require("../../../common/request-context/reque
 const temp_credit_status_1 = require("../../../common/txn-status-log/temp-credit-status");
 const txn_status_log_helper_1 = require("../../../common/txn-status-log/txn-status-log.helper");
 const sales_doc_utils_1 = require("../posting/sales-doc.utils");
+const business_day_1 = require("../../txn-date/business-day");
 let TempCreditService = class TempCreditService {
     prisma;
     requestContext;
@@ -34,7 +35,10 @@ let TempCreditService = class TempCreditService {
             .split(',')
             .map((s) => s.trim().toUpperCase())
             .filter(Boolean);
-        const today = (0, sales_doc_utils_1.isoToday)();
+        const today = await (0, business_day_1.businessTodayFor)(this.prisma, {
+            companyId: q.companyId,
+            branchId: q.branchId ?? null,
+        });
         const rows = await this.prisma.$queryRaw `
       SELECT t.atc_id, t.atc_acc_year, t.atc_party_id, l.led_name, t.atc_src_doc_id, t.atc_bill_refno, t.atc_bill_date, t.atc_bill_amount,
              t.atc_name, t.atc_mobile, t.atc_place, t.atc_days, t.atc_due_date, t.atc_credit_amount, t.atc_balance_amount, t.atc_status,

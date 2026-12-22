@@ -13,6 +13,7 @@ exports.StockConversionWorker = void 0;
 exports.renumberLines = renumberLines;
 exports.sentNumbers = sentNumbers;
 exports.renameProblems = renameProblems;
+exports.usableBulkGodown = usableBulkGodown;
 exports.dmy = dmy;
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
@@ -40,7 +41,7 @@ let StockConversionWorker = class StockConversionWorker {
         const effective = await this.appSettings.resolveEffective({ companyId: doc.companyId, branchId: doc.branchId });
         const value = (key) => effective.find((e) => e.asdKey === key)?.value?.trim() || null;
         return {
-            bulkGodownId: value(app_settings_validation_1.BULK_GODOWN_SETTING_KEY),
+            bulkGodownId: value(app_settings_validation_1.BULK_GODOWN_SETTING_KEY)?.toLowerCase() ?? null,
             emptyBagItemId: value(stock_conversion_constants_1.EMPTY_BAG_SETTING_KEY),
             belowCost: (0, below_cost_policy_helper_1.resolveBelowCostPolicy)(effective),
         };
@@ -51,17 +52,6 @@ let StockConversionWorker = class StockConversionWorker {
             if (emp && otherCompany(emp.companyId, doc.companyId)) {
                 problems.push(companyMismatch('header.packedByEmpId', null, 'packer', emp.name));
             }
-        }
-        if (!(0, stock_conversion_rules_1.dateInAccYear)(doc.docDate, doc.accYear)) {
-            problems.push({
-                code: stock_conversion_constants_1.ScvErrorCode.DATE_OUTSIDE_YEAR,
-                field: 'header.docDate',
-                line: null,
-                message: `${doc.docDate} is not in the accounting year ${doc.accYear}.`,
-                params: { date: dmy(doc.docDate), accYear: doc.accYear },
-                status: 422,
-                stage: 'SAVE',
-            });
         }
         const names = await this.gateway.names(client, { godowns: godowns.map((g) => g.id) });
         const seen = new Set();
@@ -235,10 +225,10 @@ let StockConversionWorker = class StockConversionWorker {
         const ownRows = new Map((await this.recipes.bulkGodowns(client, inputIds, doc.branchId)).filter((r) => r.godownOk).map((r) => [r.itemId, r.godownId]));
         const bulkUsers = new Set((await this.recipes.usersOf(client, inputIds)).filter((u) => u.isPackOfInput).map((u) => u.inputItemId));
         const settingGodown = set.bulkGodownId && /^[0-9a-f-]{36}$/i.test(set.bulkGodownId) ? set.bulkGodownId : null;
-        const settingOk = settingGodown
+        const settingFact = settingGodown
             ? (await this.gateway.names(client, { godowns: [settingGodown] })).godown.get(settingGodown)
             : undefined;
-        const bulkGodown = settingOk && settingOk.live && settingOk.branchId.toLowerCase() === doc.branchId.toLowerCase() ? settingGodown : null;
+        const bulkGodown = usableBulkGodown(settingGodown, settingFact, doc.branchId);
         const inputs = inputIds.map((id, k) => {
             const sent = doc.inputs.find((r) => r.inputItemId === id);
             const [ruleGodown, rule] = ownRows.get(id)
@@ -900,6 +890,11 @@ function blankLine(it, fact) {
         lot: null,
         problem: null,
     };
+}
+function usableBulkGodown(settingGodownId, godown, branchId) {
+    if (!settingGodownId || !godown || !godown.live)
+        return null;
+    return godown.branchId.toLowerCase() === branchId.toLowerCase() ? settingGodownId.toLowerCase() : null;
 }
 function defaultPolicy() {
     return { issueStrategy: 'FEFO', valuation: 'WAVG', allowNegative: 'ALLOW', tracksAny: false };

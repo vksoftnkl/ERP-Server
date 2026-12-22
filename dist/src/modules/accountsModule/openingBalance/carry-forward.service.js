@@ -19,16 +19,20 @@ const opening_balance_service_1 = require("./opening-balance.service");
 const ledger_roles_1 = require("./ledger-roles");
 const opening_balance_guards_1 = require("./opening-balance.guards");
 const opening_balance_utils_1 = require("./opening-balance.utils");
+const txn_date_service_1 = require("../../txn-date/txn-date.service");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
 const opening_balance_api_types_1 = require("./types/opening-balance-api.types");
 const opening_balance_error_codes_1 = require("./types/opening-balance-error-codes");
 let CarryForwardService = class CarryForwardService {
     prisma;
     openingBalanceService;
     requestContextService;
-    constructor(prisma, openingBalanceService, requestContextService) {
+    txnDate;
+    constructor(prisma, openingBalanceService, requestContextService, txnDate) {
         this.prisma = prisma;
         this.openingBalanceService = openingBalanceService;
         this.requestContextService = requestContextService;
+        this.txnDate = txnDate;
     }
     async run(dto) {
         const fromAccYear = this.requireAccYear(dto.fromAccYear, 'fromAccYear');
@@ -47,6 +51,12 @@ let CarryForwardService = class CarryForwardService {
         }
         return this.prisma.$transaction(async (tx) => {
             await (0, opening_balance_guards_1.assertAccYearWritable)(tx, dto.companyId, toAccYear, 'toAccYear');
+            const { refusals } = await (0, opening_balance_guards_1.openingDateRefusals)(this.txnDate, tx, {
+                companyId: dto.companyId, branchId, accYear: toAccYear, field: 'toAccYear', userId: this.requestContextService.getUserId() ?? '',
+            });
+            if (refusals.length > 0) {
+                (0, txn_date_errors_1.throwTxnDate)(refusals);
+            }
             const ledgers = await (0, opening_balance_guards_1.loadVisibleLedgers)(tx, dto.companyId);
             const closings = await this.openingBalanceService.closingByLedger(tx, dto.companyId, branchId, fromAccYear);
             const carried = new Map();
@@ -483,6 +493,7 @@ exports.CarryForwardService = CarryForwardService = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         opening_balance_service_1.OpeningBalanceService,
-        request_context_service_1.RequestContextService])
+        request_context_service_1.RequestContextService,
+        txn_date_service_1.TxnDateService])
 ], CarryForwardService);
 //# sourceMappingURL=carry-forward.service.js.map

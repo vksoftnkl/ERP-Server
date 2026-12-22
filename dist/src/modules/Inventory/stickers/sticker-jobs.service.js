@@ -24,6 +24,9 @@ const bar_snap_1 = require("../../settings/print-render/engine/label/bar-snap");
 const stock_voucher_numbering_helper_1 = require("../../stocks/stock-voucher/stock-voucher-numbering.helper");
 const sticker_lines_service_1 = require("./sticker-lines.service");
 const sticker_doc_source_service_1 = require("./sticker-doc-source.service");
+const sticker_pack_label_1 = require("./sticker-pack-label");
+const business_day_1 = require("../../txn-date/business-day");
+const till_dates_1 = require("../../till/till-dates");
 const sticker_label_row_1 = require("./sticker-label-row");
 const sticker_errors_1 = require("./sticker.errors");
 const sticker_rules_1 = require("./sticker.rules");
@@ -112,17 +115,20 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
             (0, sticker_errors_1.throwRefusal)(built.refusal);
         }
         const shop = await this.loadShop(body.companyId, body.branchId);
+        const [pack] = await this.packValues(body.companyId, [this.packInputOf(built)]);
         return this.render.renderLabels({
             versionId: design.ptv_id,
             context: this.renderContext(body.companyId, body.branchId),
             rows: [
                 {
-                    row: (0, sticker_label_row_1.labelRow)(this.labelInput(built), shop, { jobNo: null, printedOn: new Date() }),
+                    row: (0, sticker_label_row_1.labelRow)(this.labelInput(built), shop, { jobNo: null, printedOn: new Date() }, null, pack),
                     labels: 1,
+                    binds: (0, sticker_label_row_1.labelRunBinds)(built.line, body.priceLevel),
                 },
             ],
             printDpi: body.printerDpi ?? null,
             singleLabel: true,
+            packChecks: true,
         });
     }
     async print(body) {
@@ -145,6 +151,7 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
         let doc = null;
         let guard;
         let docSupplierCode = null;
+        let lineFacts = new Map();
         if (body.source) {
             const prepared = await this.docs.prepareDocJob({
                 companyId: body.companyId,
@@ -156,6 +163,7 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
             doc = { docNo: source.refno, docDate: (0, sticker_rules_1.dmyText)(prepared.head.docDate) };
             guard = prepared.guard;
             docSupplierCode = prepared.head.supplierShort;
+            lineFacts = prepared.lineFacts;
         }
         else {
             this.docs.refuseManualDocLines(body.lines);
@@ -171,6 +179,7 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
             unitId: line.unitId,
             lotId: line.lotId ?? null,
             labels: line.labels,
+            ...(0, sticker_doc_source_service_1.docFactsInput)(line.srcLineId ? lineFacts.get(line.srcLineId) : undefined),
         })));
         built.forEach((entry, index) => {
             const lineNo = index + 1;
@@ -186,6 +195,10 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
         });
         this.assertLabelTotal(built.reduce((total, entry) => total + entry.line.labels, 0));
         const shop = await this.loadShop(body.companyId, body.branchId);
+        const packs = await this.packValues(body.companyId, built.map((entry, index) => {
+            const srcLineId = source ? body.lines[index].srcLineId : null;
+            return this.packInputOf(entry, srcLineId ? lineFacts.get(srcLineId)?.recipe : undefined);
+        }));
         const frozen = built.map((entry, index) => ({
             ...this.freeze(entry, index + 1),
             ...(source ? { srcLineId: body.lines[index].srcLineId ?? null } : {}),
@@ -194,7 +207,7 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
             companyId: body.companyId,
             branchId: body.branchId,
             deviceId,
-            accYear: await this.currentAccYear(body.companyId),
+            accYear: await this.currentAccYear(body.companyId, body.branchId),
             purposeId: purpose.ppoId,
             templateId: design.ptl_id,
             versionId: design.ptv_id,
@@ -209,7 +222,7 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
             reasonNote: null,
             ...(source ? { source, guard } : {}),
             lines: frozen,
-            rowsFor: (job) => built.map((entry) => (0, sticker_label_row_1.labelRow)(this.labelInput(entry), shop, job, doc)),
+            rowsFor: (job) => built.map((entry, index) => (0, sticker_label_row_1.labelRow)(this.labelInput(entry), shop, job, doc, packs[index])),
         });
     }
     async status(body) {
@@ -332,11 +345,12 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
         picked.sort((left, right) => left.source.lbjl_line_no - right.source.lbjl_line_no);
         const docSource = this.sourceOf(original);
         const doc = await this.labelDocOf(docSource);
+        const packs = await this.frozenPackValues(body.companyId, picked.map((entry) => entry.source), docSource);
         return this.makeJob({
             companyId: body.companyId,
             branchId: body.branchId,
             deviceId,
-            accYear: await this.currentAccYear(body.companyId),
+            accYear: await this.currentAccYear(body.companyId, body.branchId),
             purposeId: original.lbj_purpose_id,
             templateId: original.lbj_template_id,
             versionId: original.lbj_version_id,
@@ -351,7 +365,7 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
             reasonNote: note,
             ...(docSource ? { source: docSource } : {}),
             lines: picked.map((entry, index) => this.copyFrozen(entry.source, index + 1, entry.labels, entry.source.lbjl_id)),
-            rowsFor: (job) => picked.map((entry) => this.frozenLabelRow(entry.source, levelShort, shop, job, doc)),
+            rowsFor: (job) => picked.map((entry, index) => this.frozenLabelRow(entry.source, levelShort, shop, job, doc, packs[index])),
         });
     }
     async resend(body) {
@@ -369,11 +383,12 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
         const levelShort = await this.priceLevelShort(failed.lbj_price_level);
         const docSource = this.sourceOf(failed);
         const doc = await this.labelDocOf(docSource);
+        const packs = await this.frozenPackValues(body.companyId, sourceLines, docSource);
         return this.makeJob({
             companyId: body.companyId,
             branchId: body.branchId,
             deviceId,
-            accYear: await this.currentAccYear(body.companyId),
+            accYear: await this.currentAccYear(body.companyId, body.branchId),
             purposeId: failed.lbj_purpose_id,
             templateId: failed.lbj_template_id,
             versionId: failed.lbj_version_id,
@@ -388,7 +403,7 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
             reasonNote: null,
             ...(docSource ? { source: docSource } : {}),
             lines: sourceLines.map((line, index) => this.copyFrozen(line, index + 1, line.lbjl_labels, line.lbjl_reprint_of_line_id)),
-            rowsFor: (job) => sourceLines.map((line) => this.frozenLabelRow(line, levelShort, shop, job, doc)),
+            rowsFor: (job) => sourceLines.map((line, index) => this.frozenLabelRow(line, levelShort, shop, job, doc, packs[index])),
             guard: async (tx) => {
                 const lockKey = `${failed.lbj_id}|${failed.lbj_acc_year}`;
                 await tx.$queryRaw `SELECT count(pg_advisory_xact_lock(hashtext('label_job_resend'), hashtext(${lockKey})))::int AS locked`;
@@ -621,7 +636,12 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
                 const outcome = await this.render.renderLabels({
                     versionId: draft.versionId,
                     context: this.renderContext(draft.companyId, draft.branchId),
-                    rows: rows.map((row, index) => ({ row, labels: draft.lines[index].labels })),
+                    rows: rows.map((row, index) => ({
+                        row,
+                        labels: draft.lines[index].labels,
+                        lineNo: draft.lines[index].lineNo,
+                        binds: (0, sticker_label_row_1.labelRunBinds)(draft.lines[index], draft.priceLevel),
+                    })),
                     startAt: draft.startAt,
                     printDpi: draft.printerDpi,
                 });
@@ -833,19 +853,13 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
             deviceId: this.requestContext.getDeviceId(),
         };
     }
-    async currentAccYear(companyId) {
-        const [row] = await this.prisma.$queryRaw `
-      SELECT btrim(fy_year_name) AS name FROM public.fiscal_years
-       WHERE comp_id = ${companyId}::uuid AND fy_is_current = true AND is_deleted = false
-       ORDER BY fy_begin_date DESC LIMIT 1`;
-        if (row?.name && /^\d{4}-\d{4}$/.test(row.name)) {
-            return row.name;
+    async currentAccYear(companyId, branchId) {
+        const today = await (0, business_day_1.businessTodayFor)(this.prisma, { companyId, branchId });
+        const year = await (0, business_day_1.yearHoldingDate)(this.prisma, companyId, today);
+        if (year && /^\d{4}-\d{4}$/.test(year.fyYearName)) {
+            return year.fyYearName;
         }
-        const [today] = await this.prisma.$queryRaw `
-      SELECT extract(year FROM (now() AT TIME ZONE 'Asia/Kolkata'))::int AS y,
-             extract(month FROM (now() AT TIME ZONE 'Asia/Kolkata'))::int AS m`;
-        const start = today.m >= 4 ? today.y : today.y - 1;
-        return `${start}-${start + 1}`;
+        return (0, till_dates_1.accYearOf)(today);
     }
     async findJob(companyId, branchId, accYear, jobId) {
         const [job] = await this.prisma.$queryRaw `
@@ -912,7 +926,8 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
                WHERE lt.slt_id = l.lbjl_lot_id) AS supplier_code,
              i.item_name_en AS item_name, NULLIF(btrim(i.item_name_ta), '') AS item_name_ta,
              NULLIF(btrim(i.item_code), '') AS item_code, b.brand_name AS brand, g.itg_name AS group_name,
-             um.unit_name, sz.isz_name AS size, cl.icl_name AS colour, NULLIF(btrim(sbd.sbd_model), '') AS model,
+             um.unit_name, COALESCE(NULLIF(c.iuc_to_base_factor, 0), 1) AS unit_factor,
+             sz.isz_name AS size, cl.icl_name AS colour, NULLIF(btrim(sbd.sbd_model), '') AS model,
              COALESCE((SELECT SUM(r.lbjl_labels) FROM inventory.label_job_line r
                          JOIN inventory.label_job rj
                            ON rj.lbj_id = r.lbjl_job_id AND rj.lbj_acc_year = r.lbjl_acc_year
@@ -1047,7 +1062,7 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
             supplierCode: facts.supplierCode ?? null,
         };
     }
-    frozenLabelRow(source, levelShort, shop, job, doc = null) {
+    frozenLabelRow(source, levelShort, shop, job, doc = null, pack = null) {
         return (0, sticker_label_row_1.labelRow)({
             itemName: source.item_name,
             itemNameTa: source.item_name_ta,
@@ -1070,7 +1085,53 @@ let StickerJobsService = StickerJobsService_1 = class StickerJobsService {
             supplierCode: source.lot_supplier_id
                 ? (source.supplier_code ?? null)
                 : (doc?.supplierCode ?? null),
-        }, shop, job, doc);
+        }, shop, job, doc, pack);
+    }
+    async packValues(companyId, lines) {
+        if (lines.length === 0) {
+            return [];
+        }
+        const [items, law] = await Promise.all([
+            (0, sticker_pack_label_1.loadPackItems)(this.prisma, lines.map((line) => line.itemId ?? '').filter(Boolean)),
+            (0, sticker_pack_label_1.loadPackLaw)(this.prisma, companyId, (0, sticker_pack_label_1.istDay)()),
+        ]);
+        return lines.map((line) => (0, sticker_pack_label_1.packLabelValues)({
+            facts: line.itemId ? items.get(line.itemId) : undefined,
+            recipe: line.recipe,
+            unitFactor: line.unitFactor,
+            unitName: line.unitName,
+            mrp: line.mrp,
+            packedOn: line.packedOn,
+            useBy: line.useBy,
+        }, law));
+    }
+    packInputOf(entry, recipe) {
+        return {
+            itemId: entry.line.itemId,
+            unitFactor: entry.facts.unitFactor ?? null,
+            unitName: entry.line.unitName,
+            mrp: entry.facts.mrp,
+            packedOn: entry.line.mfgDate,
+            useBy: entry.line.expiryDate,
+            ...(recipe !== undefined ? { recipe } : {}),
+        };
+    }
+    async frozenPackValues(companyId, lines, source) {
+        const facts = await this.docs.docLineFacts(source);
+        return this.packValues(companyId, lines.map((line) => {
+            const made = line.lbjl_src_line_id ? facts.get(line.lbjl_src_line_id) : undefined;
+            return {
+                itemId: line.lbjl_item_id,
+                unitFactor: line.unit_factor === null || line.unit_factor === undefined
+                    ? null
+                    : new client_1.Prisma.Decimal(line.unit_factor),
+                unitName: line.unit_name,
+                mrp: line.lbjl_mrp === null ? null : new client_1.Prisma.Decimal(line.lbjl_mrp),
+                packedOn: (0, sticker_rules_1.isoDay)(line.lbjl_mfg_date),
+                useBy: (0, sticker_rules_1.isoDay)(line.lbjl_expiry_date),
+                ...(made ? { recipe: made.recipe } : {}),
+            };
+        }));
     }
 };
 exports.StickerJobsService = StickerJobsService;

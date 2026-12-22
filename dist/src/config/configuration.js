@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+const server_role_1 = require("../modules/clock/server-role");
 const parseBoolean = (value, defaultValue = false) => {
     if (value === undefined) {
         return defaultValue;
@@ -49,6 +50,7 @@ exports.default = () => ({
     database: {
         url: buildDatabaseUrl(),
         readOnlyUrl: process.env.DATABASE_READONLY_URL ?? '',
+        aiUrl: process.env.DATABASE_AI_URL?.trim() ?? '',
         host: process.env.DB_HOST ?? 'localhost',
         port: parseNumber(process.env.DB_PORT, 5432),
         username: process.env.DB_USER ?? 'erp_app',
@@ -98,11 +100,23 @@ exports.default = () => ({
             connectTimeoutMs: parseNumber(process.env.REDIS_CONNECT_TIMEOUT_MS, 5000),
         };
     })(),
+    server: {
+        role: (0, server_role_1.resolveServerRole)(process.env.SERVER_ROLE),
+    },
+    clock: {
+        internetUrl: process.env.CLOCK_INTERNET_URL?.trim() ?? '',
+    },
     cloudSync: {
         enabled: parseBoolean(process.env.CLOUD_SYNC_ENABLED),
         url: process.env.CLOUD_DATABASE_URL ?? '',
         intervalSeconds: parseNumber(process.env.CLOUD_SYNC_INTERVAL_SECONDS, 60),
         batchSize: parseNumber(process.env.CLOUD_SYNC_BATCH_SIZE, 500),
+    },
+    ai: {
+        apiKey: process.env.ANTHROPIC_API_KEY?.trim() ?? '',
+        model: process.env.AI_MODEL?.trim() || 'claude-opus-5-5',
+        timeoutMs: parseNumber(process.env.AI_TIMEOUT_MS, 60000),
+        allowFake: parseBoolean(process.env.AI_ALLOW_FAKE),
     },
 });
 //# sourceMappingURL=configuration.js.map

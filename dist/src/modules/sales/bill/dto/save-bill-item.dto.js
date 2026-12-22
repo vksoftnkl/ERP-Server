@@ -32,6 +32,7 @@ class SaveBillItemDto {
     sbiSrcItemId;
     sbiBucket;
     sbiLotId;
+    sbiQtyPriceId;
     sbiPromoUsageId;
     sbiCogsAmt;
     sbiItemId;
@@ -244,6 +245,18 @@ __decorate([
     (0, dtoDecorators_1.NullableUuid)(),
     __metadata("design:type", Object)
 ], SaveBillItemDto.prototype, "sbiLotId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        format: 'uuid',
+        nullable: true,
+        description: 'Sales Bill rework R2 (S1): the qty slab (inventory.item_qty_price.iqp_id) the client priced ' +
+            'this line with, as /master-lookups/item-price answered it in qty_slabs[]. Stored as sent; the ' +
+            'server does no price logic with it (the Sales Order rule). null clears it on an edit; omitted ' +
+            'keeps the stored value.',
+    }),
+    (0, dtoDecorators_1.NullableUuid)(),
+    __metadata("design:type", Object)
+], SaveBillItemDto.prototype, "sbiQtyPriceId", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({ format: 'uuid', nullable: true }),
     (0, dtoDecorators_1.NullableUuid)(),

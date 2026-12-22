@@ -35,5 +35,6 @@ export declare class TxnAdjacentService {
     constructor(prisma: PrismaService, requestContext: RequestContextService);
     adjacent(q: TxnAdjacentQueryDto): Promise<TxnAdjacentPayload>;
     find(q: TxnFindQueryDto): Promise<TxnFindPayload>;
+    private walkedDocType;
     private assertCanView;
 }

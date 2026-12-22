@@ -35,6 +35,7 @@ const till_session_service_1 = require("../../till/services/till-session.service
 const till_enum_1 = require("../../till/types/till-enum");
 const acc_error_codes_1 = require("./types/acc-error-codes");
 const vouchers_errors_1 = require("../vouchers/vouchers.errors");
+const document_lines_guard_1 = require("./document-lines.guard");
 exports.POST_TRANSACTION_OPTIONS = { maxWait: 15_000, timeout: 120_000 };
 function requireOnAccount(dto) {
     if (dto.onAccount === undefined || dto.onAccount === null) {
@@ -764,8 +765,13 @@ let ReceiptPostingService = class ReceiptPostingService {
     }
     async postHeaders(tx, params) {
         const now = new Date();
+        const totalsByKey = new Map();
         for (const voucher of params.vouchers) {
-            const totals = await (0, voucher_totals_helper_1.deriveVoucherTotals)(tx, voucher.voucherId, voucher.accYear);
+            totalsByKey.set(voucher.key, await (0, voucher_totals_helper_1.deriveVoucherTotals)(tx, voucher.voucherId, voucher.accYear));
+        }
+        (0, document_lines_guard_1.assertDocumentHasLines)('receipt', params.vouchers[0]?.voucherRefno ?? params.header.avhVoucherRefno ?? null, params.vouchers.map((voucher) => ({ voucherRefno: voucher.voucherRefno, ...totalsByKey.get(voucher.key) })));
+        for (const voucher of params.vouchers) {
+            const totals = totalsByKey.get(voucher.key);
             if (!totals.difference.isZero()) {
                 (0, module_service_utils_1.throwAccountsBadRequest)('The voucher does not balance', [
                     {

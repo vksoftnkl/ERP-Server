@@ -12,6 +12,7 @@ var SaleReturnService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SaleReturnService = exports.SR_SPEC = void 0;
 const common_1 = require("@nestjs/common");
+const business_day_1 = require("../../txn-date/business-day");
 const client_1 = require("@prisma/client");
 const batch_detail_helper_1 = require("../../stocks/batch-detail/batch-detail.helper");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
@@ -192,7 +193,11 @@ let SaleReturnService = SaleReturnService_1 = class SaleReturnService {
             companyId: header.srCompanyId,
             branchId: header.srBranchId,
             custId: header.srCustId ?? null,
-            returnDate: (0, sales_doc_utils_1.isoDate)(header.srReturnDate) ?? (0, sales_doc_utils_1.isoToday)(),
+            returnDate: (0, sales_doc_utils_1.isoDate)(header.srReturnDate) ??
+                (await (0, business_day_1.businessTodayFor)(tx, {
+                    companyId: header.srCompanyId,
+                    branchId: header.srBranchId,
+                })),
             againstBill: header.srIsAgainstBill !== false && !!header.srBillId,
             billId: header.srBillId ?? null,
             billAccYear: (header.srBillAccYear ?? null)?.trim() ?? null,
@@ -353,7 +358,12 @@ let SaleReturnService = SaleReturnService_1 = class SaleReturnService {
         const asks = dto.charges !== undefined || !stored
             ? (0, sale_return_preview_1.chargeAsksOfBody)(dto.charges)
             : (0, sale_return_preview_1.chargeAsksOfStored)(await this.reader.returnCharges(tx, dto.srId));
-        const money = await this.moneyOf(tx, { ...body, srReturnDate: body.srReturnDate ?? stored?.srReturnDate ?? (0, sales_doc_utils_1.isoToday)() }, items, asks, ms, calcOf(savedRow, ms));
+        const money = await this.moneyOf(tx, {
+            ...body,
+            srReturnDate: body.srReturnDate ??
+                stored?.srReturnDate ??
+                (await (0, business_day_1.businessTodayFor)(tx, { companyId: dto.srCompanyId, branchId: dto.srBranchId })),
+        }, items, asks, ms, calcOf(savedRow, ms));
         await this.applyMoneyToBody(tx, body, items, money);
         await this.applyNotTaken(tx, body, money, { amend: opts.amend === true });
         if (!dto.srId && (body.srSettleMode === undefined || body.srSettleMode === null)) {
@@ -888,7 +898,7 @@ let SaleReturnService = SaleReturnService_1 = class SaleReturnService {
             tenantId: row.srTenantId ?? null,
             accYear: row.srAccYear,
             event,
-            onDate: (0, sales_doc_utils_1.isoDate)(row.srReturnDate) ?? (0, sales_doc_utils_1.isoToday)(),
+            onDate: (0, sales_doc_utils_1.isoDate)(row.srReturnDate) ?? ctx.businessToday,
             amount: amount.toDecimalPlaces(2),
             requesterId: ctx.actor,
             deviceId: isUuid(deviceId) ? deviceId : null,
@@ -1118,8 +1128,8 @@ let SaleReturnService = SaleReturnService_1 = class SaleReturnService {
         const companyId = row.srCompanyId;
         const branchId = row.srBranchId;
         const accYear = row.srAccYear;
-        const docDate = (0, sales_doc_utils_1.isoDate)(row.srReturnDate) ?? (0, sales_doc_utils_1.isoToday)();
-        const today = (0, sales_doc_utils_1.isoToday)();
+        const docDate = (0, sales_doc_utils_1.isoDate)(row.srReturnDate) ?? ctx.businessToday;
+        const today = ctx.businessToday;
         await (0, sales_guards_1.assertAccYearWritable)(tx, companyId, accYear, 'srAccYear');
         await (0, sales_guards_1.assertVoucherPartitionExists)(tx, accYear, 'srAccYear');
         if (docDate > today) {
@@ -1229,7 +1239,7 @@ let SaleReturnService = SaleReturnService_1 = class SaleReturnService {
         const keys = this.store.keysOf(row);
         const partyId = row.srCustId;
         const refno = row.srReturnRefno ?? keys.id;
-        const docDate = (0, sales_doc_utils_1.isoDate)(row.srReturnDate) ?? (0, sales_doc_utils_1.isoToday)();
+        const docDate = (0, sales_doc_utils_1.isoDate)(row.srReturnDate) ?? ctx.businessToday;
         const t = money.totals;
         const returnAmt = t.creditNote;
         const financial = (row.srGstMode ?? 'GST') === 'FINANCIAL';
@@ -1787,7 +1797,8 @@ let SaleReturnService = SaleReturnService_1 = class SaleReturnService {
     }
     async assertUnwindable(tx, row, reason, verb) {
         const keys = this.store.keysOf(row);
-        const docDate = (0, sales_doc_utils_1.isoDate)(row.srReturnDate) ?? (0, sales_doc_utils_1.isoToday)();
+        const docDate = (0, sales_doc_utils_1.isoDate)(row.srReturnDate) ??
+            (await (0, business_day_1.businessTodayFor)(tx, { companyId: keys.companyId, branchId: keys.branchId }));
         await (0, sales_guards_1.assertAccYearWritable)(tx, keys.companyId, keys.accYear, 'srAccYear');
         if (await (0, sales_guards_1.loadDayClosed)(tx, keys.companyId, keys.branchId, docDate)) {
             (0, sales_errors_1.throwSalesLocked)(`The books for ${docDate} are closed at this branch`, posting_types_1.SALES_ERROR_CODES.DAY_CLOSED, 'srReturnDate');

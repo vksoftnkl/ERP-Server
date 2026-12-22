@@ -157,6 +157,7 @@ let OpenItemsService = class OpenItemsService {
                 billType: bill.ablBillType,
                 docRefno: bill.ablDocRefno,
                 usrRefno: source?.usrRefno ?? null,
+                srcDocId: bill.ablSrcDocId,
                 billProfit: (0, receipt_utils_1.toNullableAmount)(source?.profit ?? null),
                 billProfitPreTax: (0, receipt_utils_1.toNullableAmount)(source?.profitPreTax ?? null),
                 docDate: (0, receipt_utils_1.toDateString)(bill.ablDocDate),

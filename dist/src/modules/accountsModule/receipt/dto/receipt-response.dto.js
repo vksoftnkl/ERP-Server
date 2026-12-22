@@ -58,6 +58,7 @@ class OpenBillDto {
     billType;
     docRefno;
     usrRefno;
+    srcDocId;
     docDate;
     dueDate;
     billAmount;
@@ -102,6 +103,16 @@ __decorate([
     }),
     __metadata("design:type", Object)
 ], OpenBillDto.prototype, "usrRefno", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        nullable: true,
+        format: 'uuid',
+        description: "The id of the document that raised the bill (abl_src_doc_id): the Sales Bill's sb_id on a " +
+            'SALES row, so a screen holding that bill finds its row exactly. Null when nothing raised ' +
+            'it (an OPENING balance).',
+    }),
+    __metadata("design:type", Object)
+], OpenBillDto.prototype, "srcDocId", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ example: '2026-09-08' }),
     __metadata("design:type", String)

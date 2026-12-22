@@ -154,6 +154,7 @@ let DatasetRunnerService = DatasetRunnerService_1 = class DatasetRunnerService {
                 params: request.params,
                 lang: request.lang,
                 rowLimit: limit,
+                versionId: dataset.ptdVersionId,
             });
             const rows = Array.isArray(produced) ? produced : [produced];
             return rows.slice(0, limit).map((row) => (0, value_coercion_1.coerceProviderRow)(row));
@@ -191,6 +192,14 @@ let DatasetRunnerService = DatasetRunnerService_1 = class DatasetRunnerService {
                     continue;
             }
             values[name] = value ?? null;
+        }
+        for (const [name, value] of Object.entries(request.labelBinds ?? {})) {
+            if ((0, render_params_1.isServerOwnedParam)(name))
+                continue;
+            const bound = value ?? null;
+            if (bound === null && values[name] !== undefined && values[name] !== null)
+                continue;
+            values[name] = bound;
         }
         void dataset;
         return values;

@@ -240,5 +240,9 @@ export interface LineNumbers {
 }
 export declare function sentNumbers(stored: LineNumbers): LineNumbers;
 export declare function renameProblems(problems: readonly ScvProblem[], to: LineNumbers): ScvProblem[];
+export declare function usableBulkGodown(settingGodownId: string | null, godown: {
+    branchId: string;
+    live: boolean;
+} | undefined, branchId: string): string | null;
 export declare function dmy(iso: string | null | undefined): string;
 export {};

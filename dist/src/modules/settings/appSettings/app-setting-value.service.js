@@ -460,11 +460,26 @@ let AppSettingValueService = class AppSettingValueService {
              (SELECT count(*) FROM accounts.acc_vouchers x WHERE x.av_ledger_id = ${supplierId}::uuid AND NOT x.av_is_deleted
                  AND x.av_company_id NOT IN (SELECT comp_id FROM served)) AS av,
              (SELECT count(*) FROM accounts.acc_opening_balance x WHERE x.op_ledger_id = ${supplierId}::uuid AND NOT x.op_is_deleted AND x.op_amount <> 0
-                 AND x.op_company_id NOT IN (SELECT comp_id FROM served)) AS op`;
+                 AND x.op_company_id NOT IN (SELECT comp_id FROM served)) AS op,
+             (SELECT count(*) FROM stock.stock_voucher_item x
+                JOIN stock.stock_voucher v ON v.svh_id = x.svi_voucher_id AND v.svh_acc_year = x.svi_acc_year
+               WHERE x.svi_supplier_id = ${supplierId}::uuid AND NOT x.svi_is_deleted AND NOT v.svh_is_deleted AND v.svh_status <> 'CANCELLED'
+                 AND x.svi_company_id NOT IN (SELECT comp_id FROM served)) AS svi,
+             (SELECT count(*) FROM stock.stock_lot x WHERE x.slt_supplier_id = ${supplierId}::uuid AND NOT x.slt_is_deleted
+                 AND x.slt_company_id NOT IN (SELECT comp_id FROM served)) AS lot,
+             (SELECT count(*) FROM purchase.pur_supplier_item x WHERE x.psi_supplier_id = ${supplierId}::uuid AND NOT x.psi_is_deleted
+                 AND (x.psi_company_id IS NULL OR x.psi_company_id NOT IN (SELECT comp_id FROM served))) AS psi,
+             (SELECT count(*) FROM inventory.item_master x WHERE x.item_supplier_id = ${supplierId}::uuid AND NOT x.item_is_deleted
+                 AND (x.item_company_id IS NULL OR x.item_company_id NOT IN (SELECT comp_id FROM served))) AS item,
+             (SELECT count(*) FROM accounts.acc_pdc_register x WHERE x.apd_party_id = ${supplierId}::uuid AND NOT x.apd_is_deleted AND x.apd_status <> 'CANCELLED'
+                 AND x.apd_company_id NOT IN (SELECT comp_id FROM served)) AS pdc`;
         const kinds = [
             [h?.po, 'purchase order', 'purchase orders'], [h?.grn, 'GRN', 'GRNs'], [h?.pi, 'purchase bill', 'purchase bills'],
             [h?.pr, 'purchase return', 'purchase returns'], [h?.psr, 'Shortage Receipt', 'Shortage Receipts'], [h?.psh, 'shortage row', 'shortage rows'],
             [h?.av, 'voucher line', 'voucher lines'], [h?.op, 'opening balance', 'opening balances'],
+            [h?.svi, 'stock voucher line', 'stock voucher lines'], [h?.lot, 'stock lot', 'stock lots'],
+            [h?.psi, 'supplier–item row', 'supplier–item rows'], [h?.item, 'item (as its supplier)', 'items (as their supplier)'],
+            [h?.pdc, 'post-dated cheque', 'post-dated cheques'],
         ];
         const hit = kinds.find(([n]) => Number(n ?? 0) > 0);
         if (!hit) {

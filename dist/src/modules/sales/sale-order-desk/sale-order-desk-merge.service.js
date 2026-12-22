@@ -15,6 +15,7 @@ exports.fingerprintOf = fingerprintOf;
 exports.buildMerge = buildMerge;
 exports.toSaveDto = toSaveDto;
 const node_crypto_1 = require("node:crypto");
+const business_day_1 = require("../../txn-date/business-day");
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
@@ -205,7 +206,7 @@ let SaleOrderDeskMergeService = class SaleOrderDeskMergeService {
         }
         const seesMoney = (await this.salesContext.rights(sale_order_desk_types_1.SALE_ORDER_DESK_RECEIPT_MENU_ID)).view;
         return this.prisma.$transaction(async (tx) => {
-            const today = await dbToday(tx);
+            const today = await dbToday(tx, { companyId: dto.soCompanyId, branchId: dto.soBranchId });
             const refusals = rightsRefusals(rights);
             const evaluation = await this.evaluate(tx, dto, today, false);
             refusals.push(...evaluation.refusals);
@@ -263,7 +264,7 @@ let SaleOrderDeskMergeService = class SaleOrderDeskMergeService {
                 if (missing.length > 0) {
                     throwMergeRefusal(missing[0]);
                 }
-                const today = await dbToday(tx);
+                const today = await dbToday(tx, { companyId: dto.soCompanyId, branchId: dto.soBranchId });
                 const { refusals, sources } = await this.evaluate(tx, dto, today, true);
                 if (refusals.length > 0) {
                     throwMergeRefusal(refusals[0]);
@@ -575,9 +576,8 @@ function throwMergeRefusal(r) {
             return (0, sales_errors_1.throwSalesLocked)(r.message, r.code, r.field);
     }
 }
-async function dbToday(tx) {
-    const [row] = await tx.$queryRaw `SELECT to_char(CURRENT_DATE, 'YYYY-MM-DD') AS d`;
-    return row.d;
+async function dbToday(tx, scope) {
+    return (0, business_day_1.businessTodayFor)(tx, scope);
 }
 function oldestOf(sources) {
     return orderedOldestFirst(sources)[0] ?? null;

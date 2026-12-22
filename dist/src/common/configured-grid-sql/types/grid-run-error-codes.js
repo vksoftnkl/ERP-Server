@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.GridRunErrorCode = void 0;
+exports.GRIDS_SERVED_ELSEWHERE = exports.GridRunErrorCode = void 0;
 var GridRunErrorCode;
 (function (GridRunErrorCode) {
     GridRunErrorCode["PARAM_NOT_JSON"] = "GRID_RUN_PARAM_NOT_JSON";
@@ -14,4 +14,10 @@ var GridRunErrorCode;
     GridRunErrorCode["SQL_INVALID"] = "GRID_RUN_SQL_INVALID";
     GridRunErrorCode["SQL_FAILED"] = "GRID_RUN_SQL_FAILED";
 })(GridRunErrorCode || (exports.GridRunErrorCode = GridRunErrorCode = {}));
+exports.GRIDS_SERVED_ELSEWHERE = new Map([
+    [235n, 'Grid 235 (Bug Log) is served by GET /bug-log with menu 311 rights, not by this route'],
+    [238n, 'Grid 238 (Price List sent) is served by GET /price-list/sent with menu 317 rights, not by this route'],
+    [239n, 'Grid 239 (Price List templates) is served by GET /price-list/templates with menu 317 rights, not by this route'],
+    [240n, 'Grid 240 (Price List send customers) is served by GET /price-list/send/customers with menu 317 rights, not by this route'],
+]);
 //# sourceMappingURL=grid-run-error-codes.js.map

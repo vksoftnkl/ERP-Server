@@ -26,6 +26,7 @@ exports.applyPresentFields = applyPresentFields;
 const common_1 = require("@nestjs/common");
 const house_validation_1 = require("../validation/house-validation");
 const error_wording_1 = require("../error-wording/error-wording");
+const server_error_sink_1 = require("../bug-capture/server-error-sink");
 exports.DEFAULT_ACTOR = '00000000-0000-0000-0000-000000000000';
 exports.DEFAULT_PAGE = 1;
 exports.DEFAULT_LIMIT = 20;
@@ -212,6 +213,14 @@ class ModuleExceptionFilter {
         if (exception instanceof common_1.HttpException) {
             const statusCode = exception.getStatus();
             const rawResponse = exception.getResponse();
+            if (statusCode >= 500) {
+                (0, server_error_sink_1.reportServerError)({
+                    exception,
+                    request: httpContext.getRequest(),
+                    statusCode,
+                    code: (0, server_error_sink_1.houseErrorCodeOf)(rawResponse) ?? `HTTP_${statusCode}`,
+                });
+            }
             if (this.isErrorResponse(rawResponse)) {
                 response.status(statusCode).json(rawResponse);
                 return;
@@ -240,6 +249,12 @@ class ModuleExceptionFilter {
             ]));
             return;
         }
+        (0, server_error_sink_1.reportServerError)({
+            exception,
+            request,
+            statusCode: common_1.HttpStatus.INTERNAL_SERVER_ERROR,
+            code: 'INTERNAL_ERROR',
+        });
         response.status(common_1.HttpStatus.INTERNAL_SERVER_ERROR).json(buildErrorResponse('Internal server error', [
             {
                 field: 'request',

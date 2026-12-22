@@ -10,6 +10,7 @@ export declare class QtyRatesItemDto {
     inclTax: boolean;
     hasCess: boolean;
     plainStock: boolean;
+    trackMrp: boolean;
     trackedAs: string;
     leftOutReason: string | null;
 }
@@ -37,6 +38,7 @@ export declare class QtyRatesUnitDto {
     uomId: string;
     unitName: string | null;
     unitSlno: number;
+    unitDecimals: number;
     parentUomId: string | null;
     parentUnitName: string | null;
     unitsPerParent: number | null;
@@ -54,6 +56,7 @@ export declare class QtyRatesUnitDto {
     stockAvg: number | null;
     rowCost: number | null;
     rowCostWot: number | null;
+    stockCost: number | null;
     cardCost: number;
     profitType: string | null;
     roundOff: number;
@@ -63,6 +66,9 @@ export declare class QtyRatesUnitDto {
     mrpEditable: boolean;
     scheduledFrom: string | null;
 }
+export declare class QtyRatesSlabDto extends ItemQtyPricePayloadDto {
+    iqp_other_company: boolean;
+}
 export declare class QtyRatesViewDto {
     item: QtyRatesItemDto;
     rights: QtyRatesRightsDto;
@@ -70,7 +76,7 @@ export declare class QtyRatesViewDto {
     today: string;
     levels: QtyRatesLevelDto[];
     units: QtyRatesUnitDto[];
-    slabs: ItemQtyPricePayloadDto[];
+    slabs: QtyRatesSlabDto[];
 }
 export declare class QtyRatesProblemDto {
     source: string;
@@ -90,7 +96,7 @@ export declare class QtyRatesProblemDto {
 export declare class QtyRatesSaveResultDto {
     needsConfirm: boolean;
     rates: Record<string, unknown> | null;
-    slabs: ItemQtyPricePayloadDto[];
+    slabs: QtyRatesSlabDto[];
     deletedSlabIds: string[];
     problems: QtyRatesProblemDto[];
     belowCostPolicy: string;

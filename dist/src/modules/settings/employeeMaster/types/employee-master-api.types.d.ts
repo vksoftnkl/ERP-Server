@@ -1,6 +1,7 @@
 import type { ModuleApiErrorDetail, ModuleApiErrorResponse, ModuleApiSuccessResponse } from "../../../../common/types/module-api.types";
 export type EmployeeMasterErrorDetail = ModuleApiErrorDetail & {
     code: string;
+    params?: Record<string, string>;
 };
 export type EmployeeMasterErrorResponse = ModuleApiErrorResponse<EmployeeMasterErrorDetail>;
 export type EmployeeMasterSuccessResponse<T, TMeta = Record<string, unknown>, TStyles = unknown> = ModuleApiSuccessResponse<T, TMeta, TStyles>;

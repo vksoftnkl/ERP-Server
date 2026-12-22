@@ -1,5 +1,4 @@
 import type { Response } from 'express';
-import type { LabelRenderOutcome } from '../../settings/print-render/print-render.service';
 import { StickerDocStateQueryDto, StickerFromDocQueryDto, StickerFromItemsQueryDto, StickerJobGetQueryDto, StickerJobStatusDto, StickerLotsQueryDto, StickerPreviewDto, StickerPrintDto, StickerReprintDto, StickerResendDto, StickerResolveDto, StickerTestPrintDto } from './dto/sticker-request.dto';
 import { StickerFromItemsDataDto, StickerJobGetDataDto, StickerJobStatusDataDto, StickerLotsDataDto, StickerResolveDataDto } from './dto/sticker-response.dto';
 import { StickerDocSourceService, StickerDocStateAnswer, StickerFromDocAnswer } from './sticker-doc-source.service';
@@ -31,8 +30,4 @@ export declare class StickersController {
     private answerJob;
     private sendPdf;
 }
-export declare const WARNING_TEXTS_HEADER = "X-Print-Warning-Texts";
-export declare const WARNING_TEXTS_MAX = 20;
-export declare const WARNING_TEXTS_MAX_ENCODED = 2048;
-export declare function warningTextsHeader(outcome: Pick<LabelRenderOutcome, 'warnings'>): string | null;
-export {};
+export { WARNING_TEXTS_HEADER, WARNING_TEXTS_MAX, WARNING_TEXTS_MAX_ENCODED, warningTextsHeader, } from '../../settings/print-render/print-warning-header';

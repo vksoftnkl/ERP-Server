@@ -15,6 +15,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.PurchaseLookupController = exports.PurchaseLookupService = exports.ItemContextQueryDto = exports.SupplierContextQueryDto = void 0;
 exports.msmeDueDays = msmeDueDays;
 const common_1 = require("@nestjs/common");
+const business_day_1 = require("../../txn-date/business-day");
 const swagger_1 = require("@nestjs/swagger");
 const class_validator_1 = require("class-validator");
 const api_version_1 = require("../../../common/constants/api-version");
@@ -99,7 +100,6 @@ const MSME_NO_AGREEMENT_DAYS = 15;
 const MSME_MAX_DAYS = 45;
 const day = (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : v ? String(v).slice(0, 10) : null);
 const addDays = (iso, n) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-const today = () => new Date().toISOString().slice(0, 10);
 function msmeDueDays(category, activity, agreement, agreedDays) {
     if (!category || !MSME_DUE_CATEGORIES.has(category.trim().toUpperCase()))
         return null;
@@ -117,7 +117,7 @@ let PurchaseLookupService = class PurchaseLookupService {
         this.orders = orders;
     }
     async supplierContext(q) {
-        const onDate = q.onDate?.slice(0, 10) ?? today();
+        const onDate = q.onDate?.slice(0, 10) ?? (await (0, business_day_1.businessTodayFor)(this.prisma, { companyId: q.companyId, branchId: q.branchId }));
         const [s] = await this.prisma.$queryRaw `
       SELECT s.sup_id, s.sup_name, s.sup_gst_no, s.sup_gst_type, s.sup_state_code, s.sup_state_name, s.sup_credit_days, s.sup_cash_disc_perc,
              s.sup_notes, COALESCE(s.sup_show_notes_on_entry, false) AS show_notes, COALESCE(s.sup_is_import, false) AS is_import,
@@ -186,7 +186,7 @@ let PurchaseLookupService = class PurchaseLookupService {
         });
     }
     async itemContext(q) {
-        const onDate = q.onDate?.slice(0, 10) ?? today();
+        const onDate = q.onDate?.slice(0, 10) ?? (await (0, business_day_1.businessTodayFor)(this.prisma, { companyId: q.companyId, branchId: q.branchId }));
         const [item] = await this.prisma.$queryRaw `
       SELECT im.item_name_en AS item_name, b.iuc_id AS base_iuc, bu.unit_name AS base_unit
         FROM inventory.item_master im

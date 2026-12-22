@@ -317,6 +317,8 @@ let PurchasePriceStepService = class PurchasePriceStepService {
             codePrefix: 'PUR',
             action: 'open a purchase invoice',
         });
+        this.bulk.assertCompanyAllowed(q.companyId);
+        await this.bulk.assertBranchOfCompany(q.companyId, q.branchId);
         await this.bulk.assertBranchAllowed(q.branchId);
         const db = this.prisma;
         const bill = await this.postedBill(db, q);
@@ -477,6 +479,8 @@ let PurchasePriceStepService = class PurchasePriceStepService {
     async saveFromPurchase(dto) {
         const fp = dto.fromPurchase;
         await this.bulk.assertCanEditPrices();
+        this.bulk.assertCompanyAllowed(dto.companyId);
+        await this.bulk.assertBranchOfCompany(dto.companyId, dto.branchId);
         await this.bulk.assertBranchAllowed(dto.branchId);
         const db = this.prisma;
         const bill = await this.postedBill(db, { companyId: dto.companyId, branchId: dto.branchId, accYear: fp.accYear, piId: fp.piId });

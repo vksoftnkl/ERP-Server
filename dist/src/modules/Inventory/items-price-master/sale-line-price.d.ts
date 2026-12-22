@@ -44,6 +44,9 @@ export interface SaleLinePrice {
     basePrice: number;
     customerDiscQty: number;
     salesPrice: number;
+    maxPrice: number;
+    minPrice: number;
+    priceFromLot: boolean;
 }
 export type SaleLinePriceAnswer = SaleLinePrice | SaleLinePriceMiss;
 export declare function resolveSaleLinePrice(client: SaleLinePriceClient, query: SaleLinePriceQuery): Promise<SaleLinePriceAnswer>;

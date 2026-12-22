@@ -2,10 +2,14 @@ import { PrismaService } from "../../../database/prisma/prisma.service";
 import { RequestContextService } from "../../../common/request-context/request-context.service";
 import { StockAccountsPostingService } from '../posting/stock-accounts-posting.service';
 import { StockVoucherService } from '../stock-voucher/stock-voucher.service';
-import type { StockVoucherPayload, StockVoucherTypeRules } from '../stock-voucher/types/stock-voucher.types';
+import type { StockErrorDetail, StockVoucherPayload, StockVoucherTypeRules } from '../stock-voucher/types/stock-voucher.types';
 import type { SaveStockTransferDto } from './dto/save-stock-transfer.dto';
 import type { SaveStockTransferReceiveDto } from './dto/save-stock-transfer-receive.dto';
-import type { StockTransferDespatchResult, StockTransferInboundRow, StockTransferPrefill, StockTransferReceiptPayload, StockTransferReceiveResult, StockTransferSettleShortResult, StockTransitRow } from './types/stock-transfer.types';
+import type { StockTransferDespatchResult, StockTransferInboundRow, StockTransferPrefill, StockTransferReceiptPayload, StockTransferReceiveResult, StockTransferSettleShortResult, StockTransitRow, TransferKind } from './types/stock-transfer.types';
+type StockErrorDetailWithParams = StockErrorDetail & {
+    params: Record<string, string>;
+};
+export declare function expectedOnErrors(expectedOn: string | null | undefined, docDate: string | null | undefined): StockErrorDetailWithParams[];
 export declare class StockTransferService {
     private readonly prisma;
     private readonly stockVoucherService;
@@ -26,6 +30,7 @@ export declare class StockTransferService {
         vehicleNo?: string | null;
         expectedOn?: string | null;
     }): Promise<StockTransferDespatchResult>;
+    documentKind(svhId: string, accYear: string, companyId: string, branchId: string): Promise<TransferKind | null>;
     getOne(rules: StockVoucherTypeRules, svhId: string, accYear: string, companyId: string, branchId: string): Promise<StockVoucherPayload & {
         transit: StockTransitRow[];
     }>;
@@ -59,3 +64,4 @@ export declare class StockTransferService {
     private toIsoDate;
     private holdingKey;
 }
+export {};

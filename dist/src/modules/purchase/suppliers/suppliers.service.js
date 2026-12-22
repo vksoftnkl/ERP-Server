@@ -8,13 +8,17 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var SuppliersService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SuppliersService = void 0;
+exports.supplierGstRefusal = supplierGstRefusal;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const account_ledger_masters_service_1 = require("../../accountsModule/accountLedgerMasters/account-ledger-masters.service");
 const supplier_error_codes_1 = require("./types/supplier-error-codes");
+const account_ledger_master_error_codes_1 = require("../../accountsModule/accountLedgerMasters/types/account-ledger-master-error-codes");
+const party_name_offer_1 = require("../../../common/party/party-name-offer");
 const rights_1 = require("../../../common/posting/rights");
 const party_gstin_duplicate_1 = require("../../../common/party/party-gstin-duplicate");
 const party_balance_service_1 = require("../../../common/party/party-balance.service");
@@ -41,18 +45,42 @@ const SUPPLIER_LINK_MAX_LENGTH = {
     supMailId: 120,
     supRegionName: 200,
 };
+const SUPPLIER_NAME_EXISTS_MESSAGE = 'Supplier name already exists for this company';
+const SUPPLIER_NAME_EXISTS_DETAIL = {
+    field: 'supName',
+    message: 'Duplicate supplier name is not allowed for this company',
+    code: supplier_error_codes_1.SupplierErrorCode.NAME_EXISTS,
+};
+function conflictDetailsOf(error) {
+    if (!(error instanceof common_1.ConflictException)) {
+        return [];
+    }
+    const body = error.getResponse();
+    return typeof body === 'object' && Array.isArray(body.errors) ? body.errors : [];
+}
+function rethrowSupplierNameClash(error) {
+    if (conflictDetailsOf(error).some((detail) => detail.code === account_ledger_master_error_codes_1.AccountLedgerErrorCode.NAME_TAKEN)) {
+        (0, module_service_utils_1.throwPurchaseConflict)(SUPPLIER_NAME_EXISTS_MESSAGE, [
+            SUPPLIER_NAME_EXISTS_DETAIL,
+        ]);
+    }
+}
+function supplierNameExistsDetailOf(error) {
+    return (conflictDetailsOf(error).find((detail) => detail.code === supplier_error_codes_1.SupplierErrorCode.NAME_EXISTS) ?? null);
+}
 const SUPPLIER_DELETE_CODES = {
     hasBalance: supplier_error_codes_1.SupplierErrorCode.HAS_BALANCE,
     hasChequeInHand: supplier_error_codes_1.SupplierErrorCode.HAS_CHEQUE_IN_HAND,
     inUse: supplier_error_codes_1.SupplierErrorCode.IN_USE,
 };
-let SuppliersService = class SuppliersService {
+let SuppliersService = SuppliersService_1 = class SuppliersService {
     prisma;
     auditLogService;
     requestContextService;
     accountLedgerMastersService;
     partyBalanceService;
     partySyncService;
+    logger = new common_1.Logger(SuppliersService_1.name);
     constructor(prisma, auditLogService, requestContextService, accountLedgerMastersService, partyBalanceService, partySyncService) {
         this.prisma = prisma;
         this.auditLogService = auditLogService;
@@ -61,7 +89,7 @@ let SuppliersService = class SuppliersService {
         this.partyBalanceService = partyBalanceService;
         this.partySyncService = partySyncService;
     }
-    async save(rawDto) {
+    async save(rawDto, options = {}) {
         const saveSupplierDto = normalizeSupplierGstin(rawDto);
         if (saveSupplierDto.supId) {
             if (saveSupplierDto.supLinkLedId && saveSupplierDto.supLinkLedId !== saveSupplierDto.supId) {
@@ -75,7 +103,7 @@ let SuppliersService = class SuppliersService {
             }
             return this.updateSupplier(saveSupplierDto);
         }
-        return this.createSupplier(saveSupplierDto);
+        return this.createSupplier(saveSupplierDto, options.auditNote ?? null);
     }
     async getById(supId) {
         const record = await this.prisma.supplier.findFirst({
@@ -203,7 +231,7 @@ let SuppliersService = class SuppliersService {
             return { supId, deleted: true };
         });
     }
-    async createSupplier(saveSupplierDto) {
+    async createSupplier(saveSupplierDto, auditNote = null) {
         try {
             return await this.prisma.$transaction(async (tx) => {
                 const linkLedger = saveSupplierDto.supLinkLedId
@@ -259,7 +287,14 @@ let SuppliersService = class SuppliersService {
                     };
                 }
                 const ledgerDto = this.buildLinkedLedgerDto(dto, { name: normalizedName, stateName: normalizedStateName, stateCode: normalizedStateCode }, { gstType: normalizedGstType, shared: false });
-                const ledger = await this.accountLedgerMastersService.createLedgerWithinTx(ledgerDto, tx);
+                let ledger;
+                try {
+                    ledger = await this.accountLedgerMastersService.createLedgerWithinTx(ledgerDto, tx);
+                }
+                catch (error) {
+                    rethrowSupplierNameClash(error);
+                    throw error;
+                }
                 data.supId = ledger.ledId;
                 const created = await tx.supplier.create({ data });
                 const payload = this.toPayload(created, ledger.ledgerBankAccount);
@@ -273,12 +308,16 @@ let SuppliersService = class SuppliersService {
                     originalRecord: null,
                     modifiedRecord: payload,
                     userId: createdBy,
-                    notes: 'Supplier created',
+                    notes: auditNote ?? 'Supplier created',
                 }, tx);
                 return { ...payload, partySync: { ...party_sync_service_1.NO_PARTY_SYNC, fields: [] } };
             });
         }
         catch (error) {
+            if (!saveSupplierDto.supLinkLedId &&
+                ((0, party_name_offer_1.isLedgerNameUniqueViolation)(error) || supplierNameExistsDetailOf(error))) {
+                await this.throwNameExistsWithOffer(saveSupplierDto);
+            }
             (0, module_service_utils_1.throwOnUniqueConstraintError)(error, 'Supplier already exists', [
                 {
                     field: 'supName',
@@ -360,6 +399,7 @@ let SuppliersService = class SuppliersService {
     }
     async updateSupplier(saveSupplierDto) {
         const supId = saveSupplierDto.supId;
+        let nameScope = null;
         try {
             return await this.prisma.$transaction(async (tx) => {
                 const lockedLedger = await this.partyBalanceService.lockLedger(tx, supId);
@@ -375,6 +415,7 @@ let SuppliersService = class SuppliersService {
                 const nextCompanyId = companySent
                     ? (saveSupplierDto.supCompanyId ?? null)
                     : existing.supCompanyId;
+                nameScope = { name: normalizedName, companyId: nextCompanyId };
                 await this.ensureNameIsUnique(tx, normalizedName, nextCompanyId, supId);
                 const nextGstNo = (0, module_service_utils_1.isPresentField)(saveSupplierDto, 'supGstNo')
                     ? saveSupplierDto.supGstNo
@@ -420,7 +461,14 @@ let SuppliersService = class SuppliersService {
                         ledgerDto.ledGroupId = linkedLedger.ledGroupId;
                         ledgerDto.ledIsActive = updated.supIsActive || customerRole.cusIsActive;
                     }
-                    const ledger = await this.accountLedgerMastersService.updateLedgerWithinTx(ledgerDto, tx);
+                    let ledger;
+                    try {
+                        ledger = await this.accountLedgerMastersService.updateLedgerWithinTx(ledgerDto, tx);
+                    }
+                    catch (error) {
+                        rethrowSupplierNameClash(error);
+                        throw error;
+                    }
                     ledgerBankAccount = ledger.ledgerBankAccount;
                 }
                 const partySync = customerRole
@@ -454,6 +502,9 @@ let SuppliersService = class SuppliersService {
             });
         }
         catch (error) {
+            if ((0, party_name_offer_1.isLedgerNameUniqueViolation)(error) || supplierNameExistsDetailOf(error)) {
+                await this.throwNameExistsOnRename(nameScope, supId);
+            }
             (0, module_service_utils_1.throwOnUniqueConstraintError)(error, 'Supplier already exists', [
                 {
                     field: 'supName',
@@ -463,6 +514,65 @@ let SuppliersService = class SuppliersService {
             ]);
             throw error;
         }
+    }
+    async throwNameExistsWithOffer(dto) {
+        const name = (dto.supName ?? '').trim();
+        let detail;
+        try {
+            const holders = await (0, party_name_offer_1.loadNameHolders)(this.prisma, {
+                names: (0, party_name_offer_1.supplierOfferCandidateNames)(name, dto.supCity, dto.supPhone),
+                companyId: dto.supCompanyId ?? null,
+            });
+            const offer = (0, party_name_offer_1.buildSupplierNameOffer)({ name, city: dto.supCity, mobile: dto.supPhone, holders });
+            detail = {
+                ...SUPPLIER_NAME_EXISTS_DETAIL,
+                offer: offer.offer,
+                params: (0, party_name_offer_1.nameExistsParams)(offer.holder, name),
+                holder: offer.holder,
+                suggestions: offer.suggestions,
+                looksSame: offer.looksSame,
+            };
+        }
+        catch (lookupError) {
+            this.logger.warn(`Supplier name offer not built: ${String(lookupError)}`);
+            detail = {
+                ...SUPPLIER_NAME_EXISTS_DETAIL,
+                offer: 'no',
+                params: (0, party_name_offer_1.nameExistsParams)(null, name),
+                holder: null,
+                suggestions: [],
+                looksSame: [],
+            };
+        }
+        (0, module_service_utils_1.throwPurchaseConflict)(SUPPLIER_NAME_EXISTS_MESSAGE, [detail]);
+    }
+    async throwNameExistsOnRename(scope, supId) {
+        if (!scope) {
+            (0, module_service_utils_1.throwPurchaseConflict)(SUPPLIER_NAME_EXISTS_MESSAGE, [
+                SUPPLIER_NAME_EXISTS_DETAIL,
+            ]);
+        }
+        let holder = null;
+        try {
+            const holders = await (0, party_name_offer_1.loadNameHolders)(this.prisma, {
+                names: [scope.name],
+                companyId: scope.companyId,
+                excludeId: supId,
+            });
+            const found = (0, party_name_offer_1.supplierHolderOf)(scope.name, holders);
+            holder = found ? (0, party_name_offer_1.supplierOfferHolderOf)(found) : null;
+        }
+        catch (lookupError) {
+            this.logger.warn(`Supplier name holder not read: ${String(lookupError)}`);
+        }
+        (0, module_service_utils_1.throwPurchaseConflict)(SUPPLIER_NAME_EXISTS_MESSAGE, [
+            {
+                ...SUPPLIER_NAME_EXISTS_DETAIL,
+                offer: 'no',
+                params: (0, party_name_offer_1.nameExistsParams)(holder, scope.name),
+                holder,
+            },
+        ]);
     }
     async resolveRelatedNames(client, record) {
         const [company, branch, group, godown] = await Promise.all([
@@ -738,7 +848,7 @@ let SuppliersService = class SuppliersService {
     }
 };
 exports.SuppliersService = SuppliersService;
-exports.SuppliersService = SuppliersService = __decorate([
+exports.SuppliersService = SuppliersService = SuppliersService_1 = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         audit_log_service_1.AuditLogService,

@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import { LabelRunBinds } from '../../settings/print-render/data/label-sql-binds';
+import { PackLabelValues } from './sticker-pack-label';
 export interface LabelShop {
     companyName: string | null;
     legalName: string | null;
@@ -36,7 +38,13 @@ export interface LabelRowDoc {
     docDate: string | null;
     supplierCode?: string | null;
 }
+export declare function labelRunBinds(line: {
+    itemId: string | null;
+    unitId: string | null;
+    lotId: string | null;
+    batchNo: string | null;
+}, priceLevel: number | null): LabelRunBinds;
 export declare function labelRow(line: LabelRowInput, shop: LabelShop, job: {
     jobNo: string | null;
     printedOn: Date | null;
-}, doc?: LabelRowDoc | null): Record<string, unknown>;
+}, doc?: LabelRowDoc | null, pack?: PackLabelValues | null): Record<string, unknown>;

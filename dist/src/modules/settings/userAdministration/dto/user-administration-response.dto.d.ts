@@ -59,6 +59,7 @@ export declare class UserAdminPayloadDto {
     usrEditEntry: boolean;
     usrEditRate: boolean;
     usrMaxDiscPerc: string | null;
+    usrBackDateDays: number | null;
     usrDesktopLogin: boolean;
     usrWebLogin: boolean;
     usrMobileLogin: boolean;

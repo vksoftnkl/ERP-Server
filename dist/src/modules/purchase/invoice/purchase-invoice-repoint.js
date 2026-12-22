@@ -7,6 +7,7 @@ exports.repointPlaceholderGrns = repointPlaceholderGrns;
 const purchase_errors_1 = require("../common/purchase.errors");
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
 const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
+const purchase_savepoint_1 = require("../common/purchase-savepoint");
 function grnTakeable(grnSupplierId, billSupplierId, placeholderId) {
     return (0, purchase_unknown_supplier_1.sameId)(grnSupplierId, billSupplierId) || (!!placeholderId && (0, purchase_unknown_supplier_1.sameId)(grnSupplierId, placeholderId));
 }
@@ -42,7 +43,7 @@ async function repointPlaceholderGrns(tx, a) {
       RETURNING grn_company_id, grn_branch_id, grn_device_id`;
         if (!hdr)
             (0, purchase_errors_1.purConflict)(`${g.refno} is no longer under SUPPLIER NOT KNOWN — another bill took it. Open the bill again.`, purchase_errors_1.PUR.GRN_MISMATCH, 'lines');
-        const labelled = await tx.$queryRaw `
+        const labelled = await (0, purchase_savepoint_1.withUniqueFallback)(tx, 'grn_repoint_label', () => tx.$queryRaw `
       UPDATE accounts.acc_voucher_header h SET avh_party_id = ${X}::uuid, avh_modified_by = ${a.actor}, avh_modified_on = ${now}
        WHERE h.avh_src_module = 'PURCHASE' AND h.avh_src_doc_type = 'GRN' AND h.avh_src_doc_id = ${g.grnId}::uuid
          AND h.avh_acc_year = ${g.accYear}::char(9) AND (h.avh_party_id IS NULL OR h.avh_party_id = ${P}::uuid)
@@ -51,7 +52,7 @@ async function repointPlaceholderGrns(tx, a) {
             WHERE o.avh_company_id = h.avh_company_id AND o.avh_party_id = ${X}::uuid AND o.avh_voucher_type_id = h.avh_voucher_type_id
               AND o.avh_acc_year = h.avh_acc_year AND o.avh_doc_refno = h.avh_doc_refno AND o.avh_voucher_id <> h.avh_voucher_id
               AND NOT o.avh_is_deleted AND o.avh_voucher_status <> 'CANCELLED')
-      RETURNING h.avh_voucher_id AS id`;
+      RETURNING h.avh_voucher_id AS id`, async () => []);
         let labelNote = '';
         if (!labelled.length) {
             const [held] = await tx.$queryRaw `

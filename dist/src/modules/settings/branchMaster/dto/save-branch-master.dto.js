@@ -267,7 +267,13 @@ __decorate([
         nullable: true,
         example: 'CBE',
         description: 'What {BR} prints in bill numbers; blank = the Branch Code (plan B5). Trimmed and ' +
-            'upper-cased, then 1 – 4 letters or digits, else 400 BRANCH_BILL_PREFIX_INVALID.',
+            'upper-cased, then 1 – 4 letters or digits, else 400 BRANCH_BILL_PREFIX_INVALID. ' +
+            'BRN-F08 (13-12): what a branch PRINTS — this prefix, or its Branch Code when blank — is ' +
+            'unique among the live branches of the company (trimmed, any case), else 409 ' +
+            'BRANCH_BILL_PREFIX_DUPLICATE: on brBillPrefix when this prefix clashes (with another ' +
+            "branch's prefix or the code a prefix-less branch prints), on brCode when this branch has " +
+            'no prefix and its code clashes. On an update an omitted prefix / code keeps the stored ' +
+            'one, which is checked the same way.',
     }),
     (0, dtoDecorators_1.NullableUpperMaxString)(),
     __metadata("design:type", Object)

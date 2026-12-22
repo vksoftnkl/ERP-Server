@@ -47,6 +47,16 @@ let RequestContextService = class RequestContextService {
     getCompanyId() {
         return this.asyncLocalStorage.getStore()?.companyId ?? null;
     }
+    setHomeCompanyId(companyId) {
+        const store = this.asyncLocalStorage.getStore();
+        if (!store) {
+            return;
+        }
+        store.homeCompanyId = companyId;
+    }
+    getHomeCompanyId() {
+        return this.asyncLocalStorage.getStore()?.homeCompanyId ?? null;
+    }
     setBranchId(branchId) {
         const store = this.asyncLocalStorage.getStore();
         if (!store) {
@@ -56,6 +66,17 @@ let RequestContextService = class RequestContextService {
     }
     getBranchId() {
         return this.asyncLocalStorage.getStore()?.branchId ?? null;
+    }
+    setHeaderBranchId(branchId) {
+        const store = this.asyncLocalStorage.getStore();
+        if (!store) {
+            return;
+        }
+        store.headerBranchId = branchId;
+    }
+    getWorkBranchId() {
+        const store = this.asyncLocalStorage.getStore();
+        return store?.branchId ?? store?.headerBranchId ?? null;
     }
     setDeviceId(deviceId) {
         const store = this.asyncLocalStorage.getStore();

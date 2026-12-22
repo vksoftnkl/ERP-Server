@@ -42,6 +42,7 @@ const till_errors_1 = require("../../till/till-errors");
 const vouchers_errors_1 = require("../vouchers/vouchers.errors");
 const cash_payment_limit_1 = require("./cash-payment-limit");
 const acc_error_codes_1 = require("../receipt/types/acc-error-codes");
+const document_lines_guard_1 = require("../receipt/document-lines.guard");
 const POST_TRANSACTION_OPTIONS = { maxWait: 15_000, timeout: 120_000 };
 let PaymentPostingService = class PaymentPostingService {
     prisma;
@@ -966,8 +967,13 @@ let PaymentPostingService = class PaymentPostingService {
     }
     async postHeaders(tx, params) {
         const now = new Date();
+        const totalsByKey = new Map();
         for (const voucher of params.vouchers) {
-            const totals = await (0, voucher_totals_helper_1.deriveVoucherTotals)(tx, voucher.voucherId, voucher.accYear);
+            totalsByKey.set(voucher.key, await (0, voucher_totals_helper_1.deriveVoucherTotals)(tx, voucher.voucherId, voucher.accYear));
+        }
+        (0, document_lines_guard_1.assertDocumentHasLines)('payment', params.vouchers[0]?.voucherRefno ?? params.header.avhVoucherRefno ?? null, params.vouchers.map((voucher) => ({ voucherRefno: voucher.voucherRefno, ...totalsByKey.get(voucher.key) })));
+        for (const voucher of params.vouchers) {
+            const totals = totalsByKey.get(voucher.key);
             if (!totals.difference.isZero()) {
                 (0, module_service_utils_1.throwAccountsBadRequest)('The voucher does not balance', [
                     {

@@ -3,6 +3,7 @@ import { UserType } from './user-administration.enum';
 export interface UserAdminErrorDetail extends ModuleApiErrorDetail {
     code: string;
     loginName?: string;
+    params?: Record<string, string>;
 }
 export type UserAdminErrorResponse = ModuleApiErrorResponse<UserAdminErrorDetail>;
 export type UserAdminSuccessResponse<T, TMeta = Record<string, unknown>, TStyles = unknown> = ModuleApiSuccessResponse<T, TMeta, TStyles>;
@@ -57,6 +58,7 @@ export interface UserAdminPayload {
     usrEditEntry: boolean;
     usrEditRate: boolean;
     usrMaxDiscPerc: string | null;
+    usrBackDateDays: number | null;
     usrDesktopLogin: boolean;
     usrWebLogin: boolean;
     usrMobileLogin: boolean;

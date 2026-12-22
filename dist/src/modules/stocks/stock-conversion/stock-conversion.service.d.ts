@@ -1,3 +1,4 @@
+import { TxnDateService } from '../../txn-date/txn-date.service';
 import { Prisma } from '@prisma/client';
 import { VoucherPostingService } from "../../../common/posting/voucher-posting.service";
 import { RequestContextService } from "../../../common/request-context/request-context.service";
@@ -12,6 +13,7 @@ import { StockConversionPrices, type ScvPriceNote } from './stock-conversion.pri
 import { StockConversionStore } from './stock-conversion.store';
 import { StockConversionWorker, type NormalDoc, type ScvProblem } from './stock-conversion.worker';
 type Tx = Prisma.TransactionClient;
+export declare const SCV_DATE_FIELD = "header.docDate";
 export interface ScvResult {
     document: ScvDocument;
     notes: ScvPriceNote[];
@@ -27,8 +29,9 @@ export declare class StockConversionService {
     private readonly cogs;
     private readonly prices;
     private readonly audit;
+    private readonly txnDate;
     private readonly logger;
-    constructor(prisma: PrismaService, requestContext: RequestContextService, worker: StockConversionWorker, gateway: StockConversionGateway, store: StockConversionStore, stockPosting: StockPostingService, voucherPosting: VoucherPostingService, cogs: StockCogsModeService, prices: StockConversionPrices, audit: AuditLogService);
+    constructor(prisma: PrismaService, requestContext: RequestContextService, worker: StockConversionWorker, gateway: StockConversionGateway, store: StockConversionStore, stockPosting: StockPostingService, voucherPosting: VoucherPostingService, cogs: StockCogsModeService, prices: StockConversionPrices, audit: AuditLogService, txnDate: TxnDateService);
     private actor;
     validate(dto: SaveStockConversionDto): Promise<ScvDocument>;
     save(dto: SaveStockConversionDto): Promise<ScvResult>;
@@ -43,6 +46,8 @@ export declare class StockConversionService {
     private shadow;
     cancel(dto: CancelStockConversionDto): Promise<ScvResult>;
     private reverse;
+    private dateRefusals;
+    private assertDate;
     private build;
     private run;
     private numberClash;

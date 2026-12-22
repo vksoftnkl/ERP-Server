@@ -2,8 +2,14 @@ import type { LedgerBankAccountPayload } from '../../../accountsModule/accountLe
 import type { PurchaseErrorDetail, PurchaseErrorResponse } from "../../../../common/types/module-api.types";
 import type { SupplierErrorCode } from './supplier-error-codes';
 import type { PartySyncResult } from "../../../../common/party/party-sync.service";
+import type { NameExistsParams, NameLooksSame, NameOfferHolder, NameSuggestion } from "../../../../common/party/party-name-offer";
 export interface SupplierErrorDetail extends PurchaseErrorDetail {
     code: SupplierErrorCode;
+    offer?: 'yes' | 'no';
+    params?: NameExistsParams;
+    holder?: NameOfferHolder | null;
+    suggestions?: NameSuggestion[];
+    looksSame?: NameLooksSame[];
 }
 export type SupplierErrorResponse = PurchaseErrorResponse<SupplierErrorDetail>;
 export type { PurchaseSuccessResponse as SupplierSuccessResponse } from "../../../../common/types/module-api.types";

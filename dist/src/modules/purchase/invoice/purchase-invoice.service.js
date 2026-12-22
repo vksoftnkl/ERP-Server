@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PurchaseInvoiceService = void 0;
+exports.PurchaseInvoiceService = exports.PE_DATE_FIELD = void 0;
 exports.grnOpenFigures = grnOpenFigures;
 const common_1 = require("@nestjs/common");
 const purchase_value_slab_1 = require("../common/purchase-value-slab");
@@ -45,12 +45,23 @@ const transport_band_service_1 = require("../../sales/posting/transport-band.ser
 const module_shared_utils_1 = require("../../../common/utils/module-shared.utils");
 const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
 const purchase_invoice_repoint_1 = require("./purchase-invoice-repoint");
+const txn_date_service_1 = require("../../txn-date/txn-date.service");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
+const business_day_1 = require("../../txn-date/business-day");
+const purchase_doc_dates_1 = require("../common/purchase-doc-dates");
 const D = (v) => new client_1.Prisma.Decimal(v ?? 0);
 const ZERO = D(0);
 const num = (v) => Number(v.toFixed(2));
 const DOC_TYPE = 'PURCHASE_BILL';
 const SRC_MODULE = 'PURCHASE';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+exports.PE_DATE_FIELD = {
+    DOC: 'header.docDate',
+    SUPPLIER_INV: 'header.supplierInvDate',
+    GOODS_RECEIVED: 'header.goodsReceivedOn',
+    EWB: 'header.ewbDate',
+    LR: 'header.transport.lrDate',
+};
 function grnKept(g) {
     const f = g.gri_to_base_factor.isZero() ? D(1) : g.gri_to_base_factor;
     const shortRecv = g.short_rcv_base.dividedBy(f);
@@ -77,7 +88,8 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
     prices;
     transportBand;
     priceStep;
-    constructor(prisma, requestContext, vouchers, stockPosting, prices, transportBand, priceStep) {
+    txnDate;
+    constructor(prisma, requestContext, vouchers, stockPosting, prices, transportBand, priceStep, txnDate) {
         this.prisma = prisma;
         this.requestContext = requestContext;
         this.vouchers = vouchers;
@@ -85,13 +97,87 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         this.prices = prices;
         this.transportBand = transportBand;
         this.priceStep = priceStep;
+        this.txnDate = txnDate;
+    }
+    async saveDateRefusals(db, dto, stored, userId) {
+        const h = dto.header;
+        const lrDate = h.transport !== undefined ? (h.transport?.lrDate ?? null) : stored && h.piId ? await (0, purchase_doc_dates_1.storedLrDate)(db, DOC_TYPE, h.piId, h.accYear) : null;
+        const griIds = [...new Set(dto.lines.map((l) => l.grnItemId).filter((x) => !!x && UUID.test(x)))];
+        return (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, db, {
+            companyId: stored?.piCompanyId ?? h.companyId, branchId: stored?.piBranchId ?? h.branchId, accYear: h.accYear, userId,
+            docDate: h.docDate.slice(0, 10), docField: exports.PE_DATE_FIELD.DOC, mode: 'NEW',
+            sources: await this.grnSources(db, client_1.Prisma.sql `gri.gri_id = ANY(${griIds}::uuid[])`, griIds.length > 0),
+            party: [
+                ...this.headerPartyDates({ supplierInvDate: h.supplierInvDate, goodsReceivedOn: h.goodsReceivedOn ?? null, ewbDate: h.ewbDate ?? null, lrDate }),
+                ...(0, purchase_doc_dates_1.mfgPartyDates)(dto.lines, (l) => !!l.grnItemId),
+            ],
+        });
+    }
+    headerPartyDates(d) {
+        return [
+            { date: d.supplierInvDate, field: exports.PE_DATE_FIELD.SUPPLIER_INV, label: 'supplier invoice date' },
+            { date: d.goodsReceivedOn, field: exports.PE_DATE_FIELD.GOODS_RECEIVED, label: 'goods received date' },
+            { date: d.ewbDate, field: exports.PE_DATE_FIELD.EWB, label: 'e-way bill date' },
+            { date: d.lrDate, field: exports.PE_DATE_FIELD.LR, label: 'LR date' },
+        ];
+    }
+    async grnSources(db, where, any) {
+        if (!any)
+            return [];
+        const rows = await db.$queryRaw `
+      SELECT DISTINCT g.grn_refno AS ref, to_char(g.grn_doc_date, 'YYYY-MM-DD') AS d
+        FROM purchase.pur_grn_item gri
+        JOIN purchase.pur_grn g ON g.grn_id = gri.gri_grn_id AND g.grn_acc_year = gri.gri_acc_year
+       WHERE ${where} AND NOT gri.gri_is_deleted AND NOT g.grn_is_deleted`;
+        return rows.map((r) => ({ date: r.d, label: 'GRN', ref: r.ref.trim() }));
+    }
+    dateIssues(refusals, dto) {
+        return refusals.map((x) => {
+            const i = (0, purchase_doc_dates_1.lineIndexOf)(x.field);
+            return { code: x.code, level: 'REFUSE', lineNo: i === null ? null : dto.lines[i]?.lineNo ?? i + 1, field: x.field, message: x.message, needsRight: null,
+                params: x.params, ...(x.rule ? { rule: x.rule } : {}) };
+        });
+    }
+    async assertStoredDraftDates(tx, piId, accYear, actor) {
+        const [s] = await tx.$queryRaw `
+      SELECT pi_status AS status, pi_company_id AS company_id, pi_branch_id AS branch_id, to_char(pi_doc_date, 'YYYY-MM-DD') AS doc,
+             to_char(pi_supplier_inv_date, 'YYYY-MM-DD') AS inv, to_char(pi_goods_received_on, 'YYYY-MM-DD') AS grcv, to_char(pi_ewb_date, 'YYYY-MM-DD') AS ewb
+        FROM purchase.pur_invoice WHERE pi_id = ${piId}::uuid AND pi_acc_year = ${accYear}::bpchar AND NOT pi_is_deleted FOR UPDATE`;
+        if (!s || s.status !== 'DRAFT')
+            return;
+        const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, {
+            companyId: s.company_id, branchId: s.branch_id, accYear, userId: actor, docDate: s.doc, docField: exports.PE_DATE_FIELD.DOC, mode: 'NEW',
+            sources: await this.grnSources(tx, client_1.Prisma.sql `gri.gri_id IN (SELECT pii.pii_src_item_id FROM purchase.pur_invoice_item pii
+                                                     WHERE pii.pii_pi_id = ${piId}::uuid AND pii.pii_acc_year = ${accYear}::bpchar
+                                                       AND pii.pii_src_doc_type = 'GRN' AND NOT pii.pii_is_deleted)`, true),
+            party: [
+                ...this.headerPartyDates({ supplierInvDate: s.inv, goodsReceivedOn: s.grcv, ewbDate: s.ewb, lrDate: await (0, purchase_doc_dates_1.storedLrDate)(tx, DOC_TYPE, piId, accYear) }),
+                ...(await (0, purchase_doc_dates_1.storedMfgDates)(tx, DOC_TYPE, piId, accYear, 'INVOICE')),
+            ],
+        });
+        if (refusals.length)
+            (0, txn_date_errors_1.throwTxnDate)(refusals);
+    }
+    async lockedDraft(tx, piId, accYear) {
+        await tx.$queryRaw `SELECT pi_id FROM purchase.pur_invoice WHERE pi_id = ${piId}::uuid AND pi_acc_year = ${accYear}::bpchar FOR UPDATE`;
+        const cur = await tx.purInvoice.findFirst({ where: { piId, piAccYear: accYear, piIsDeleted: false } });
+        if (!cur)
+            (0, purchase_errors_1.purNotFound)(`Purchase invoice ${piId} not found`);
+        if (cur.piStatus !== 'DRAFT')
+            (0, purchase_errors_1.purConflict)(`${cur.piRefno} is ${cur.piStatus} — only a draft can be edited.`, purchase_errors_1.PUR.NOT_DRAFT, 'piId');
+        return cur;
     }
     async preview(dto) {
         const db = this.prisma;
+        const stored = dto.header.piId
+            ? await db.purInvoice.findFirst({ where: { piId: dto.header.piId, piAccYear: dto.header.accYear, piIsDeleted: false }, select: { piCompanyId: true, piBranchId: true, piRefno: true } })
+            : null;
+        const otherBranch = await (0, purchase_doc_helpers_1.otherBranchRefusals)(db, stored && { companyId: stored.piCompanyId, branchId: stored.piBranchId, refno: stored.piRefno }, dto.header);
+        const dates = this.dateIssues(await this.saveDateRefusals(db, dto, stored, this.requestContext.getUserId() ?? ''), dto);
         const p = await this.prepare(db, dto);
         p.settings = await (0, purchase_settings_1.loadPurchaseSettings)(db, dto.header.companyId, dto.header.branchId);
         const { issues, checks } = await this.collectIssues(db, dto, p, p.settings);
-        return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: issues.filter((x) => x.level === 'REFUSE'),
+        return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: [...otherBranch, ...dates, ...issues.filter((x) => x.level === 'REFUSE')],
             repointGrns: (0, purchase_invoice_repoint_1.repointGrnsOf)(p.grn.values(), p.placeholder?.id, dto.header.supplierId) };
     }
     async setHold(dto) {
@@ -131,6 +217,12 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         const warnings = [];
         let refusals = [];
         const piId = await this.prisma.$transaction(async (tx) => {
+            const cur = h.piId ? await this.lockedDraft(tx, h.piId, h.accYear) : null;
+            if (cur)
+                await (0, purchase_doc_helpers_1.refuseOtherBranchResave)(tx, { companyId: cur.piCompanyId, branchId: cur.piBranchId, refno: cur.piRefno }, h);
+            const dateRefusals = await this.saveDateRefusals(tx, dto, cur, actor);
+            if (dateRefusals.length)
+                (0, txn_date_errors_1.throwTxnDate)(dateRefusals);
             const p = await this.prepare(tx, dto);
             const settings = await (0, purchase_settings_1.loadPurchaseSettings)(tx, h.companyId, h.branchId);
             p.settings = settings;
@@ -146,12 +238,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             warnings.push(...issues.filter((x) => x.level === 'WARN' && !(h.post && x.code === 'PUR_SHELF_LIFE')));
             let id = h.piId ?? null;
             let slno, refno, fromStatus = null;
-            if (id) {
-                const cur = await tx.purInvoice.findFirst({ where: { piId: id, piAccYear: h.accYear, piIsDeleted: false } });
-                if (!cur)
-                    (0, purchase_errors_1.purNotFound)(`Purchase invoice ${id} not found`);
-                if (cur.piStatus !== 'DRAFT')
-                    (0, purchase_errors_1.purConflict)(`${cur.piRefno} is ${cur.piStatus} — only a draft can be edited.`, purchase_errors_1.PUR.NOT_DRAFT, 'piId');
+            if (id && cur) {
                 slno = cur.piSlno;
                 refno = cur.piRefno;
                 fromStatus = 'DRAFT';
@@ -160,9 +247,9 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 await tx.$executeRaw `DELETE FROM public.txn_charge_detail WHERE cd_doc_type = ${DOC_TYPE} AND cd_doc_id = ${id}::uuid AND cd_acc_year = ${h.accYear}::bpchar`;
             }
             else {
-                ({ slno, refno } = await this.allocateNumber(tx, h.companyId, h.branchId, h.accYear, h.deviceId));
+                ({ slno, refno } = await (0, purchase_doc_helpers_1.allocateDocNumber)(tx, 'PUR', h.companyId, h.branchId, h.accYear, h.deviceId));
             }
-            id = await this.writeDocument(tx, dto, p, id, slno, refno, actor);
+            id = await this.writeDocument(tx, dto, p, id, slno, refno, actor, cur?.piDeviceId ?? h.deviceId);
             if (!fromStatus) {
                 await this.log(tx, dto, id, refno, txn_status_log_helper_1.TxnStatusEvent.CREATED, null, 'DRAFT', actor);
             }
@@ -180,12 +267,15 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                     warnings.splice(0, warnings.length, ...warnings.filter((w) => w.code !== 'PUR_RATE_ABOVE_PO'));
             }
             return id;
-        }, { timeout: 60000, maxWait: 10000 });
+        }, { timeout: 60000, maxWait: 10000 }).catch(purchase_doc_helpers_1.refuseDocNumberClash);
         return { ...(await this.get(piId, h.accYear)), warnings, refusals: h.post ? [] : refusals };
     }
     async post(piId, accYear, opts = {}) {
         const actor = this.actor();
-        const notes = await this.prisma.$transaction((tx) => this.postInTx(tx, piId, accYear, actor, { override: !!opts.override, reason: opts.reason ?? null }), { timeout: 60000, maxWait: 10000 });
+        const notes = await this.prisma.$transaction(async (tx) => {
+            await this.assertStoredDraftDates(tx, piId, accYear, actor);
+            return this.postInTx(tx, piId, accYear, actor, { override: !!opts.override, reason: opts.reason ?? null });
+        }, { timeout: 60000, maxWait: 10000 }).catch(purchase_doc_helpers_1.refuseDocNumberClash);
         return { ...(await this.get(piId, accYear)), warnings: notes.map((n) => this.issueOf(n, 'WARN', null)), refusals: [] };
     }
     issueOf(w, level, dto) {
@@ -354,6 +444,13 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 (0, purchase_errors_1.purNotFound)(`Purchase invoice ${dto.piId} not found`);
             if (cur.piStatus !== 'POSTED')
                 (0, purchase_errors_1.purConflict)(`${cur.piRefno} is ${cur.piStatus} — only a posted bill can be cancelled.`, purchase_errors_1.PUR.NOT_POSTED, 'piId');
+            {
+                const stored = isoDate(cur.piDocDate);
+                const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, { companyId: cur.piCompanyId, branchId: cur.piBranchId, accYear: cur.piAccYear.trim(), userId: actor,
+                    docDate: stored, docField: exports.PE_DATE_FIELD.DOC, mode: 'CANCEL', storedDate: stored });
+                if (refusals.length)
+                    (0, txn_date_errors_1.throwTxnDate)(refusals);
+            }
             const [paid] = await tx.$queryRaw `
         SELECT count(*) AS n FROM accounts.acc_bill_balance
          WHERE abl_src_module = ${SRC_MODULE} AND abl_src_doc_type = ${DOC_TYPE} AND abl_src_doc_id = ${dto.piId}::uuid
@@ -957,22 +1054,12 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             (0, purchase_errors_1.purRefuse)(`Invoice amount ${D(dto.header.invoiceAmountPrinted).toFixed(2)} does not match the net payable ${p.calc.netPayable.toFixed(2)} (difference ${diff.toFixed(2)}). Check the lines, charges and round off.`, purchase_errors_1.PUR.INVOICE_AMOUNT_MISMATCH, 'header.invoiceAmountPrinted');
         }
     }
-    async allocateNumber(tx, companyId, branchId, accYear, deviceId) {
-        const devCode = await (0, stock_voucher_numbering_helper_1.resolveDeviceCode)(tx, deviceId);
-        const lockKey = ['PUR', companyId, branchId, accYear, deviceId].join('|');
-        await tx.$queryRaw `SELECT count(pg_advisory_xact_lock(hashtext('purchase_doc_no'), hashtext(${lockKey})))::int AS locked`;
-        const [r] = await tx.$queryRaw `
-      SELECT COALESCE(MAX(pi_slno), 0) + 1 AS n FROM purchase.pur_invoice
-       WHERE pi_company_id = ${companyId}::uuid AND pi_branch_id = ${branchId}::uuid AND pi_acc_year = ${accYear}::bpchar AND pi_device_id = ${deviceId}::uuid`;
-        const slno = BigInt(r.n);
-        return { slno, refno: ['PUR', accYear.trim(), devCode, slno.toString().padStart(5, '0')].join('/') };
-    }
-    async writeDocument(tx, dto, p, id, slno, refno, actor) {
+    async writeDocument(tx, dto, p, id, slno, refno, actor, deviceId) {
         const h = dto.header;
         const c = p.calc;
         const { creditDays, goodsReceivedOn, msmeDue, due } = this.dueDates(dto, p);
         const data = {
-            piCompanyId: h.companyId, piBranchId: h.branchId, piAccYear: h.accYear, piDeviceId: h.deviceId, piSessionId: h.sessionId ?? null,
+            piCompanyId: h.companyId, piBranchId: h.branchId, piAccYear: h.accYear, piDeviceId: deviceId, piSessionId: h.sessionId ?? null,
             piSlno: slno, piRefno: refno, piDocDate: new Date(`${h.docDate}T00:00:00Z`), piStatus: 'DRAFT',
             piSupplierId: h.supplierId, piSupplierGstin: p.billFrom.gstin || p.supplier.sup_gst_no, piSupplierGstType: p.taxMode,
             piSupplierInvNo: h.supplierInvNo.trim(), piSupplierInvDate: new Date(`${h.supplierInvDate}T00:00:00Z`),
@@ -1452,7 +1539,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
         }
         {
             const mode = (0, purchase_price_step_rules_1.purchasePriceModeOf)(pi.piPolicy);
-            const today = isoDate(postedOn) === docDate;
+            const today = (await (0, business_day_1.businessTodayFor)(tx, { companyId: pi.piCompanyId, branchId: pi.piBranchId })) === docDate;
             const businessTime = today ? postedOn : new Date(`${docDate}T23:59:59.999+05:30`);
             const canReview = mode === 'OPEN_CHANGE_SELLING' ? (await (0, rights_1.loadRights)(tx, actor, price_change_log_types_1.PRICE_MENU_ID.CHANGE_SELLING_PRICE)).edit : true;
             const step = await this.priceStep.afterPurchase(tx, {
@@ -1582,7 +1669,8 @@ exports.PurchaseInvoiceService = PurchaseInvoiceService = __decorate([
         stock_posting_service_1.StockPostingService,
         selling_price_bulk_service_1.SellingPriceBulkService,
         transport_band_service_1.TransportBandService,
-        purchase_price_step_service_1.PurchasePriceStepService])
+        purchase_price_step_service_1.PurchasePriceStepService,
+        txn_date_service_1.TxnDateService])
 ], PurchaseInvoiceService);
 function jsonSafe(v) {
     if (typeof v === 'bigint')

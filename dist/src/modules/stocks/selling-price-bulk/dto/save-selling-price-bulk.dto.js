@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SaveSellingPriceBulkDto = exports.SaveFromPurchaseDto = exports.SaveSellingPriceRowDto = exports.SaveSellingPriceLevelDto = exports.SELLING_PROFIT_TYPES = exports.MAX_SAVE_ROWS = void 0;
+exports.SaveSellingPriceBulkDto = exports.SaveFromPurchaseDto = exports.SaveSellingPriceRowDto = exports.SaveSellingPriceLevelStrictDto = exports.SaveSellingPriceLevelDto = exports.SELLING_PROFIT_TYPES = exports.MAX_SAVE_ROWS = void 0;
 const swagger_1 = require("@nestjs/swagger");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -35,12 +35,18 @@ __decorate([
 ], SaveSellingPriceLevelDto.prototype, "level", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({
+        type: Number,
+        nullable: true,
         example: 118,
         description: 'The shelf price, inclusive of tax. AUTHORITATIVE — the server recomputes priceWot ' +
-            'and markupPerc from it and ignores whatever those two arrive as.',
+            'and markupPerc from it and ignores whatever those two arrive as. Send it on every level ' +
+            'sent: CSP test fixes S1 (owner 2026-12-03) — absent, null, blank or ≤ 0 is a 422 ' +
+            'STOCK_PRICE_ZERO (field rows.<lineNo>.levels.<level>.price; nothing is written), never ' +
+            'a 400 and never a silent "keep the old price". A level the user did not price is not sent ' +
+            'at all. Qty-wise Prices (menu 244) validates its own levels (≥ 0, 0 = unpriced).',
     }),
-    (0, dtoDecorators_1.RequiredNumber)(0),
-    __metadata("design:type", Number)
+    (0, dtoDecorators_1.NullableNumber)(),
+    __metadata("design:type", Object)
 ], SaveSellingPriceLevelDto.prototype, "price", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
@@ -58,6 +64,19 @@ __decorate([
     (0, dtoDecorators_1.OptionalNumber)(),
     __metadata("design:type", Number)
 ], SaveSellingPriceLevelDto.prototype, "markupPerc", void 0);
+class SaveSellingPriceLevelStrictDto extends (0, swagger_1.OmitType)(SaveSellingPriceLevelDto, ['price']) {
+    price;
+}
+exports.SaveSellingPriceLevelStrictDto = SaveSellingPriceLevelStrictDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        example: 118,
+        description: 'The shelf price, inclusive of tax, ≥ 0 (0 = the level is not priced). AUTHORITATIVE — ' +
+            'priceWot and markupPerc are recomputed from it.',
+    }),
+    (0, dtoDecorators_1.RequiredNumber)(0),
+    __metadata("design:type", Number)
+], SaveSellingPriceLevelStrictDto.prototype, "price", void 0);
 class SaveSellingPriceRowDto {
     lineNo;
     itemId;
@@ -144,9 +163,13 @@ __decorate([
     __metadata("design:type", Object)
 ], SaveSellingPriceRowDto.prototype, "salePrice", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({ type: SaveSellingPriceLevelDto, isArray: true }),
+    (0, swagger_1.ApiProperty)({
+        type: SaveSellingPriceLevelDto,
+        isArray: true,
+        description: 'The levels with a price. CSP test fixes S1 (owner 2026-12-03, Q2) — an empty list is a ' +
+            '422 STOCK_PRICE_NO_LEVELS (field rows.<lineNo>.levels), no longer the plain 400.',
+    }),
     (0, class_validator_1.IsArray)(),
-    (0, class_validator_1.ArrayNotEmpty)(),
     (0, class_validator_1.ValidateNested)({ each: true }),
     (0, class_transformer_1.Type)(() => SaveSellingPriceLevelDto),
     __metadata("design:type", Array)

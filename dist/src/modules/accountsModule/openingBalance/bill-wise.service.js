@@ -21,6 +21,9 @@ const opening_balance_utils_1 = require("./opening-balance.utils");
 const opening_balance_api_types_1 = require("./types/opening-balance-api.types");
 const opening_balance_error_codes_1 = require("./types/opening-balance-error-codes");
 const purchase_unknown_supplier_1 = require("../../purchase/common/purchase-unknown-supplier");
+const txn_date_service_1 = require("../../txn-date/txn-date.service");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
+const opening_balance_rights_1 = require("./opening-balance.rights");
 const BILL_SELECT = {
     ablId: true,
     ablDocRefno: true,
@@ -40,9 +43,11 @@ const BILL_SELECT = {
 let BillWiseService = class BillWiseService {
     prisma;
     requestContextService;
-    constructor(prisma, requestContextService) {
+    txnDate;
+    constructor(prisma, requestContextService, txnDate) {
         this.prisma = prisma;
         this.requestContextService = requestContextService;
+        this.txnDate = txnDate;
     }
     async list(query) {
         const accYear = this.requireAccYear(query.accYear);
@@ -63,6 +68,33 @@ let BillWiseService = class BillWiseService {
         const actor = this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR;
         return this.prisma.$transaction(async (tx) => {
             await (0, opening_balance_guards_1.assertAccYearWritable)(tx, dto.companyId, accYear, 'accYear');
+            const current = await this.peekOpening(tx, dto, accYear);
+            const storedBefore = current
+                ? await tx.accBillBalance.findMany({ where: this.billScope(current.opId, accYear), select: BILL_SELECT })
+                : [];
+            const storedBeforeById = new Map(storedBefore.map((bill) => [bill.ablId, bill]));
+            const sentIdSet = new Set(dto.bills.map((row) => row.ablId).filter((id) => !!id));
+            await (0, opening_balance_rights_1.assertOpeningSaveRights)(tx, this.requestContextService.getUserId(), (0, opening_balance_rights_1.tallyEffect)(dto.bills.map((row) => (0, opening_balance_rights_1.openingBillEffect)(row, row.ablId ? storedBeforeById.get(row.ablId) : null)), replace ? storedBefore.filter((bill) => !sentIdSet.has(bill.ablId)).length : 0), 'opening bills');
+            const { booksBegin, refusals } = await (0, opening_balance_guards_1.openingDateRefusals)(this.txnDate, tx, {
+                companyId: dto.companyId, branchId: dto.branchId, accYear, field: 'accYear', userId: this.requestContextService.getUserId() ?? '',
+            });
+            const sentIds = dto.bills.map((row) => row.ablId).filter((id) => !!id);
+            const frozenAsStored = new Set((sentIds.length > 0
+                ? await tx.accBillBalance.findMany({ where: { ablId: { in: sentIds }, ablAccYear: accYear }, select: BILL_SELECT })
+                : [])
+                .filter((bill) => (0, opening_balance_utils_1.isBillFrozen)(bill))
+                .map((bill) => `${bill.ablId}|${(0, opening_balance_utils_1.toDateString)(bill.ablDocDate)}`));
+            dto.bills.forEach((row, index) => {
+                if (row.ablId && frozenAsStored.has(`${row.ablId}|${row.ablDocDate}`)) {
+                    return;
+                }
+                for (const r of this.txnDate.checkPartyDate({ docDate: booksBegin, partyDate: row.ablDocDate, field: `bills.${index}.ablDocDate`, label: 'bill date' })) {
+                    refusals.push({ ...r, source: opening_balance_guards_1.OPENING_BILL_SOURCE });
+                }
+            });
+            if (refusals.length > 0) {
+                (0, txn_date_errors_1.throwTxnDate)(refusals);
+            }
             await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: dto.partyId, field: 'partyId' }]);
             const party = await this.requireParty(tx, dto.companyId, dto.partyId);
             if (!party.ledIsBillByBill) {
@@ -75,10 +107,12 @@ let BillWiseService = class BillWiseService {
                 ]);
             }
             const opening = await this.resolveOpening(tx, dto, accYear, actor);
-            const stored = await tx.accBillBalance.findMany({
-                where: this.billScope(opening.opId, accYear),
-                select: BILL_SELECT,
-            });
+            const stored = current?.opId === opening.opId
+                ? storedBefore
+                : await tx.accBillBalance.findMany({
+                    where: this.billScope(opening.opId, accYear),
+                    select: BILL_SELECT,
+                });
             const storedById = new Map(stored.map((bill) => [bill.ablId, bill]));
             this.assertBillsAreWritable(dto.bills, storedById);
             const now = new Date();
@@ -86,22 +120,31 @@ let BillWiseService = class BillWiseService {
             let created = 0;
             let updated = 0;
             let frozenUnchanged = 0;
+            let frozenWritten = 0;
             for (const [index, row] of dto.bills.entries()) {
                 const existing = row.ablId ? (storedById.get(row.ablId) ?? null) : null;
+                const unchanged = existing !== null && (0, opening_balance_rights_1.openingBillEffect)(row, existing) === 'SAME';
                 if (existing && (0, opening_balance_utils_1.isBillFrozen)(existing)) {
-                    await tx.accBillBalance.update({
-                        where: { ablId_ablAccYear: { ablId: existing.ablId, ablAccYear: accYear } },
-                        data: {
-                            ablDueDate: row.ablDueDate === undefined ? undefined : this.toNullableDate(row.ablDueDate),
-                            ablCreditDays: row.ablCreditDays ?? undefined,
-                            ablGraceDays: row.ablGraceDays ?? undefined,
-                            ablNarration: (0, module_service_utils_1.normalizeNullableString)(row.ablNarration),
-                            ablModifiedOn: now,
-                            ablModifiedBy: actor,
-                        },
-                    });
+                    if (!unchanged) {
+                        await tx.accBillBalance.update({
+                            where: { ablId_ablAccYear: { ablId: existing.ablId, ablAccYear: accYear } },
+                            data: {
+                                ablDueDate: row.ablDueDate === undefined ? undefined : this.toNullableDate(row.ablDueDate),
+                                ablCreditDays: row.ablCreditDays ?? undefined,
+                                ablGraceDays: row.ablGraceDays ?? undefined,
+                                ablNarration: (0, module_service_utils_1.normalizeNullableString)(row.ablNarration),
+                                ablModifiedOn: now,
+                                ablModifiedBy: actor,
+                            },
+                        });
+                        frozenWritten += 1;
+                    }
                     seen.add(existing.ablId);
                     frozenUnchanged += 1;
+                    continue;
+                }
+                if (existing && unchanged) {
+                    seen.add(existing.ablId);
                     continue;
                 }
                 if (existing) {
@@ -164,14 +207,19 @@ let BillWiseService = class BillWiseService {
                 select: BILL_SELECT,
                 orderBy: [{ ablDocDate: 'asc' }, { ablDocRefno: 'asc' }],
             });
-            await this.syncOpeningFromBills(tx, opening.opId, accYear, after, actor, now);
-            const staledAccYears = await (0, opening_balance_guards_1.staleLaterYears)(tx, {
-                companyId: dto.companyId,
-                branchId: dto.branchId,
-                accYear,
-                reason: opening_balance_api_types_1.OpeningStaleReason.SOURCE_OPENING_EDITED,
-                refId: opening.opId,
-            });
+            const wroteBills = created > 0 || updated > 0 || deleted > 0 || frozenWritten > 0 || opening.created;
+            const tiedBefore = current !== null && current.opId === opening.opId && this.tiesToBills(current, storedBefore);
+            let staledAccYears = [];
+            if (wroteBills || !tiedBefore) {
+                await this.syncOpeningFromBills(tx, opening.opId, accYear, after, actor, now);
+                staledAccYears = await (0, opening_balance_guards_1.staleLaterYears)(tx, {
+                    companyId: dto.companyId,
+                    branchId: dto.branchId,
+                    accYear,
+                    reason: opening_balance_api_types_1.OpeningStaleReason.SOURCE_OPENING_EDITED,
+                    refId: opening.opId,
+                });
+            }
             await (0, books_reconcile_guard_1.assertBooksReconcile)(tx, {
                 companyId: dto.companyId,
                 accYear,
@@ -234,11 +282,11 @@ let BillWiseService = class BillWiseService {
                     },
                 ]);
             }
-            return { opId: named.opId };
+            return { opId: named.opId, created: false };
         }
         const existing = await this.findOpening(client, dto.companyId, dto.branchId, accYear, dto.partyId);
         if (existing) {
-            return { opId: existing.opId };
+            return { opId: existing.opId, created: false };
         }
         const created = await client.accOpeningBalance.create({
             data: {
@@ -255,7 +303,31 @@ let BillWiseService = class BillWiseService {
             },
             select: { opId: true },
         });
-        return { opId: created.opId };
+        return { opId: created.opId, created: true };
+    }
+    async peekOpening(client, dto, accYear) {
+        if (!dto.opId) {
+            return this.findOpening(client, dto.companyId, dto.branchId, accYear, dto.partyId);
+        }
+        const named = await client.accOpeningBalance.findFirst({
+            where: { opId: dto.opId, opAccYear: accYear, opIsDeleted: false },
+            select: { opId: true, opCompanyId: true, opBranchId: true, opLedgerId: true, opAmount: true, opDrCr: true },
+        });
+        if (!named ||
+            named.opCompanyId !== dto.companyId ||
+            named.opLedgerId !== dto.partyId ||
+            named.opBranchId !== dto.branchId) {
+            return null;
+        }
+        return { opId: named.opId, opAmount: named.opAmount, opDrCr: named.opDrCr };
+    }
+    tiesToBills(opening, bills) {
+        let signed = opening_balance_utils_1.ZERO;
+        for (const bill of bills) {
+            signed = signed.plus((0, opening_balance_utils_1.signedBill)(bill.ablBillAmount, bill.ablDrCr));
+        }
+        const total = (0, opening_balance_utils_1.money)(signed);
+        return !total.isZero() && total.equals((0, opening_balance_utils_1.money)((0, opening_balance_utils_1.signedOpening)(opening.opAmount, opening.opDrCr)));
     }
     findOpening(client, companyId, branchId, accYear, partyId) {
         return client.accOpeningBalance.findFirst({
@@ -458,6 +530,7 @@ exports.BillWiseService = BillWiseService;
 exports.BillWiseService = BillWiseService = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
-        request_context_service_1.RequestContextService])
+        request_context_service_1.RequestContextService,
+        txn_date_service_1.TxnDateService])
 ], BillWiseService);
 //# sourceMappingURL=bill-wise.service.js.map

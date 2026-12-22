@@ -11,6 +11,7 @@ export interface BillSnapshotItem {
     itemUnitId: string;
     godownId: string;
     lotId: string | null;
+    priceLevel?: number | null;
     bucket: string;
     qty: number;
     isFree: boolean;
@@ -156,7 +157,7 @@ export interface TenderMasterRow {
     tnd_ledger_id: string | null;
 }
 export type ChargeTypeMap = Map<string, string>;
-export declare function snapshotFromDto(dto: SaveBillDto, tenderMasters: Map<string, TenderMasterRow>, chargeTypes?: ChargeTypeMap): BillSnapshot;
+export declare function snapshotFromDto(dto: SaveBillDto, tenderMasters: Map<string, TenderMasterRow>, chargeTypes?: ChargeTypeMap, today?: string): BillSnapshot;
 export declare const BILL_SRC_DELIVERY_CHALLAN = "DELIVERY_CHALLAN";
 export declare const BILL_SRC_SALES_ORDER = "SALES_ORDER";
 export declare function distinctChallanCount(lines: readonly {

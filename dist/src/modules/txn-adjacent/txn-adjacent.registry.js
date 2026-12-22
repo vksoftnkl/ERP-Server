@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TXN_DOC_REGISTRY = exports.TXN_DOC_TYPES = void 0;
+exports.TXN_DOC_REGISTRY = exports.TXN_LEGACY_ANCHOR_FALLBACK = exports.STOCK_TYPE_SPLITS = exports.TXN_DOC_TYPES = void 0;
 const payment_enum_1 = require("../accountsModule/payment/types/payment-enum");
 const receipt_enum_1 = require("../accountsModule/receipt/types/receipt-enum");
 const sales_doc_utils_1 = require("../sales/posting/sales-doc.utils");
@@ -11,6 +11,7 @@ exports.TXN_DOC_TYPES = [
     'STOCK_ADJUSTMENT',
     'PHYSICAL_STOCK',
     'STOCK_TRANSFER',
+    'BRANCH_OUTWARD',
     'STOCK_TRANSFER_RECEIPT',
     'SALE_BILL',
     'QUOTATION',
@@ -54,8 +55,18 @@ const STOCK_MENU_ID = {
     OPENING: 44,
     PHYSICAL: 45,
     TRANSFER: 41,
+    BRANCH_OUTWARD: 192,
+    BRANCH_INWARD: 193,
     ADJUSTMENT: 264,
     CONVERSION: 43,
+};
+const BRANCH_OUTWARD_ROW = '(h.svh_to_branch_id IS NOT NULL AND h.svh_to_branch_id <> h.svh_branch_id)';
+const GODOWN_TRANSFER_ROW = `(NOT ${BRANCH_OUTWARD_ROW})`;
+exports.STOCK_TYPE_SPLITS = {
+    TRANSFER_OUT: ['BRANCH_OUTWARD', 'STOCK_TRANSFER'],
+};
+exports.TXN_LEGACY_ANCHOR_FALLBACK = {
+    STOCK_TRANSFER: 'BRANCH_OUTWARD',
 };
 const QUOTATION_MENU_ID = 14;
 function stockVoucher(label, types, menu, where) {
@@ -154,8 +165,9 @@ exports.TXN_DOC_REGISTRY = {
     OPENING_STOCK: stockVoucher('opening stock voucher', ['OPENING'], STOCK_MENU_ID.OPENING),
     STOCK_ADJUSTMENT: stockVoucher('stock adjustment', stock_adjustment_rules_1.STOCK_ADJUSTMENT_KINDS, STOCK_MENU_ID.ADJUSTMENT, "COALESCE(h.svh_link_src_module, 'STOCK') = 'STOCK'"),
     PHYSICAL_STOCK: stockVoucher('physical stock voucher', ['PHYSICAL'], STOCK_MENU_ID.PHYSICAL),
-    STOCK_TRANSFER: stockVoucher('stock transfer', ['TRANSFER_OUT'], STOCK_MENU_ID.TRANSFER),
-    STOCK_TRANSFER_RECEIPT: stockVoucher('transfer receipt', ['TRANSFER_IN'], STOCK_MENU_ID.TRANSFER),
+    STOCK_TRANSFER: stockVoucher('godown transfer', ['TRANSFER_OUT'], STOCK_MENU_ID.TRANSFER, GODOWN_TRANSFER_ROW),
+    BRANCH_OUTWARD: stockVoucher('branch outward', ['TRANSFER_OUT'], STOCK_MENU_ID.BRANCH_OUTWARD, BRANCH_OUTWARD_ROW),
+    STOCK_TRANSFER_RECEIPT: stockVoucher('branch inward', ['TRANSFER_IN'], STOCK_MENU_ID.BRANCH_INWARD),
     SALE_BILL: salesDoc('sale bill', 'sales.sale_bill', 'sb', { date: 'sb_bill_date', slno: null, refno: 'sb_bill_refno' }, POSTING_STATUSES, sales_doc_utils_1.SALES_MENU_ID.SALE_BILL),
     QUOTATION: salesDoc('quotation', 'sales.sale_quotation', 'sq', { date: 'sq_quote_date', slno: 'sq_quote_slno', refno: 'sq_quote_refno' }, QUOTATION_STATUSES, QUOTATION_MENU_ID),
     SALE_ORDER: salesDoc('sales order', 'sales.sale_order', 'so', { date: 'so_order_date', slno: 'so_order_slno', refno: 'so_order_refno' }, ORDER_STATUSES, sales_doc_utils_1.SALES_MENU_ID.SALES_ORDER),

@@ -26,10 +26,18 @@ const configured_sql_cache_interceptor_1 = require("./utils/configured-sql-cache
 const api_version_1 = require("../constants/api-version");
 const module_shared_utils_1 = require("../utils/module-shared.utils");
 const grid_run_error_codes_1 = require("./types/grid-run-error-codes");
+const grid_row_scopes_1 = require("./types/grid-row-scopes");
+const prisma_service_1 = require("../../database/prisma/prisma.service");
+const request_context_service_1 = require("../request-context/request-context.service");
+const super_admin_1 = require("../../modules/settings/userAdministration/super-admin");
 let ConfiguredGridSqlController = class ConfiguredGridSqlController {
     configuredGridSqlService;
-    constructor(configuredGridSqlService) {
+    prisma;
+    requestContext;
+    constructor(configuredGridSqlService, prisma, requestContext) {
         this.configuredGridSqlService = configuredGridSqlService;
+        this.prisma = prisma;
+        this.requestContext = requestContext;
     }
     async columns(query) {
         const data = await this.configuredGridSqlService.loadGridColumns(BigInt(query.grid_id));
@@ -41,6 +49,10 @@ let ConfiguredGridSqlController = class ConfiguredGridSqlController {
     }
     async run(query) {
         const gridId = BigInt(query.grid_id);
+        const servedElsewhere = grid_run_error_codes_1.GRIDS_SERVED_ELSEWHERE.get(gridId);
+        if (servedElsewhere) {
+            (0, module_shared_utils_1.throwNotFound)(`Grid with id ${query.grid_id} not found`, 'grid_id', servedElsewhere, grid_run_error_codes_1.GridRunErrorCode.GRID_NOT_FOUND);
+        }
         const page = query.page ?? 1;
         const limit = query.limit ?? 20;
         const skip = (page - 1) * limit;
@@ -101,6 +113,7 @@ let ConfiguredGridSqlController = class ConfiguredGridSqlController {
             baseSql = bound.sql;
             params = bound.params;
         }
+        const scopeWhere = await this.rowScopeFor(gridId);
         let result;
         try {
             result = await this.configuredGridSqlService.runPagedQuery({
@@ -113,6 +126,7 @@ let ConfiguredGridSqlController = class ConfiguredGridSqlController {
                 gridId,
                 sortBy: query.sort_by,
                 sortDir: query.sort_dir,
+                scopeWhere,
             });
         }
         catch (error) {
@@ -134,6 +148,14 @@ let ConfiguredGridSqlController = class ConfiguredGridSqlController {
                 meta: { page, limit, total: result.total },
             },
         };
+    }
+    async rowScopeFor(gridId) {
+        const idColumn = grid_row_scopes_1.GRIDS_HIDING_USERS_BY_ROLE.get(gridId);
+        if (!idColumn) {
+            return undefined;
+        }
+        const hidden = (0, super_admin_1.userTypesHiddenFrom)(await (0, super_admin_1.callerUserType)(this.prisma, this.requestContext.getUserId()));
+        return hidden.length > 0 ? (0, grid_row_scopes_1.hiddenUsersScope)(idColumn, hidden) : undefined;
     }
 };
 exports.ConfiguredGridSqlController = ConfiguredGridSqlController;
@@ -168,7 +190,9 @@ exports.ConfiguredGridSqlController = ConfiguredGridSqlController = __decorate([
     (0, swagger_1.ApiBearerAuth)('access-token'),
     (0, swagger_1.ApiUnauthorizedResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto }),
     (0, common_1.Controller)('configured-grid-sql'),
-    __metadata("design:paramtypes", [configured_grid_sql_service_1.ConfiguredGridSqlService])
+    __metadata("design:paramtypes", [configured_grid_sql_service_1.ConfiguredGridSqlService,
+        prisma_service_1.PrismaService,
+        request_context_service_1.RequestContextService])
 ], ConfiguredGridSqlController);
 function throwGridRunInvalid(message, field, code) {
     (0, module_shared_utils_1.throwBadRequest)(message, [{ field, message, code }]);

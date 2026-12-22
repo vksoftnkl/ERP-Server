@@ -24,6 +24,7 @@ const list_selling_price_query_dto_1 = require("../../stocks/selling-price-bulk/
 const price_bucket_gateway_1 = require("../../stocks/selling-price-bulk/price-bucket.gateway");
 const selling_price_bulk_service_1 = require("../../stocks/selling-price-bulk/selling-price-bulk.service");
 const selling_price_math_helper_1 = require("../../stocks/selling-price-bulk/selling-price-math.helper");
+const stock_cost_reader_1 = require("../../stocks/selling-price-bulk/stock-cost.reader");
 const selling_price_bulk_types_1 = require("../../stocks/selling-price-bulk/types/selling-price-bulk.types");
 const stock_error_codes_1 = require("../../stocks/types/stock-error-codes");
 const price_change_log_types_1 = require("../item-price-log/types/price-change-log.types");
@@ -46,6 +47,14 @@ function dayDate(day) {
     return new Date(`${day}T00:00:00.000Z`);
 }
 const lower = (id) => (id ?? '').toLowerCase();
+function withCompanyFlag(slabs, companyId, branches) {
+    return slabs.map((slab) => {
+        const owner = slab.iqp_company_id ??
+            (slab.iqp_branch_id ? (branches.get(lower(slab.iqp_branch_id))?.brCompId ?? null) : null);
+        return { ...slab, iqp_other_company: !!owner && lower(owner) !== lower(companyId) };
+    });
+}
+const flagBranchIds = (slabs) => slabs.filter((slab) => !slab.iqp_company_id && slab.iqp_branch_id).map((slab) => slab.iqp_branch_id);
 let ItemQtyRatesService = class ItemQtyRatesService {
     prisma;
     requestContext;
@@ -67,15 +76,17 @@ let ItemQtyRatesService = class ItemQtyRatesService {
     }
     async getWithRates(query) {
         const qtyRights = await this.slabService.assertRight('view', 'open Qty-wise Prices');
+        this.bulk.assertCompanyAllowed(query.companyId);
+        await this.bulk.assertBranchOfCompany(query.companyId, query.branchId);
         const userId = this.requestContext.getUserId();
         const cardRights = userId
             ? await (0, rights_1.loadRights)(this.prisma, userId, price_change_log_types_1.PRICE_MENU_ID.CHANGE_SELLING_PRICE)
             : { ...rights_1.NO_RIGHTS };
         const { companyId, branchId, itemId } = query;
-        const policy = await this.belowCostPolicy(companyId, branchId);
+        const { policy } = await this.priceSettings(companyId, branchId);
         const found = await this.findItemOr404(this.prisma, companyId, branchId, itemId);
         const today = await this.gateway.today(this.prisma);
-        const [taxes, barcode, names, levels, units, priceRows, slabs, grid] = await Promise.all([
+        const [taxes, barcode, names, levels, units, priceRows, slabs, grid, trackMrp] = await Promise.all([
             (0, item_tax_rate_helper_1.resolveItemTaxRates)(this.prisma, [itemId], dayDate(today)),
             this.gateway.barcode(this.prisma, itemId),
             this.gateway.groupAndBrand(this.prisma, itemId),
@@ -91,6 +102,7 @@ let ItemQtyRatesService = class ItemQtyRatesService {
                 limit: list_selling_price_query_dto_1.MAX_PRICE_GRID_LIMIT,
                 offset: 0,
             }),
+            this.gateway.tracksMrp(this.prisma, itemId, companyId, branchId, today),
         ]);
         const tax = taxes.get(itemId);
         const plainStock = !found.presetTracks && !found.isBatchBased;
@@ -104,31 +116,34 @@ let ItemQtyRatesService = class ItemQtyRatesService {
         };
         const caller = { companyId, branchId };
         const unitsById = new Map(units.map((unit) => [unit.uomId, unit]));
+        const listed = grid.items.filter((row) => unitsById.has(row.uomId));
+        const taxPerc = tax?.taxPerc ?? 0;
+        const rowCosts = listed.length
+            ? await this.bulkGateway.loadRowCosts(this.prisma, listed.map((row) => ({ itemId, uomId: row.uomId, mrp: row.mrp, salePrice: row.salePrice })), companyId, branchId, undefined, new Map([[itemId, { taxPerc }]]))
+            : [];
         const rows = [];
-        for (const row of grid.items) {
+        for (const [index, row] of listed.entries()) {
             const unit = unitsById.get(row.uomId);
-            if (!unit) {
-                continue;
-            }
             const unitRows = priceRows.filter((price) => price.ipmUcUnitId === row.uomId);
             const answering = row.bucketId
                 ? (priceRows.find((price) => price.ipmId === row.bucketId) ?? null)
                 : null;
-            const headline = row.mrp === null && row.salePrice === null;
+            const key = { mrp: row.mrp, salePrice: row.salePrice };
             const link = (0, cost_price_bulk_rules_1.unitLink)({
                 parentToBase: unit.parentToBase,
                 toBase: unit.toBase,
                 unitFactor: unit.unitFactor,
             });
-            const rowCost = answering ? num(answering.ipmCostPrice) : null;
-            const cardCost = plainStock && headline && rowCost !== null ? rowCost : row.costRate;
-            const editable = plainStock && headline && rights.editCard;
-            const key = { mrp: row.mrp, salePrice: row.salePrice };
+            const own = answering && (row.priceSource === 'BUCKET' || (0, price_resolver_1.isHeadlineKey)(key)) ? answering : null;
+            const rowCost = own ? num(own.ipmCostPrice) : null;
+            const stockCost = (0, stock_cost_reader_1.stockCostWithGst)(rowCosts[index]?.stockCostWot ?? null, taxPerc);
+            const cardCost = rowCost ?? stockCost ?? 0;
             rows.push({
                 lineNo: rows.length + 1,
                 uomId: row.uomId,
                 unitName: row.unitName,
                 unitSlno: unit.unitSlno,
+                unitDecimals: unit.unitDecimals,
                 parentUomId: unit.parentUomId,
                 parentUnitName: unit.parentUnitName,
                 unitsPerParent: link.unitsPerParent ? link.unitsPerParent.toNumber() : null,
@@ -145,7 +160,8 @@ let ItemQtyRatesService = class ItemQtyRatesService {
                 costBasis: row.costBasis,
                 stockAvg: row.costBasis === 'ITEM' || row.costBasis === 'MRP' ? row.costRate : null,
                 rowCost,
-                rowCostWot: answering ? num(answering.ipmCostWot) : null,
+                rowCostWot: own ? num(own.ipmCostWot) : null,
+                stockCost,
                 cardCost,
                 profitType: answering?.ipmProfitType ?? null,
                 roundOff: row.roundOff,
@@ -159,8 +175,8 @@ let ItemQtyRatesService = class ItemQtyRatesService {
                         markupPerc: value.markupPerc,
                     };
                 }),
-                costEditable: editable,
-                mrpEditable: editable,
+                costEditable: rights.editCard,
+                mrpEditable: rights.editCard && row.mrp === null && !trackMrp,
                 scheduledFrom: (0, item_qty_rates_rules_1.scheduledFromOf)(unitRows, key, today, caller),
             });
         }
@@ -176,6 +192,7 @@ let ItemQtyRatesService = class ItemQtyRatesService {
                 inclTax: tax?.inclTax ?? false,
                 hasCess: tax?.hasCess ?? false,
                 plainStock,
+                trackMrp,
                 trackedAs: (0, cost_price_bulk_rules_1.trackedAsOf)(found.presetName),
                 leftOutReason: (0, cost_price_bulk_rules_1.leftOutReasonOf)({
                     isActive: found.isActive,
@@ -190,7 +207,7 @@ let ItemQtyRatesService = class ItemQtyRatesService {
                 .filter((level) => level.active)
                 .map((level) => ({ level: level.level, name: level.name, short: level.short })),
             units: rows,
-            slabs: withScreenLevelNames(slabs, levels),
+            slabs: withCompanyFlag(withScreenLevelNames(slabs, levels), companyId, await this.slabService.branchesById(this.prisma, flagBranchIds(slabs))),
         };
     }
     async saveWithRates(dto) {
@@ -211,25 +228,33 @@ let ItemQtyRatesService = class ItemQtyRatesService {
             await this.bulk.assertCanEditPrices();
         }
         this.assertShape(dto.itemId, cardRows, slabRows, deleteIds);
+        this.slabService.assertSlabValues(slabRows, 'slabs.');
+        this.bulk.assertCompanyAllowed(dto.companyId);
+        await this.bulk.assertBranchOfCompany(dto.companyId, dto.branchId);
+        if (cardRows.length) {
+            await this.bulk.assertBranchAllowed(dto.branchId);
+            this.bulk.assertRowScopesAllowed(cardRows, (_lineNo, index) => `rates.rows.${index}.scope`);
+        }
         const { companyId, branchId, itemId } = dto;
-        const policy = await this.belowCostPolicy(companyId, branchId);
+        const { policy, skipMrp } = await this.priceSettings(companyId, branchId);
         const actor = (0, module_service_utils_1.resolveActor)(undefined, this.requestContext.getUserId());
         const via = cardRows.length ? await this.bulk.describeOriginMenu(item_qty_rates_types_1.QTY_RATES_MENU_ID) : null;
         const confirmed = dto.confirmed === true;
         return this.prisma.$transaction(async (tx) => {
             await this.gateway.lockItem(tx, itemId);
+            const found = await this.findItemOr404(tx, companyId, branchId, itemId);
             const stored = await this.slabService.readStoredSlabs(tx, [
                 ...slabRows.map((slab) => slab.iqp_id).filter((id) => !!id),
                 ...deleteIds,
             ]);
             this.assertNamedSlabs(itemId, slabRows, deleteIds, stored);
+            await this.slabService.assertOwnCompanySlabs(tx, slabRows, companyId, 'slabs.', stored);
+            await this.slabService.assertOwnCompanySlabIds(tx, deleteIds, companyId, (index) => `deleteSlabIds.${index}`, stored);
+            await this.slabService.assertSlabBranchesOfCompany(tx, slabRows, companyId, 'slabs.', stored);
             await this.slabService.assertSellingLevels(tx, slabRows, 'slabs.', stored);
             await this.slabService.assertChainSlabsAllowed(tx, slabRows, 'slabs.', stored);
             await this.slabService.assertOwnBranchSlabs(tx, slabRows, 'slabs.', stored);
             await this.slabService.assertOwnBranchSlabIds(tx, deleteIds, (index) => `deleteSlabIds.${index}`, stored);
-            const found = await this.findItemOr404(tx, companyId, branchId, itemId);
-            const plainStock = !found.presetTracks && !found.isBatchBased;
-            this.assertPlainStockFields(cardRows, plainStock, (0, cost_price_bulk_rules_1.trackedAsOf)(found.presetName));
             const today = await this.gateway.today(tx);
             const caller = { companyId, branchId };
             const levels = await this.gateway.levels(tx);
@@ -238,13 +263,22 @@ let ItemQtyRatesService = class ItemQtyRatesService {
                 activeLevels: levels.filter((level) => level.active).map((level) => level.level),
                 levelNames: new Map(levels.map((level) => [level.level, level.name])),
             };
+            const storedOf = (row) => this.ownRowFor(priceRows, row.uomId, { mrp: row.mrp ?? null, salePrice: row.salePrice ?? null }, today, caller);
+            if (cardRows.some((row) => row.maxPrice !== undefined && row.maxPrice !== null)) {
+                this.assertMrpNotTyped(cardRows, {
+                    trackMrp: await this.gateway.tracksMrp(tx, itemId, companyId, branchId, today),
+                    trackedAs: (0, cost_price_bulk_rules_1.trackedAsOf)(found.presetName),
+                    loadedMrp: (row) => row.mrp !== undefined && row.mrp !== null ? (0, item_qty_rates_rules_1.dec)(row.mrp) : (storedOf(row)?.maxPrice ?? (0, item_qty_rates_rules_1.dec)(0)),
+                });
+            }
             const prepared = cardRows.length
-                ? await this.bulk.prepareBulk(tx, this.bulkDtoOf(dto, cardRows), {
+                ? await this.bulk.prepareBulk(tx, this.bulkDtoOf(dto, cardRows, storedOf), {
                     actor,
                     policy,
                     activeLevels: ctx.activeLevels,
+                    keepLineCost: true,
                     keepCost: (_index, row, key) => {
-                        const stored = this.storedRowFor(priceRows, row.uomId, key, today, caller);
+                        const stored = this.ownRowFor(priceRows, row.uomId, key, today, caller);
                         return stored && row.costPrice !== undefined && row.costPrice !== null &&
                             (0, item_qty_rates_rules_1.sameCost)((0, item_qty_rates_rules_1.dec)(row.costPrice), stored.costPrice)
                             ? { costRate: stored.costPrice.toNumber(), costWot: stored.costWot.toNumber() }
@@ -263,7 +297,7 @@ let ItemQtyRatesService = class ItemQtyRatesService {
             if (prepared) {
                 problems.push(...this.cardBelowCost(prepared, sent, policy));
             }
-            problems.push(...(0, item_qty_rates_rules_1.cardProblems)(sent, ctx));
+            problems.push(...(0, item_qty_rates_rules_1.cardProblems)(sent, { ...ctx, skipMrp }));
             const cards = await this.unitCards(tx, {
                 itemId,
                 companyId,
@@ -274,17 +308,18 @@ let ItemQtyRatesService = class ItemQtyRatesService {
                 priceRows,
                 sent,
                 prepared,
-                plainStock,
                 basis,
+                skipMrp,
             });
-            const entries = (0, item_qty_rates_rules_1.slabsToJudge)({
-                stored: liveSlabs.map(item_qty_rates_rules_1.storedSlabOf),
+            const storedSlabs = liveSlabs.map(item_qty_rates_rules_1.storedSlabOf);
+            const entries = (0, item_qty_rates_rules_1.slabsJudgedNow)((0, item_qty_rates_rules_1.slabsToJudge)({
+                stored: storedSlabs,
                 sent: slabRows,
                 deleteIds,
                 companyId,
                 branchId,
                 today,
-            });
+            }), { stored: storedSlabs, cards, activeLevels: ctx.activeLevels });
             problems.push(...(0, item_qty_rates_rules_1.slabProblems)((0, item_qty_rates_rules_1.judgeSlabs)(entries, cards, ctx.activeLevels, basis), { ...ctx, policy }));
             const refusals = problems.filter((problem) => problem.severity === 'REFUSE');
             if (refusals.length) {
@@ -320,7 +355,7 @@ let ItemQtyRatesService = class ItemQtyRatesService {
             return {
                 needsConfirm: false,
                 rates,
-                slabs: withScreenLevelNames(saved, levels),
+                slabs: withCompanyFlag(withScreenLevelNames(saved, levels), companyId, await this.slabService.branchesById(tx, flagBranchIds(saved))),
                 deletedSlabIds: deleted.map((entry) => entry.iqp_id),
                 problems,
                 belowCostPolicy: policy,
@@ -403,39 +438,46 @@ let ItemQtyRatesService = class ItemQtyRatesService {
             }
         }
     }
-    assertPlainStockFields(cardRows, plainStock, trackedAs) {
-        if (plainStock) {
+    assertMrpNotTyped(cardRows, item) {
+        if (!item.trackMrp) {
             return;
         }
         const errors = [];
         cardRows.forEach((row, index) => {
+            if (row.maxPrice === undefined || row.maxPrice === null) {
+                return;
+            }
+            if ((0, item_qty_rates_rules_1.dec)(row.maxPrice).eq(item.loadedMrp(row))) {
+                return;
+            }
             const line = row.lineNo ?? index + 1;
-            if (row.costPrice !== undefined && row.costPrice !== null) {
-                errors.push({
-                    field: `rates.rows.${index}.costPrice`,
-                    code: item_qty_price_error_codes_1.ItemQtyPriceErrorCode.COST_NOT_PLAIN_STOCK,
-                    message: `Line ${line}: this item is tracked as ${trackedAs}, so its cost comes from stock and can't be typed here.`,
-                });
-            }
-            if (row.maxPrice !== undefined && row.maxPrice !== null) {
-                errors.push({
-                    field: `rates.rows.${index}.maxPrice`,
-                    code: item_qty_price_error_codes_1.ItemQtyPriceErrorCode.MRP_NOT_PLAIN_STOCK,
-                    message: `Line ${line}: this item is tracked as ${trackedAs}, so its MRP belongs to the stock and can't be typed here.`,
-                });
-            }
+            errors.push({
+                field: `rates.rows.${index}.maxPrice`,
+                code: item_qty_price_error_codes_1.ItemQtyPriceErrorCode.MRP_NOT_PLAIN_STOCK,
+                message: row.mrp !== undefined && row.mrp !== null
+                    ? `Line ${line}: this row is the price of the MRP ${(0, cost_price_bulk_rules_1.money)((0, item_qty_rates_rules_1.dec)(row.mrp))} stock, so its MRP is fixed here.`
+                    : `Line ${line}: this item is tracked as ${item.trackedAs}, so its stock is kept by MRP and its MRP can't be typed here.`,
+            });
         });
         if (errors.length) {
             (0, module_service_utils_1.throwUnprocessable)('These prices cannot be saved', errors);
         }
     }
-    bulkDtoOf(dto, rows) {
+    bulkDtoOf(dto, rows, storedOf) {
         return {
             companyId: dto.companyId,
             branchId: dto.branchId,
             scope: 'BRANCH',
             confirmed: dto.confirmed === true,
-            rows: rows.map((row) => ({ ...row, itemId: dto.itemId })),
+            rows: rows.map((row) => {
+                const typed = row.costPrice !== undefined && row.costPrice !== null;
+                const stored = typed ? null : storedOf(row);
+                return {
+                    ...row,
+                    itemId: dto.itemId,
+                    ...(stored ? { costPrice: stored.costPrice.toNumber() } : {}),
+                };
+            }),
             originMenuId: item_qty_rates_types_1.QTY_RATES_MENU_ID,
         };
     }
@@ -444,7 +486,8 @@ let ItemQtyRatesService = class ItemQtyRatesService {
             const raw = prepared.dto.rows[index];
             const key = { mrp: candidate.mrp, salePrice: candidate.salePrice };
             const stored = this.storedRowFor(priceRows, candidate.uomId, key, today, caller);
-            const headline = key.mrp === null && key.salePrice === null;
+            const own = this.ownRowFor(priceRows, candidate.uomId, key, today, caller);
+            const ownMrp = key.mrp === null;
             const sentCost = raw.costPrice !== undefined && raw.costPrice !== null ? (0, item_qty_rates_rules_1.dec)(raw.costPrice) : null;
             return {
                 index,
@@ -453,13 +496,14 @@ let ItemQtyRatesService = class ItemQtyRatesService {
                 unitName: unitsById.get(candidate.uomId)?.unitName ?? null,
                 key,
                 levels: candidate.levels.map((level) => ({ level: level.level, price: (0, item_qty_rates_rules_1.dec)(level.price) })),
-                costPrice: sentCost && stored && (0, item_qty_rates_rules_1.sameCost)(sentCost, stored.costPrice) ? stored.costPrice : sentCost,
-                maxPrice: headline && raw.maxPrice !== undefined && raw.maxPrice !== null
+                costPrice: sentCost && own && (0, item_qty_rates_rules_1.sameCost)(sentCost, own.costPrice) ? own.costPrice : sentCost,
+                maxPrice: ownMrp && raw.maxPrice !== undefined && raw.maxPrice !== null
                     ? (0, item_qty_rates_rules_1.dec)(raw.maxPrice)
                     : null,
                 minPrice: raw.minPrice !== undefined && raw.minPrice !== null ? (0, item_qty_rates_rules_1.dec)(raw.minPrice) : null,
                 profitType: raw.profitType ?? null,
                 stored,
+                ownStored: own !== null,
             };
         });
     }
@@ -467,6 +511,13 @@ let ItemQtyRatesService = class ItemQtyRatesService {
         const unitRows = priceRows.filter((row) => row.ipmUcUnitId === uomId);
         const answer = (0, price_resolver_1.resolveEffectivePrice)(unitRows, key, today, caller);
         return answer ? (0, item_qty_rates_rules_1.storedCardRowOf)(answer.row) : null;
+    }
+    ownRowFor(priceRows, uomId, key, today, caller) {
+        const unitRows = priceRows.filter((row) => row.ipmUcUnitId === uomId);
+        const answer = (0, price_resolver_1.resolveEffectivePrice)(unitRows, key, today, caller);
+        return answer && (answer.source === 'BUCKET' || (0, price_resolver_1.isHeadlineKey)(key))
+            ? (0, item_qty_rates_rules_1.storedCardRowOf)(answer.row)
+            : null;
     }
     cardBelowCost(prepared, sent, policy) {
         return prepared.belowCost.map((problem) => {
@@ -510,20 +561,22 @@ let ItemQtyRatesService = class ItemQtyRatesService {
             : [];
         const cards = new Map();
         plans.forEach((plan) => {
-            const costBasisRate = plan.sentRow
-                ? (args.prepared?.costs[plan.sentRow.index]?.costRate ?? 0)
-                : (costs[needCost.indexOf(plan)]?.costRate ?? 0);
+            const rowCost = plan.sentRow
+                ? args.prepared?.costs[plan.sentRow.index]
+                : costs[needCost.indexOf(plan)];
+            const stockCost = (0, stock_cost_reader_1.stockCostWithGst)(rowCost?.stockCostWot ?? null, args.basis.taxPerc);
+            const input = {
+                stored: plan.standing ? (0, item_qty_rates_rules_1.storedCardRowOf)(plan.standing.row) : null,
+                key: plan.key,
+                stockCost: stockCost === null ? null : (0, item_qty_rates_rules_1.dec)(stockCost),
+                skipMrp: args.skipMrp,
+                inclTax: args.basis.inclTax,
+                taxPerc: args.basis.taxPerc,
+            };
             cards.set(plan.unit.uomId, {
                 unitName: plan.unit.unitName,
-                card: (0, item_qty_rates_rules_1.unitCardAfter)({
-                    stored: plan.standing ? (0, item_qty_rates_rules_1.storedCardRowOf)(plan.standing.row) : null,
-                    key: plan.key,
-                    sent: plan.sentRow,
-                    plainStock: args.plainStock,
-                    costBasisRate: (0, item_qty_rates_rules_1.dec)(costBasisRate),
-                    inclTax: args.basis.inclTax,
-                    taxPerc: args.basis.taxPerc,
-                }),
+                card: (0, item_qty_rates_rules_1.unitCardAfter)({ ...input, sent: plan.sentRow }),
+                before: (0, item_qty_rates_rules_1.unitCardAfter)({ ...input, sent: null }),
             });
         });
         return cards;
@@ -535,14 +588,14 @@ let ItemQtyRatesService = class ItemQtyRatesService {
         }
         return item;
     }
-    async belowCostPolicy(companyId, branchId) {
+    async priceSettings(companyId, branchId) {
         const effective = await this.appSettingValueService.resolveEffective({
             companyId,
             branchId,
             deviceId: this.requestContext.getDeviceId() ?? undefined,
             userId: this.requestContext.getUserId() ?? undefined,
         });
-        return (0, below_cost_policy_helper_1.resolveBelowCostPolicy)(effective);
+        return { policy: (0, below_cost_policy_helper_1.resolveBelowCostPolicy)(effective), skipMrp: (0, below_cost_policy_helper_1.resolveSkipMrp)(effective) };
     }
 };
 exports.ItemQtyRatesService = ItemQtyRatesService;

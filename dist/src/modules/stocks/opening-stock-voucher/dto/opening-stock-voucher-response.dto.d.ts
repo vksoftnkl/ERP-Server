@@ -214,6 +214,7 @@ export declare class OpeningStockValidateSuccessDto {
     success: true;
     message: string;
     data: OpeningStockLineProblemDto[];
+    dateRefusals: Record<string, unknown>[];
 }
 export declare class OpeningStockPostSuccessDto {
     success: true;

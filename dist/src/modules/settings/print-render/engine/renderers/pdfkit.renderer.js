@@ -17,6 +17,7 @@ const font_registry_1 = require("../fonts/font.registry");
 const script_runs_1 = require("../fonts/script-runs");
 const units_1 = require("../units/units");
 const bar_snap_1 = require("../label/bar-snap");
+const barcode_fit_1 = require("../label/barcode-fit");
 const barcode_factory_1 = require("./barcode.factory");
 const image_cache_1 = require("./image.cache");
 const TWO_DIMENSIONAL_BARCODES = new Set(['pdf417', 'datamatrix', 'azteccode']);
@@ -155,7 +156,7 @@ let PdfKitRenderer = PdfKitRenderer_1 = class PdfKitRenderer {
         label.primitives.forEach((primitive, index) => {
             this.reportOverflow(primitive, pageIndex, sheet.labelWidthMm, sheet.labelHeightMm, warnings);
             if (primitive.k === 'barcode' && isDotBarcode(primitive)) {
-                this.drawDotBarcode(document, primitive, sheet.dpi, warnings);
+                this.drawDotBarcode(document, primitive, sheet.dpi, sheet.labelWidthMm, warnings);
                 return;
             }
             switch (primitive.k) {
@@ -185,20 +186,56 @@ let PdfKitRenderer = PdfKitRenderer_1 = class PdfKitRenderer {
             }
         });
     }
-    drawDotBarcode(document, primitive, dpi, warnings) {
+    fitLabelBarcodes(label, dpi, labelWidthMm) {
+        const fits = [];
+        for (const primitive of label.primitives) {
+            if (primitive.k !== 'barcode' || !isDotBarcode(primitive)) {
+                continue;
+            }
+            const raw = this.barcodes.rawBars(primitive.symbology, primitive.value);
+            if (!raw) {
+                continue;
+            }
+            fits.push({
+                value: primitive.value.trim(),
+                symbology: raw.symbology,
+                fit: (0, barcode_fit_1.fitDotBarcode)({
+                    sbs: raw.sbs,
+                    moduleDots: primitive.moduleDots ?? 2,
+                    dpi,
+                    xMm: primitive.x,
+                    boxWidthMm: primitive.w,
+                    labelWidthMm,
+                }),
+            });
+        }
+        return fits;
+    }
+    dropPendingBarcodeWarnings() {
+        this.barcodes.drainWarnings();
+    }
+    drawDotBarcode(document, primitive, dpi, labelWidthMm, warnings) {
         const raw = this.barcodes.rawBars(primitive.symbology, primitive.value);
         if (!raw) {
             return;
         }
-        const moduleDots = primitive.moduleDots ?? 2;
-        const bars = (0, bar_snap_1.layoutBars)(raw.sbs, moduleDots, dpi, primitive.x);
-        if (bars.widthMm > primitive.w + 0.05) {
-            const message = `Barcode wider than its box at ${moduleDots} dot${moduleDots === 1 ? '' : 's'}: ` +
-                (moduleDots > 1 ? `use ${moduleDots - 1} dot${moduleDots - 1 === 1 ? '' : 's'} or a wider box` : 'use a wider box');
+        const fit = (0, barcode_fit_1.fitDotBarcode)({
+            sbs: raw.sbs,
+            moduleDots: primitive.moduleDots ?? 2,
+            dpi,
+            xMm: primitive.x,
+            boxWidthMm: primitive.w,
+            labelWidthMm,
+        });
+        if (!fit.fits) {
+            const message = `Barcode ${primitive.value.trim()} not printed: it needs ${fit.neededMm.toFixed(1)} mm at ` +
+                `${fit.moduleDots} dots and has ${Math.max(0, fit.availableMm).toFixed(1)} mm; a cut barcode does not scan`;
             if (!warnings.includes(message)) {
                 warnings.push(message);
             }
+            return;
         }
+        const bars = fit.bars;
         const digitsPt = Math.min(8, Math.max(5, (0, units_1.mmToPoints)(primitive.h * 0.26)));
         const digitsMm = primitive.showText ? (digitsPt / (0, units_1.mmToPoints)(1)) * 1.15 : 0;
         const topMm = (0, bar_snap_1.snapMmToDot)(primitive.y, dpi);

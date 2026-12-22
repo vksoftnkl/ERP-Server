@@ -42,6 +42,10 @@ function hsnProblem(code, inList, minDigits) {
     }
     return null;
 }
+function ownMinLength(effective) {
+    const own = Number.parseInt(effective.find((e) => e.asdKey === exports.HSN_MIN_LENGTH_SETTING_KEY)?.value ?? '0', 10);
+    return Number.isNaN(own) ? 0 : own;
+}
 function istToday(now = new Date()) {
     return new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10);
 }
@@ -62,22 +66,12 @@ let ItemHsnCheckService = class ItemHsnCheckService {
         if (!code || !companyId) {
             return;
         }
-        const effective = await this.appSettingValueService.resolveEffective({
+        const { mode, problem } = await this.checkHsn(code, {
             companyId,
-            branchId: dto.item_branch_id || this.requestContext.getBranchId() || undefined,
-            deviceId: this.requestContext.getDeviceId() ?? undefined,
-            userId: this.requestContext.getUserId() ?? undefined,
+            branchId: dto.item_branch_id || this.requestContext.getWorkBranchId() || null,
+            deviceId: this.requestContext.getDeviceId() ?? null,
+            userId: this.requestContext.getUserId() ?? null,
         });
-        const mode = resolveHsnCheckMode(effective);
-        if (mode === 'OFF') {
-            return;
-        }
-        const rows = await this.prisma.$queryRaw `
-      SELECT EXISTS (SELECT 1 FROM fixed.hsn_master WHERE hsn_code = ${code} AND hsn_is_active) AS found`;
-        const { digits } = await this.statutory.hsnDigits(companyId, istToday());
-        const ownMin = Number.parseInt(effective.find((e) => e.asdKey === exports.HSN_MIN_LENGTH_SETTING_KEY)?.value ?? '0', 10);
-        const minDigits = Math.max(digits ?? 0, Number.isNaN(ownMin) ? 0 : ownMin);
-        const problem = hsnProblem(code, rows[0]?.found === true, minDigits);
         if (!problem || (mode === 'WARN' && dto.item_hsn_confirmed === true)) {
             return;
         }
@@ -91,6 +85,46 @@ let ItemHsnCheckService = class ItemHsnCheckService {
                 confirmable: mode === 'WARN',
             },
         ]);
+    }
+    async checkHsn(code, scope) {
+        const trimmed = code.trim();
+        const effective = await this.effectiveOf(scope);
+        const mode = resolveHsnCheckMode(effective);
+        if (mode === 'OFF' || !trimmed) {
+            return { mode, problem: null };
+        }
+        const rows = await this.prisma.$queryRaw `
+      SELECT EXISTS (SELECT 1 FROM fixed.hsn_master WHERE hsn_code = ${trimmed} AND hsn_is_active) AS found`;
+        const { digits } = await this.statutory.hsnDigits(scope.companyId, istToday());
+        const minDigits = Math.max(digits ?? 0, ownMinLength(effective));
+        return { mode, problem: hsnProblem(trimmed, rows[0]?.found === true, minDigits) };
+    }
+    async ruleFor(scope) {
+        const effective = await this.effectiveOf(scope);
+        const mode = resolveHsnCheckMode(effective);
+        if (mode === 'OFF') {
+            return { mode, minDigits: 0 };
+        }
+        const { digits } = await this.statutory.hsnDigits(scope.companyId, istToday());
+        return { mode, minDigits: Math.max(digits ?? 0, ownMinLength(effective)) };
+    }
+    async codesInList(codes) {
+        const wanted = [...new Set(codes.map((c) => c.trim()).filter((c) => c !== ''))];
+        if (wanted.length === 0) {
+            return new Set();
+        }
+        const rows = await this.prisma.$queryRaw `
+      SELECT DISTINCT hsn_code AS code FROM fixed.hsn_master
+       WHERE hsn_code = ANY(${wanted}::text[]) AND hsn_is_active`;
+        return new Set(rows.map((row) => row.code));
+    }
+    effectiveOf(scope) {
+        return this.appSettingValueService.resolveEffective({
+            companyId: scope.companyId,
+            branchId: scope.branchId || undefined,
+            deviceId: scope.deviceId ?? undefined,
+            userId: scope.userId ?? undefined,
+        });
     }
 };
 exports.ItemHsnCheckService = ItemHsnCheckService;

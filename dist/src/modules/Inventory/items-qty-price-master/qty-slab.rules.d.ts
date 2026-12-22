@@ -41,6 +41,7 @@ export interface QtySlabRecord {
     iqpModifiedOn?: Date | null;
 }
 export declare function dayOf(value: Date): string;
+export declare function dayOfInput(value: string): string;
 export declare function qtySlabOf(record: QtySlabRecord): QtySlab;
 export interface SlabScope {
     companyId?: string | null;

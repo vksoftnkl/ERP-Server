@@ -16,6 +16,20 @@ export interface HsnProblem {
 }
 export declare function resolveHsnCheckMode(effective: readonly AppSettingEffectiveItem[]): HsnCheckMode;
 export declare function hsnProblem(code: string, inList: boolean, minDigits: number): HsnProblem | null;
+export interface HsnCheckRule {
+    mode: HsnCheckMode;
+    minDigits: number;
+}
+export interface HsnCheckScope {
+    companyId: string;
+    branchId?: string | null;
+    deviceId?: string | null;
+    userId?: string | null;
+}
+export interface HsnCheckResult {
+    mode: HsnCheckMode;
+    problem: HsnProblem | null;
+}
 export declare class ItemHsnCheckService {
     private readonly prisma;
     private readonly requestContext;
@@ -23,4 +37,8 @@ export declare class ItemHsnCheckService {
     private readonly appSettingValueService;
     constructor(prisma: PrismaService, requestContext: RequestContextService, statutory: StatutoryService, appSettingValueService: AppSettingValueService);
     assertHsn(dto: SaveItemCompositeDto): Promise<void>;
+    checkHsn(code: string, scope: HsnCheckScope): Promise<HsnCheckResult>;
+    ruleFor(scope: HsnCheckScope): Promise<HsnCheckRule>;
+    codesInList(codes: readonly string[]): Promise<Set<string>>;
+    private effectiveOf;
 }

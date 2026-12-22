@@ -184,6 +184,9 @@ let ConfiguredGridSqlService = ConfiguredGridSqlService_1 = class ConfiguredGrid
                 params = searchableSql.params;
             }
         }
+        if (options.scopeWhere) {
+            baseSql = `SELECT * FROM (${baseSql}) AS ${options.alias}_scope WHERE ${options.scopeWhere}`;
+        }
         const countSql = `SELECT COUNT(*)::bigint AS total FROM (${baseSql}) AS ${options.alias}_count`;
         const orderByClause = options.sortBy
             ? ` ORDER BY "${options.sortBy.replace(/"/g, '""')}" ${options.sortDir === 'desc' ? 'DESC' : 'ASC'}`

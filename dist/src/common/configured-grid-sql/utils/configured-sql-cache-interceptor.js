@@ -9,6 +9,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ConfiguredGridCacheInterceptor = void 0;
 const common_1 = require("@nestjs/common");
 const cache_manager_1 = require("@nestjs/cache-manager");
+const grid_row_scopes_1 = require("../types/grid-row-scopes");
 const text = (value) => {
     if (value === undefined || value === null)
         return '';
@@ -28,6 +29,10 @@ let ConfiguredGridCacheInterceptor = class ConfiguredGridCacheInterceptor extend
             return undefined;
         }
         const q = req.query ?? {};
+        const gridId = text(q.grid_id).trim();
+        if ([...grid_row_scopes_1.GRIDS_HIDING_USERS_BY_ROLE.keys()].some((id) => String(id) === gridId)) {
+            return undefined;
+        }
         const key = [
             req.path ?? '',
             `grid_id=${text(q.grid_id)}`,

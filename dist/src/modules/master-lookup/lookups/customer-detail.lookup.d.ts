@@ -5,4 +5,5 @@ export declare class CustomerDetailLookup {
     private readonly prisma;
     constructor(prisma: PrismaService);
     getCustomerDetail(query: CustomerDetailQueryDto): Promise<CustomerDetail>;
+    private lastBillOf;
 }

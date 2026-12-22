@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DocumentNumberSuccessDto = exports.DocumentNumberDto = exports.ItemUnitCycleSuccessDto = exports.ItemUnitCycleDto = exports.ItemPriceLookupSuccessDto = exports.ItemPriceLookupPayloadDto = exports.ItemQtySlabDto = exports.ItemPriceBucketDto = exports.CustomerDetailSuccessDto = exports.CustomerDetailDto = exports.ItemUnitOptionListSuccessDto = exports.ItemUnitOptionDto = exports.BarcodeItemLookupSuccessDto = exports.BarcodeItemLookupDto = exports.FreightChargeListSuccessDto = exports.FreightChargeDto = exports.FiscalYearOptionListSuccessDto = exports.FiscalYearOptionDto = exports.NameIdOptionListSuccessDto = exports.MasterLookupSuccessDto = exports.MasterLookupPayloadDto = exports.MastersLookupPayloadDto = exports.AccountsLookupPayloadDto = exports.NameIdOptionDto = void 0;
+exports.DocumentNumberSuccessDto = exports.DocumentNumberDto = exports.ItemUnitCycleSuccessDto = exports.ItemUnitCycleDto = exports.ItemPriceLookupSuccessDto = exports.ItemLastSaleDto = exports.ItemPriceLookupPayloadDto = exports.ItemQtySlabDto = exports.ItemPriceBucketDto = exports.CustomerDetailSuccessDto = exports.CustomerLastBillDto = exports.CustomerDetailDto = exports.ItemUnitOptionListSuccessDto = exports.ItemUnitOptionDto = exports.BarcodeItemLookupSuccessDto = exports.BarcodeItemLookupDto = exports.FreightChargeListSuccessDto = exports.FreightChargeDto = exports.FiscalYearOptionListSuccessDto = exports.FiscalYearOptionDto = exports.NameIdOptionListSuccessDto = exports.MasterLookupSuccessDto = exports.MasterLookupPayloadDto = exports.MastersLookupPayloadDto = exports.AccountsLookupPayloadDto = exports.NameIdOptionDto = void 0;
 const swagger_1 = require("@nestjs/swagger");
 class NameIdOptionDto {
     id;
@@ -474,6 +474,7 @@ class CustomerDetailDto {
     local_sales;
     cust_points;
     billed_date;
+    last_bill;
 }
 exports.CustomerDetailDto = CustomerDetailDto;
 __decorate([
@@ -645,6 +646,42 @@ __decorate([
     (0, swagger_1.ApiProperty)({ nullable: true, example: '10 days : 01/07/26' }),
     __metadata("design:type", Object)
 ], CustomerDetailDto.prototype, "billed_date", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        type: () => CustomerLastBillDto,
+        nullable: true,
+        description: "Sales Bill rework R2: the customer's newest POSTED, live bill in company_id (by bill date, then serial); null when there is none.",
+    }),
+    __metadata("design:type", Object)
+], CustomerDetailDto.prototype, "last_bill", void 0);
+class CustomerLastBillDto {
+    sb_id;
+    acc_year;
+    refno;
+    date;
+    amount;
+}
+exports.CustomerLastBillDto = CustomerLastBillDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ format: 'uuid' }),
+    __metadata("design:type", String)
+], CustomerLastBillDto.prototype, "sb_id", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: '2026-2027' }),
+    __metadata("design:type", String)
+], CustomerLastBillDto.prototype, "acc_year", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'bil05661' }),
+    __metadata("design:type", String)
+], CustomerLastBillDto.prototype, "refno", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ format: 'date', example: '2026-12-18' }),
+    __metadata("design:type", String)
+], CustomerLastBillDto.prototype, "date", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 656, description: 'sale_bill.sb_bill_amt' }),
+    __metadata("design:type", Number)
+], CustomerLastBillDto.prototype, "amount", void 0);
 class CustomerDetailSuccessDto {
     success;
     message;
@@ -842,6 +879,7 @@ class ItemPriceLookupPayloadDto {
     item_name;
     item_com_code;
     barcode;
+    allow_sales;
     allow_promo;
     add_freight;
     item_group_id;
@@ -892,6 +930,8 @@ class ItemPriceLookupPayloadDto {
     cgst_output_ledger_id;
     igst_output_ledger_id;
     cess_output_ledger_id;
+    batch_lots;
+    last_sale;
 }
 exports.ItemPriceLookupPayloadDto = ItemPriceLookupPayloadDto;
 __decorate([
@@ -931,6 +971,13 @@ __decorate([
     (0, swagger_1.ApiProperty)({ nullable: true }),
     __metadata("design:type", Object)
 ], ItemPriceLookupPayloadDto.prototype, "barcode", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        example: true,
+        description: 'item_allow_sales. false = the item is not for sale: a screen refuses it when a line is added or its item changes, and /bills/create, /bills/validate, /bills/post and /bills/amend refuse such a NEW line (SALE_BILL_ITEM_NOT_FOR_SALE); a line already on the bill, or carried from an order / challan, is not refused (owner, 19-12).',
+    }),
+    __metadata("design:type", Boolean)
+], ItemPriceLookupPayloadDto.prototype, "allow_sales", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)(),
     __metadata("design:type", Boolean)
@@ -991,20 +1038,23 @@ __decorate([
     __metadata("design:type", Number)
 ], ItemPriceLookupPayloadDto.prototype, "cost_wot", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({ example: 90 }),
+    (0, swagger_1.ApiProperty)({
+        example: 90,
+        description: 'The minimum selling price (ipm_min_price of the answering row). 0 on a LOT answer: a lot priced from its own sticker has no minimum (owner, 19-12).',
+    }),
     __metadata("design:type", Number)
 ], ItemPriceLookupPayloadDto.prototype, "min_price", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({
         example: 120,
-        description: "The MRP on the line: the bucket's MRP on a BUCKET answer, the headline's ipm_max_price on a MASTER one.",
+        description: "The MRP on the line: the bucket's MRP on a BUCKET answer, the headline's ipm_max_price on a MASTER one. A line holding a lot (lot_id) whose bucket has no price row: the lot's own MRP.",
     }),
     __metadata("design:type", Number)
 ], ItemPriceLookupPayloadDto.prototype, "max_price", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({
-        enum: ['BUCKET', 'MASTER'],
-        description: "BUCKET = the item's price row for the line's exact MRP / sale price answered; MASTER = the headline row did (always so for an item whose policy tracks neither). A line with no MRP on an item priced only per MRP (no headline) gets the dearest bucket, provisionally, as BUCKET; buckets[] lists the others.",
+        enum: ['BUCKET', 'MASTER', 'LOT'],
+        description: "BUCKET = the item's price row for the line's exact MRP / sale price answered; MASTER = the headline row did (always so for an item whose policy tracks neither). A line with no MRP on an item priced only per MRP (no headline) gets the dearest bucket, provisionally, as BUCKET; buckets[] lists the others. LOT = the line holds a lot (lot_id) whose bucket has no price row, and sales_price is the lot's own sale price (levels 1–4) or its MRP (level 5); every other figure is the headline row's.",
     }),
     __metadata("design:type", String)
 ], ItemPriceLookupPayloadDto.prototype, "price_source", void 0);
@@ -1023,7 +1073,7 @@ __decorate([
     (0, swagger_1.ApiProperty)({
         type: ItemPriceBucketDto,
         isArray: true,
-        description: 'Every live bucket at this branch with stock, each with its resolved prices — only for items whose stock track policy tracks MRP or sale price; [] otherwise. With no stock at all, every PRICED bucket at quantity 0, so an item priced but not yet received can still be sold.',
+        description: 'Every live bucket at this branch with stock, each with its resolved prices — only for items whose stock track policy tracks MRP or sale price; [] otherwise, and [] when lot_id is sent (the line is priced for its lot). With no stock at all, every PRICED bucket at quantity 0, so an item priced but not yet received can still be sold.',
     }),
     __metadata("design:type", Array)
 ], ItemPriceLookupPayloadDto.prototype, "buckets", void 0);
@@ -1035,7 +1085,8 @@ __decorate([
             'of this item and of the unit this answer priced (item_uc_id), in force on doc_date (default today), ' +
             "company / branch / party (customer_id) blank or the line's, level blank or price_level — only when " +
             'price_level is 1–4. Ranked most specific first (specificity), then from_qty; the client takes the FIRST ' +
-            "whose range holds the line's qty. [] when sales.apply_qty_prices is off for the company.",
+            "whose range holds the line's qty. [] when sales.apply_qty_prices is off for the company, " +
+            'and [] on a LOT answer (a lot priced from its own sticker takes no slab; owner, 19-12).',
     }),
     __metadata("design:type", Array)
 ], ItemPriceLookupPayloadDto.prototype, "qty_slabs", void 0);
@@ -1186,6 +1237,73 @@ __decorate([
     (0, swagger_1.ApiProperty)({ format: 'uuid', nullable: true }),
     __metadata("design:type", Object)
 ], ItemPriceLookupPayloadDto.prototype, "cess_output_ledger_id", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        example: 2,
+        description: 'Sales Bill rework R2: how many rows grid 248 (ITEM LOTS IN STOCK) lists for this item at branch_id — batch lots x a godown of this branch, SALEABLE, available qty > 0. 0 without branch_id. The bill asks grid 248 only when this is 1 or more.',
+    }),
+    __metadata("design:type", Number)
+], ItemPriceLookupPayloadDto.prototype, "batch_lots", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        type: () => ItemLastSaleDto,
+        nullable: true,
+        description: 'Sales Bill rework R2: sent only when last_sale=true. The newest POSTED sale of this item to customer_id in company_id (any unit, not free); null without customer_id / company_id or with no such bill.',
+    }),
+    __metadata("design:type", Object)
+], ItemPriceLookupPayloadDto.prototype, "last_sale", void 0);
+class ItemLastSaleDto {
+    bill_id;
+    bill_acc_year;
+    bill_refno;
+    bill_date;
+    rate;
+    qty;
+    unit_id;
+    unit_name;
+    disc_perc;
+}
+exports.ItemLastSaleDto = ItemLastSaleDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ format: 'uuid' }),
+    __metadata("design:type", String)
+], ItemLastSaleDto.prototype, "bill_id", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: '2026-2027' }),
+    __metadata("design:type", String)
+], ItemLastSaleDto.prototype, "bill_acc_year", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'bil05661' }),
+    __metadata("design:type", String)
+], ItemLastSaleDto.prototype, "bill_refno", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ format: 'date', example: '2026-12-18' }),
+    __metadata("design:type", String)
+], ItemLastSaleDto.prototype, "bill_date", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 118 }),
+    __metadata("design:type", Number)
+], ItemLastSaleDto.prototype, "rate", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 2 }),
+    __metadata("design:type", Number)
+], ItemLastSaleDto.prototype, "qty", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        format: 'uuid',
+        nullable: true,
+        description: 'sbi_item_unit_id (iuc_id) the line was billed in',
+    }),
+    __metadata("design:type", Object)
+], ItemLastSaleDto.prototype, "unit_id", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ nullable: true, example: 'PCS' }),
+    __metadata("design:type", Object)
+], ItemLastSaleDto.prototype, "unit_name", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 0 }),
+    __metadata("design:type", Number)
+], ItemLastSaleDto.prototype, "disc_perc", void 0);
 class ItemPriceLookupSuccessDto {
     success;
     message;

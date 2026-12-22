@@ -22,6 +22,7 @@ exports.SuppliersModule = SuppliersModule = __decorate([
         imports: [audit_log_module_1.AuditLogModule, account_ledger_masters_module_1.AccountLedgerMastersModule, party_module_1.PartyModule],
         controllers: [suppliers_controller_1.SuppliersController],
         providers: [suppliers_service_1.SuppliersService, supplier_exception_filter_1.SupplierExceptionFilter],
+        exports: [suppliers_service_1.SuppliersService],
     })
 ], SuppliersModule);
 //# sourceMappingURL=suppliers.module.js.map

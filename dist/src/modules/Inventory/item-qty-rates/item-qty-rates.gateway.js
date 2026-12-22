@@ -9,6 +9,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ItemQtyRatesGateway = void 0;
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
+const stock_voucher_posting_helper_1 = require("../../stocks/stock-voucher/stock-voucher-posting.helper");
 let ItemQtyRatesGateway = class ItemQtyRatesGateway {
     async lockItem(tx, itemId) {
         await tx.$queryRaw `
@@ -31,6 +32,7 @@ let ItemQtyRatesGateway = class ItemQtyRatesGateway {
     async units(client, itemId) {
         const rows = await client.$queryRaw `
       SELECT iuc.iuc_id AS uom_id, u.unit_name, iuc.iuc_unit_slno AS unit_slno,
+             u.unit_decimal_count AS unit_decimals,
              iuc.iuc_to_base_factor AS to_base, iuc.iuc_unit_factor AS unit_factor,
              LAG(iuc.iuc_id)             OVER w AS parent_uom_id,
              LAG(u.unit_name)            OVER w AS parent_unit_name,
@@ -47,6 +49,7 @@ let ItemQtyRatesGateway = class ItemQtyRatesGateway {
             uomId: row.uom_id,
             unitName: row.unit_name,
             unitSlno: row.unit_slno ?? 0,
+            unitDecimals: row.unit_decimals ?? 0,
             toBase: row.to_base ?? one,
             unitFactor: row.unit_factor ?? one,
             parentUomId: row.parent_uom_id,
@@ -89,6 +92,10 @@ let ItemQtyRatesGateway = class ItemQtyRatesGateway {
         LEFT JOIN inventory.item_brand_master b ON b.brand_id = i.item_brand_id
        WHERE i.item_id = ${itemId}::uuid`;
         return { groupName: row?.groupName ?? null, brandName: row?.brandName ?? null };
+    }
+    async tracksMrp(client, itemId, companyId, branchId, onDate) {
+        const [flags] = await (0, stock_voucher_posting_helper_1.readBucketTrackFlags)(client, [{ itemId, companyId, branchId }], onDate);
+        return flags?.trackMrp === true;
     }
     async today(client) {
         const [row] = await client.$queryRaw `SELECT CURRENT_DATE::text AS today`;

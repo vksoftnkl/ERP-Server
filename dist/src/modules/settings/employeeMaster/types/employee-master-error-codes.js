@@ -20,5 +20,7 @@ var EmployeeMasterErrorCode;
     EmployeeMasterErrorCode["LEDGER_WRONG_GROUP"] = "EMPLOYEE_LEDGER_WRONG_GROUP";
     EmployeeMasterErrorCode["LEDGER_OTHER_COMPANY"] = "EMPLOYEE_LEDGER_OTHER_COMPANY";
     EmployeeMasterErrorCode["LEDGER_GROUP_MISSING"] = "EMPLOYEE_LEDGER_GROUP_MISSING";
+    EmployeeMasterErrorCode["IN_USE_DRIVER"] = "EMPLOYEE_IN_USE_DRIVER";
+    EmployeeMasterErrorCode["IN_USE_USER"] = "EMPLOYEE_IN_USE_USER";
 })(EmployeeMasterErrorCode || (exports.EmployeeMasterErrorCode = EmployeeMasterErrorCode = {}));
 //# sourceMappingURL=employee-master-error-codes.js.map

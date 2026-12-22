@@ -17,6 +17,8 @@ const module_service_utils_1 = require("../../../common/utils/module-service.uti
 const app_setting_value_service_1 = require("../../settings/appSettings/app-setting-value.service");
 const sales_guards_1 = require("./sales.guards");
 const sales_settings_1 = require("./sales.settings");
+const business_day_1 = require("../../txn-date/business-day");
+const till_dates_1 = require("../../till/till-dates");
 let SalesContextService = class SalesContextService {
     prisma;
     requestContext;
@@ -47,6 +49,7 @@ let SalesContextService = class SalesContextService {
         const rights = isUuid(userId)
             ? await (0, sales_guards_1.loadRights)(client ?? this.prisma, userId, menuId)
             : { ...sales_guards_1.NO_RIGHTS };
+        const cutoff = (0, business_day_1.normalizeCutoff)(effective.find((i) => i.asdKey === business_day_1.DAY_CUTOFF_KEY)?.value ?? null);
         return {
             userId: userId ?? module_service_utils_1.DEFAULT_ACTOR,
             actor: userId ?? module_service_utils_1.DEFAULT_ACTOR,
@@ -54,6 +57,7 @@ let SalesContextService = class SalesContextService {
             settings,
             cogsMode: cogs === 'PERIODIC' ? 'PERIODIC' : 'PERPETUAL',
             rights,
+            businessToday: await (0, till_dates_1.businessDateNow)(client ?? this.prisma, cutoff),
         };
     }
     async settings(companyId, branchId, deviceId) {

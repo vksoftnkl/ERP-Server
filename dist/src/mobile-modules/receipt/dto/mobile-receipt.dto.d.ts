@@ -9,7 +9,7 @@ export declare class MobileReceiptAllocationDto extends MobileReceiptAllocationD
 declare const MobileReceiptCreditDto_base: import("@nestjs/common").Type<Pick<PostReceiptCreditDto, "amount" | "billId" | "billAccYear">>;
 export declare class MobileReceiptCreditDto extends MobileReceiptCreditDto_base {
 }
-declare const CreateMobileReceiptDto_base: import("@nestjs/common").Type<Pick<SaveDraftReceiptDto, "avhCompanyId" | "avhUsrRefno" | "avhDocRefno" | "avhDocDate" | "avhPartyId" | "avhRemarks">>;
+declare const CreateMobileReceiptDto_base: import("@nestjs/common").Type<Pick<SaveDraftReceiptDto, "avhPartyId" | "avhCompanyId" | "avhUsrRefno" | "avhDocRefno" | "avhDocDate" | "avhRemarks">>;
 export declare class CreateMobileReceiptDto extends CreateMobileReceiptDto_base {
     avhBranchId?: string;
     allocations?: MobileReceiptAllocationDto[];

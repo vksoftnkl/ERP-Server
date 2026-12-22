@@ -27,6 +27,8 @@ const item_ledger_providers_1 = require("./data/providers/item-ledger.providers"
 const item_ledger_module_1 = require("../../stocks/reports/item-ledger/item-ledger.module");
 const stock_summary_providers_1 = require("./data/providers/stock-summary.providers");
 const stock_summary_module_1 = require("../../stocks/reports/stock-summary/stock-summary.module");
+const price_list_providers_1 = require("./data/providers/price-list.providers");
+const price_list_module_1 = require("../../reports/price-list/price-list.module");
 const delivery_providers_1 = require("./data/providers/delivery.providers");
 const godown_position_providers_1 = require("./data/providers/godown-position.providers");
 const delivery_challan_providers_1 = require("./data/providers/delivery-challan.providers");
@@ -39,6 +41,7 @@ const godown_position_module_1 = require("../../stocks/reports/godown-position/g
 const font_registry_1 = require("./engine/fonts/font.registry");
 const layout_engine_1 = require("./engine/layout/layout.engine");
 const text_measure_1 = require("./engine/layout/text-measure");
+const pack_label_checks_1 = require("./pack-label-checks");
 const escp_renderer_1 = require("./engine/renderers/grid/escp.renderer");
 const escpos_renderer_1 = require("./engine/renderers/grid/escpos.renderer");
 const barcode_factory_1 = require("./engine/renderers/barcode.factory");
@@ -62,6 +65,7 @@ exports.PrintRenderModule = PrintRenderModule = __decorate([
             party_outstanding_module_1.ReportsPartyOutstandingModule,
             item_ledger_module_1.ItemLedgerModule,
             stock_summary_module_1.StockSummaryModule,
+            price_list_module_1.PriceListModule,
             delivery_core_module_1.DeliveryCoreModule,
             delivery_module_1.DeliveryModule,
             posting_module_1.SalesPostingModule,
@@ -78,6 +82,7 @@ exports.PrintRenderModule = PrintRenderModule = __decorate([
             pdfkit_renderer_1.PdfKitRenderer,
             escpos_renderer_1.EscPosRenderer,
             escp_renderer_1.EscPRenderer,
+            pack_label_checks_1.PackLabelChecks,
             company_profile_provider_1.CompanyProfileProvider,
             branch_profile_provider_1.BranchProfileProvider,
             sale_bill_header_provider_1.SaleBillHeaderProvider,
@@ -92,6 +97,8 @@ exports.PrintRenderModule = PrintRenderModule = __decorate([
             ...item_ledger_providers_1.ITEM_LEDGER_PRINT_PROVIDERS,
             stock_summary_providers_1.StockSummaryPrintSource,
             ...stock_summary_providers_1.STOCK_SUMMARY_PRINT_PROVIDERS,
+            price_list_providers_1.PriceListPrintSource,
+            ...price_list_providers_1.PRICE_LIST_PRINT_PROVIDERS,
             delivery_providers_1.DeliveryPrintSource,
             ...delivery_providers_1.DELIVERY_PRINT_PROVIDERS,
             godown_position_providers_1.GodownPositionPrintSource,
@@ -115,6 +122,7 @@ exports.PrintRenderModule = PrintRenderModule = __decorate([
                     ...party_outstanding_providers_1.PARTY_OUTSTANDING_PRINT_PROVIDERS,
                     ...item_ledger_providers_1.ITEM_LEDGER_PRINT_PROVIDERS,
                     ...stock_summary_providers_1.STOCK_SUMMARY_PRINT_PROVIDERS,
+                    ...price_list_providers_1.PRICE_LIST_PRINT_PROVIDERS,
                     ...delivery_providers_1.DELIVERY_PRINT_PROVIDERS,
                     ...godown_position_providers_1.GODOWN_POSITION_PRINT_PROVIDERS,
                     ...delivery_challan_providers_1.DC_PRINT_PROVIDERS,

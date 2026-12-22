@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
-import type { LoyaltyAdjustInput, LoyaltyAdjustResult, LoyaltyBillSource, LoyaltyConsumeOptions, LoyaltyConsumeType, LoyaltyEarnResult, LoyaltyLot, LoyaltyPreview, LoyaltyScheme, LoyaltySrcDocType } from './types/loyalty.types';
+import type { LoyaltyAdjustInput, LoyaltyAdjustResult, LoyaltyBillSource, LoyaltyConsumeOptions, LoyaltyConsumeType, LoyaltyEarnResult, LoyaltyEnrolInput, LoyaltyLot, LoyaltyMemberSource, LoyaltyOpeningInput, LoyaltyOpeningResult, LoyaltyPreview, LoyaltyScheme, LoyaltySchemeSource, LoyaltySrcDocType } from './types/loyalty.types';
 export declare class LoyaltyLedgerService {
     private readonly prisma;
     private readonly logger;
@@ -16,15 +16,18 @@ export declare class LoyaltyLedgerService {
     drain(tx: Prisma.TransactionClient, input: Omit<LoyaltyAdjustInput, 'points' | 'expiresOn'>): Promise<LoyaltyAdjustResult>;
     private lockMember;
     private latestLotScheme;
-    resolveMember(tx: Prisma.TransactionClient, bill: LoyaltyBillSource, opts?: {
+    resolveMember(tx: Prisma.TransactionClient, bill: LoyaltyMemberSource, opts?: {
         autoEnrol: boolean;
         isWalkIn: boolean;
         createdBy?: string;
     }): Promise<string | null>;
-    resolveScheme(tx: Prisma.TransactionClient, bill: LoyaltyBillSource, opts?: {
+    resolveScheme(tx: Prisma.TransactionClient, bill: LoyaltySchemeSource, opts?: {
         at?: string;
         forRedeem?: boolean;
     }): Promise<LoyaltyScheme | null>;
+    enrol(tx: Prisma.TransactionClient, input: LoyaltyEnrolInput): Promise<string>;
+    opening(tx: Prisma.TransactionClient, input: LoyaltyOpeningInput): Promise<LoyaltyOpeningResult>;
+    private schemeById;
     earn(tx: Prisma.TransactionClient, bill: LoyaltyBillSource, opts?: {
         memberId?: string | null;
         scheme?: LoyaltyScheme | null;
@@ -122,3 +125,4 @@ export declare class LoyaltyLedgerService {
     private reversedIds;
     private maxRowNos;
 }
+export declare function lotExpiry(scheme: LoyaltyScheme, docDate: string): string | null;

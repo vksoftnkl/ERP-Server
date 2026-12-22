@@ -179,7 +179,7 @@ let VoucherTypesService = class VoucherTypesService {
             suffix: row.vchrNoSuffix,
             width: row.vchrNoWidth,
             startNo: row.vchrStartNo,
-        }, facts);
+        }, { ...facts, salesBill: (0, voucher_types_rules_1.isSalesBillType)(row, base) });
         const inherited = this.inheritedOf(base ?? row);
         const deliveryApplies = (0, voucher_types_rules_1.hasDeliveryMode)(row, base);
         const inheritedDeliveryMode = deliveryApplies ? ((base ?? row).vchrDeliveryMode ?? null) : null;
@@ -379,7 +379,15 @@ let VoucherTypesService = class VoucherTypesService {
             suffix: target.vchrNoSuffix,
             width: target.vchrNoWidth,
             startNo: target.vchrStartNo,
-        }, { ...facts, gstOutward, gstDocNo });
+        }, {
+            ...facts,
+            gstOutward,
+            gstDocNo,
+            salesBill: (0, voucher_types_rules_1.isSalesBillType)(existing ?? {
+                vchrTypeCode: '',
+                vchrParentId: target.vchrParentId ?? base?.vchrTypeId ?? null,
+            }, isBase ? existing : base),
+        });
         let preview = verdict.preview;
         if (screenNumbered) {
             errors.push(...(0, voucher_types_rules_1.lockedFieldChanges)(existing, {

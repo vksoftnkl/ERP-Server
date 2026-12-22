@@ -25,6 +25,7 @@ const txn_status_log_helper_1 = require("../../../common/txn-status-log/txn-stat
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
 const cheque_book_helper_1 = require("./cheque-book.helper");
 const receipt_guards_1 = require("../receipt/receipt.guards");
+const business_day_1 = require("../../txn-date/business-day");
 const receipt_cheque_links_1 = require("../receipt/receipt-cheque-links");
 const bill_balance_recompute_service_1 = require("../billBalance/bill-balance-recompute.service");
 const tender_detail_service_1 = require("../tenderDetail/tender-detail.service");
@@ -816,19 +817,17 @@ let VoucherRegisterService = class VoucherRegisterService {
             (0, vouchers_errors_1.refuse)(ctx, vouchers_errors_1.VCH.DATE_OUTSIDE_YEAR, `${h.date} falls in ${accYearOf(h.date)}, not ${h.accYear}`, { field: 'header.date' });
         }
         const fy = await tx.$queryRaw `
-      SELECT fy_status, fy_lock_date FROM public.fiscal_years
+      SELECT fy_status FROM public.fiscal_years
        WHERE comp_id = ${h.companyId}::uuid AND fy_year_name = ${h.accYear}::char(9) AND is_deleted = false
        LIMIT 1`;
-        if (fy[0]) {
-            if (fy[0].fy_status.trim().toUpperCase() !== 'OPEN') {
-                (0, vouchers_errors_1.refuse)(ctx, vouchers_errors_1.VCH.YEAR_CLOSED, `Accounting year ${h.accYear} is ${fy[0].fy_status.trim()}`, {
-                    field: 'header.accYear',
-                });
-            }
-            const lock = fy[0].fy_lock_date ? fy[0].fy_lock_date.toISOString().slice(0, 10) : null;
-            if (lock && h.date <= lock) {
-                (0, vouchers_errors_1.refuse)(ctx, vouchers_errors_1.VCH.PERIOD_LOCKED, `${h.accYear} is locked up to ${lock}; ${h.date} cannot be posted into`, { field: 'header.date' });
-            }
+        if (fy[0] && fy[0].fy_status.trim().toUpperCase() !== 'OPEN') {
+            (0, vouchers_errors_1.refuse)(ctx, vouchers_errors_1.VCH.YEAR_CLOSED, `Accounting year ${h.accYear} is ${fy[0].fy_status.trim()}`, {
+                field: 'header.accYear',
+            });
+        }
+        const booksLock = await (0, business_day_1.readBooksLockDate)(tx, h.companyId);
+        if (booksLock && h.date <= booksLock) {
+            (0, vouchers_errors_1.refuse)(ctx, vouchers_errors_1.VCH.PERIOD_LOCKED, `The books are locked up to ${booksLock}; ${h.date} cannot be posted into`, { field: 'header.date' });
         }
         const lines = dto.lines.map((l) => ({
             rowNo: l.rowNo,
@@ -977,16 +976,16 @@ let VoucherRegisterService = class VoucherRegisterService {
            AND (r.apd_party_id, r.apd_instrument_no) IN (${client_1.Prisma.join(receivedCheques.map((l) => client_1.Prisma.sql `(${l.ledgerId}::uuid, ${l.instrument.refNo})`))})`;
             rows.forEach((r) => registeredCheques.add(r.key.replace(/\s+\|/g, '|').trim()));
             const fys = await tx.$queryRaw `
-        SELECT fy_year_name, fy_status, fy_lock_date FROM public.fiscal_years
+        SELECT fy_year_name, fy_status FROM public.fiscal_years
          WHERE comp_id = ${h.companyId}::uuid AND fy_year_name = ANY(${years}::bpchar[])
            AND is_deleted = false`;
+            const lock = await (0, business_day_1.readBooksLockDate)(tx, h.companyId);
             for (const y of fys) {
                 const name = y.fy_year_name.trim();
                 if (y.fy_status.trim().toUpperCase() !== 'OPEN') {
                     closedYears.set(name, y.fy_status.trim());
                     continue;
                 }
-                const lock = y.fy_lock_date ? y.fy_lock_date.toISOString().slice(0, 10) : null;
                 const latest = chequeLines
                     .map((l) => chequeDay(l, h.date))
                     .filter((d) => (0, voucher_derive_1.accYearOfDate)(d) === name)
@@ -1053,7 +1052,7 @@ let VoucherRegisterService = class VoucherRegisterService {
             docRefnoClash,
             backdateMode,
             allowAdvance,
-            today: new Date().toISOString().slice(0, 10),
+            today: await (0, business_day_1.businessTodayFor)(tx, { companyId: h.companyId, branchId: h.branchId }),
             ctx,
             tenders,
             registeredCheques,
@@ -1497,11 +1496,7 @@ let VoucherRegisterService = class VoucherRegisterService {
             challanNo: r.atd_challan_no,
             isReversal: r.atd_reversal_of_id !== null,
         }));
-        const [fy] = await tx.$queryRaw `
-      SELECT fy_lock_date FROM public.fiscal_years
-       WHERE comp_id = ${s.avh_company_id}::uuid AND fy_year_name = ${s.avh_acc_year}::char(9) AND is_deleted = false
-       LIMIT 1`;
-        const lock = fy?.fy_lock_date ? fy.fy_lock_date.toISOString().slice(0, 10) : null;
+        const lock = await (0, business_day_1.readBooksLockDate)(tx, s.avh_company_id);
         const elsewhere = status === 'POSTED'
             ? await (0, voucher_billwise_helper_1.otherVoucherOnRaisedBills)(tx, s.avh_voucher_id, s.avh_acc_year)
             : [];

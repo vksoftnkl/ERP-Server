@@ -353,7 +353,9 @@ function collectLabelBodyErrors(body, datasets, path = '') {
         {
             field: 'ptvBody',
             code: print_template_error_codes_1.PrintTemplateErrorCode.LABEL_BODY_INVALID,
-            message: `${where}a label design must have one Report header band reading the label fields — ${why}`,
+            message: `${where}a label design must have one band: either a Report header reading the label fields ` +
+                `(a MASTER dataset from the ${print_template_constants_1.PTD_LABEL_PROVIDER_CODE} provider), or, with an SQL dataset, ` +
+                `a Report header or a Detail band over that SQL dataset — ${why}`,
         },
     ];
     let parsed;
@@ -367,18 +369,35 @@ function collectLabelBodyErrors(body, datasets, path = '') {
     if (!Array.isArray(bands) || bands.length !== 1) {
         return refuse(`it has ${Array.isArray(bands) ? bands.length : 0} bands`);
     }
+    const hasSql = datasets.some((dataset) => dataset.ptdSourceKind === 'SQL');
     const band = bands[0];
+    const bandDataset = band && band.dataset !== undefined && band.dataset !== null && band.dataset !== ''
+        ? band.dataset
+        : null;
+    if (band && band.type === 'DETAIL' && hasSql) {
+        if (bandDataset === null) {
+            return refuse('its Detail band names no dataset');
+        }
+        const named = datasets.find((dataset) => dataset.ptdName === bandDataset);
+        if (!named) {
+            return refuse(`its Detail band repeats over '${String(bandDataset)}', which this revision has no dataset of`);
+        }
+        if (named.ptdSourceKind !== 'SQL') {
+            return refuse(`its Detail band repeats over '${String(bandDataset)}', which is not an SQL dataset`);
+        }
+        return [];
+    }
     if (!band || band.type !== 'REPORT_HEADER') {
         return refuse(`its band is ${String(band?.type ?? 'of no type')}`);
     }
-    if (band.dataset !== undefined && band.dataset !== null && band.dataset !== '') {
+    if (bandDataset !== null) {
         return refuse('the band must not repeat over a dataset');
     }
     const readsLabel = datasets.some((dataset) => dataset.ptdRole === 'MASTER' &&
         dataset.ptdSourceKind === 'PROVIDER' &&
         (dataset.ptdProviderCode ?? '').toLowerCase() === print_template_constants_1.PTD_LABEL_PROVIDER_CODE);
-    if (!readsLabel) {
-        return refuse(`no MASTER dataset reads the ${print_template_constants_1.PTD_LABEL_PROVIDER_CODE} provider`);
+    if (!readsLabel && !hasSql) {
+        return refuse(`no MASTER dataset reads the ${print_template_constants_1.PTD_LABEL_PROVIDER_CODE} provider, and no dataset is SQL`);
     }
     return [];
 }

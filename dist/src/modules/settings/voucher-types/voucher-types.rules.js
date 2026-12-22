@@ -15,6 +15,7 @@ exports.sharedGstin = sharedGstin;
 exports.checkChildIdentity = checkChildIdentity;
 exports.lockedFieldChanges = lockedFieldChanges;
 exports.hasDeliveryMode = hasDeliveryMode;
+exports.isSalesBillType = isSalesBillType;
 exports.effectiveDeliveryMode = effectiveDeliveryMode;
 exports.checkDeliveryMode = checkDeliveryMode;
 const client_1 = require("@prisma/client");
@@ -166,6 +167,9 @@ function checkNumbering(d, f) {
     }
     const usesBr = (0, voucher_sequence_helper_1.formatHasBranchToken)(d.prefix, d.suffix);
     const usesDv = (0, voucher_sequence_helper_1.formatHasDeviceToken)(d.prefix, d.suffix);
+    if (usesDv && f.salesBill === true) {
+        errors.push(issue(voucher_types_error_codes_1.VoucherTypeErrorCode.DV_SALES_BILL, (0, voucher_sequence_helper_1.formatHasDeviceToken)(d.prefix, null) ? 'vchrNoPrefix' : 'vchrNoSuffix', 'A Sales Bill number comes from one series per branch, so it has no device to show: take {DV} out.'));
+    }
     const sampleAt = (branchCode) => {
         if (!tokensOk) {
             return null;
@@ -323,6 +327,9 @@ function hasDeliveryMode(row, base) {
         return row.vchrTypeCode === exports.SALES_BILL_TYPE_CODE;
     }
     return base?.vchrTypeCode === exports.SALES_BILL_TYPE_CODE;
+}
+function isSalesBillType(row, base) {
+    return hasDeliveryMode(row, base);
 }
 function effectiveDeliveryMode(own, baseMode, applies) {
     if (!applies) {

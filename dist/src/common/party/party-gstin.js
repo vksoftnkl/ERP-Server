@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NullableUpperPattern = exports.PARTY_PAN_PATTERN = exports.PARTY_GSTIN_PATTERN = exports.PARTY_GSTIN_PATTERNS = void 0;
 exports.gstinKindOf = gstinKindOf;
+exports.gstinCheckCharOk = gstinCheckCharOk;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -20,6 +21,20 @@ function gstinKindOf(gstin) {
         }
     }
     return null;
+}
+const GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+function gstinCheckCharOk(gstin) {
+    if (!exports.PARTY_GSTIN_PATTERNS.NORMAL.test(gstin)) {
+        return true;
+    }
+    let factor = 2;
+    let sum = 0;
+    for (let i = 13; i >= 0; i--) {
+        const d = factor * GSTIN_CHARS.indexOf(gstin[i]);
+        sum += Math.floor(d / 36) + (d % 36);
+        factor = factor === 2 ? 1 : 2;
+    }
+    return GSTIN_CHARS[(36 - (sum % 36)) % 36] === gstin[14];
 }
 exports.PARTY_GSTIN_PATTERN = new RegExp(`^(?:${Object.values(exports.PARTY_GSTIN_PATTERNS)
     .map((pattern) => pattern.source.slice(1, -1))

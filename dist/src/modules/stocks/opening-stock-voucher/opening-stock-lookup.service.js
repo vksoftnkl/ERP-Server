@@ -43,6 +43,7 @@ let OpeningStockLookupService = class OpeningStockLookupService {
              -- svi_base_uom_id both point at the conversion row.
              u.iuc_id                                          AS "uomId",
              um.unit_name                                      AS "unitName",
+             um.unit_decimal_count                             AS "unitDecimalCount",
              u.iuc_to_base_factor                              AS "toBaseFactor",
              b.iuc_id                                          AS "baseUomId",
 
@@ -180,6 +181,7 @@ let OpeningStockLookupService = class OpeningStockLookupService {
             barcode: row.barcode,
             uomId: row.uomId,
             unitName: row.unitName,
+            unitDecimalCount: row.unitDecimalCount ?? null,
             toBaseFactor: (0, module_service_utils_1.toNumber)(row.toBaseFactor),
             baseUomId: row.baseUomId,
             taxPerc: (0, module_service_utils_1.toNumber)(row.taxPerc),

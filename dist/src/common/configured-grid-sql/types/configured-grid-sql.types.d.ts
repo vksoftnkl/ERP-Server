@@ -53,6 +53,7 @@ export interface RunConfiguredGridSqlPageOptions {
     searchableFieldNames?: string[];
     sortBy?: string;
     sortDir?: 'asc' | 'desc';
+    scopeWhere?: string;
 }
 export interface RunConfiguredGridSqlPageResult<TItem> {
     items: TItem[];

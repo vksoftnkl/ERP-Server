@@ -11,6 +11,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.IssuedChequesService = exports.ISSUED_CHEQUES_MENU_ID = void 0;
 const common_1 = require("@nestjs/common");
+const business_day_1 = require("../../txn-date/business-day");
 const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const request_context_service_1 = require("../../../common/request-context/request-context.service");
@@ -142,7 +143,8 @@ let IssuedChequesService = class IssuedChequesService {
         return this.unwindRoute(dto, 'STOPPED', dto.date, dto.reason, dto.charges ?? 0);
     }
     async void(dto) {
-        return this.unwindRoute(dto, 'VOIDED', dto.date ?? todayIso(), dto.reason, 0);
+        const date = dto.date ?? (await (0, business_day_1.businessTodayFor)(this.prisma, { companyId: dto.companyId, branchId: dto.branchId }));
+        return this.unwindRoute(dto, 'VOIDED', date, dto.reason, 0);
     }
     async unwindRoute(keys, how, date, reason, charges) {
         const { userId, actor } = this.caller();

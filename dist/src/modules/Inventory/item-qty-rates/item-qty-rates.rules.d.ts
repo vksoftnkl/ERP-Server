@@ -53,19 +53,21 @@ export interface SentCardRow {
     minPrice: Dec | null;
     profitType: string | null;
     stored: StoredCardRow | null;
+    ownStored: boolean;
 }
 export declare function pricesAfter(row: Pick<SentCardRow, 'levels' | 'stored'>): [Dec, Dec, Dec, Dec];
 export interface CardCheckContext {
     activeLevels: readonly number[];
     levelNames: ReadonlyMap<number, string>;
+    skipMrp?: boolean;
 }
 export declare function cardProblems(rows: readonly SentCardRow[], ctx: CardCheckContext): QtyRatesProblem[];
 export interface UnitCardInput {
     stored: StoredCardRow | null;
     key: BucketKey;
     sent: SentCardRow | null;
-    plainStock: boolean;
-    costBasisRate: Dec;
+    stockCost: Dec | null;
+    skipMrp: boolean;
     inclTax: boolean;
     taxPerc: Dec;
 }
@@ -91,6 +93,16 @@ export declare function slabsToJudge(args: {
     companyId: string;
     branchId: string;
     today: string;
+}): SlabAfterSave[];
+export declare function sameSlabFigures(a: StoredSlab, b: StoredSlab): boolean;
+export declare function slabBasisMoved(slab: QtySlab, before: SlabCard, after: SlabCard, activeLevels: readonly number[]): boolean;
+export declare function slabsJudgedNow(entries: readonly SlabAfterSave[], args: {
+    stored: readonly StoredSlab[];
+    cards: ReadonlyMap<string, {
+        card: SlabCard;
+        before: SlabCard;
+    }>;
+    activeLevels: readonly number[];
 }): SlabAfterSave[];
 export declare function slabProblemField(entry: Pick<SlabAfterSave, 'slab' | 'slabIndex'>): string;
 export declare function belowCostSeverity(policy: BelowCostPolicy): QtyRatesSeverity;

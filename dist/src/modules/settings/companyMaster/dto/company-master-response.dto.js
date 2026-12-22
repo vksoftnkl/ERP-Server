@@ -310,7 +310,7 @@ __decorate([
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         nullable: true,
-        description: 'The company’s own Books Lock Date (comp_books_lock_date), as saved; not enforced yet.',
+        description: 'The company’s Books Lock Date (comp_books_lock_date): nothing is dated on or before it (txn date rule).',
     }),
     __metadata("design:type", Object)
 ], CompanyMasterPayloadDto.prototype, "compBooksLockDate", void 0);

@@ -127,6 +127,7 @@ export declare class StickerFromGrnDto {
 }
 export declare class StickerDocHeadDto {
     docType: string;
+    rule: string | null;
     docId: string;
     accYear: string;
     refno: string;
@@ -184,6 +185,7 @@ declare class StickerCarriedFromDto {
 }
 export declare class StickerDocStateDataDto {
     docType: string;
+    rule: string | null;
     docId: string;
     accYear: string;
     refno: string;

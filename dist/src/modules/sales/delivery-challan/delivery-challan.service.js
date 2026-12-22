@@ -14,6 +14,7 @@ exports.dcUnitCostOf = dcUnitCostOf;
 exports.dcDisposalOf = dcDisposalOf;
 exports.dcHeaderSplitOf = dcHeaderSplitOf;
 const common_1 = require("@nestjs/common");
+const business_day_1 = require("../../txn-date/business-day");
 const client_1 = require("@prisma/client");
 const node_crypto_1 = require("node:crypto");
 const batch_detail_helper_1 = require("../../stocks/batch-detail/batch-detail.helper");
@@ -521,8 +522,8 @@ let DeliveryChallanService = class DeliveryChallanService {
                 if ((await (0, sales_guards_1.loadDeclaredLocks)(tx, gdrId)).ewbLive) {
                     (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.EWB_LIVE, 'This challan has a live e-way bill and cannot be amended — cancel it and raise a fresh one', { field: 'sdcId' });
                 }
-                const storedDate = (0, sales_doc_utils_1.isoDate)(stored.sdcDcDate) ?? (0, sales_doc_utils_1.isoToday)();
-                const sentDate = (0, sales_doc_utils_1.isoDate)(row.sdcDcDate) ?? (0, sales_doc_utils_1.isoToday)();
+                const storedDate = (0, sales_doc_utils_1.isoDate)(stored.sdcDcDate) ?? ctx.businessToday;
+                const sentDate = (0, sales_doc_utils_1.isoDate)(row.sdcDcDate) ?? ctx.businessToday;
                 if (storedDate !== sentDate &&
                     (await (0, sales_guards_1.loadDayClosed)(tx, keys.companyId, keys.branchId, storedDate))) {
                     (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.DAY_CLOSED, `The books for ${storedDate} are closed at this branch`, { field: 'sdcDcDate' });
@@ -590,7 +591,7 @@ let DeliveryChallanService = class DeliveryChallanService {
                 tenantId: row.sdcTenantId ?? null,
                 deviceId: row.sdcDeviceId ?? null,
                 sessionId: row.sdcSessionId ?? null,
-                docDate: (0, sales_doc_utils_1.isoDate)(row.sdcDcDate) ?? (0, sales_doc_utils_1.isoToday)(),
+                docDate: (0, sales_doc_utils_1.isoDate)(row.sdcDcDate) ?? ctx.businessToday,
                 docDatetime: new Date(),
                 refno: `VALIDATE-${docId.slice(0, 8)}`,
                 revision: 1,
@@ -692,8 +693,8 @@ let DeliveryChallanService = class DeliveryChallanService {
     async guards(tx, row, items, ctx, g, priorItems, opts = {}) {
         const companyId = row.sdcCompanyId;
         const accYear = row.sdcAccYear;
-        const docDate = (0, sales_doc_utils_1.isoDate)(row.sdcDcDate) ?? (0, sales_doc_utils_1.isoToday)();
-        const today = (0, sales_doc_utils_1.isoToday)();
+        const docDate = (0, sales_doc_utils_1.isoDate)(row.sdcDcDate) ?? ctx.businessToday;
+        const today = ctx.businessToday;
         await (0, sales_guards_1.assertAccYearWritable)(tx, companyId, accYear, 'sdcAccYear');
         await (0, sales_guards_1.assertVoucherPartitionExists)(tx, accYear, 'sdcAccYear');
         if (docDate > today) {
@@ -814,7 +815,7 @@ let DeliveryChallanService = class DeliveryChallanService {
         const actor = ctx.actor;
         const keys = this.store.keysOf(row);
         const refno = row.sdcDcRefno ?? keys.id;
-        const docDate = (0, sales_doc_utils_1.isoDate)(row.sdcDcDate) ?? (0, sales_doc_utils_1.isoToday)();
+        const docDate = (0, sales_doc_utils_1.isoDate)(row.sdcDcDate) ?? ctx.businessToday;
         const moving = items.filter((i) => !i.sdiIsService &&
             (0, dc_common_1.dec)(i.sdiDcQty).plus((0, dc_common_1.dec)(i.sdiFreeQty)).greaterThan(0));
         const stock = await this.stock.post(tx, {
@@ -1105,7 +1106,8 @@ let DeliveryChallanService = class DeliveryChallanService {
     }
     async assertUnwindable(tx, row, items, reason) {
         const keys = this.store.keysOf(row);
-        const docDate = (0, sales_doc_utils_1.isoDate)(row.sdcDcDate) ?? (0, sales_doc_utils_1.isoToday)();
+        const docDate = (0, sales_doc_utils_1.isoDate)(row.sdcDcDate) ??
+            (await (0, business_day_1.businessTodayFor)(tx, { companyId: keys.companyId, branchId: keys.branchId }));
         await (0, sales_guards_1.assertAccYearWritable)(tx, keys.companyId, keys.accYear, 'sdcAccYear');
         if (await (0, sales_guards_1.loadDayClosed)(tx, keys.companyId, keys.branchId, docDate)) {
             (0, sales_errors_1.throwSalesLocked)(`The books for ${docDate} are closed at this branch`, posting_types_1.SALES_ERROR_CODES.DAY_CLOSED, 'sdcDcDate');

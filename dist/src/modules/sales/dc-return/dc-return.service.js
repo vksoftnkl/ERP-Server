@@ -849,15 +849,15 @@ let DcReturnService = class DcReturnService {
         const companyId = row.sdrCompanyId;
         const branchId = row.sdrBranchId;
         const accYear = row.sdrAccYear;
-        const docDate = (0, sales_doc_utils_1.isoDate)(row.sdrReturnDate) ?? (0, sales_doc_utils_1.isoToday)();
+        const docDate = (0, sales_doc_utils_1.isoDate)(row.sdrReturnDate) ?? ctx.businessToday;
         await (0, sales_guards_1.assertAccYearWritable)(tx, companyId, accYear, 'sdrAccYear');
         await (0, sales_guards_1.assertVoucherPartitionExists)(tx, accYear, 'sdrAccYear');
-        if (docDate > (0, sales_doc_utils_1.isoToday)()) {
+        if (docDate > ctx.businessToday) {
             (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.BACKDATE, `A return cannot be dated ${docDate}, in the future`, {
                 field: 'sdrReturnDate',
             });
         }
-        else if (docDate !== (0, sales_doc_utils_1.isoToday)() && ctx.settings.backdateMode !== 'ALLOW') {
+        else if (docDate !== ctx.businessToday && ctx.settings.backdateMode !== 'ALLOW') {
             (ctx.settings.backdateMode === 'REFUSE' ? sales_guards_1.refuse : sales_guards_1.warn)(g, posting_types_1.SALES_ERROR_CODES.BACKDATE, `This return is dated ${docDate}, before today`, { field: 'sdrReturnDate' });
         }
         if (await (0, sales_guards_1.loadDayClosed)(tx, companyId, branchId, docDate)) {
@@ -961,7 +961,7 @@ let DcReturnService = class DcReturnService {
         const keys = this.store.keysOf(row);
         const actor = ctx.actor;
         const refno = row.sdrReturnRefno ?? keys.id;
-        const docDate = (0, sales_doc_utils_1.isoDate)(row.sdrReturnDate) ?? (0, sales_doc_utils_1.isoToday)();
+        const docDate = (0, sales_doc_utils_1.isoDate)(row.sdrReturnDate) ?? ctx.businessToday;
         const moving = items.filter((i) => !i.sdriIsService &&
             (0, dc_common_1.dec)(i.sdriReturnQty).plus((0, dc_common_1.dec)(i.sdriFreeQty)).greaterThan(0));
         const stock = await this.stock.post(tx, {
@@ -1159,7 +1159,7 @@ let DcReturnService = class DcReturnService {
                 (0, sales_errors_1.throwSalesRight)('This user may not cancel on this menu', posting_types_1.SALES_ERROR_CODES.RIGHT_CANCEL);
             }
             const keys = this.store.keysOf(row);
-            const docDate = (0, sales_doc_utils_1.isoDate)(row.sdrReturnDate) ?? (0, sales_doc_utils_1.isoToday)();
+            const docDate = (0, sales_doc_utils_1.isoDate)(row.sdrReturnDate) ?? ctx.businessToday;
             await (0, sales_guards_1.assertAccYearWritable)(tx, keys.companyId, keys.accYear, 'sdrAccYear');
             if (await (0, sales_guards_1.loadDayClosed)(tx, keys.companyId, keys.branchId, docDate)) {
                 (0, sales_errors_1.throwSalesLocked)(`The books for ${docDate} are closed at this branch`, posting_types_1.SALES_ERROR_CODES.DAY_CLOSED, 'sdrReturnDate');

@@ -24,12 +24,13 @@ export declare class ItemQtyRatesService {
     buildSaveMessage(result: QtyRatesSaveResult): string;
     private assertShape;
     private assertNamedSlabs;
-    private assertPlainStockFields;
+    private assertMrpNotTyped;
     private bulkDtoOf;
     private sentRowsOf;
     private storedRowFor;
+    private ownRowFor;
     private cardBelowCost;
     private unitCards;
     private findItemOr404;
-    private belowCostPolicy;
+    private priceSettings;
 }

@@ -9,13 +9,23 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.WidgetMasterExceptionFilter = void 0;
 const common_1 = require("@nestjs/common");
 const error_wording_1 = require("../../../common/error-wording/error-wording");
+const server_error_sink_1 = require("../../../common/bug-capture/server-error-sink");
 const house_validation_1 = require("../../../common/validation/house-validation");
 let WidgetMasterExceptionFilter = class WidgetMasterExceptionFilter {
     catch(exception, host) {
-        const response = (0, error_wording_1.wordedResponse)(host.switchToHttp().getResponse(), host.switchToHttp().getRequest());
+        const request = host.switchToHttp().getRequest();
+        const response = (0, error_wording_1.wordedResponse)(host.switchToHttp().getResponse(), request);
         if (exception instanceof common_1.HttpException) {
             const statusCode = exception.getStatus();
             const rawResponse = exception.getResponse();
+            if (statusCode >= 500) {
+                (0, server_error_sink_1.reportServerError)({
+                    exception,
+                    request,
+                    statusCode,
+                    code: (0, server_error_sink_1.houseErrorCodeOf)(rawResponse) ?? `HTTP_${statusCode}`,
+                });
+            }
             if (this.isWidgetMasterErrorResponse(rawResponse)) {
                 response.status(statusCode).json(rawResponse);
                 return;
@@ -32,6 +42,12 @@ let WidgetMasterExceptionFilter = class WidgetMasterExceptionFilter {
             });
             return;
         }
+        (0, server_error_sink_1.reportServerError)({
+            exception,
+            request,
+            statusCode: common_1.HttpStatus.INTERNAL_SERVER_ERROR,
+            code: 'INTERNAL_ERROR',
+        });
         response.status(common_1.HttpStatus.INTERNAL_SERVER_ERROR).json({
             success: false,
             message: 'Internal server error',

@@ -15,6 +15,7 @@ export declare class OpenBillDto implements OpenBill {
     billType: BillType;
     docRefno: string;
     usrRefno: string | null;
+    srcDocId: string | null;
     docDate: string;
     dueDate: string | null;
     billAmount: number;

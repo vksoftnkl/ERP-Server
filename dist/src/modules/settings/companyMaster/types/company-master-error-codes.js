@@ -31,5 +31,6 @@ var CompanyMasterErrorCode;
     CompanyMasterErrorCode["LOGO_NOT_BASE64"] = "COMPANY_LOGO_NOT_BASE64";
     CompanyMasterErrorCode["LOGO_TOO_LARGE"] = "COMPANY_LOGO_TOO_LARGE";
     CompanyMasterErrorCode["LOGO_NOT_IMAGE"] = "COMPANY_LOGO_NOT_IMAGE";
+    CompanyMasterErrorCode["BOOKS_LOCK_NOT_PAST"] = "COMPANY_BOOKS_LOCK_NOT_PAST";
 })(CompanyMasterErrorCode || (exports.CompanyMasterErrorCode = CompanyMasterErrorCode = {}));
 //# sourceMappingURL=company-master-error-codes.js.map

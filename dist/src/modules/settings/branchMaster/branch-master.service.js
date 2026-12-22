@@ -12,6 +12,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.BranchMasterService = exports.MAIN_BRANCH_TYPE = exports.MAIN_BRANCH_NAME = void 0;
 exports.companyChangesToCopy = companyChangesToCopy;
 const common_1 = require("@nestjs/common");
+const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
@@ -302,10 +303,14 @@ let BranchMasterService = class BranchMasterService {
                 select: { compId: true },
             });
             if (!company) {
+                const deletedCompany = await tx.company.findFirst({
+                    where: { compId: existing.brCompId },
+                    select: { compName: true },
+                });
                 (0, module_service_utils_1.throwSettingsConflict)('The branch’s company is deleted', [
                     {
                         field: 'brCompId',
-                        message: 'Restore the company first (POST /company-masters/restore)',
+                        message: `Restore the company first: ${deletedCompany?.compName ?? 'its company'} is deleted.`,
                         code: branch_master_error_codes_1.BranchMasterErrorCode.COMPANY_DELETED,
                     },
                 ]);
@@ -457,6 +462,7 @@ let BranchMasterService = class BranchMasterService {
                 await this.ensureNameIsUnique(tx, saveBranchMasterDto.brCompId, normalizedName);
                 await this.lockCodeSeriesFor(tx, saveBranchMasterDto.brCode);
                 await this.ensureCodeIsUnique(tx, saveBranchMasterDto.brCode ?? null);
+                await this.ensureBillPrefixIsUnique(tx, saveBranchMasterDto.brCompId, saveBranchMasterDto.brBillPrefix ?? null, saveBranchMasterDto.brCode ?? null);
                 if (saveBranchMasterDto.brIsDefault === true) {
                     await this.clearDefaultBranch(tx, saveBranchMasterDto.brCompId);
                 }
@@ -531,6 +537,9 @@ let BranchMasterService = class BranchMasterService {
                 await this.ensureNameIsUnique(tx, saveBranchMasterDto.brCompId, normalizedName, brId);
                 await this.lockCodeSeriesFor(tx, saveBranchMasterDto.brCode);
                 await this.ensureCodeIsUnique(tx, saveBranchMasterDto.brCode ?? null, brId);
+                await this.ensureBillPrefixIsUnique(tx, saveBranchMasterDto.brCompId, saveBranchMasterDto.brBillPrefix !== undefined
+                    ? saveBranchMasterDto.brBillPrefix
+                    : existing.brBillPrefix, saveBranchMasterDto.brCode !== undefined ? saveBranchMasterDto.brCode : existing.brCode, brId);
                 if (saveBranchMasterDto.brIsDefault === true) {
                     await this.clearDefaultBranch(tx, saveBranchMasterDto.brCompId, brId);
                 }
@@ -649,6 +658,43 @@ let BranchMasterService = class BranchMasterService {
                 },
             ]);
         }
+    }
+    async ensureBillPrefixIsUnique(tx, brCompId, brBillPrefix, brCode, excludeBrId) {
+        const ownPrefix = brBillPrefix?.trim() ?? '';
+        const printed = ownPrefix || (brCode?.trim() ?? '');
+        if (!printed) {
+            return;
+        }
+        const taken = await tx.$queryRaw `
+      SELECT br_name,
+             NULLIF(btrim(br_bill_prefix), '') IS NULL AS by_code
+        FROM public.branch_master
+       WHERE br_comp_id = ${brCompId}::uuid
+         AND br_is_deleted = false
+         AND upper(COALESCE(NULLIF(btrim(br_bill_prefix), ''), btrim(br_code))) = upper(${printed})
+         ${excludeBrId !== undefined ? client_1.Prisma.sql `AND br_id <> ${excludeBrId}::uuid` : client_1.Prisma.empty}
+       ORDER BY br_name
+       LIMIT 1`;
+        if (!taken.length) {
+            return;
+        }
+        const shown = printed.toUpperCase();
+        const other = taken[0].by_code
+            ? `${taken[0].br_name}, another branch of this company, which has no bill prefix and prints its Branch Code ${shown}`
+            : `${taken[0].br_name}, another branch of this company`;
+        (0, module_service_utils_1.throwSettingsConflict)('Bill prefix already used in this company', [
+            ownPrefix
+                ? {
+                    field: 'brBillPrefix',
+                    message: `Bill prefix ${shown} is already printed by ${other}`,
+                    code: branch_master_error_codes_1.BranchMasterErrorCode.BILL_PREFIX_DUPLICATE,
+                }
+                : {
+                    field: 'brCode',
+                    message: `This branch has no bill prefix, so its Branch Code ${shown} prints on bills — and ${shown} is already printed by ${other}`,
+                    code: branch_master_error_codes_1.BranchMasterErrorCode.BILL_PREFIX_DUPLICATE,
+                },
+        ]);
     }
     async lockCodeSeriesFor(tx, brCode) {
         if (brCode) {

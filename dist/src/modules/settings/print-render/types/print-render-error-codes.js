@@ -36,5 +36,7 @@ var PrintRenderErrorCode;
     PrintRenderErrorCode["PARAM_UNKNOWN"] = "PRINT_RENDER_PARAM_UNKNOWN";
     PrintRenderErrorCode["LABEL_SHEET_MISSING"] = "STICKER_DESIGN_NOT_LABEL";
     PrintRenderErrorCode["LABEL_NOT_PAGE_DESIGN"] = "PRINT_TEMPLATE_LABEL_SHEET_INVALID";
+    PrintRenderErrorCode["LABEL_BARCODE_TOO_WIDE"] = "STICKER_BARCODE_TOO_WIDE";
+    PrintRenderErrorCode["LABEL_SQL_NO_ROW"] = "PRINT_RENDER_LABEL_SQL_NO_ROW";
 })(PrintRenderErrorCode || (exports.PrintRenderErrorCode = PrintRenderErrorCode = {}));
 //# sourceMappingURL=print-render-error-codes.js.map

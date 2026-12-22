@@ -29,12 +29,13 @@ const transport_band_service_1 = require("../sales/posting/transport-band.servic
 const purchase_supplier_dues_1 = require("./dues/purchase-supplier-dues");
 const purchase_terms_1 = require("./terms/purchase-terms");
 const purchase_grn_pending_1 = require("./grn-pending/purchase-grn-pending");
+const txn_date_module_1 = require("../txn-date/txn-date.module");
 let PurchaseModule = class PurchaseModule {
 };
 exports.PurchaseModule = PurchaseModule;
 exports.PurchaseModule = PurchaseModule = __decorate([
     (0, common_1.Module)({
-        imports: [audit_log_module_1.AuditLogModule, posting_module_1.CommonPostingModule, stock_posting_module_1.StockPostingModule, account_ledger_masters_module_1.AccountLedgerMastersModule, selling_price_bulk_module_1.SellingPriceBulkModule],
+        imports: [audit_log_module_1.AuditLogModule, posting_module_1.CommonPostingModule, stock_posting_module_1.StockPostingModule, account_ledger_masters_module_1.AccountLedgerMastersModule, selling_price_bulk_module_1.SellingPriceBulkModule, txn_date_module_1.TxnDateModule],
         controllers: [purchase_reorder_1.PurchaseReorderController, purchase_invoice_controller_1.PurchaseInvoiceController, purchase_order_1.PurchaseOrderController, purchase_grn_1.PurchaseGrnController, purchase_return_1.PurchaseReturnController, purchase_shortage_1.PurchaseShortageController,
             purchase_agent_1.PurchaseAgentController, purchase_supplier_item_1.PurchaseSupplierItemController, purchase_lookup_1.PurchaseLookupController, purchase_sister_1.PurchaseSisterController, purchase_attachment_1.PurchaseAttachmentController, purchase_supplier_dues_1.PurchaseSupplierDuesController,
             purchase_terms_1.PurchaseTermsController, purchase_grn_pending_1.PurchaseGrnPendingController],

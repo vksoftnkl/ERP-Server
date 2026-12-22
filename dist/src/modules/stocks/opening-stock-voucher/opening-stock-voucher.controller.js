@@ -12,13 +12,17 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.OpeningStockVoucherController = void 0;
+exports.OpeningStockVoucherController = exports.OPENING_STOCK_MENU_ID = void 0;
 const common_1 = require("@nestjs/common");
 const platform_express_1 = require("@nestjs/platform-express");
 const txn_status_log_helper_1 = require("../../../common/txn-status-log/txn-status-log.helper");
 const swagger_1 = require("@nestjs/swagger");
 const api_version_1 = require("../../../common/constants/api-version");
 const http_error_response_dto_1 = require("../../../common/dto/http-error-response.dto");
+const rights_1 = require("../../../common/posting/rights");
+const request_context_service_1 = require("../../../common/request-context/request-context.service");
+const error_wording_1 = require("../../../common/error-wording/error-wording");
+const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const stock_voucher_exception_filter_1 = require("../stock-voucher/stock-voucher-exception.filter");
 const stock_error_codes_1 = require("../types/stock-error-codes");
 const stock_voucher_service_1 = require("../stock-voucher/stock-voucher.service");
@@ -29,6 +33,7 @@ const post_opening_stock_voucher_dto_1 = require("./dto/post-opening-stock-vouch
 const import_opening_stock_voucher_dto_1 = require("./dto/import-opening-stock-voucher.dto");
 const opening_stock_voucher_response_dto_1 = require("./dto/opening-stock-voucher-response.dto");
 const OPENING_VCHR_TYPE_ID = 1;
+exports.OPENING_STOCK_MENU_ID = 44;
 const OPENING_RULES = {
     voucherType: 'OPENING',
     typeCode: 'OPN',
@@ -43,6 +48,7 @@ const OPENING_RULES = {
     allowsToBranch: false,
     autoBatchNo: true,
     auditScreenName: 'Opening Stock',
+    txnDateKind: 'SETUP',
     statusDocType: txn_status_log_helper_1.TxnStatusDocType.OPENING_STOCK,
     postShape: 'SIMPLE',
     refuseTypes: ['TRANSFER_IN', 'TRANSFER_OUT', 'REPACK_IN', 'REPACK_OUT'],
@@ -51,9 +57,16 @@ const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 let OpeningStockVoucherController = class OpeningStockVoucherController {
     stockVoucherService;
     lookupService;
-    constructor(stockVoucherService, lookupService) {
+    prisma;
+    ctx;
+    constructor(stockVoucherService, lookupService, prisma, ctx) {
         this.stockVoucherService = stockVoucherService;
         this.lookupService = lookupService;
+        this.prisma = prisma;
+        this.ctx = ctx;
+    }
+    async right(right, action) {
+        await (0, rights_1.assertMenuRight)(this.prisma, { userId: this.ctx.getUserId(), menuId: exports.OPENING_STOCK_MENU_ID, right, codePrefix: 'OPS', action });
     }
     async lookupItem(query) {
         const data = await this.lookupService.lookupItem(query);
@@ -66,6 +79,10 @@ let OpeningStockVoucherController = class OpeningStockVoucherController {
         };
     }
     async save(dto) {
+        await this.right(dto.header.svhId ? 'edit' : 'create', 'save an opening stock');
+        if (dto.header.status === 'POSTED' || dto.header.post === true) {
+            await this.right('post', 'post an opening stock');
+        }
         const data = await this.stockVoucherService.save(OPENING_RULES, dto);
         const saved = dto.header.svhId ? 'updated' : 'created';
         return {
@@ -77,21 +94,25 @@ let OpeningStockVoucherController = class OpeningStockVoucherController {
         };
     }
     async load(query) {
+        await this.right('view', 'open an opening stock');
         const data = await this.stockVoucherService.getById(OPENING_RULES, query.svhId, query.accYear, query.companyId, query.branchId);
         return { success: true, message: 'Opening stock fetched successfully', data };
     }
-    async validate(query) {
+    async validate(query, req) {
+        await this.right('view', 'check an opening stock');
         const data = await this.stockVoucherService.validate(OPENING_RULES, query.svhId, query.accYear, query.companyId, query.branchId);
+        const dates = await this.stockVoucherService.validateDates(OPENING_RULES, query.svhId, query.accYear, query.companyId, query.branchId);
         const failing = data.filter((row) => row.problem !== null).length;
         return {
             success: true,
-            message: failing
-                ? `${failing} of ${data.length} lines have problems`
-                : `All ${data.length} lines are clean`,
+            message: (dates.length ? `${dates.length} date problem(s); ` : '') +
+                (failing ? `${failing} of ${data.length} lines have problems` : `All ${data.length} lines are clean`),
             data,
+            dateRefusals: (0, error_wording_1.withUserWording)({ errors: dates }, (0, error_wording_1.wordingLangOf)(req)).errors,
         };
     }
     async post(dto) {
+        await this.right('post', 'post an opening stock');
         const data = await this.stockVoucherService.post(OPENING_RULES, dto.svhId, dto.accYear, dto.companyId, dto.branchId, dto.userId);
         return {
             success: true,
@@ -100,6 +121,7 @@ let OpeningStockVoucherController = class OpeningStockVoucherController {
         };
     }
     async cancel(dto) {
+        await this.right('cancel', 'cancel an opening stock');
         const data = await this.stockVoucherService.cancel(OPENING_RULES, dto.svhId, dto.accYear, dto.reason, dto.companyId, dto.branchId, dto.userId);
         return {
             success: true,
@@ -110,6 +132,7 @@ let OpeningStockVoucherController = class OpeningStockVoucherController {
         };
     }
     async import(dto, file) {
+        await this.right('edit', 'import opening stock lines');
         const csvText = this.readCsv(file);
         const data = await this.stockVoucherService.importLines(OPENING_RULES, dto.svhId, dto.accYear, dto.companyId, dto.branchId, csvText, dto.userId);
         const failing = data.problems.filter((row) => row.problem !== null).length;
@@ -122,6 +145,7 @@ let OpeningStockVoucherController = class OpeningStockVoucherController {
         };
     }
     async reconcile(query) {
+        await this.right('view', 'see the opening reconciliation');
         const data = await this.stockVoucherService.reconcile(OPENING_RULES, query.companyId, query.branchId, query.accYear, query.limit, query.offset);
         return { success: true, message: 'Opening reconciliation fetched successfully', data };
     }
@@ -207,13 +231,15 @@ __decorate([
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, swagger_1.ApiOperation)({
         summary: 'Preflight one opening stock document, line by line',
-        description: 'Resolves the lot the way the engine would — without creating anything — and reports every line, problem null on the clean ones. Advisory: another till can post the same holding between this call and the post.',
+        description: 'Resolves the lot the way the engine would — without creating anything — and reports every line, problem null on the clean ones. Advisory: another till can post the same holding between this call and the post. ' +
+            'Txn date rule (P2-2): dateRefusals[] (beside data) lists the date refusals the POST of this DRAFT would meet — field docDate (TXN_YEAR_NOT_SET_UP, VCH_YEAR_CLOSED, TXN_DATE_OUTSIDE_YEAR, TXN_DATE_FUTURE, TXN_DATE_BOOKS_LOCKED, TXN_DATE_NO_RIGHT …) and lines.{i}.mfgDate (TXN_PARTY_DATE_AFTER_DOC, with lineNo and sviId), each { field, code, message, params, rule?, lineNo?, sviId?, user }; empty for a posted / cancelled document.',
     }),
     (0, swagger_1.ApiOkResponse)({ type: opening_stock_voucher_response_dto_1.OpeningStockValidateSuccessDto }),
     (0, swagger_1.ApiNotFoundResponse)({ type: opening_stock_voucher_response_dto_1.OpeningStockErrorResponseDto }),
     __param(0, (0, common_1.Query)()),
+    __param(1, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [list_opening_stock_voucher_query_dto_1.OpeningStockVoucherRefQueryDto]),
+    __metadata("design:paramtypes", [list_opening_stock_voucher_query_dto_1.OpeningStockVoucherRefQueryDto, Object]),
     __metadata("design:returntype", Promise)
 ], OpeningStockVoucherController.prototype, "validate", null);
 __decorate([
@@ -291,6 +317,8 @@ exports.OpeningStockVoucherController = OpeningStockVoucherController = __decora
     (0, common_1.Controller)('stock/opening'),
     (0, common_1.UseFilters)(stock_voucher_exception_filter_1.StockVoucherExceptionFilter),
     __metadata("design:paramtypes", [stock_voucher_service_1.StockVoucherService,
-        opening_stock_lookup_service_1.OpeningStockLookupService])
+        opening_stock_lookup_service_1.OpeningStockLookupService,
+        prisma_service_1.PrismaService,
+        request_context_service_1.RequestContextService])
 ], OpeningStockVoucherController);
 //# sourceMappingURL=opening-stock-voucher.controller.js.map

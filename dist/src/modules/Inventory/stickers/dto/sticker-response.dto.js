@@ -433,7 +433,7 @@ class StickerJobSourceDto {
 }
 exports.StickerJobSourceDto = StickerJobSourceDto;
 __decorate([
-    (0, swagger_1.ApiProperty)({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT'] }),
+    (0, swagger_1.ApiProperty)({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'STOCK_CONVERSION'] }),
     __metadata("design:type", String)
 ], StickerJobSourceDto.prototype, "docType", void 0);
 __decorate([
@@ -574,6 +574,7 @@ __decorate([
 ], StickerFromGrnDto.prototype, "refno", void 0);
 class StickerDocHeadDto {
     docType;
+    rule;
     docId;
     accYear;
     refno;
@@ -588,9 +589,18 @@ class StickerDocHeadDto {
 }
 exports.StickerDocHeadDto = StickerDocHeadDto;
 __decorate([
-    (0, swagger_1.ApiProperty)({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT'] }),
+    (0, swagger_1.ApiProperty)({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'STOCK_CONVERSION'] }),
     __metadata("design:type", String)
 ], StickerDocHeadDto.prototype, "docType", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        enum: ['MAKE'],
+        nullable: true,
+        description: 'Kit phase 1 B2: MAKE on a Make — Qt words STICKER_DOC_ASK / STICKER_DOC_PRINTED with variant ' +
+            'rule=MAKE; null otherwise',
+    }),
+    __metadata("design:type", Object)
+], StickerDocHeadDto.prototype, "rule", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ format: 'uuid' }),
     __metadata("design:type", String)
@@ -623,7 +633,7 @@ __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         enum: ['DIRECT', 'GRN', 'SISTER_SALE'],
         nullable: true,
-        description: 'null on a shortage receipt',
+        description: 'null on a shortage receipt and a Make',
     }),
     __metadata("design:type", Object)
 ], StickerDocHeadDto.prototype, "sourceKind", void 0);
@@ -636,7 +646,9 @@ __decorate([
     __metadata("design:type", Number)
 ], StickerDocHeadDto.prototype, "linesAll", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)(),
+    (0, swagger_1.ApiProperty)({
+        description: 'Lines whose item is ticked Sticker; on a Make also the lines with Stickers > 0',
+    }),
     __metadata("design:type", Number)
 ], StickerDocHeadDto.prototype, "linesTicked", void 0);
 class StickerDocLineDto extends StickerLineDto {
@@ -656,7 +668,7 @@ class StickerDocLineDto extends StickerLineDto {
 }
 exports.StickerDocLineDto = StickerDocLineDto;
 __decorate([
-    (0, swagger_1.ApiProperty)({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT'] }),
+    (0, swagger_1.ApiProperty)({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'STOCK_CONVERSION'] }),
     __metadata("design:type", String)
 ], StickerDocLineDto.prototype, "srcDocType", void 0);
 __decorate([
@@ -672,7 +684,10 @@ __decorate([
     __metadata("design:type", String)
 ], StickerDocLineDto.prototype, "srcRefno", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({ format: 'uuid', description: 'pii_id / psri_id (the lowest line number when merged)' }),
+    (0, swagger_1.ApiProperty)({
+        format: 'uuid',
+        description: 'pii_id / psri_id / scvi_id (a Make) — the lowest line number when merged',
+    }),
     __metadata("design:type", String)
 ], StickerDocLineDto.prototype, "srcLineId", void 0);
 __decorate([
@@ -720,7 +735,8 @@ __decorate([
     (0, swagger_1.ApiProperty)({
         type: 'array',
         items: { type: 'object', additionalProperties: true },
-        description: 'stickerOnly: lines whose item is not ticked Sticker: lineNo, itemName',
+        description: 'stickerOnly: lines whose item is not ticked Sticker: lineNo, itemName (a Make line with Stickers > 0 ' +
+            'counts as ticked and is never here)',
     }),
     __metadata("design:type", Array)
 ], StickerDocSkippedDto.prototype, "notTicked", void 0);
@@ -816,6 +832,7 @@ __decorate([
 ], StickerCarriedFromDto.prototype, "labels", void 0);
 class StickerDocStateDataDto {
     docType;
+    rule;
     docId;
     accYear;
     refno;
@@ -835,9 +852,18 @@ class StickerDocStateDataDto {
 }
 exports.StickerDocStateDataDto = StickerDocStateDataDto;
 __decorate([
-    (0, swagger_1.ApiProperty)({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT'] }),
+    (0, swagger_1.ApiProperty)({ enum: ['PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'STOCK_CONVERSION'] }),
     __metadata("design:type", String)
 ], StickerDocStateDataDto.prototype, "docType", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        enum: ['MAKE'],
+        nullable: true,
+        description: 'Kit phase 1 B2: MAKE on a Make — Qt words STICKER_DOC_ASK / STICKER_DOC_PRINTED with variant ' +
+            'rule=MAKE ({items} = linesAll); null otherwise',
+    }),
+    __metadata("design:type", Object)
+], StickerDocStateDataDto.prototype, "rule", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ format: 'uuid' }),
     __metadata("design:type", String)
@@ -867,7 +893,9 @@ __decorate([
     __metadata("design:type", Number)
 ], StickerDocStateDataDto.prototype, "linesAll", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)(),
+    (0, swagger_1.ApiProperty)({
+        description: 'Lines whose item is ticked Sticker; on a Make also the lines with Stickers > 0',
+    }),
     __metadata("design:type", Number)
 ], StickerDocStateDataDto.prototype, "linesTicked", void 0);
 __decorate([

@@ -2,14 +2,17 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from "../../../database/prisma/prisma.service";
 import { RequestContextService } from "../../../common/request-context/request-context.service";
 import { StickerLinesService } from './sticker-lines.service';
+import { PackRecipe } from './sticker-pack-label';
 import { StickerAssignment, StickerJobSource, StickerLine } from './types/sticker.types';
 type Db = Pick<Prisma.TransactionClient, '$queryRaw'>;
-export declare const STICKER_DOC_TYPES: readonly ["PURCHASE_BILL", "SHORTAGE_RECEIPT"];
+export declare const STICKER_DOC_TYPES: readonly ["PURCHASE_BILL", "SHORTAGE_RECEIPT", "STOCK_CONVERSION"];
 export type StickerDocType = (typeof STICKER_DOC_TYPES)[number];
 export declare const STICKER_AFTER_POST_SETTING = "purchase.labels_after_post";
 export declare const STICKER_AFTER_POST_VALUES: readonly ["ASK", "ALWAYS", "NEVER"];
 export type StickerAfterPost = (typeof STICKER_AFTER_POST_VALUES)[number];
 export type StickerDocState = 'NONE' | 'NOT' | 'PART' | 'DONE';
+export type StickerDocRule = 'MAKE' | null;
+export declare function docRuleOf(docType: StickerDocType): StickerDocRule;
 export declare function asStickerDocType(value: string | null | undefined): StickerDocType | null;
 export interface StickerDocHead {
     docType: StickerDocType;
@@ -24,6 +27,13 @@ export interface StickerDocHead {
     supplierName: string | null;
     supplierShort: string | null;
     sourceKind: string | null;
+    mode?: string | null;
+}
+export interface StickerDocLineFacts {
+    packedOn: string | null;
+    useBy: string | null;
+    batchNo: string | null;
+    recipe: PackRecipe | null;
 }
 export interface StickerDocLine {
     lineId: string;
@@ -34,17 +44,18 @@ export interface StickerDocLine {
     factor: Prisma.Decimal;
     defUnitId: string | null;
     defFactor: Prisma.Decimal;
-    defDecimals: number;
     grnLineId: string | null;
     grnId: string | null;
     grnYear: string | null;
     grnRefno: string | null;
+    make?: StickerDocLineFacts;
 }
 export interface StickerDocAlloc {
     lineId: string;
     lotId: string;
     qty: Prisma.Decimal;
     rowNo: number;
+    labels?: number;
 }
 export interface StickerDocJobSum {
     itemId: string;
@@ -86,7 +97,7 @@ export interface StickerDocCounts {
     entries: StickerDocEntry[];
     carries: StickerDocCarry[];
 }
-export declare function neededLabels(base: Prisma.Decimal, defFactor: Prisma.Decimal, defDecimals: number): number;
+export declare function neededLabels(base: Prisma.Decimal, defFactor: Prisma.Decimal): number;
 export declare function foldDocCounts(input: {
     lines: readonly StickerDocLine[];
     allocs: readonly StickerDocAlloc[];
@@ -124,6 +135,7 @@ export interface StickerFromGrn {
 export interface StickerFromDocAnswer {
     doc: {
         docType: StickerDocType;
+        rule: StickerDocRule;
         docId: string;
         accYear: string;
         refno: string;
@@ -147,6 +159,7 @@ export interface StickerFromDocAnswer {
 }
 export interface StickerDocStateAnswer {
     docType: StickerDocType;
+    rule: StickerDocRule;
     docId: string;
     accYear: string;
     refno: string;
@@ -221,6 +234,7 @@ export declare class StickerDocSourceService {
         source: StickerJobSource;
         head: StickerDocHead;
         guard: (tx: Prisma.TransactionClient) => Promise<void>;
+        lineFacts: Map<string, StickerDocLineFacts>;
     }>;
     checkDocResend(tx: Db, args: {
         companyId: string;
@@ -250,6 +264,12 @@ export declare class StickerDocSourceService {
     docName(head: StickerDocHead): string;
     readCounts(db: Db, head: StickerDocHead): Promise<StickerDocCounts>;
     private readCarries;
+    private readMakeFacts;
+    docLineFacts(source: {
+        docType: string;
+        docId: string;
+        accYear: string;
+    } | null): Promise<Map<string, StickerDocLineFacts>>;
     private linesSql;
     private fromGrns;
     private jobsOf;
@@ -263,4 +283,11 @@ export declare class StickerDocSourceService {
         supplierCode: string | null;
     }>;
 }
+export declare function docFactsInput(facts: StickerDocLineFacts | undefined): {
+    docFacts?: {
+        mfgDate: string | null;
+        expiryDate: string | null;
+        batchNo: string | null;
+    };
+};
 export {};

@@ -13,7 +13,9 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PurchaseReorderController = exports.PurchaseReorderService = exports.CreateReorderPosDto = exports.ReorderRowDto = exports.ReorderQueryDto = exports.REORDER_MENU_ID = void 0;
+exports.queryBool = queryBool;
 const common_1 = require("@nestjs/common");
+const business_day_1 = require("../../txn-date/business-day");
 const swagger_1 = require("@nestjs/swagger");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -26,6 +28,18 @@ const purchase_errors_1 = require("../common/purchase.errors");
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
 const purchase_order_1 = require("../order/purchase-order");
 exports.REORDER_MENU_ID = 296;
+function queryBool(raw) {
+    if (raw === undefined || raw === null || raw === '')
+        return undefined;
+    if (typeof raw === 'boolean')
+        return raw;
+    const t = String(raw).trim().toLowerCase();
+    if (t === 'false' || t === '0')
+        return false;
+    if (t === 'true' || t === '1')
+        return true;
+    return raw;
+}
 class ReorderQueryDto {
     companyId;
     branchId;
@@ -52,7 +66,7 @@ __decorate([
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({ description: 'true (default): only items at / below their level. false: every reorder row.' }),
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_transformer_1.Transform)(({ obj }) => queryBool(obj.belowOnly)),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], ReorderQueryDto.prototype, "belowOnly", void 0);
@@ -151,7 +165,7 @@ let PurchaseReorderService = class PurchaseReorderService {
         this.orders = orders;
     }
     async suggestions(q) {
-        const belowOnly = q.belowOnly !== false && String(q.belowOnly) !== 'false';
+        const belowOnly = q.belowOnly !== false;
         const rows = await this.prisma.$queryRaw `
       WITH used AS (
         SELECT gri.gri_src_item_id AS id, SUM((gri.gri_received_qty + gri.gri_damaged_qty) * gri.gri_to_base_factor) AS q
@@ -271,7 +285,8 @@ let PurchaseReorderService = class PurchaseReorderService {
             }
             const save = {
                 header: { companyId: dto.companyId, branchId: dto.branchId, accYear: dto.accYear, deviceId: dto.deviceId, supplierId,
-                    docDate: dto.docDate ?? new Date().toISOString().slice(0, 10), godownId: dto.godownId, remarks: 'From Reorder' },
+                    docDate: dto.docDate ?? (await (0, business_day_1.businessTodayFor)(this.prisma, { companyId: dto.companyId, branchId: dto.branchId })),
+                    godownId: dto.godownId, remarks: 'From Reorder' },
                 lines: [...lines.values()].map((l, i) => ({ lineNo: i + 1, itemId: l.itemId, uomId: l.uomId, qty: l.qty, rate: l.rate })),
             };
             const po = await this.orders.save(save);

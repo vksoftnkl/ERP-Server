@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PurchaseReturnController = exports.PurchaseReturnService = exports.SettleUndoDto = exports.SettleClaimDto = exports.OpenClaimsQueryDto = exports.SourcesQueryDto = exports.SourceLinesQueryDto = exports.ReturnCancelDto = exports.ReturnRefDto = exports.SaveReturnDto = exports.ReturnHeaderDto = exports.ReturnLineDto = exports.RETURN_MENU_ID = void 0;
+exports.PurchaseReturnController = exports.PurchaseReturnService = exports.SettleUndoDto = exports.SettleClaimDto = exports.OpenClaimsQueryDto = exports.SourcesQueryDto = exports.SourceLinesQueryDto = exports.ReturnCancelDto = exports.ReturnRefDto = exports.SaveReturnDto = exports.ReturnHeaderDto = exports.ReturnLineDto = exports.PR_DATE_FIELD = exports.RETURN_MENU_ID = void 0;
 exports.returnWeightPerUnit = returnWeightPerUnit;
 exports.returnRowFigures = returnRowFigures;
 exports.assertReturnSupplierKnown = assertReturnSupplierKnown;
@@ -35,10 +35,21 @@ const save_purchase_invoice_dto_1 = require("../invoice/dto/save-purchase-invoic
 const purchase_settings_1 = require("../common/purchase-settings");
 const purchase_claim_locks_1 = require("../common/purchase-claim-locks");
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
+const txn_date_service_1 = require("../../txn-date/txn-date.service");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
+const purchase_doc_dates_1 = require("../common/purchase-doc-dates");
 exports.RETURN_MENU_ID = 25;
 const DOC = 'PURCHASE_RETURN';
 const SETTLE_DOC = 'CLAIM_SETTLEMENT';
 const OUTCOMES = ['RETURN', 'CLAIM_SENT', 'CLAIM_DESTROYED', 'REPLACE'];
+exports.PR_DATE_FIELD = {
+    DOC: 'header.docDate',
+    SUPPLIER_CN: 'header.supplierCnDate',
+    EWB: 'header.ewbDate',
+    LR: 'header.transport.lrDate',
+    EVENT: 'docDate',
+    EVENT_CN: 'cnDate',
+};
 class ReturnLineDto {
     lineNo;
     srcItemId;
@@ -419,7 +430,7 @@ __decorate([
     __metadata("design:type", String)
 ], SettleClaimDto.prototype, "accYear", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ description: 'The settlement\'s own year (default: the row\'s).' }),
+    (0, swagger_1.ApiPropertyOptional)({ description: 'The settlement\'s own year (default: the year holding docDate; txn date rule P2-2 Q2).' }),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.MaxLength)(9),
@@ -462,7 +473,7 @@ __decorate([
     __metadata("design:type", String)
 ], SettleClaimDto.prototype, "cnDate", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)(),
+    (0, swagger_1.ApiPropertyOptional)({ description: 'The settlement date (default: the shop\'s business day; txn date rule P2-2).' }),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsDateString)(),
     __metadata("design:type", String)
@@ -548,13 +559,68 @@ let PurchaseReturnService = class PurchaseReturnService {
     stockPosting;
     transportBand;
     statutory;
-    constructor(prisma, ctx, vouchers, stockPosting, transportBand, statutory) {
+    txnDate;
+    constructor(prisma, ctx, vouchers, stockPosting, transportBand, statutory, txnDate) {
         this.prisma = prisma;
         this.ctx = ctx;
         this.vouchers = vouchers;
         this.stockPosting = stockPosting;
         this.transportBand = transportBand;
         this.statutory = statutory;
+        this.txnDate = txnDate;
+    }
+    async returnSource(db, kind, id, accYear) {
+        const rows = kind === 'AGAINST_INVOICE'
+            ? await db.$queryRaw `
+          SELECT pi_refno AS ref, to_char(pi_doc_date, 'YYYY-MM-DD') AS d FROM purchase.pur_invoice
+           WHERE pi_id = ${id}::uuid AND pi_acc_year = ${accYear}::bpchar AND NOT pi_is_deleted`
+            : await db.$queryRaw `
+          SELECT grn_refno AS ref, to_char(grn_doc_date, 'YYYY-MM-DD') AS d FROM purchase.pur_grn
+           WHERE grn_id = ${id}::uuid AND grn_acc_year = ${accYear}::bpchar AND NOT grn_is_deleted`;
+        return rows.map((r) => ({ date: r.d, label: kind === 'AGAINST_INVOICE' ? 'purchase bill' : 'GRN', ref: r.ref.trim() }));
+    }
+    returnPartyDates(d) {
+        return [
+            { date: d.supplierCnDate, field: exports.PR_DATE_FIELD.SUPPLIER_CN, label: 'credit note date', mayFollowDoc: true },
+            { date: d.ewbDate, field: exports.PR_DATE_FIELD.EWB, label: 'e-way bill date' },
+            { date: d.lrDate, field: exports.PR_DATE_FIELD.LR, label: 'LR date' },
+        ];
+    }
+    async saveDateRefusals(db, dto, stored, userId) {
+        const h = dto.header;
+        const q = db;
+        const lrDate = h.transport !== undefined ? (h.transport?.lrDate ?? null) : stored && h.prId ? await (0, purchase_doc_dates_1.storedLrDate)(q, DOC, h.prId, h.accYear) : null;
+        return (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, q, {
+            companyId: stored?.prCompanyId ?? h.companyId, branchId: stored?.prBranchId ?? h.branchId, accYear: h.accYear, userId,
+            docDate: h.docDate.slice(0, 10), docField: exports.PR_DATE_FIELD.DOC, mode: 'NEW',
+            sources: await this.returnSource(db, h.kind, h.srcDocId, h.srcAccYear),
+            party: this.returnPartyDates({ supplierCnDate: h.supplierCnDate ?? null, ewbDate: h.ewbDate ?? null, lrDate }),
+        });
+    }
+    async lockedDraft(tx, prId, accYear) {
+        await tx.$queryRaw `SELECT pr_id FROM purchase.pur_return WHERE pr_id = ${prId}::uuid AND pr_acc_year = ${accYear}::bpchar FOR UPDATE`;
+        const cur = await tx.purReturn.findFirst({ where: { prId, prAccYear: accYear, prIsDeleted: false } });
+        if (!cur)
+            (0, purchase_errors_1.purNotFound)(`Return ${prId} not found`);
+        if (cur.prStatus !== 'DRAFT')
+            (0, purchase_errors_1.purConflict)(`${cur.prRefno} is ${cur.prStatus} — only a draft can be edited.`, purchase_errors_1.PUR.NOT_DRAFT, 'prId');
+        return cur;
+    }
+    async assertStoredDraftDates(tx, prId, accYear, actor) {
+        const [s] = await tx.$queryRaw `
+      SELECT pr_status AS status, pr_company_id AS company_id, pr_branch_id AS branch_id, to_char(pr_doc_date, 'YYYY-MM-DD') AS doc,
+             to_char(pr_supplier_cn_date, 'YYYY-MM-DD') AS cn, to_char(pr_ewb_date, 'YYYY-MM-DD') AS ewb, pr_kind AS kind,
+             pr_src_doc_id AS src_id, pr_src_acc_year AS src_year
+        FROM purchase.pur_return WHERE pr_id = ${prId}::uuid AND pr_acc_year = ${accYear}::bpchar AND NOT pr_is_deleted FOR UPDATE`;
+        if (!s || s.status !== 'DRAFT')
+            return;
+        const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, {
+            companyId: s.company_id, branchId: s.branch_id, accYear, userId: actor, docDate: s.doc, docField: exports.PR_DATE_FIELD.DOC, mode: 'NEW',
+            sources: await this.returnSource(tx, s.kind, s.src_id, s.src_year.trim()),
+            party: this.returnPartyDates({ supplierCnDate: s.cn, ewbDate: s.ewb, lrDate: await (0, purchase_doc_dates_1.storedLrDate)(tx, DOC, prId, accYear) }),
+        });
+        if (refusals.length)
+            (0, txn_date_errors_1.throwTxnDate)(refusals);
     }
     actor() {
         const u = this.ctx.getUserId();
@@ -840,10 +906,18 @@ let PurchaseReturnService = class PurchaseReturnService {
     }
     async validate(dto) {
         const h = dto.header;
+        const stored = h.prId ? await this.prisma.purReturn.findFirst({ where: { prId: h.prId, prAccYear: h.accYear, prIsDeleted: false }, select: { prCompanyId: true, prBranchId: true, prRefno: true } }) : null;
+        const otherBranch = await (0, purchase_doc_helpers_1.otherBranchRefusals)(this.prisma, stored && { companyId: stored.prCompanyId, branchId: stored.prBranchId, refno: stored.prRefno }, h);
+        const dates = await this.saveDateRefusals(this.prisma, dto, stored, this.ctx.getUserId() ?? '');
         const p = await this.prepare(this.prisma, dto);
         const parties = await this.partyNames(this.prisma, [p.src.supplierId, ...p.rows.map((r) => r.claimParty).filter((x) => !!x)]);
         const balance = await this.supplierBalance(this.prisma, h.companyId, p.src.supplierId);
-        const issues = p.problems.map((x) => ({ ...x, level: 'REFUSE', lineNo: lineNoOf(dto, x.field), needsRight: null }));
+        const issues = [
+            ...otherBranch,
+            ...dates.map((x) => ({ code: x.code, level: 'REFUSE', lineNo: lineNoOf(dto, x.field), field: x.field, message: x.message, needsRight: null,
+                params: x.params, ...(x.rule ? { rule: x.rule } : {}) })),
+            ...p.problems.map((x) => ({ ...x, level: 'REFUSE', lineNo: lineNoOf(dto, x.field), needsRight: null })),
+        ];
         issues.push(...await this.ewbIssues(this.prisma, h, p));
         const names = await (0, purchase_doc_helpers_1.unitNames)(this.prisma, p.rows.map((r) => r.s.uomId));
         const gdOf = (r) => r.lot?.godown_id ?? h.godownId ?? null;
@@ -908,18 +982,19 @@ let PurchaseReturnService = class PurchaseReturnService {
         const actor = this.actor();
         const h = dto.header;
         const id = await this.prisma.$transaction(async (tx) => {
+            const cur = h.prId ? await this.lockedDraft(tx, h.prId, h.accYear) : null;
+            if (cur)
+                await (0, purchase_doc_helpers_1.refuseOtherBranchResave)(tx, { companyId: cur.prCompanyId, branchId: cur.prBranchId, refno: cur.prRefno }, h);
+            const dateRefusals = await this.saveDateRefusals(tx, dto, cur, actor);
+            if (dateRefusals.length)
+                (0, txn_date_errors_1.throwTxnDate)(dateRefusals);
             const p = await this.prepare(tx, dto);
             if (p.problems.length)
                 (0, purchase_errors_1.purRefuseMany)(p.problems[0].message, p.problems);
             const { src, rows } = p;
             let prId = h.prId ?? null;
             let slno, refno, isNew = false;
-            if (prId) {
-                const cur = await tx.purReturn.findFirst({ where: { prId, prAccYear: h.accYear, prIsDeleted: false } });
-                if (!cur)
-                    (0, purchase_errors_1.purNotFound)(`Return ${prId} not found`);
-                if (cur.prStatus !== 'DRAFT')
-                    (0, purchase_errors_1.purConflict)(`${cur.prRefno} is ${cur.prStatus} — only a draft can be edited.`, purchase_errors_1.PUR.NOT_DRAFT, 'prId');
+            if (prId && cur) {
                 slno = cur.prSlno;
                 refno = cur.prRefno;
                 await tx.purItemAlloc.deleteMany({ where: { piaDocType: DOC, piaDocId: prId, piaAccYear: h.accYear } });
@@ -930,7 +1005,7 @@ let PurchaseReturnService = class PurchaseReturnService {
                 isNew = true;
             }
             const data = {
-                prCompanyId: h.companyId, prBranchId: h.branchId, prAccYear: h.accYear, prDeviceId: h.deviceId, prSlno: slno, prRefno: refno,
+                prCompanyId: h.companyId, prBranchId: h.branchId, prAccYear: h.accYear, prDeviceId: cur?.prDeviceId ?? h.deviceId, prSlno: slno, prRefno: refno,
                 prDocDate: (0, purchase_doc_helpers_1.dateOf)(h.docDate), prKind: h.kind, prSrcDocId: src.id, prSrcAccYear: src.accYear, prSupplierId: src.supplierId,
                 prGodownId: p.godownId, prPosStcd: p.posStcd, prSettlement: h.settlement ?? await this.defaultSettlement(tx, h.companyId, h.branchId),
                 prSupplierCnNo: h.supplierCnNo ?? null, prSupplierCnDate: (0, purchase_doc_helpers_1.dateOf)(h.supplierCnDate), prEwbNo: h.ewbNo ?? null, prEwbDate: (0, purchase_doc_helpers_1.dateOf)(h.ewbDate),
@@ -987,12 +1062,15 @@ let PurchaseReturnService = class PurchaseReturnService {
             if (h.post)
                 await this.postInTx(tx, prId, h.accYear, actor);
             return prId;
-        }, { timeout: 60000, maxWait: 10000 });
+        }, { timeout: 60000, maxWait: 10000 }).catch(purchase_doc_helpers_1.refuseDocNumberClash);
         return this.get(id, h.accYear);
     }
     async post(prId, accYear) {
         const actor = this.actor();
-        await this.prisma.$transaction((tx) => this.postInTx(tx, prId, accYear, actor), { timeout: 60000, maxWait: 10000 });
+        await this.prisma.$transaction(async (tx) => {
+            await this.assertStoredDraftDates(tx, prId, accYear, actor);
+            return this.postInTx(tx, prId, accYear, actor);
+        }, { timeout: 60000, maxWait: 10000 });
         return this.get(prId, accYear);
     }
     async postInTx(tx, prId, accYear, actor) {
@@ -1187,11 +1265,19 @@ let PurchaseReturnService = class PurchaseReturnService {
     async cancel(dto) {
         const actor = this.actor();
         await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw `SELECT pr_id FROM purchase.pur_return WHERE pr_id = ${dto.prId}::uuid AND pr_acc_year = ${dto.accYear}::bpchar FOR UPDATE`;
             const pr = await tx.purReturn.findFirst({ where: { prId: dto.prId, prAccYear: dto.accYear, prIsDeleted: false } });
             if (!pr)
                 (0, purchase_errors_1.purNotFound)(`Return ${dto.prId} not found`);
             if (pr.prStatus === 'CANCELLED')
                 (0, purchase_errors_1.purConflict)(`${pr.prRefno} is already cancelled.`, purchase_errors_1.PUR.NOT_POSTED, 'prId');
+            if (pr.prStatus === 'POSTED') {
+                const stored = (0, purchase_doc_helpers_1.isoDate)(pr.prDocDate);
+                const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, { companyId: pr.prCompanyId, branchId: pr.prBranchId, accYear: pr.prAccYear.trim(), userId: actor,
+                    docDate: stored, docField: exports.PR_DATE_FIELD.DOC, mode: 'CANCEL', storedDate: stored });
+                if (refusals.length)
+                    (0, txn_date_errors_1.throwTxnDate)(refusals);
+            }
             const [own] = await tx.$queryRaw `
         SELECT count(*) AS n FROM purchase.pur_return_item ri
          WHERE ri.pri_pr_id = ${dto.prId}::uuid AND ri.pri_acc_year = ${dto.accYear}::bpchar AND NOT ri.pri_is_deleted
@@ -1278,8 +1364,15 @@ let PurchaseReturnService = class PurchaseReturnService {
         const amount = dto.action === 'CREDIT' ? (0, purchase_doc_helpers_1.r2)((0, purchase_doc_helpers_1.D)(dto.amount ?? open)) : open;
         if (!amount.greaterThan(0) || amount.greaterThan(open))
             (0, purchase_errors_1.purRefuse)(`Amount must be more than 0 and at most the open ${open.toFixed(2)}.`, purchase_errors_1.PUR.QTY_INVALID, 'amount');
-        const accYear = dto.settleAccYear ?? dto.accYear;
-        const docDate = dto.docDate ?? (0, purchase_doc_helpers_1.isoDate)(new Date());
+        const docDate = (0, purchase_doc_dates_1.dayOf)(dto.docDate) ?? await this.txnDate.businessToday(tx, { companyId: pr.prCompanyId, branchId: pr.prBranchId });
+        const accYear = dto.settleAccYear ?? (await this.txnDate.yearHolding(tx, pr.prCompanyId, docDate)) ?? dto.accYear;
+        {
+            const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, { companyId: pr.prCompanyId, branchId: pr.prBranchId, accYear, userId: actor, docDate,
+                docField: exports.PR_DATE_FIELD.EVENT, mode: 'NEW',
+                party: [{ date: dto.cnDate, field: exports.PR_DATE_FIELD.EVENT_CN, label: 'credit note date', mayFollowDoc: true }] });
+            if (refusals.length)
+                (0, txn_date_errors_1.throwTxnDate)(refusals);
+        }
         const party = l.priClaimPartyId;
         const tax = l.priCgstAmt.plus(l.priSgstAmt).plus(l.priIgstAmt).plus(l.priCessAmt);
         const reavail = dto.action === 'REJECTED' && l.priOutcome === 'CLAIM_SENT' && !l.priTotalAmt.isZero() ? (0, purchase_doc_helpers_1.r2)(tax.times(amount).dividedBy(l.priTotalAmt)) : purchase_doc_helpers_1.ZERO;
@@ -1394,12 +1487,20 @@ let PurchaseReturnService = class PurchaseReturnService {
             const [undone] = await tx.$queryRaw `SELECT count(*) AS n FROM purchase.pur_claim_settlement WHERE pcs_reversal_of_id = ${dto.settlementId}::uuid AND NOT pcs_is_deleted`;
             if (Number(undone.n) > 0)
                 (0, purchase_errors_1.purConflict)('That settlement is already undone.', purchase_errors_1.PUR.NOT_POSTED, 'settlementId');
+            const settledOn = s.pcsDocDate ? (0, purchase_doc_helpers_1.isoDate)(s.pcsDocDate) : null;
+            if (settledOn) {
+                const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, { companyId: s.pcsCompanyId, branchId: s.pcsBranchId, accYear: s.pcsAccYear.trim(), userId: actor,
+                    docDate: settledOn, docField: exports.PR_DATE_FIELD.EVENT, mode: 'CANCEL', storedDate: settledOn });
+                if (refusals.length)
+                    (0, txn_date_errors_1.throwTxnDate)(refusals);
+            }
+            const undoneOn = await this.txnDate.businessToday(tx, { companyId: s.pcsCompanyId, branchId: s.pcsBranchId });
             await (0, purchase_doc_helpers_1.assertBillsUnsettled)(tx, SETTLE_DOC, dto.settlementId, 'The credit');
             const rev = await tx.purClaimSettlement.create({ data: {
                     pcsCompanyId: s.pcsCompanyId, pcsBranchId: s.pcsBranchId, pcsAccYear: s.pcsAccYear, pcsDeviceId: s.pcsDeviceId,
                     pcsReturnItemId: s.pcsReturnItemId, pcsReturnItemAccYear: s.pcsReturnItemAccYear, pcsAction: s.pcsAction, pcsReceivedAs: s.pcsReceivedAs,
                     pcsAmount: s.pcsAmount.negated(), pcsGstReavailed: s.pcsGstReavailed.negated(), pcsCnNo: s.pcsCnNo, pcsCnDate: s.pcsCnDate,
-                    pcsReason: dto.reason, pcsDocDate: new Date(), pcsReversalOfId: s.pcsId, pcsCreatedBy: actor,
+                    pcsReason: dto.reason, pcsDocDate: (0, purchase_doc_helpers_1.dateOf)(undoneOn), pcsReversalOfId: s.pcsId, pcsCreatedBy: actor,
                 }, select: { pcsId: true } });
             if (s.pcsVoucherId)
                 await this.vouchers.reverseLegs(tx, s.pcsVoucherId, s.pcsAccYear, `Claim settlement undone: ${dto.reason}`, actor);
@@ -1414,7 +1515,8 @@ exports.PurchaseReturnService = PurchaseReturnService = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService, request_context_service_1.RequestContextService,
         voucher_posting_service_1.VoucherPostingService, stock_posting_service_1.StockPostingService,
-        transport_band_service_1.TransportBandService, statutory_service_1.StatutoryService])
+        transport_band_service_1.TransportBandService, statutory_service_1.StatutoryService,
+        txn_date_service_1.TxnDateService])
 ], PurchaseReturnService);
 let PurchaseReturnController = class PurchaseReturnController {
     service;
@@ -1479,7 +1581,8 @@ exports.PurchaseReturnController = PurchaseReturnController;
 __decorate([
     (0, common_1.Post)('returns/save'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Save a return draft (rows against a posted bill / GRN); header.post = true saves and posts.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Save a return draft (rows against a posted bill / GRN); header.post = true saves and posts.',
+        description: 'Txn date rule (P2-2): 422 with every date refusal in errors[] { field, code, message, params, rule? } before anything else — header.docDate: TXN_YEAR_NOT_SET_UP, VCH_YEAR_CLOSED, TXN_DATE_OUTSIDE_YEAR (rule BOOKS_BEGIN), TXN_DATE_FUTURE, TXN_DATE_BOOKS_LOCKED, TXN_DATE_NO_RIGHT, TXN_DATE_BEYOND_USER_DAYS, TXN_CLOCK_BEHIND_LAST_ENTRY, TXN_DATE_BEFORE_SOURCE (params date, sourceLabel purchase bill / GRN, sourceRef, sourceDate); header.supplierCnDate: TXN_PARTY_DATE_FUTURE (may follow the return, never today); header.ewbDate / header.transport.lrDate: TXN_PARTY_DATE_AFTER_DOC. A re-saved draft is locked and judged under its stored company / branch.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SaveReturnDto]),
@@ -1488,7 +1591,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('returns/validate'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'The server\'s figures for a return being keyed — per row money, Credit to / Writes, billed / returned / returnable, barcode / weight / godown + lot stock / Pur. cost (costRate, costValue) / Return cost (returnRate) / remarks; the six totals (ITC reversed over every outcome, supplier balance now) and the strip (warnings[] / refusals[]). Writes nothing.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'The server\'s figures for a return being keyed — per row money, Credit to / Writes, billed / returned / returnable, barcode / weight / godown + lot stock / Pur. cost (costRate, costValue) / Return cost (returnRate) / remarks; the six totals (ITC reversed over every outcome, supplier balance now) and the strip (warnings[] / refusals[]). Writes nothing.',
+        description: 'Txn date rule (P2-2): the date refusals of /returns/save are listed in refusals[] (level REFUSE, field, params, rule?), never thrown — first, after PUR_DOC_OTHER_BRANCH (owner 16-12 A: header.prId naming a return stored in another company / branch; field request, lineNo null, params doc, branch — the save refuses it 409).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SaveReturnDto]),
@@ -1497,7 +1601,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('returns/post'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Post a saved return draft: stock out of the exact lots, debit note / claim / replacement.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Post a saved return draft: stock out of the exact lots, debit note / claim / replacement.',
+        description: 'Txn date rule (P2-2): the STORED draft is locked and judged as new — its date (the /save codes, TXN_DATE_BEFORE_SOURCE included), stored CN / e-way bill / LR dates — one 422 before anything.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [ReturnRefDto]),
@@ -1515,7 +1620,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('returns/cancel'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Cancel a return: a posted one only while its debit is unadjusted and no claim settled.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Cancel a return: a posted one only while its debit is unadjusted and no claim settled.',
+        description: 'Txn date rule (P2-2): a POSTED return reverses on its own date — 422 header.docDate TXN_DATE_BOOKS_LOCKED rule CHANGE (locked books) / VCH_YEAR_CLOSED. A DRAFT takes no date check.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [ReturnCancelDto]),
@@ -1551,7 +1657,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('claims/settle'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Settle a claim row: CREDIT (credit note from the party), SHORT_SETTLED (rest written off) or REJECTED.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Settle a claim row: CREDIT (credit note from the party), SHORT_SETTLED (rest written off) or REJECTED.',
+        description: 'Txn date rule (P2-2): docDate default = the shop\'s business day; settleAccYear default = the year holding docDate. Judged NEW on docDate (422 field docDate: the TXN_DATE_* / VCH_YEAR_CLOSED codes); cnDate after today → TXN_PARTY_DATE_FUTURE (field cnDate).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SettleClaimDto]),
@@ -1560,7 +1667,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('claims/settle-undo'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Undo a claim settlement: a reversing row, the voucher reversed.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Undo a claim settlement: a reversing row, the voucher reversed.',
+        description: 'Txn date rule (P2-2, owner Q1): reversed on the ORIGINAL settlement date — 422 field docDate TXN_DATE_BOOKS_LOCKED rule CHANGE when that day is in locked books, VCH_YEAR_CLOSED when its year is not OPEN. The undo row is dated the business day.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SettleUndoDto]),

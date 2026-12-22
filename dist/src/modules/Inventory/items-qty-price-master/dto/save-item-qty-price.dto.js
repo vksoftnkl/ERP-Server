@@ -109,19 +109,39 @@ __decorate([
     __metadata("design:type", String)
 ], SaveItemQtyPriceDto.prototype, "iqp_price_mode", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ example: 0, nullable: true, minimum: 0, maximum: 100 }),
-    (0, dtoDecorators_1.NullableNumber)(0),
-    (0, class_validator_1.Max)(100),
+    (0, swagger_1.ApiPropertyOptional)({
+        type: Number,
+        example: 0,
+        nullable: true,
+        minimum: 0,
+        maximum: 100,
+        exclusiveMaximum: true,
+        description: '% off, 0 to below 100. Below 0, or 100 or more, is 422 ITEM_QTY_PRICE_PCT_RANGE ' +
+            '(review R2: 100 included).',
+    }),
+    (0, dtoDecorators_1.NullableNumber)(),
     __metadata("design:type", Object)
 ], SaveItemQtyPriceDto.prototype, "iqp_disc_pct", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ example: 0, nullable: true }),
-    (0, dtoDecorators_1.NullableNumber)(0),
+    (0, swagger_1.ApiPropertyOptional)({
+        type: Number,
+        example: 0,
+        nullable: true,
+        minimum: 0,
+        description: '₹ off each. Below 0 is 422 ITEM_QTY_PRICE_VALUE_NEGATIVE.',
+    }),
+    (0, dtoDecorators_1.NullableNumber)(),
     __metadata("design:type", Object)
 ], SaveItemQtyPriceDto.prototype, "iqp_flat_off", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ example: 0, nullable: true }),
-    (0, dtoDecorators_1.NullableNumber)(0),
+    (0, swagger_1.ApiPropertyOptional)({
+        type: Number,
+        example: 0,
+        nullable: true,
+        minimum: 0,
+        description: 'Fixed price each. Below 0 is 422 ITEM_QTY_PRICE_VALUE_NEGATIVE.',
+    }),
+    (0, dtoDecorators_1.NullableNumber)(),
     __metadata("design:type", Object)
 ], SaveItemQtyPriceDto.prototype, "iqp_price", void 0);
 __decorate([

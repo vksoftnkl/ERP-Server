@@ -1,6 +1,10 @@
+import { Prisma } from '@prisma/client';
 import type { StockBucket, StockVoucherCancelResult, StockVoucherPayload, StockVoucherStatus } from '../../stock-voucher/types/stock-voucher.types';
 export declare const TRANSFER_LINK_SRC_MODULE = "STOCK";
 export declare const TRANSFER_LINK_SRC_DOC_TYPE = "STOCK_VOUCHER";
+export type TransferKind = 'GODOWN' | 'BRANCH';
+export declare function transferKindOf(toBranchId: string | null | undefined, branchId: string | null | undefined): TransferKind;
+export declare const GODOWN_TRANSFER_SCOPE_SQL: Prisma.Sql;
 export interface StockTransitRow {
     sttId: string;
     status: string;

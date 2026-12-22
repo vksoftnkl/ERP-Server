@@ -73,6 +73,7 @@ class BillItemPayloadDto {
     sbiHsnCode;
     sbiPriceLevel;
     sbiEanCode;
+    sbiQtyPriceId;
     sbiSize;
     sbiSizeUom;
     sbiGodownId;
@@ -313,6 +314,14 @@ __decorate([
     (0, swagger_1.ApiPropertyOptional)({ maxLength: 100, nullable: true }),
     __metadata("design:type", Object)
 ], BillItemPayloadDto.prototype, "sbiEanCode", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        format: 'uuid',
+        nullable: true,
+        description: 'Sales Bill rework R2: the qty slab (inventory.item_qty_price.iqp_id) that priced the line, as saved',
+    }),
+    __metadata("design:type", Object)
+], BillItemPayloadDto.prototype, "sbiQtyPriceId", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         maxLength: 50,

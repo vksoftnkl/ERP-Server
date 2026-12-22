@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.QtyRatesSaveSuccessDto = exports.QtyRatesViewSuccessDto = exports.QtyRatesSaveResultDto = exports.QtyRatesProblemDto = exports.QtyRatesViewDto = exports.QtyRatesUnitDto = exports.QtyRatesUnitLevelDto = exports.QtyRatesLevelDto = exports.QtyRatesRightsDto = exports.QtyRatesItemDto = void 0;
+exports.QtyRatesSaveSuccessDto = exports.QtyRatesViewSuccessDto = exports.QtyRatesSaveResultDto = exports.QtyRatesProblemDto = exports.QtyRatesViewDto = exports.QtyRatesSlabDto = exports.QtyRatesUnitDto = exports.QtyRatesUnitLevelDto = exports.QtyRatesLevelDto = exports.QtyRatesRightsDto = exports.QtyRatesItemDto = void 0;
 const swagger_1 = require("@nestjs/swagger");
 const item_qty_price_response_dto_1 = require("../../items-qty-price-master/dto/item-qty-price-response.dto");
 class QtyRatesItemDto {
@@ -23,6 +23,7 @@ class QtyRatesItemDto {
     inclTax;
     hasCess;
     plainStock;
+    trackMrp;
     trackedAs;
     leftOutReason;
 }
@@ -64,9 +65,19 @@ __decorate([
     __metadata("design:type", Boolean)
 ], QtyRatesItemDto.prototype, "hasCess", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)(),
+    (0, swagger_1.ApiProperty)({
+        description: "Menu 298's Plain-stock rule. A label only since 2026-12-21 (owner: follow the item card): " +
+            'it no longer decides what is typed.',
+    }),
     __metadata("design:type", Boolean)
 ], QtyRatesItemDto.prototype, "plainStock", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        description: "2026-12-21 — the item's stock is kept per MRP at this company / branch today (effective " +
+            'track policy): no row takes a typed MRP (mrpEditable false on every row).',
+    }),
+    __metadata("design:type", Boolean)
+], QtyRatesItemDto.prototype, "trackMrp", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ example: 'Plain stock' }),
     __metadata("design:type", String)
@@ -157,6 +168,7 @@ class QtyRatesUnitDto {
     uomId;
     unitName;
     unitSlno;
+    unitDecimals;
     parentUomId;
     parentUnitName;
     unitsPerParent;
@@ -174,6 +186,7 @@ class QtyRatesUnitDto {
     stockAvg;
     rowCost;
     rowCostWot;
+    stockCost;
     cardCost;
     profitType;
     roundOff;
@@ -200,6 +213,13 @@ __decorate([
     (0, swagger_1.ApiProperty)(),
     __metadata("design:type", Number)
 ], QtyRatesUnitDto.prototype, "unitSlno", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        description: 'Decimals a quantity in this unit takes (item_unit_master.unit_decimal_count; 0 = whole ' +
+            'units). For the qty columns only: the server does not refuse more decimals (review R6).',
+    }),
+    __metadata("design:type", Number)
+], QtyRatesUnitDto.prototype, "unitDecimals", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ nullable: true, type: String }),
     __metadata("design:type", Object)
@@ -261,7 +281,12 @@ __decorate([
     __metadata("design:type", Object)
 ], QtyRatesUnitDto.prototype, "stockAvg", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({ nullable: true, type: Number }),
+    (0, swagger_1.ApiProperty)({
+        nullable: true,
+        type: Number,
+        description: "The row's OWN ipm_cost_price: its bucket's row, or the headline for the main row; null " +
+            'when it has no row of its own (priceSource MASTER with an mrp / salePrice, or no row).',
+    }),
     __metadata("design:type", Object)
 ], QtyRatesUnitDto.prototype, "rowCost", void 0);
 __decorate([
@@ -269,7 +294,20 @@ __decorate([
     __metadata("design:type", Object)
 ], QtyRatesUnitDto.prototype, "rowCostWot", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)(),
+    (0, swagger_1.ApiProperty)({
+        nullable: true,
+        type: Number,
+        description: "Rule A3's stock cost WITH GST: this MRP's landing cost, else the branch average; null on an " +
+            "MRP-kept item's main row and for an MRP with no lot. Below cost = under max(cost, this).",
+    }),
+    __metadata("design:type", Object)
+], QtyRatesUnitDto.prototype, "stockCost", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        description: "The item card's cost (2026-12-21): rowCost on any item and row; with no row of its own, " +
+            "stockCost, else 0 (menu 30's S8 — never the main row's cost). The Cost column and the level " +
+            'markups use it; a save stores it unless a cost is typed. stockAvg is shown beside it.',
+    }),
     __metadata("design:type", Number)
 ], QtyRatesUnitDto.prototype, "cardCost", void 0);
 __decorate([
@@ -289,17 +327,35 @@ __decorate([
     __metadata("design:type", Array)
 ], QtyRatesUnitDto.prototype, "levels", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)(),
+    (0, swagger_1.ApiProperty)({
+        description: 'rights.editCard — a cost is typed on every row, whatever the tracking (2026-12-21).',
+    }),
     __metadata("design:type", Boolean)
 ], QtyRatesUnitDto.prototype, "costEditable", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)(),
+    (0, swagger_1.ApiProperty)({
+        description: 'rights.editCard and the item is not kept by MRP (item.trackMrp false) — an MRP bucket row ' +
+            "never; an MRP-kept item's main row neither (2026-12-21).",
+    }),
     __metadata("design:type", Boolean)
 ], QtyRatesUnitDto.prototype, "mrpEditable", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ nullable: true, type: String, format: 'date' }),
     __metadata("design:type", Object)
 ], QtyRatesUnitDto.prototype, "scheduledFrom", void 0);
+class QtyRatesSlabDto extends item_qty_price_response_dto_1.ItemQtyPricePayloadDto {
+    iqp_other_company;
+}
+exports.QtyRatesSlabDto = QtyRatesSlabDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        description: 'True when the slab belongs to a company other than the request companyId — its ' +
+            "iqp_company_id, else (company blank) its branch's company (review R1): shown read-only; a " +
+            'save or delete of it is 403 AUTH_COMPANY_NOT_ALLOWED (rule OTHER_COMPANY_SLAB). False for ' +
+            'this company and for company-blank, branch-blank (every company) slabs.',
+    }),
+    __metadata("design:type", Boolean)
+], QtyRatesSlabDto.prototype, "iqp_other_company", void 0);
 class QtyRatesViewDto {
     item;
     rights;
@@ -335,7 +391,7 @@ __decorate([
     __metadata("design:type", Array)
 ], QtyRatesViewDto.prototype, "units", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({ type: item_qty_price_response_dto_1.ItemQtyPricePayloadDto, isArray: true }),
+    (0, swagger_1.ApiProperty)({ type: QtyRatesSlabDto, isArray: true }),
     __metadata("design:type", Array)
 ], QtyRatesViewDto.prototype, "slabs", void 0);
 class QtyRatesProblemDto {
@@ -428,7 +484,7 @@ __decorate([
     __metadata("design:type", Object)
 ], QtyRatesSaveResultDto.prototype, "rates", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({ type: item_qty_price_response_dto_1.ItemQtyPricePayloadDto, isArray: true }),
+    (0, swagger_1.ApiProperty)({ type: QtyRatesSlabDto, isArray: true }),
     __metadata("design:type", Array)
 ], QtyRatesSaveResultDto.prototype, "slabs", void 0);
 __decorate([

@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PurchaseOrderController = exports.PurchaseOrderService = exports.PO_CREDIT_DAYS_MAX = exports.PendingPoLinesQueryDto = exports.MergePurchaseOrdersDto = exports.MergeSourceDto = exports.ClonePurchaseOrderDto = exports.PurchaseOrderApproveDto = exports.PurchaseOrderReasonDto = exports.PurchaseOrderRefDto = exports.SavePurchaseOrderDto = exports.PurchaseOrderHeaderDto = exports.PurchaseOrderLineDto = exports.PURCHASE_ORDER_MENU_ID = void 0;
+exports.PurchaseOrderController = exports.PurchaseOrderService = exports.PO_CREDIT_DAYS_MAX = exports.PendingPoLinesQueryDto = exports.MergePurchaseOrdersDto = exports.MergeSourceDto = exports.ClonePurchaseOrderDto = exports.PurchaseOrderApproveDto = exports.PurchaseOrderReasonDto = exports.PurchaseOrderRefDto = exports.SavePurchaseOrderDto = exports.PurchaseOrderHeaderDto = exports.PurchaseOrderLineDto = exports.PO_DATE_FIELD = exports.PURCHASE_ORDER_MENU_ID = void 0;
 exports.poLineStatus = poLineStatus;
 exports.poDocStatus = poDocStatus;
 exports.poApprovalStatus = poApprovalStatus;
@@ -23,6 +23,7 @@ exports.conversionList = conversionList;
 exports.assertPoApproved = assertPoApproved;
 exports.closePosOnFirstBill = closePosOnFirstBill;
 const common_1 = require("@nestjs/common");
+const business_day_1 = require("../../txn-date/business-day");
 const swagger_1 = require("@nestjs/swagger");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -41,8 +42,12 @@ const purchase_terms_1 = require("../terms/purchase-terms");
 const module_shared_utils_1 = require("../../../common/utils/module-shared.utils");
 const purchase_errors_1 = require("../common/purchase.errors");
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
+const txn_date_service_1 = require("../../txn-date/txn-date.service");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
+const purchase_doc_dates_1 = require("../common/purchase-doc-dates");
 const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
 exports.PURCHASE_ORDER_MENU_ID = 23;
+exports.PO_DATE_FIELD = { DOC: 'header.docDate' };
 class PurchaseOrderLineDto {
     lineNo;
     itemId;
@@ -350,14 +355,14 @@ __decorate([
     __metadata("design:type", String)
 ], ClonePurchaseOrderDto.prototype, "deviceId", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ description: 'The new PO\'s year (default the source\'s).' }),
+    (0, swagger_1.ApiPropertyOptional)({ description: 'The new PO\'s year (default: the year holding docDate; txn date rule P2-2 Q2).' }),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.MaxLength)(9),
     __metadata("design:type", String)
 ], ClonePurchaseOrderDto.prototype, "toAccYear", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ description: 'Default today.' }),
+    (0, swagger_1.ApiPropertyOptional)({ description: 'Default: the shop\'s business day (send the working date).' }),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsDateString)(),
     __metadata("design:type", String)
@@ -431,7 +436,6 @@ __decorate([
     (0, class_validator_1.IsUUID)(),
     __metadata("design:type", String)
 ], PendingPoLinesQueryDto.prototype, "supplierId", void 0);
-const today = () => new Date().toISOString().slice(0, 10);
 const isoDay = (d) => (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10);
 function poLineStatus(qty, received, shortClosed) {
     if (received.greaterThanOrEqualTo(qty) && qty.greaterThan(0))
@@ -585,10 +589,12 @@ let PurchaseOrderService = class PurchaseOrderService {
     prisma;
     ctx;
     audit;
-    constructor(prisma, ctx, audit) {
+    txnDate;
+    constructor(prisma, ctx, audit, txnDate) {
         this.prisma = prisma;
         this.ctx = ctx;
         this.audit = audit;
+        this.txnDate = txnDate;
     }
     actor() {
         const u = this.ctx.getUserId();
@@ -651,6 +657,11 @@ let PurchaseOrderService = class PurchaseOrderService {
         });
     }
     async preview(dto) {
+        const h = dto.header;
+        const stored = h.poId
+            ? await this.prisma.purOrder.findFirst({ where: { poId: h.poId, poAccYear: h.accYear, poIsDeleted: false }, select: { poCompanyId: true, poBranchId: true, poRefno: true } })
+            : null;
+        const refusals = await (0, purchase_doc_helpers_1.otherBranchRefusals)(this.prisma, stored && { companyId: stored.poCompanyId, branchId: stored.poBranchId, refno: stored.poRefno }, h);
         const { figures, charges, agent, taxMode } = await this.compute(this.prisma, dto);
         const t = figures.totals;
         return (0, purchase_doc_helpers_1.jsonSafe)({
@@ -666,6 +677,7 @@ let PurchaseOrderService = class PurchaseOrderService {
                 lines: dto.lines.length, orderedValue: t.net.toFixed(2), chargesEstimate: t.chargesEstimate.toFixed(2), poTotal: t.poTotal.toFixed(2),
                 netGross: t.netGross.toFixed(2), chrgBeforeTax: t.chrgBeforeTax.toFixed(2), chrgAfterTax: t.chrgAfterTax.toFixed(2), chargeTax: t.chargeTax.toFixed(2),
                 offbill: t.offbill.toFixed(2), chargesTotal: t.chargesTotal.toFixed(2), amount: t.amount.toFixed(2), landedValue: t.landedValue.toFixed(2) },
+            refusals,
         });
     }
     async save(dto) {
@@ -673,7 +685,7 @@ let PurchaseOrderService = class PurchaseOrderService {
         const problems = poSaveProblems(dto);
         if (problems.length)
             (0, purchase_errors_1.purRefuseMany)(problems[0].message, problems);
-        const id = await this.prisma.$transaction(async (tx) => this.saveIn(tx, dto, actor), { timeout: 60000, maxWait: 10000 });
+        const id = await this.prisma.$transaction(async (tx) => this.saveIn(tx, dto, actor), { timeout: 60000, maxWait: 10000 }).catch(purchase_doc_helpers_1.refuseDocNumberClash);
         return this.get(id, dto.header.accYear);
     }
     async saveIn(tx, dto, actor, opts = {}) {
@@ -688,12 +700,13 @@ let PurchaseOrderService = class PurchaseOrderService {
         let cur = null;
         let before = null;
         if (poId) {
+            await tx.$executeRaw `SELECT 1 FROM purchase.pur_order WHERE po_id = ${poId}::uuid AND po_acc_year = ${h.accYear} FOR UPDATE`;
             cur = await tx.purOrder.findFirst({ where: { poId, poAccYear: h.accYear, poIsDeleted: false } });
             if (!cur)
                 (0, purchase_errors_1.purNotFound)(`Purchase order ${poId} not found`);
             if (cur.poStatus === 'CANCELLED')
                 (0, purchase_errors_1.purConflict)(`${cur.poRefno} is cancelled.`, purchase_errors_1.PUR.NOT_DRAFT, 'poId');
-            await tx.$executeRaw `SELECT 1 FROM purchase.pur_order WHERE po_id = ${poId}::uuid AND po_acc_year = ${h.accYear} FOR UPDATE`;
+            await (0, purchase_doc_helpers_1.refuseOtherBranchResave)(tx, { companyId: cur.poCompanyId, branchId: cur.poBranchId, refno: cur.poRefno }, h);
             before = await this.getDoc(tx, poId, h.accYear);
             slno = cur.poSlno;
             refno = cur.poRefno;
@@ -707,6 +720,15 @@ let PurchaseOrderService = class PurchaseOrderService {
             const used = await poConversions(tx, poId);
             if (used.length)
                 (0, purchase_errors_1.purConflict)(`${refno} has ${conversionList(used)} against it — it can't be amended. Short-close what is pending, or make a new PO.`, 'PUR_PO_CONVERTED', 'poId');
+        }
+        {
+            const stored = amending ? (0, purchase_doc_helpers_1.isoDate)(cur.poDocDate) : null;
+            const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, {
+                companyId: cur?.poCompanyId ?? h.companyId, branchId: cur?.poBranchId ?? h.branchId, accYear: cur ? cur.poAccYear.trim() : h.accYear, userId: actor,
+                docDate: h.docDate.slice(0, 10), docField: exports.PO_DATE_FIELD.DOC, mode: amending ? 'AMEND' : 'NEW', storedDate: stored,
+            });
+            if (refusals.length)
+                (0, txn_date_errors_1.throwTxnDate)(refusals);
         }
         const { tax, net, chargesEstimate } = figures.totals;
         const confirming = !amending && !!h.post;
@@ -722,7 +744,7 @@ let PurchaseOrderService = class PurchaseOrderService {
         const terms = h.termsId ? await (0, purchase_terms_1.termsOf)(tx, h.termsId, h.companyId, 'header.termsId', { keep: keepTerms }) : null;
         const termsText = (0, module_shared_utils_1.isPresentField)(h, 'termsText') ? (h.termsText ?? null) : terms && !keepTerms ? terms.text : cur ? undefined : null;
         const data = {
-            poCompanyId: h.companyId, poBranchId: h.branchId, poAccYear: h.accYear, poDeviceId: h.deviceId, poSlno: slno, poRefno: refno,
+            poCompanyId: h.companyId, poBranchId: h.branchId, poAccYear: h.accYear, poDeviceId: cur?.poDeviceId ?? h.deviceId, poSlno: slno, poRefno: refno,
             poDocDate: new Date(`${h.docDate}T00:00:00Z`), poSupplierId: h.supplierId, poExpectedDate: h.expectedDate ? new Date(`${h.expectedDate}T00:00:00Z`) : null,
             poDeliverGodownId: h.godownId ?? null, poAgentId: agent?.id ?? null, poContact: h.contact ?? null, poCreditDays: h.creditDays ?? sup.sup_credit_days ?? null,
             ...(termsText !== undefined ? { poTermsText: termsText } : {}), ...(h.termsId !== undefined ? { poTermsId: h.termsId } : {}), poGrossAmt: calc.gross, poTaxableAmt: calc.taxable, poTaxAmt: tax, poChargesAmt: chargesEstimate, poNetAmt: net,
@@ -930,9 +952,17 @@ let PurchaseOrderService = class PurchaseOrderService {
     async cancel(dto) {
         const actor = this.actor();
         await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw `SELECT po_id FROM purchase.pur_order WHERE po_id = ${dto.poId}::uuid AND po_acc_year = ${dto.accYear}::bpchar FOR UPDATE`;
             const cur = await tx.purOrder.findFirst({ where: { poId: dto.poId, poAccYear: dto.accYear, poIsDeleted: false } });
             if (!cur)
                 (0, purchase_errors_1.purNotFound)(`Purchase order ${dto.poId} not found`);
+            if (cur.poStatus === 'POSTED') {
+                const stored = (0, purchase_doc_helpers_1.isoDate)(cur.poDocDate);
+                const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, { companyId: cur.poCompanyId, branchId: cur.poBranchId, accYear: cur.poAccYear.trim(), userId: actor,
+                    docDate: stored, docField: exports.PO_DATE_FIELD.DOC, mode: 'CANCEL', storedDate: stored });
+                if (refusals.length)
+                    (0, txn_date_errors_1.throwTxnDate)(refusals);
+            }
             const used = await poUsedQty(tx, dto.poId);
             if ([...used.values()].some((q) => q.greaterThan(0)))
                 (0, purchase_errors_1.purConflict)(`${cur.poRefno} has goods received against it — short-close the rest instead.`, purchase_errors_1.PUR.NOT_DRAFT, 'poId');
@@ -983,9 +1013,13 @@ let PurchaseOrderService = class PurchaseOrderService {
         const actor = this.actor();
         const src = await this.getDoc(this.prisma, dto.poId, dto.accYear);
         const h = src.header;
+        const docDate = (0, purchase_doc_dates_1.dayOf)(dto.docDate) ?? (await (0, business_day_1.businessTodayFor)(this.prisma, { companyId: String(h.poCompanyId), branchId: String(h.poBranchId) }));
+        const toAccYear = dto.toAccYear ?? (await this.txnDate.yearHolding(this.prisma, String(h.poCompanyId), docDate)) ?? dto.accYear;
         const save = {
-            header: { companyId: String(h.poCompanyId), branchId: String(h.poBranchId), accYear: dto.toAccYear ?? dto.accYear, deviceId: dto.deviceId,
-                supplierId: String(h.poSupplierId), docDate: dto.docDate ?? today(), godownId: h.poDeliverGodownId ?? undefined,
+            header: { companyId: String(h.poCompanyId), branchId: String(h.poBranchId), accYear: toAccYear, deviceId: dto.deviceId,
+                supplierId: String(h.poSupplierId),
+                docDate,
+                godownId: h.poDeliverGodownId ?? undefined,
                 creditDays: h.poCreditDays ?? undefined, contact: h.poContact ?? undefined, agentId: h.poAgentId ?? undefined,
                 termsText: h.poTermsText ?? undefined, termsId: (await (0, purchase_terms_1.pickableTermsId)(this.prisma, h.poTermsId, String(h.poCompanyId))) ?? undefined, remarks: `Copy of ${h.poRefno}`.slice(0, 500) },
             charges: (src.charges ?? []).map((c) => ({ chgId: String(c.chgId), rate: Number(c.rate), amount: Number(c.amount) })),
@@ -993,7 +1027,8 @@ let PurchaseOrderService = class PurchaseOrderService {
                 rate: Number(l.poiRate), discPct: Number(l.poiDiscPct ?? 0), schPct: Number(l.poiSchPct ?? 0), taxId: l.poiTaxId ?? undefined,
                 mrp: l.poiMrp != null ? Number(l.poiMrp) : undefined, weight: l.poiWeight != null ? Number(l.poiWeight) : undefined, remarks: l.poiRemarks ?? undefined })),
         };
-        const id = await this.prisma.$transaction(async (tx) => this.saveIn(tx, save, actor, { auditNote: `Cloned from ${h.poRefno}` }), { timeout: 60000, maxWait: 10000 });
+        const id = await this.prisma.$transaction(async (tx) => this.saveIn(tx, save, actor, { auditNote: `Cloned from ${h.poRefno}` }), { timeout: 60000, maxWait: 10000 })
+            .catch(purchase_doc_helpers_1.refuseDocNumberClash);
         return this.get(id, save.header.accYear);
     }
     async merge(dto) {
@@ -1040,7 +1075,8 @@ let PurchaseOrderService = class PurchaseOrderService {
             const refs = srcs.map((p) => p.poRefno);
             const save = {
                 header: { companyId: first.poCompanyId, branchId: first.poBranchId, accYear: dto.accYear, deviceId: dto.deviceId, supplierId: first.poSupplierId,
-                    docDate: dto.docDate ?? today(), godownId: first.poDeliverGodownId ?? undefined, creditDays: first.poCreditDays ?? undefined,
+                    docDate: dto.docDate ?? (await (0, business_day_1.businessTodayFor)(this.prisma, { companyId: first.poCompanyId, branchId: first.poBranchId })),
+                    godownId: first.poDeliverGodownId ?? undefined, creditDays: first.poCreditDays ?? undefined,
                     remarks: `Merged from ${refs.join(', ')}`.slice(0, 500) },
                 lines: [...merged.values()].map((a, i) => ({ lineNo: i + 1, itemId: a.itemId, uomId: a.uomId, qty: Number(a.qty.toDecimalPlaces(6)), rate: Number(a.rate),
                     discPct: Number(a.discPct), schPct: Number(a.schPct), taxId: a.taxId ?? undefined, mrp: a.mrp != null ? Number(a.mrp) : undefined, weight: a.weight != null ? Number(a.weight) : undefined })),
@@ -1055,7 +1091,7 @@ let PurchaseOrderService = class PurchaseOrderService {
                     event: purchase_doc_helpers_1.TxnStatusEvent.CLOSED, from: 'POSTED', to: 'POSTED', actor, deviceId: dto.deviceId, remarks: reason });
             }
             return newId;
-        }, { timeout: 60000, maxWait: 10000 });
+        }, { timeout: 60000, maxWait: 10000 }).catch(purchase_doc_helpers_1.refuseDocNumberClash);
         return this.get(id, dto.accYear);
     }
     async revisions(poId) {
@@ -1103,7 +1139,8 @@ let PurchaseOrderService = class PurchaseOrderService {
 exports.PurchaseOrderService = PurchaseOrderService;
 exports.PurchaseOrderService = PurchaseOrderService = __decorate([
     (0, common_1.Injectable)(),
-    __metadata("design:paramtypes", [prisma_service_1.PrismaService, request_context_service_1.RequestContextService, audit_log_service_1.AuditLogService])
+    __metadata("design:paramtypes", [prisma_service_1.PrismaService, request_context_service_1.RequestContextService, audit_log_service_1.AuditLogService,
+        txn_date_service_1.TxnDateService])
 ], PurchaseOrderService);
 let PurchaseOrderController = class PurchaseOrderController {
     service;
@@ -1176,7 +1213,7 @@ exports.PurchaseOrderController = PurchaseOrderController;
 __decorate([
     (0, common_1.Post)('save'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Save a PO draft; header.post = true confirms it (open for GRNs / bills). A confirmed PO is amended in place (right amend) until a GRN or bill names it (409 PUR_PO_CONVERTED).', description: 'PO rework §5.1: refused 422 with every problem in errors[] (lines first, then the header) — PUR_PO_LINE_NO_QTY (lines.{i}.qty: ordered + free = 0), PUR_PO_DISC_OVER_100 (lines.{i}.discPct / .schPct above 100), PUR_PO_EXPECTED_BEFORE_DATE (header.expectedDate before docDate), PUR_PO_CREDIT_DAYS_MAX (header.creditDays above 3650). B17: a composition / unregistered supplier\'s PO carries no GST (header.taxMode). B18: a charge sent with an amount and no rate is stored with rate 0.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Save a PO draft; header.post = true confirms it (open for GRNs / bills). A confirmed PO is amended in place (right amend) until a GRN or bill names it (409 PUR_PO_CONVERTED).', description: 'PO rework §5.1: refused 422 with every problem in errors[] (lines first, then the header) — PUR_PO_LINE_NO_QTY (lines.{i}.qty: ordered + free = 0), PUR_PO_DISC_OVER_100 (lines.{i}.discPct / .schPct above 100), PUR_PO_EXPECTED_BEFORE_DATE (header.expectedDate before docDate), PUR_PO_CREDIT_DAYS_MAX (header.creditDays above 3650). B17: a composition / unregistered supplier\'s PO carries no GST (header.taxMode). B18: a charge sent with an amount and no rate is stored with rate 0. Txn date rule (P2-2): header.docDate after the §5.1 checks, in ONE 422 — TXN_YEAR_NOT_SET_UP, VCH_YEAR_CLOSED, TXN_DATE_OUTSIDE_YEAR (rule BOOKS_BEGIN), TXN_DATE_FUTURE, TXN_DATE_BOOKS_LOCKED, TXN_DATE_NO_RIGHT, TXN_DATE_BEYOND_USER_DAYS, TXN_CLOCK_BEHIND_LAST_ENTRY; amending a confirmed PO is judged against its stored date: TXN_DATE_BOOKS_LOCKED rule CHANGE (out of / into locked books), TXN_DATE_NO_RIGHT rule CHANGE (a changed date without the Change date right), the new date in the stored year.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SavePurchaseOrderDto]),
@@ -1185,7 +1222,7 @@ __decorate([
 __decorate([
     (0, common_1.Post)('validate'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'The server\'s figures for a PO being keyed — per line taxable / tax / total with the charges spread on it (before / after tax, off-bill), amount and landed cost (without / with GST, per the line\'s unit); the charge estimate rows and the totals. Writes nothing.', description: 'Refuses none of the save\'s §5.1 checks (it answers figures while the operator types). header.taxMode = REGULAR / COMPOSITION / UNREGISTERED (B17: no GST for the last two); totals.cgst / sgst / igst / cess = the lines\' GST split (Σ = totals.tax).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'The server\'s figures for a PO being keyed — per line taxable / tax / total with the charges spread on it (before / after tax, off-bill), amount and landed cost (without / with GST, per the line\'s unit); the charge estimate rows and the totals. Writes nothing.', description: 'Refuses none of the save\'s §5.1 checks (it answers figures while the operator types). refusals[] (code, level REFUSE, lineNo null, field, message, needsRight null, params) lists one entry only: PUR_DOC_OTHER_BRANCH (field request, params doc, branch) when header.poId names a PO stored in another company / branch (owner 16-12 A: the save refuses it 409) — empty otherwise. header.taxMode = REGULAR / COMPOSITION / UNREGISTERED (B17: no GST for the last two); totals.cgst / sgst / igst / cess = the lines\' GST split (Σ = totals.tax).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SavePurchaseOrderDto]),
@@ -1212,7 +1249,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('cancel'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Cancel a PO nothing has been received against.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Cancel a PO nothing has been received against.',
+        description: 'Txn date rule (P2-2, owner Q6): a CONFIRMED PO is cancelled on its own date — 422 header.docDate TXN_DATE_BOOKS_LOCKED rule CHANGE / VCH_YEAR_CLOSED. A draft takes no date check.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [PurchaseOrderReasonDto]),
@@ -1239,7 +1277,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('clone'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'A new draft PO with the lines of this one (DOC-01).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'A new draft PO with the lines of this one (DOC-01).',
+        description: 'Txn date rule (P2-2): docDate default = the shop\'s business day; toAccYear default = the year holding docDate. Judged as a new PO (the /save date codes on header.docDate).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [ClonePurchaseOrderDto]),
@@ -1248,7 +1287,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('merge'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'The pending of several confirmed POs of one supplier → one new draft; the sources are short-closed (DOC-01).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'The pending of several confirmed POs of one supplier → one new draft; the sources are short-closed (DOC-01).',
+        description: 'Txn date rule (P2-2): docDate default = the shop\'s business day; the new PO is judged NEW on it (the /save date codes on header.docDate). The sources\' short-close takes no date check.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [MergePurchaseOrdersDto]),

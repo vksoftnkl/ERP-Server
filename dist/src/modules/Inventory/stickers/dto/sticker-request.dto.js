@@ -107,7 +107,9 @@ class StickerDocRefFields extends StickerScopeDto {
 __decorate([
     (0, swagger_1.ApiProperty)({
         example: 'PURCHASE_BILL',
-        description: 'PURCHASE_BILL (pur_invoice) | SHORTAGE_RECEIPT (pur_shortage_receipt); else STICKER_DOC_TYPE_INVALID.',
+        description: 'PURCHASE_BILL (pur_invoice) | SHORTAGE_RECEIPT (pur_shortage_receipt) | STOCK_CONVERSION ' +
+            '(stock_conversion, a Make only — a Break is STICKER_DOC_TYPE_INVALID rule=BREAK); else ' +
+            'STICKER_DOC_TYPE_INVALID.',
     }),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.MaxLength)(30),
@@ -144,7 +146,8 @@ __decorate([
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         default: true,
-        description: 'Only lines of items ticked "Sticker" (C9: none ticked → STICKER_DOC_NOTHING_TICKED); false loads all.',
+        description: 'Only lines of items ticked "Sticker" (C9: none ticked → STICKER_DOC_NOTHING_TICKED); false loads all. ' +
+            'On a Make a line with Stickers > 0 counts as ticked (kit phase 1 B2).',
     }),
     (0, dtoDecorators_1.OptionalQueryBoolean)(),
     __metadata("design:type", Boolean)
@@ -348,7 +351,10 @@ class StickerSourceDto {
 }
 exports.StickerSourceDto = StickerSourceDto;
 __decorate([
-    (0, swagger_1.ApiProperty)({ example: 'PURCHASE_BILL', description: 'PURCHASE_BILL | SHORTAGE_RECEIPT' }),
+    (0, swagger_1.ApiProperty)({
+        example: 'PURCHASE_BILL',
+        description: 'PURCHASE_BILL | SHORTAGE_RECEIPT | STOCK_CONVERSION (a posted Make)',
+    }),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.MaxLength)(30),
     __metadata("design:type", String)
@@ -422,7 +428,8 @@ __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         type: StickerSourceDto,
         description: 'S-P2: the document the lines come from. Then every line names its srcLineId, its lot and the ' +
-            'item’s Def unit, and the labels per item + lot must be ≤ what is left (checked under a lock).',
+            'item’s Def unit — on a Make the line’s own unit (from-doc’s unitId: the base row) — and the labels ' +
+            'per item + lot must be ≤ what is left (checked under a lock).',
     }),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.ValidateNested)(),

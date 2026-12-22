@@ -5,6 +5,7 @@ export interface OpeningStockItemLookup {
     barcode: string | null;
     uomId: string;
     unitName: string;
+    unitDecimalCount: number | null;
     toBaseFactor: number;
     baseUomId: string;
     taxPerc: number;

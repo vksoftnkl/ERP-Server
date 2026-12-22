@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
 import { AccountLedgerMastersService } from '../../accountsModule/accountLedgerMasters/account-ledger-masters.service';
@@ -5,8 +6,13 @@ import { SaveCustomerDto } from './dto/save-customer.dto';
 import { PartyBalanceService } from '../../../common/party/party-balance.service';
 import type { PartyDeleteCheck } from '../../../common/party/party-balance.service';
 import { PartySyncService } from '../../../common/party/party-sync.service';
-import { CustomerPayload, CustomerSavePayload } from './types/customer-api.types';
+import { type PartyGstRefusal } from '../../../common/party/party-gst-type';
+import { CustomerErrorDetail, CustomerPayload, CustomerSavePayload } from './types/customer-api.types';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
+export interface CustomerSaveOptions {
+    auditNote?: string;
+    afterCreate?: (tx: Prisma.TransactionClient, created: CustomerPayload) => Promise<void>;
+}
 export declare class CustomerService {
     private readonly prisma;
     private readonly auditLogService;
@@ -14,8 +20,9 @@ export declare class CustomerService {
     private readonly accountLedgerMastersService;
     private readonly partyBalanceService;
     private readonly partySyncService;
+    private readonly logger;
     constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, accountLedgerMastersService: AccountLedgerMastersService, partyBalanceService: PartyBalanceService, partySyncService: PartySyncService);
-    save(saveCustomerDto: SaveCustomerDto): Promise<CustomerSavePayload>;
+    save(saveCustomerDto: SaveCustomerDto, options?: CustomerSaveOptions): Promise<CustomerSavePayload>;
     getById(cusId: string): Promise<CustomerPayload>;
     private withLastBilled;
     deleteCheck(cusId: string): Promise<PartyDeleteCheck>;
@@ -41,6 +48,8 @@ export declare class CustomerService {
     private resolveGstType;
     private ensureCompanyChangeAllowed;
     private ensureSupplierNameFree;
+    private throwNameExistsWithOffer;
+    private throwNameExistsOnRename;
     private ensureStateCodeExists;
     private buildLinkedLedgerDto;
     private applyOptionalFields;
@@ -48,3 +57,4 @@ export declare class CustomerService {
     private toDateOrNull;
     private toPayload;
 }
+export declare function customerGstRefusal(refusal: PartyGstRefusal): CustomerErrorDetail;

@@ -38,6 +38,7 @@ export declare class SaveUserAdministrationDto {
     usrEditEntry?: boolean;
     usrEditRate?: boolean;
     usrMaxDiscPerc?: string | number | null;
+    usrBackDateDays?: string | number | null;
     usrDesktopLogin?: boolean;
     usrWebLogin?: boolean;
     usrMobileLogin?: boolean;

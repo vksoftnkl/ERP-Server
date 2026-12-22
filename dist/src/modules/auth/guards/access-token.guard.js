@@ -21,6 +21,7 @@ const auth_epoch_service_1 = require("../../app-version/services/auth-epoch.serv
 const auth_session_service_1 = require("../auth-session.service");
 const token_service_1 = require("../token.service");
 const auth_error_codes_1 = require("../types/auth-error-codes");
+const header_scope_1 = require("./header-scope");
 let AccessTokenGuard = class AccessTokenGuard {
     reflector;
     tokenService;
@@ -61,11 +62,21 @@ let AccessTokenGuard = class AccessTokenGuard {
         this.requestContextService.setUserId(request.user.sub);
         this.requestContextService.setUserType(request.user.user_type);
         this.requestContextService.setCompanyId(request.user.company_id);
+        this.requestContextService.setHomeCompanyId(request.user.company_id ?? null);
         this.requestContextService.setBranchId(request.user.branch_id);
         this.requestContextService.setDeviceId(request.user.device_id);
         if (request.user.pwc === true && !this.isPasswordChangeAllowed(context)) {
             await this.assertPasswordChanged(request.user.sub);
         }
+        const picked = await (0, header_scope_1.resolveHeaderScope)(this.prisma, request.user, request.headers);
+        if (picked) {
+            this.requestContextService.setCompanyId(picked.companyId);
+            this.requestContextService.setHeaderBranchId(picked.branchId);
+        }
+        request.contextScope = {
+            company_id: request.user.company_id ?? picked?.companyId ?? null,
+            branch_id: request.user.branch_id ?? picked?.branchId ?? null,
+        };
         return true;
     }
     async assertPasswordChanged(usrId) {

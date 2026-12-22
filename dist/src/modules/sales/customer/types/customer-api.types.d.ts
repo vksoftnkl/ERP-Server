@@ -1,8 +1,14 @@
 import type { ModuleApiErrorDetail, ModuleApiErrorResponse, ModuleApiSuccessResponse } from "../../../../common/types/module-api.types";
 import type { CustomerErrorCode } from './customer-error-codes';
 import type { PartySyncResult } from "../../../../common/party/party-sync.service";
+import type { NameExistsParams, NameLooksSame, NameOfferHolder, NameSuggestion } from "../../../../common/party/party-name-offer";
 export interface CustomerErrorDetail extends ModuleApiErrorDetail {
     code: CustomerErrorCode;
+    offer?: 'yes' | 'no';
+    params?: NameExistsParams;
+    holder?: NameOfferHolder | null;
+    suggestions?: NameSuggestion[];
+    looksSame?: NameLooksSame[];
 }
 export type CustomerErrorResponse = ModuleApiErrorResponse<CustomerErrorDetail>;
 export type CustomerSuccessResponse<T, TMeta = Record<string, unknown>, TStyles = unknown> = ModuleApiSuccessResponse<T, TMeta, TStyles>;

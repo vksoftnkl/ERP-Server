@@ -57,6 +57,7 @@ export interface NumberingFacts {
     gstOutward: boolean;
     gstDocNo?: boolean;
     deviceCode?: string | null;
+    salesBill?: boolean;
     branches: readonly BranchFact[];
     previewBranch: BranchFact | null;
     series: readonly SeriesFact[];
@@ -98,6 +99,7 @@ export declare const VT_DELIVERY_MODES: readonly ["INSTANT", "PICKUP", "DISPATCH
 export type VtDeliveryMode = (typeof VT_DELIVERY_MODES)[number];
 export declare const VT_DEFAULT_DELIVERY_MODE: VtDeliveryMode;
 export declare function hasDeliveryMode(row: Pick<AccVoucherType, 'vchrTypeCode' | 'vchrParentId'> | null, base: Pick<AccVoucherType, 'vchrTypeCode'> | null): boolean;
+export declare function isSalesBillType(row: Pick<AccVoucherType, 'vchrTypeCode' | 'vchrParentId'> | null, base: Pick<AccVoucherType, 'vchrTypeCode'> | null): boolean;
 export declare function effectiveDeliveryMode(own: string | null | undefined, baseMode: string | null | undefined, applies: boolean): VtDeliveryMode | null;
 export declare function checkDeliveryMode(sent: string | null | undefined, resolved: string | null, ctx: {
     applies: boolean;

@@ -13,6 +13,9 @@ exports.unitCardAfter = unitCardAfter;
 exports.storedSlabOf = storedSlabOf;
 exports.slabAfterSave = slabAfterSave;
 exports.slabsToJudge = slabsToJudge;
+exports.sameSlabFigures = sameSlabFigures;
+exports.slabBasisMoved = slabBasisMoved;
+exports.slabsJudgedNow = slabsJudgedNow;
 exports.slabProblemField = slabProblemField;
 exports.belowCostSeverity = belowCostSeverity;
 exports.slabProblems = slabProblems;
@@ -100,7 +103,7 @@ function cardProblems(rows, ctx) {
     const out = [];
     for (const row of rows) {
         const prices = pricesAfter(row);
-        if ((0, price_resolver_1.isHeadlineKey)(row.key)) {
+        if (row.key.mrp === null && !ctx.skipMrp) {
             const mrp = row.maxPrice ?? row.stored?.maxPrice ?? ZERO;
             if (mrp.gt(0)) {
                 for (const level of ctx.activeLevels) {
@@ -129,6 +132,7 @@ function cardProblems(rows, ctx) {
         const stored = row.stored;
         if (profitType === exports.BY_USER &&
             stored &&
+            row.ownStored &&
             row.costPrice !== null &&
             !row.costPrice.eq(stored.costPrice) &&
             ctx.activeLevels.every((level) => prices[level - 1].eq(stored.prices[level - 1]))) {
@@ -157,9 +161,14 @@ function unitCardAfter(input) {
     const prices = sent
         ? pricesAfter(sent)
         : (stored?.prices ?? [ZERO, ZERO, ZERO, ZERO]);
-    const cost = sent?.costPrice ??
-        (input.plainStock ? (stored ? stored.costPrice : input.costBasisRate) : input.costBasisRate);
-    const mrp = input.key.mrp !== null ? dec(input.key.mrp) : (sent?.maxPrice ?? stored?.maxPrice ?? ZERO);
+    const own = sent?.costPrice ?? stored?.costPrice ?? null;
+    const stock = input.stockCost;
+    const cost = client_1.Prisma.Decimal.max(own ?? ZERO, stock ?? ZERO);
+    const mrp = input.key.mrp !== null
+        ? dec(input.key.mrp)
+        : input.skipMrp
+            ? ZERO
+            : (sent?.maxPrice ?? stored?.maxPrice ?? ZERO);
     return {
         prices,
         hasPriceRow: stored !== null || sent !== null,
@@ -192,7 +201,7 @@ function slabAfterSave(dto, stored) {
         isActive: true,
         modifiedOn: null,
     };
-    const day = (value, keep) => value === undefined ? keep : value === null ? null : value.slice(0, 10);
+    const day = (value, keep) => value === undefined ? keep : value === null ? null : (0, qty_slab_rules_1.dayOfInput)(value);
     return {
         uomId: dto.iqp_item_unit_id,
         slab: {
@@ -234,6 +243,63 @@ function slabsToJudge(args) {
         (0, qty_slab_rules_1.slabInForceOnOrAfter)(slab, args.today) &&
         (slab.companyId === null || low(slab.companyId) === low(args.companyId)) &&
         (slab.branchId === null || low(slab.branchId) === low(args.branchId)));
+}
+const sameDec = (a, b) => (a === null || b === null ? a === b : a.eq(b));
+const sameId = (a, b) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
+function sameSlabFigures(a, b) {
+    const x = a.slab;
+    const y = b.slab;
+    return (sameId(a.uomId, b.uomId) &&
+        sameId(x.companyId, y.companyId) &&
+        sameId(x.branchId, y.branchId) &&
+        sameId(x.partyId, y.partyId) &&
+        x.priceLevel === y.priceLevel &&
+        x.fromQty.eq(y.fromQty) &&
+        sameDec(x.toQty, y.toQty) &&
+        (x.priceMode || 'P').toUpperCase() === (y.priceMode || 'P').toUpperCase() &&
+        sameDec(x.discPct, y.discPct) &&
+        sameDec(x.flatOff, y.flatOff) &&
+        sameDec(x.price, y.price) &&
+        x.isTaxIncl === y.isTaxIncl &&
+        x.effectiveFrom.slice(0, 10) === y.effectiveFrom.slice(0, 10) &&
+        (x.effectiveTo ?? '').slice(0, 10) === (y.effectiveTo ?? '').slice(0, 10) &&
+        x.isActive === y.isActive);
+}
+function slabBasisMoved(slab, before, after, activeLevels) {
+    if (before.hasPriceRow !== after.hasPriceRow ||
+        before.basis.inclTax !== after.basis.inclTax ||
+        !before.basis.taxPerc.eq(after.basis.taxPerc) ||
+        !before.cost.eq(after.cost) ||
+        !before.mrp.eq(after.mrp) ||
+        !before.min.eq(after.min)) {
+        return true;
+    }
+    const levels = slab.priceLevel !== null
+        ? [slab.priceLevel]
+        : qty_slab_rules_1.SELLING_SLAB_LEVELS.filter((level) => activeLevels.includes(level));
+    const fixed = (slab.priceMode || 'P').toUpperCase() === 'F';
+    return levels.some((level) => {
+        if (level < 1 || level > 4) {
+            return false;
+        }
+        const was = before.prices[level - 1];
+        const now = after.prices[level - 1];
+        return fixed ? was.gt(0) !== now.gt(0) : !was.eq(now);
+    });
+}
+function slabsJudgedNow(entries, args) {
+    const byId = new Map(args.stored.map((s) => [s.slab.iqpId.toLowerCase(), s]));
+    return entries.filter((entry) => {
+        if (entry.iqpId === null) {
+            return true;
+        }
+        const stored = byId.get(entry.iqpId.toLowerCase());
+        if (entry.slabIndex !== null && (!stored || !sameSlabFigures(stored, entry))) {
+            return true;
+        }
+        const unit = args.cards.get(entry.uomId);
+        return unit ? slabBasisMoved(entry.slab, unit.before, unit.card, args.activeLevels) : false;
+    });
 }
 function rangeText(slab) {
     const from = slab.fromQty.toFixed();

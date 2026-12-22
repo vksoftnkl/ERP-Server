@@ -38,6 +38,11 @@ const purchase_grn_checks_1 = require("./purchase-grn-checks");
 const purchase_grn_challan_1 = require("./purchase-grn-challan");
 const purchase_grn_unknown_supplier_1 = require("./purchase-grn-unknown-supplier");
 const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
+const purchase_savepoint_1 = require("../common/purchase-savepoint");
+const purchase_grn_value_1 = require("./purchase-grn-value");
+const txn_date_service_1 = require("../../txn-date/txn-date.service");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
+const purchase_grn_dates_1 = require("./purchase-grn-dates");
 exports.GRN_MENU_ID = 196;
 const DOC = 'GRN';
 exports.GRN_AMEND_BILLED = 'PUR_GRN_AMEND_BILLED';
@@ -528,13 +533,26 @@ let PurchaseGrnService = class PurchaseGrnService {
     stockPosting;
     prices;
     transportBand;
-    constructor(prisma, ctx, vouchers, stockPosting, prices, transportBand) {
+    txnDate;
+    constructor(prisma, ctx, vouchers, stockPosting, prices, transportBand, txnDate) {
         this.prisma = prisma;
         this.ctx = ctx;
         this.vouchers = vouchers;
         this.stockPosting = stockPosting;
         this.prices = prices;
         this.transportBand = transportBand;
+        this.txnDate = txnDate;
+    }
+    async saveDateRefusals(db, dto, stored, userId) {
+        const h = dto.header;
+        const q = db;
+        const amend = stored?.status === 'POSTED';
+        const lrDate = h.transport !== undefined ? (h.transport?.lrDate ?? null) : stored && h.grnId ? await (0, purchase_grn_dates_1.storedGrnLrDate)(q, h.grnId, stored.accYear) : null;
+        return (0, purchase_grn_dates_1.grnDateRefusals)(this.txnDate, q, {
+            companyId: stored?.companyId ?? h.companyId, branchId: stored?.branchId ?? h.branchId, accYear: stored?.accYear ?? h.accYear, userId,
+            docDate: h.docDate.slice(0, 10), mode: amend ? 'AMEND' : 'NEW', storedDate: amend ? stored.docDate : null,
+            challanDate: h.challanDate ?? null, ewbDate: h.ewbDate ?? null, lrDate, mfg: (0, purchase_grn_dates_1.mfgDatesOf)(dto.lines),
+        });
     }
     actor() {
         const u = this.ctx.getUserId();
@@ -651,6 +669,7 @@ let PurchaseGrnService = class PurchaseGrnService {
                 rate: (0, purchase_doc_helpers_1.D)(l.rate), mrp: (0, purchase_grn_checks_1.lowestMrp)(l.mrp, (l.allocs ?? []).map((a) => a.mrp)) };
         });
         const { issues, checks } = await this.judge(db, h.companyId, h.branchId, h.docDate, settings, facts);
+        issues.push(...(0, purchase_grn_value_1.grnValueIssues)(dto.lines.map((l, i) => ({ index: i, lineNo: l.lineNo, received: l.receivedQty, damaged: l.damagedQty, rate: l.rate })), calc.lines.reduce((s, x) => s.plus(x.netGross), purchase_doc_helpers_1.ZERO), calc.offbillCharges));
         return { problems, warnings, sup, units, excessOf, settings, priceAtGrn, calc, issues, checks, underPlaceholder };
     }
     async judge(db, companyId, branchId, docDate, settings, facts) {
@@ -662,8 +681,14 @@ let PurchaseGrnService = class PurchaseGrnService {
         return (0, purchase_grn_checks_1.judgeGrnLines)(facts, shelf, settings.shelfLifeMode, serial.tracked);
     }
     async validate(dto) {
+        const stored = dto.header.grnId ? await (0, purchase_grn_dates_1.storedGrnDates)(this.prisma, dto.header.grnId, dto.header.accYear) : null;
+        const otherBranch = await (0, purchase_doc_helpers_1.otherBranchRefusals)(this.prisma, stored, dto.header);
+        const dates = await this.saveDateRefusals(this.prisma, dto, stored, this.ctx.getUserId() ?? '');
         const p = await this.prepare(this.prisma, dto);
         const issues = [
+            ...otherBranch,
+            ...dates.map((x) => ({ code: x.code, level: 'REFUSE', lineNo: lineNoOf(dto, x.field), field: x.field, message: x.message, needsRight: null,
+                params: x.params, ...(x.rule ? { rule: x.rule } : {}) })),
             ...p.problems.map((x) => ({ ...x, level: 'REFUSE', lineNo: lineNoOf(dto, x.field), needsRight: null })),
             ...p.warnings.map((x) => ({ ...x, level: 'WARN', lineNo: lineNoOf(dto, x.field), needsRight: null })),
             ...p.issues,
@@ -744,6 +769,15 @@ let PurchaseGrnService = class PurchaseGrnService {
         const actor = this.actor();
         const h = dto.header;
         if (h.post && !h.supplierId) {
+            const pre = (0, purchase_grn_value_1.grnSentValueIssues)(dto);
+            if (pre.length)
+                (0, purchase_errors_1.purRefuseMany)(pre[0].message, pre.map((x) => ({ field: x.field, code: x.code, message: x.message, ...(x.params ? { params: x.params } : {}) })));
+            const stored = h.grnId ? await (0, purchase_grn_dates_1.storedGrnDates)(this.prisma, h.grnId, h.accYear) : null;
+            if (stored)
+                await (0, purchase_doc_helpers_1.refuseOtherBranchResave)(this.prisma, stored, h);
+            const before = await this.saveDateRefusals(this.prisma, dto, stored, actor);
+            if (before.length)
+                (0, txn_date_errors_1.throwTxnDate)(before);
             h.supplierId = await (0, purchase_grn_unknown_supplier_1.resolveBlankSupplier)(this.prisma, { companyId: h.companyId, branchId: h.branchId, confirmed: h.unknownSupplierConfirmed === true });
         }
         const warnings = [];
@@ -760,6 +794,12 @@ let PurchaseGrnService = class PurchaseGrnService {
             if (cur && cur.grnStatus !== 'DRAFT' && !amending) {
                 (0, purchase_errors_1.purConflict)(cur.grnStatus === 'POSTED' ? `${cur.grnRefno} is POSTED — a posted GRN is amended with Post (post = true).` : `${cur.grnRefno} is ${cur.grnStatus} — only a draft can be edited.`, purchase_errors_1.PUR.NOT_DRAFT, 'grnId');
             }
+            if (cur)
+                await (0, purchase_doc_helpers_1.refuseOtherBranchResave)(tx, { companyId: cur.grnCompanyId, branchId: cur.grnBranchId, refno: cur.grnRefno }, h);
+            const dateRefusals = await this.saveDateRefusals(tx, dto, cur ? { status: cur.grnStatus, accYear: cur.grnAccYear.trim(), companyId: cur.grnCompanyId, branchId: cur.grnBranchId,
+                docDate: amending ? (0, purchase_doc_helpers_1.isoDate)(cur.grnDocDate) : null } : null, actor);
+            if (dateRefusals.length)
+                (0, txn_date_errors_1.throwTxnDate)(dateRefusals);
             if (amending) {
                 const block = await this.amendBlockOf(tx, cur);
                 if (block)
@@ -772,7 +812,7 @@ let PurchaseGrnService = class PurchaseGrnService {
             const calc = p.calc;
             const refusals = p.issues.filter((x) => x.level === 'REFUSE' && !(h.overrideWarnings && x.needsRight === 'OVERRIDE'));
             if (h.post && refusals.length)
-                (0, purchase_errors_1.purRefuseMany)(refusals[0].message, refusals.map((x) => ({ field: x.field, code: x.code, message: x.message })));
+                (0, purchase_errors_1.purRefuseMany)(refusals[0].message, refusals.map((x) => ({ field: x.field, code: x.code, message: x.message, ...(x.params ? { params: x.params } : {}) })));
             if (!p.underPlaceholder)
                 await (0, purchase_grn_challan_1.assertChallanFree)(tx, { companyId: h.companyId, supplierId: h.supplierId ?? null, challanNo: h.challanNo, supplierInvNo: h.supplierInvNo,
                     excludeGrnId: cur?.grnId ?? null, confirmed: h.challanDupConfirmed,
@@ -798,6 +838,8 @@ let PurchaseGrnService = class PurchaseGrnService {
                 ({ slno, refno } = await (0, purchase_doc_helpers_1.allocateDocNumber)(tx, 'GRN', h.companyId, h.branchId, h.accYear, h.deviceId));
                 isNew = true;
             }
+            const rc = await (0, purchase_grn_dates_1.receivedAtClock)(tx, { companyId: cur?.grnCompanyId ?? h.companyId, branchId: cur?.grnBranchId ?? h.branchId });
+            receivedAt = (0, purchase_grn_dates_1.receivedAtOnDocDate)(h.docDate, receivedAt, rc.cutoff, rc.now);
             const provisional = calc.lines.reduce((s, l) => s.plus(l.netGross), purchase_doc_helpers_1.ZERO);
             const data = {
                 grnCompanyId: h.companyId, grnBranchId: h.branchId, grnAccYear: h.accYear, grnDeviceId: cur?.grnDeviceId ?? h.deviceId, grnSlno: slno, grnRefno: refno,
@@ -854,7 +896,7 @@ let PurchaseGrnService = class PurchaseGrnService {
                 warnings.push(...notes.filter((n) => n.code !== 'PUR_SHELF_LIFE' && n.code !== purchase_errors_1.PUR.RATE_ABOVE_MRP).map((n) => ({ ...n, level: 'WARN', lineNo: lineNoOf(dto, n.field), needsRight: null })));
             }
             return grnId;
-        }, { timeout: 60000, maxWait: 10000 });
+        }, { timeout: 60000, maxWait: 10000 }).catch(purchase_doc_helpers_1.refuseDocNumberClash);
         return { ...(await this.get(id, h.accYear)), warnings: warnings.filter((w) => w.level === 'WARN'), refusals: h.post ? [] : warnings.filter((w) => w.level === 'REFUSE') };
     }
     async unwindForAmend(tx, g, reason, actor) {
@@ -1024,8 +1066,21 @@ let PurchaseGrnService = class PurchaseGrnService {
     }
     async post(grnId, accYear, ov = { override: false, reason: null }, challanDupConfirmed = false, unknownSupplierConfirmed = false) {
         const actor = this.actor();
-        const warnings = await this.prisma.$transaction((tx) => this.postInTx(tx, grnId, accYear, actor, ov, null, { confirmed: challanDupConfirmed }, { unknownSupplierConfirmed }), { timeout: 60000, maxWait: 10000 });
+        const warnings = await this.prisma.$transaction(async (tx) => {
+            await this.assertStoredDraftDates(tx, grnId, accYear, actor);
+            return this.postInTx(tx, grnId, accYear, actor, ov, null, { confirmed: challanDupConfirmed }, { unknownSupplierConfirmed });
+        }, { timeout: 60000, maxWait: 10000 });
         return { ...(await this.get(grnId, accYear)), warnings };
+    }
+    async assertStoredDraftDates(tx, grnId, accYear, actor) {
+        const s = await (0, purchase_grn_dates_1.storedGrnDates)(tx, grnId, accYear, true);
+        if (!s || s.status !== 'DRAFT')
+            return;
+        const more = await (0, purchase_grn_dates_1.storedGrnPartyDates)(tx, grnId, accYear);
+        const refusals = await (0, purchase_grn_dates_1.grnDateRefusals)(this.txnDate, tx, { companyId: s.companyId, branchId: s.branchId, accYear: s.accYear, userId: actor, docDate: s.docDate,
+            mode: 'NEW', challanDate: s.challanDate, ewbDate: s.ewbDate, lrDate: more.lrDate, mfg: more.mfg });
+        if (refusals.length)
+            (0, txn_date_errors_1.throwTxnDate)(refusals);
     }
     async postInTx(tx, grnId, accYear, actor, ov = { override: false, reason: null }, amend = null, challanDup = null, ack = {}) {
         const notes = [];
@@ -1036,6 +1091,10 @@ let PurchaseGrnService = class PurchaseGrnService {
             (0, purchase_errors_1.purConflict)(`${g.grnRefno} is ${g.grnStatus} — only a posted GRN is amended.`, purchase_errors_1.PUR.NOT_POSTED, 'grnId');
         if (!amend && g.grnStatus !== 'DRAFT')
             (0, purchase_errors_1.purConflict)(`${g.grnRefno} is ${g.grnStatus} — only a draft can be posted.`, purchase_errors_1.PUR.NOT_DRAFT, 'grnId');
+        const lines = await tx.purGrnItem.findMany({ where: { griGrnId: grnId, griAccYear: accYear, griIsDeleted: false }, orderBy: { griLineNo: 'asc' } });
+        const valueIssues = (0, purchase_grn_value_1.grnValueIssues)(lines.map((l, i) => ({ index: i, lineNo: l.griLineNo, received: l.griReceivedQty, damaged: l.griDamagedQty, rate: l.griProvisionalRate })), g.grnProvisionalValue, g.grnOffbillCharges);
+        if (valueIssues.length)
+            (0, purchase_errors_1.purRefuseMany)(valueIssues[0].message, valueIssues.map((x) => ({ field: x.field, code: x.code, message: x.message, ...(x.params ? { params: x.params } : {}) })));
         let supplierId = g.grnSupplierId;
         if (!supplierId) {
             supplierId = await (0, purchase_grn_unknown_supplier_1.resolveBlankSupplier)(tx, { companyId: g.grnCompanyId, branchId: g.grnBranchId, confirmed: ack.unknownSupplierConfirmed === true });
@@ -1053,7 +1112,6 @@ let PurchaseGrnService = class PurchaseGrnService {
             await (0, purchase_grn_challan_1.assertChallanFree)(tx, { companyId: g.grnCompanyId, supplierId, challanNo: g.grnChallanNo, supplierInvNo: g.grnSupplierInvNo,
                 excludeGrnId: g.grnId, confirmed: challanDup.confirmed });
         const fromStatus = amend ? 'POSTED' : 'DRAFT';
-        const lines = await tx.purGrnItem.findMany({ where: { griGrnId: grnId, griAccYear: accYear, griIsDeleted: false }, orderBy: { griLineNo: 'asc' } });
         const allocs = await tx.purItemAlloc.findMany({ where: { piaDocType: DOC, piaDocId: grnId, piaAccYear: accYear, piaIsDeleted: false }, orderBy: { piaRowNo: 'asc' } });
         const byLine = new Map(lines.map((l) => [l.griId, l]));
         const postedOn = new Date();
@@ -1103,15 +1161,17 @@ let PurchaseGrnService = class PurchaseGrnService {
         legs.push({ role: 'GRNI', drCr: 'CR', amount: (0, purchase_doc_helpers_1.num2)(g.grnProvisionalValue), roleTag: 'GRNI', remarks: `GRN ${g.grnRefno} — bill pending` });
         for (const c of charges)
             legs.push({ ledgerId: c.cd_party_id ?? c.cd_ledger_code, drCr: 'CR', amount: (0, purchase_doc_helpers_1.num2)(c.cd_amount), remarks: `${c.cd_chg_name} · ${g.grnRefno}` });
-        const posted = await this.vouchers.postLegs(tx, {
+        const label = underPlaceholder ? null : await (0, purchase_savepoint_1.freeVoucherParty)(tx, { companyId: g.grnCompanyId, partyId: supplierId, voucherTypeId: vt, accYear,
+            docRefno: g.grnRefno, exceptVoucherId: amend?.restateVoucherId ?? null });
+        const postVoucher = (partyId) => this.vouchers.postLegs(tx, {
             header: { companyId: g.grnCompanyId, branchId: g.grnBranchId, accYear, voucherTypeId: vt, voucherDate: docDate, srcModule: 'PURCHASE', srcDocType: DOC, srcDocId: grnId,
-                docLabel: 'GRN', docRefno: g.grnRefno, docDate, usrRefno: g.grnChallanNo, docAmount: (0, purchase_doc_helpers_1.num2)(g.grnProvisionalValue),
-                partyId: underPlaceholder ? null : supplierId,
+                docLabel: 'GRN', docRefno: g.grnRefno, docDate, usrRefno: g.grnChallanNo, docAmount: (0, purchase_doc_helpers_1.num2)(g.grnProvisionalValue), partyId,
                 userId: actor, sessionId: g.grnSessionId, deviceId: g.grnDeviceId, remarks: g.grnRemarks ?? `GRN ${g.grnRefno}`, createdBy: actor,
                 presetRefno: g.grnRefno,
                 restateVoucherId: amend?.restateVoucherId ?? null },
             legs: legs.filter((l) => l.amount >= 0.005),
         });
+        const posted = label ? await (0, purchase_savepoint_1.withUniqueFallback)(tx, 'grn_voucher_label', () => postVoucher(label), () => postVoucher(null)) : await postVoucher(null);
         let k = 0;
         for (const c of charges) {
             await (0, purchase_doc_helpers_1.raiseBillRow)(tx, { companyId: g.grnCompanyId, branchId: g.grnBranchId, accYear, partyId: c.cd_party_id ?? c.cd_ledger_code, billType: 'PURCHASE', drCr: 'CR',
@@ -1223,6 +1283,11 @@ let PurchaseGrnService = class PurchaseGrnService {
                 (0, purchase_errors_1.purNotFound)(`GRN ${dto.grnId} not found`);
             if (g.grnStatus !== 'POSTED')
                 (0, purchase_errors_1.purConflict)(`${g.grnRefno} is ${g.grnStatus} — only a posted GRN is cancelled.`, purchase_errors_1.PUR.NOT_POSTED, 'grnId');
+            const stored = (0, purchase_doc_helpers_1.isoDate)(g.grnDocDate);
+            const dateRefusals = await (0, purchase_grn_dates_1.grnDateRefusals)(this.txnDate, tx, { companyId: g.grnCompanyId, branchId: g.grnBranchId, accYear: g.grnAccYear.trim(), userId: actor,
+                docDate: stored, mode: 'CANCEL', storedDate: stored });
+            if (dateRefusals.length)
+                (0, txn_date_errors_1.throwTxnDate)(dateRefusals);
             const [billed] = await tx.$queryRaw `
         SELECT count(*) AS n FROM purchase.pur_invoice_item pii JOIN purchase.pur_invoice p ON p.pi_id = pii.pii_pi_id AND p.pi_acc_year = pii.pii_acc_year
          WHERE pii.pii_src_doc_type = 'GRN' AND pii.pii_src_doc_id = ${dto.grnId}::uuid AND NOT pii.pii_is_deleted AND p.pi_status <> 'CANCELLED' AND NOT p.pi_is_deleted`;
@@ -1285,7 +1350,8 @@ exports.PurchaseGrnService = PurchaseGrnService = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService, request_context_service_1.RequestContextService,
         voucher_posting_service_1.VoucherPostingService, stock_posting_service_1.StockPostingService,
-        selling_price_bulk_service_1.SellingPriceBulkService, transport_band_service_1.TransportBandService])
+        selling_price_bulk_service_1.SellingPriceBulkService, transport_band_service_1.TransportBandService,
+        txn_date_service_1.TxnDateService])
 ], PurchaseGrnService);
 let PurchaseGrnController = class PurchaseGrnController {
     service;
@@ -1343,6 +1409,7 @@ __decorate([
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, swagger_1.ApiOperation)({ summary: 'Save a GRN draft (supplier optional on a draft); header.post = true saves and posts (stock in, Dr Stock / Cr GRNI, coolie per loadman, challan short; PUR_SUPPLIER_REQUIRED without a supplier). header.grnId of a POSTED GRN + post = true AMENDS it: unwind + re-post in one transaction, same number, revision + 1, trail AMENDED (header.amendReason); 409 PUR_GRN_AMEND_BILLED / PUR_GRN_AMEND_STOCK_MOVED / PUR_EDIT_LOCKED_PAID while blocked (GET header.amendBlock).',
         description: 'purchase.grn_supplier_required (company switch, default ON): ON — SUPPLIER NOT KNOWN as the supplier → 422 PUR_GRN_REAL_SUPPLIER_REQUIRED (draft and post); a post with no supplier → 422 PUR_SUPPLIER_REQUIRED. OFF — a post with no supplier → 409 PUR_GRN_UNKNOWN_SUPPLIER_ASK (confirmable, params.name) until header.unknownSupplierConfirmed: true, then saved and posted under SUPPLIER NOT KNOWN; no placeholder set → 422 PUR_UNKNOWN_SUPPLIER_NOT_SET. '
+            + 'Txn date rule (P2-1): 422 with every date refusal in errors[] { field, code, message, params, rule? } — field docDate: TXN_YEAR_NOT_SET_UP, VCH_YEAR_CLOSED, TXN_DATE_OUTSIDE_YEAR (rule BOOKS_BEGIN), TXN_DATE_FUTURE, TXN_DATE_BOOKS_LOCKED, TXN_DATE_NO_RIGHT, TXN_DATE_BEYOND_USER_DAYS, TXN_CLOCK_BEHIND_LAST_ENTRY; an amend (POSTED + post) is judged against the stored date: TXN_DATE_BOOKS_LOCKED rule CHANGE (out of / into locked books), TXN_DATE_NO_RIGHT rule CHANGE (a changed date without the Change date right), the new date in the stored year. TXN_PARTY_DATE_AFTER_DOC on challanDate / ewbDate / transport.lrDate / lines.{i}.allocs.{k}.mfgDate (after docDate). header.receivedAt is composed by BUSINESS day: the moment whose business day (IST − till.day_cutoff) is docDate, at the sent IST time of day (a time before the cut-off lands on docDate + 1), never after now. On a GRN dated the business day, a party date (challan / e-way bill / LR / mfg) may be the IST calendar day now (between midnight and the cut-off); a back-dated GRN keeps ≤ docDate. '
             + 'PO / GRN batch 2026-12-02: 422 PUR_SUPPLIER_OTHER_COMPANY (header.supplierId: another company\'s supplier; a draft too). 409 PUR_GRN_CHALLAN_DUPLICATE, confirmable: true, holders[] { grnId, accYear, refno, docDate, status, number } — the challan / supplier invoice no is on another live GRN of the supplier (asked on a new GRN, on a post of a draft, and when the number or supplier changes); re-send with header.challanDupConfirmed: true. warnings[] PUR_RATE_ABOVE_MRP (lines.{i}.rate above the line\'s MRP; never a refusal).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
@@ -1352,7 +1419,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('validate'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'The server\'s figures for a GRN being keyed — line value / off-bill share / excess, the charges, the six totals, the WARN / REFUSE strip (warnings[] / refusals[]: code, level, lineNo, field, message, needsRight) and lines[].check (chips, shelf life %, serials). Writes nothing.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'The server\'s figures for a GRN being keyed — line value / off-bill share / excess, the charges, the six totals, the WARN / REFUSE strip (warnings[] / refusals[]: code, level, lineNo, field, message, needsRight) and lines[].check (chips, shelf life %, serials). Writes nothing.',
+        description: 'Txn date rule (P2-1): the date refusals of a save (docDate; an edit of a POSTED GRN as its amend; challanDate / ewbDate / transport.lrDate / lines.{i}.allocs.{k}.mfgDate ≤ docDate) are listed in refusals[] (level REFUSE, params, rule), never thrown. Owner 16-12 (A): header.grnId naming a GRN stored in another company / branch lists the save\'s 409 PUR_DOC_OTHER_BRANCH FIRST (field request, lineNo null, params doc, branch).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SaveGrnDto]),
@@ -1364,7 +1432,8 @@ __decorate([
     (0, swagger_1.ApiOperation)({ summary: 'Post a saved GRN draft (PUR_SUPPLIER_REQUIRED while it has no supplier). overrideWarnings (Override right on menu 196) posts past PUR_SHELF_LIFE in REFUSE mode; logged (WARN_OVERRIDE).',
         description: '422 PUR_SUPPLIER_OTHER_COMPANY; 409 PUR_GRN_CHALLAN_DUPLICATE (confirmable, holders[]) until challanDupConfirmed: true; warnings[] carries PUR_SHELF_LIFE (WARN) and PUR_RATE_ABOVE_MRP. '
             + 'A draft with no supplier, by purchase.grn_supplier_required: ON (default) 422 PUR_SUPPLIER_REQUIRED; OFF + a placeholder 409 PUR_GRN_UNKNOWN_SUPPLIER_ASK (confirmable, params.name) until unknownSupplierConfirmed: true, then it posts under SUPPLIER NOT KNOWN; OFF + none set 422 PUR_UNKNOWN_SUPPLIER_NOT_SET. '
-            + 'ON: a draft under SUPPLIER NOT KNOWN → 422 PUR_GRN_REAL_SUPPLIER_REQUIRED.' }),
+            + 'ON: a draft under SUPPLIER NOT KNOWN → 422 PUR_GRN_REAL_SUPPLIER_REQUIRED. '
+            + 'Txn date rule (P2-1): the STORED draft date is judged as a new document (422 field docDate: the TXN_DATE_* / VCH_YEAR_CLOSED codes of /save), its stored challan / e-way bill / LR / mfg dates ≤ it (TXN_PARTY_DATE_AFTER_DOC; a draft dated the business day: ≤ the IST calendar day now) — before any question. The draft row is locked (FOR UPDATE) for the guard and the post.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [GrnPostDto]),
@@ -1382,7 +1451,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('cancel'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Cancel a posted, un-billed GRN: stock out, voucher reversed, coolie rows withdrawn.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Cancel a posted, un-billed GRN: stock out, voucher reversed, coolie rows withdrawn.',
+        description: 'Txn date rule (P2-1): reversed on its own date — 422 field docDate TXN_DATE_BOOKS_LOCKED rule CHANGE when that day is in locked books, VCH_YEAR_CLOSED when its year is not OPEN.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [GrnCancelDto]),

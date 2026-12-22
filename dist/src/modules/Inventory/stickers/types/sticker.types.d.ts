@@ -66,6 +66,7 @@ export interface StickerLineFacts {
     priceLevelShort: string | null;
     unitHasDecimals: boolean;
     supplierCode?: string | null;
+    unitFactor?: Prisma.Decimal | null;
 }
 export interface BuiltStickerLine {
     line: StickerLine;

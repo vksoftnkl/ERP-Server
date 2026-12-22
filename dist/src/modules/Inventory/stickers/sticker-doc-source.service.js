@@ -10,11 +10,13 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.StickerDocSourceService = exports.docLineKey = exports.STICKER_AFTER_POST_VALUES = exports.STICKER_AFTER_POST_SETTING = exports.STICKER_DOC_TYPES = void 0;
+exports.docRuleOf = docRuleOf;
 exports.asStickerDocType = asStickerDocType;
 exports.neededLabels = neededLabels;
 exports.foldDocCounts = foldDocCounts;
 exports.docState = docState;
 exports.docTotals = docTotals;
+exports.docFactsInput = docFactsInput;
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
@@ -22,26 +24,28 @@ const request_context_service_1 = require("../../../common/request-context/reque
 const sticker_lines_service_1 = require("./sticker-lines.service");
 const sticker_errors_1 = require("./sticker.errors");
 const sticker_rules_1 = require("./sticker.rules");
+const sticker_pack_label_1 = require("./sticker-pack-label");
 const sticker_error_codes_1 = require("./types/sticker-error-codes");
-exports.STICKER_DOC_TYPES = ['PURCHASE_BILL', 'SHORTAGE_RECEIPT'];
+exports.STICKER_DOC_TYPES = ['PURCHASE_BILL', 'SHORTAGE_RECEIPT', 'STOCK_CONVERSION'];
 exports.STICKER_AFTER_POST_SETTING = 'purchase.labels_after_post';
 exports.STICKER_AFTER_POST_VALUES = ['ASK', 'ALWAYS', 'NEVER'];
 const DOC_WORDS = {
     PURCHASE_BILL: 'This purchase bill',
     SHORTAGE_RECEIPT: 'This shortage receipt',
+    STOCK_CONVERSION: 'This Make',
 };
+function docRuleOf(docType) {
+    return docType === 'STOCK_CONVERSION' ? 'MAKE' : null;
+}
 function asStickerDocType(value) {
     const upper = (value ?? '').trim().toUpperCase();
     return exports.STICKER_DOC_TYPES.includes(upper)
         ? upper
         : null;
 }
-function neededLabels(base, defFactor, defDecimals) {
+function neededLabels(base, defFactor) {
     if (base.lessThanOrEqualTo(0)) {
         return 0;
-    }
-    if (defDecimals > 0) {
-        return 1;
     }
     const factor = defFactor.isZero() ? new client_1.Prisma.Decimal(1) : defFactor;
     const whole = base.dividedBy(factor).toDecimalPlaces(6, client_1.Prisma.Decimal.ROUND_HALF_UP).floor();
@@ -65,7 +69,6 @@ function foldDocCounts(input) {
                 ticked: line.ticked,
                 defUnitId: line.defUnitId,
                 defFactor: line.defFactor,
-                defDecimals: line.defDecimals,
                 base: new client_1.Prisma.Decimal(0),
                 needed: 0,
                 printedRaw: 0,
@@ -76,10 +79,14 @@ function foldDocCounts(input) {
                 reprinted: 0,
                 lines: [],
                 order: [line.lineNo, alloc.rowNo],
+                asked: null,
             };
             byKey.set(key, entry);
         }
         entry.base = entry.base.plus(alloc.qty.times(line.factor));
+        if (alloc.labels !== undefined) {
+            entry.asked = (entry.asked ?? 0) + Math.max(0, Math.trunc(alloc.labels));
+        }
         if (!entry.lines.some((seen) => seen.lineId === line.lineId)) {
             entry.lines.push({ lineId: line.lineId, lineNo: line.lineNo, grnRefno: line.grnRefno });
         }
@@ -96,8 +103,8 @@ function foldDocCounts(input) {
     }
     const entries = [];
     for (const [key, entry] of byKey) {
-        const { defFactor, defDecimals, ...rest } = entry;
-        rest.needed = neededLabels(rest.base, defFactor, defDecimals);
+        const { defFactor, asked, ...rest } = entry;
+        rest.needed = asked !== null ? asked : neededLabels(rest.base, defFactor);
         rest.printedRaw = jobs.get(key)?.printed ?? 0;
         rest.reprinted = jobs.get(key)?.reprinted ?? 0;
         rest.carriedRaw = carried.get(key) ?? 0;
@@ -157,12 +164,14 @@ let StickerDocSourceService = class StickerDocSourceService {
             (0, sticker_errors_1.refuseSticker)(sticker_error_codes_1.STICKER_ERROR.DOC_NOTHING_TICKED, `${this.docName(head)} has no line whose item is ticked Sticker (stickerOnly)`, 'stickerOnly', { params: { doc: this.docName(head) } });
         }
         const entries = counts.entries.filter((entry) => entry.needed > 0 && (!stickerOnly || entry.ticked));
+        const facts = docLineFactsOf(counts.lines);
         const built = await this.lines.buildLines(scope, entries.map((entry) => ({
             key: (0, exports.docLineKey)(entry),
             itemId: entry.itemId,
             unitId: entry.defUnitId,
             lotId: entry.lotId,
             labels: Math.min(Math.max(entry.left, 1), sticker_rules_1.STICKER_MAX_LABELS_PER_LINE),
+            ...docFactsInput(facts.get(entry.lines[0]?.lineId ?? '')),
         })));
         const lines = built.map((entry, index) => {
             const counted = entries[index];
@@ -188,6 +197,7 @@ let StickerDocSourceService = class StickerDocSourceService {
         return {
             doc: {
                 docType: head.docType,
+                rule: docRuleOf(head.docType),
                 docId: head.docId,
                 accYear: head.accYear,
                 refno: head.refno,
@@ -237,6 +247,7 @@ let StickerDocSourceService = class StickerDocSourceService {
         }
         return {
             docType: head.docType,
+            rule: docRuleOf(head.docType),
             docId: head.docId,
             accYear: head.accYear,
             refno: head.refno,
@@ -277,6 +288,7 @@ let StickerDocSourceService = class StickerDocSourceService {
                 refno: head.refno,
             },
             head,
+            lineFacts: docLineFactsOf(counts.lines),
             guard: async (tx) => {
                 await this.lockDocument(tx, head);
                 const now = await this.loadHead(tx, {
@@ -356,7 +368,10 @@ let StickerDocSourceService = class StickerDocSourceService {
                     : `a line from ${doc} names its lot (lotId)`, 'lotId');
             }
             if (!docLine.defUnitId || docLine.defUnitId !== line.unitId) {
-                (0, sticker_errors_1.refuseSticker)(sticker_error_codes_1.STICKER_ERROR.DOC_LINE_NOT_ON_DOC, `Line ${lineNo}: ${item} prints from ${doc} in its default unit only (C2)`, 'unitId', { rule: 'UNIT', line: lineNo, params: { doc, item } });
+                (0, sticker_errors_1.refuseSticker)(sticker_error_codes_1.STICKER_ERROR.DOC_LINE_NOT_ON_DOC, head.docType === 'STOCK_CONVERSION'
+                    ? `Line ${lineNo}: ${item} prints from ${doc} in the Make line's own unit only ` +
+                        `(${docLine.defUnitId ?? 'none'}): one label per pack`
+                    : `Line ${lineNo}: ${item} prints from ${doc} in its default unit only (C2)`, 'unitId', { rule: head.docType === 'STOCK_CONVERSION' ? 'MAKE_UNIT' : 'UNIT', line: lineNo, params: { doc, item } });
             }
         });
     }
@@ -396,13 +411,22 @@ let StickerDocSourceService = class StickerDocSourceService {
     docTypeOf(value, field = 'docType') {
         const docType = asStickerDocType(value);
         if (!docType) {
-            (0, sticker_errors_1.refuseSticker)(sticker_error_codes_1.STICKER_ERROR.DOC_TYPE_INVALID, `docType "${value}" is not PURCHASE_BILL or SHORTAGE_RECEIPT`, field);
+            (0, sticker_errors_1.refuseSticker)(sticker_error_codes_1.STICKER_ERROR.DOC_TYPE_INVALID, `docType "${value}" is not PURCHASE_BILL, SHORTAGE_RECEIPT or STOCK_CONVERSION`, field);
         }
         return docType;
     }
     async loadHead(db, args) {
-        const rows = args.docType === 'PURCHASE_BILL'
+        const rows = args.docType === 'STOCK_CONVERSION'
             ? await db.$queryRaw `
+            SELECT h.scv_id AS doc_id, h.scv_acc_year::text AS acc_year, h.scv_company_id AS company_id,
+                   h.scv_branch_id AS branch_id, COALESCE(h.scv_refno, '') AS refno,
+                   h.scv_doc_date::text AS doc_date, h.scv_status AS status, h.scv_is_deleted AS is_deleted,
+                   NULL::uuid AS supplier_id, NULL::text AS supplier_name, NULL::text AS supplier_short,
+                   NULL::text AS source_kind, h.scv_mode AS mode
+              FROM stock.stock_conversion h
+             WHERE h.scv_id = ${args.docId}::uuid AND h.scv_acc_year = ${args.accYear}::char(9)`
+            : args.docType === 'PURCHASE_BILL'
+                ? await db.$queryRaw `
             SELECT p.pi_id AS doc_id, p.pi_acc_year::text AS acc_year, p.pi_company_id AS company_id,
                    p.pi_branch_id AS branch_id, COALESCE(p.pi_refno, '') AS refno,
                    p.pi_doc_date::text AS doc_date, p.pi_status AS status, p.pi_is_deleted AS is_deleted,
@@ -412,7 +436,7 @@ let StickerDocSourceService = class StickerDocSourceService {
               FROM purchase.pur_invoice p
               LEFT JOIN purchase.suppliers s ON s.sup_id = p.pi_supplier_id
              WHERE p.pi_id = ${args.docId}::uuid AND p.pi_acc_year = ${args.accYear}::char(9)`
-            : await db.$queryRaw `
+                : await db.$queryRaw `
             SELECT r.psr_id AS doc_id, r.psr_acc_year::text AS acc_year, r.psr_company_id AS company_id,
                    r.psr_branch_id AS branch_id, COALESCE(r.psr_refno, '') AS refno,
                    r.psr_doc_date::text AS doc_date, r.psr_status AS status, r.psr_is_deleted AS is_deleted,
@@ -439,7 +463,12 @@ let StickerDocSourceService = class StickerDocSourceService {
             supplierName: row.supplier_name,
             supplierShort: row.supplier_short ?? null,
             sourceKind: row.source_kind,
+            mode: row.mode ?? null,
         };
+        if (head.docType === 'STOCK_CONVERSION' && head.mode !== 'MAKE') {
+            const doc = head.refno.trim() || 'This Break';
+            (0, sticker_errors_1.refuseSticker)(sticker_error_codes_1.STICKER_ERROR.DOC_TYPE_INVALID, `${doc} is a ${head.mode ?? 'stock conversion'}, not a Make: it makes no packs, so it has no stickers`, 'docId', { rule: 'BREAK', params: { doc } });
+        }
         if (row.branch_id !== args.branchId) {
             (0, sticker_errors_1.refuseSticker)(sticker_error_codes_1.STICKER_ERROR.DOC_OTHER_BRANCH, `${this.docName(head)} belongs to another branch; its stickers print there (Q17)`, 'branchId', { params: { doc: this.docName(head) } });
         }
@@ -464,23 +493,33 @@ let StickerDocSourceService = class StickerDocSourceService {
       SELECT ln.line_id, ln.line_no, ln.item_id, ln.factor, ln.grn_line_id, ln.grn_id,
              ln.grn_year::text AS grn_year, g.grn_refno,
              i.item_name_en AS item_name, COALESCE(i.item_barcode_sticker, false) AS ticked,
-             u.iuc_id AS def_unit_id, COALESCE(u.factor, 1) AS def_factor,
-             COALESCE(u.decimals, 0)::int AS def_decimals
+             ln.typed_labels, ln.own_unit_id,
+             u.iuc_id AS def_unit_id, COALESCE(u.factor, 1) AS def_factor
         FROM ln
         JOIN inventory.item_master i ON i.item_id = ln.item_id
         LEFT JOIN purchase.pur_grn g ON g.grn_id = ln.grn_id AND g.grn_acc_year = ln.grn_year
         LEFT JOIN LATERAL (
               SELECT c.iuc_id,
-                     COALESCE(NULLIF(c.iuc_to_base_factor, 0), 1) AS factor,
-                     COALESCE(m.unit_decimal_count, 0) AS decimals
+                     COALESCE(NULLIF(c.iuc_to_base_factor, 0), 1) AS factor
                 FROM inventory.item_unit_conversion c
-                LEFT JOIN inventory.item_unit_master m ON m.unit_id = c.iuc_unit_id
                WHERE c.iuc_item_id = i.item_id
-                 AND c.iuc_is_deleted = false
+                 AND CASE WHEN ln.own_unit_id IS NULL THEN c.iuc_is_deleted = false
+                          ELSE c.iuc_id = ln.own_unit_id END
                ORDER BY c.iuc_is_default_unit DESC, c.iuc_is_base_unit DESC, c.iuc_unit_slno
                LIMIT 1) u ON true
        ORDER BY ln.line_no, ln.line_id`;
-        const allocRows = await db.$queryRaw `
+        const make = head.docType === 'STOCK_CONVERSION';
+        const allocRows = make
+            ? await db.$queryRaw `
+          SELECT x.scvi_id AS line_id, x.scvi_lot_id AS lot_id, x.scvi_qty AS qty,
+                 1 AS row_no, x.scvi_stickers::int AS labels
+            FROM stock.stock_conversion_item x
+           WHERE x.scvi_conversion_id = ${head.docId}::uuid
+             AND x.scvi_acc_year = ${head.accYear}::char(9)
+             AND x.scvi_is_deleted = false
+             AND x.scvi_stickers > 0
+             AND x.scvi_lot_id IS NOT NULL`
+            : await db.$queryRaw `
       WITH ln AS (${ln})
       SELECT ln.line_id, a.pia_lot_id AS lot_id, SUM(a.pia_qty + a.pia_free_qty) AS qty,
              MIN(a.pia_row_no)::int AS row_no
@@ -493,6 +532,9 @@ let StickerDocSourceService = class StickerDocSourceService {
        WHERE a.pia_bucket = 'SALEABLE'
          AND a.pia_lot_id IS NOT NULL
        GROUP BY ln.line_id, a.pia_lot_id`;
+        const makeFacts = make
+            ? await this.readMakeFacts(db, head)
+            : new Map();
         const jobRows = await db.$queryRaw `
       SELECT l.lbjl_item_id AS item_id, l.lbjl_lot_id AS lot_id,
              COALESCE(SUM(l.lbjl_labels) FILTER (
@@ -513,15 +555,15 @@ let StickerDocSourceService = class StickerDocSourceService {
             lineNo: Number(row.line_no),
             itemId: row.item_id,
             itemName: row.item_name,
-            ticked: row.ticked === true,
+            ticked: row.ticked === true || row.typed_labels === true,
             factor: new client_1.Prisma.Decimal(row.factor),
-            defUnitId: row.def_unit_id,
+            defUnitId: row.own_unit_id ?? row.def_unit_id,
             defFactor: new client_1.Prisma.Decimal(row.def_factor),
-            defDecimals: Number(row.def_decimals ?? 0),
             grnLineId: row.grn_line_id,
             grnId: row.grn_id,
             grnYear: row.grn_year,
             grnRefno: row.grn_refno,
+            ...(makeFacts.has(row.line_id) ? { make: makeFacts.get(row.line_id) } : {}),
         }));
         const carries = head.docType === 'PURCHASE_BILL' && lines.some((line) => line.grnLineId)
             ? await this.readCarries(db, head, ln)
@@ -533,6 +575,7 @@ let StickerDocSourceService = class StickerDocSourceService {
                 lotId: row.lot_id,
                 qty: new client_1.Prisma.Decimal(row.qty),
                 rowNo: Number(row.row_no ?? 0),
+                ...(row.labels !== undefined && row.labels !== null ? { labels: Number(row.labels) } : {}),
             })),
             jobs: jobRows.map((row) => ({
                 itemId: row.item_id,
@@ -589,11 +632,69 @@ let StickerDocSourceService = class StickerDocSourceService {
             labels: Number(row.labels),
         }));
     }
+    async readMakeFacts(db, head) {
+        const rows = await db.$queryRaw `
+      SELECT x.scvi_id AS line_id, h.scv_doc_date::text AS packed_on,
+             x.scvi_expiry_date::text AS use_by, NULLIF(btrim(x.scvi_batch_no), '') AS batch_no,
+             COALESCE(r.lines, 0)::int AS recipe_lines, r.qty, r.uqc, r.unit_name
+        FROM stock.stock_conversion_item x
+        JOIN stock.stock_conversion h
+          ON h.scv_id = x.scvi_conversion_id AND h.scv_acc_year = x.scvi_acc_year
+        LEFT JOIN LATERAL (
+              SELECT count(DISTINCT u.scvu_recipe_line_no) AS lines,
+                     (array_agg(u.scvu_qty_per_1 ORDER BY u.scvu_recipe_line_no, u.scvu_choice_no))[1] AS qty,
+                     (array_agg(m.unit_uqc ORDER BY u.scvu_recipe_line_no, u.scvu_choice_no))[1] AS uqc,
+                     (array_agg(m.unit_name ORDER BY u.scvu_recipe_line_no, u.scvu_choice_no))[1] AS unit_name
+                FROM stock.stock_conversion_use u
+                JOIN inventory.item_master n ON n.item_id = u.scvu_input_item_id
+                LEFT JOIN inventory.item_unit_master m ON m.unit_id = n.item_base_unit_id
+               WHERE u.scvu_conversion_id = x.scvi_conversion_id
+                 AND u.scvu_acc_year = x.scvi_acc_year
+                 AND u.scvu_item_line_no = x.scvi_line_no
+                 AND u.scvu_is_deleted = false) r ON true
+       WHERE x.scvi_conversion_id = ${head.docId}::uuid
+         AND x.scvi_acc_year = ${head.accYear}::char(9)
+         AND x.scvi_is_deleted = false`;
+        return new Map(rows.map((row) => [
+            row.line_id,
+            {
+                packedOn: (0, sticker_rules_1.isoDay)(row.packed_on),
+                useBy: (0, sticker_rules_1.isoDay)(row.use_by),
+                batchNo: row.batch_no ?? null,
+                recipe: (0, sticker_pack_label_1.recipeOf)(Number(row.recipe_lines ?? 0), row.qty, row.uqc, row.unit_name),
+            },
+        ]));
+    }
+    async docLineFacts(source) {
+        if (!source || asStickerDocType(source.docType) !== 'STOCK_CONVERSION') {
+            return new Map();
+        }
+        return this.readMakeFacts(this.prisma, source);
+    }
     linesSql(head) {
+        if (head.docType === 'STOCK_CONVERSION') {
+            return client_1.Prisma.sql `
+        SELECT x.scvi_id AS line_id, x.scvi_line_no AS line_no, x.scvi_item_id AS item_id,
+               1::numeric AS factor,
+               x.scvi_uom_id AS own_unit_id,
+               (x.scvi_stickers > 0) AS typed_labels,
+               NULL::text AS alloc_type,
+               NULL::uuid AS alloc_line_id,
+               NULL::character(9) AS alloc_year,
+               NULL::uuid AS grn_line_id,
+               NULL::uuid AS grn_id,
+               NULL::character(9) AS grn_year
+          FROM stock.stock_conversion_item x
+         WHERE x.scvi_conversion_id = ${head.docId}::uuid
+           AND x.scvi_acc_year = ${head.accYear}::char(9)
+           AND x.scvi_is_deleted = false`;
+        }
         if (head.docType === 'PURCHASE_BILL') {
             return client_1.Prisma.sql `
         SELECT l.pii_id AS line_id, l.pii_line_no AS line_no, l.pii_item_id AS item_id,
                COALESCE(NULLIF(l.pii_to_base_factor, 0), 1) AS factor,
+               NULL::uuid AS own_unit_id,
+               false AS typed_labels,
                CASE WHEN l.pii_src_doc_type = 'GRN' THEN 'GRN' ELSE 'PURCHASE_BILL' END AS alloc_type,
                CASE WHEN l.pii_src_doc_type = 'GRN' THEN l.pii_src_item_id ELSE l.pii_id END AS alloc_line_id,
                CASE WHEN l.pii_src_doc_type = 'GRN' THEN l.pii_src_doc_year ELSE l.pii_acc_year END AS alloc_year,
@@ -608,6 +709,8 @@ let StickerDocSourceService = class StickerDocSourceService {
         return client_1.Prisma.sql `
       SELECT l.psri_id AS line_id, l.psri_line_no AS line_no, l.psri_item_id AS item_id,
              COALESCE(NULLIF(l.psri_to_base_factor, 0), 1) AS factor,
+             NULL::uuid AS own_unit_id,
+             false AS typed_labels,
              'SHORTAGE_RECEIPT'::text AS alloc_type,
              l.psri_id AS alloc_line_id,
              l.psri_acc_year AS alloc_year,
@@ -672,13 +775,18 @@ let StickerDocSourceService = class StickerDocSourceService {
         if (!docType) {
             return { docDate: null, supplierCode: null };
         }
-        const [row] = docType === 'PURCHASE_BILL'
+        const [row] = docType === 'STOCK_CONVERSION'
             ? await this.prisma.$queryRaw `
+            SELECT h.scv_doc_date::text AS d, NULL::text AS short
+              FROM stock.stock_conversion h
+             WHERE h.scv_id = ${source.docId}::uuid AND h.scv_acc_year = ${source.accYear}::char(9)`
+            : docType === 'PURCHASE_BILL'
+                ? await this.prisma.$queryRaw `
             SELECT p.pi_doc_date::text AS d, NULLIF(btrim(s.sup_short), '') AS short
               FROM purchase.pur_invoice p
               LEFT JOIN purchase.suppliers s ON s.sup_id = p.pi_supplier_id
              WHERE p.pi_id = ${source.docId}::uuid AND p.pi_acc_year = ${source.accYear}::char(9)`
-            : await this.prisma.$queryRaw `
+                : await this.prisma.$queryRaw `
             SELECT r.psr_doc_date::text AS d, NULLIF(btrim(s.sup_short), '') AS short
               FROM purchase.pur_shortage_receipt r
               LEFT JOIN purchase.suppliers s ON s.sup_id = r.psr_supplier_id
@@ -693,4 +801,14 @@ exports.StickerDocSourceService = StickerDocSourceService = __decorate([
         request_context_service_1.RequestContextService,
         sticker_lines_service_1.StickerLinesService])
 ], StickerDocSourceService);
+function docLineFactsOf(lines) {
+    return new Map(lines
+        .filter((line) => line.make)
+        .map((line) => [line.lineId, line.make]));
+}
+function docFactsInput(facts) {
+    return facts
+        ? { docFacts: { mfgDate: facts.packedOn, expiryDate: facts.useBy, batchNo: facts.batchNo } }
+        : {};
+}
 //# sourceMappingURL=sticker-doc-source.service.js.map

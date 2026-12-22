@@ -25,6 +25,7 @@ const render_preview_dto_1 = require("./dto/render-preview.dto");
 const record_print_dto_1 = require("./dto/record-print.dto");
 const print_render_response_dto_1 = require("./dto/print-render-response.dto");
 const print_render_service_1 = require("./print-render.service");
+const print_warning_header_1 = require("./print-warning-header");
 const print_render_error_codes_1 = require("./types/print-render-error-codes");
 const print_render_exception_filter_1 = require("./print-render-exception.filter");
 let PrintRenderController = class PrintRenderController {
@@ -116,7 +117,7 @@ let PrintRenderController = class PrintRenderController {
         }
         return {
             companyId,
-            branchId: dto.branchId ?? this.requestContextService.getBranchId(),
+            branchId: dto.branchId ?? this.requestContextService.getWorkBranchId(),
             accYear: dto.accYear ?? null,
             docId: dto.docId ?? null,
             userId: this.requestContextService.getUserId(),
@@ -151,6 +152,10 @@ let PrintRenderController = class PrintRenderController {
         response.setHeader('X-Print-Pages', String(outcome.pageCount));
         response.setHeader('X-Print-Copies', String(outcome.copies));
         response.setHeader('X-Print-Warnings', String(outcome.warnings.length));
+        const texts = (0, print_warning_header_1.warningTextsHeader)(outcome);
+        if (texts) {
+            response.setHeader(print_warning_header_1.WARNING_TEXTS_HEADER, texts);
+        }
         response.setHeader('Cache-Control', 'no-store');
         response.end(outcome.bytes);
     }

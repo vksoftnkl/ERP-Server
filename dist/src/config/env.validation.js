@@ -41,6 +41,12 @@ exports.envValidationSchema = Joi.object({
     })
         .allow('')
         .optional(),
+    DATABASE_AI_URL: Joi.string()
+        .uri({
+        scheme: ['postgres', 'postgresql'],
+    })
+        .allow('')
+        .optional(),
     DB_HOST: Joi.string().default('localhost'),
     DB_PORT: Joi.number().port().default(5432),
     DB_USER: Joi.string().default('erp_app'),
@@ -101,5 +107,11 @@ exports.envValidationSchema = Joi.object({
     REDIS_DB: Joi.number().integer().min(0).default(0),
     REDIS_TLS: Joi.boolean().default(false),
     REDIS_CONNECT_TIMEOUT_MS: Joi.number().integer().min(100).default(5000),
+    SERVER_ROLE: Joi.string().allow('').optional(),
+    CLOCK_INTERNET_URL: Joi.string().allow('').optional(),
+    ANTHROPIC_API_KEY: Joi.string().allow('').optional(),
+    AI_MODEL: Joi.string().allow('').optional(),
+    AI_TIMEOUT_MS: Joi.number().integer().min(5000).max(600000).empty('').optional(),
+    AI_ALLOW_FAKE: Joi.boolean().empty('').optional(),
 });
 //# sourceMappingURL=env.validation.js.map

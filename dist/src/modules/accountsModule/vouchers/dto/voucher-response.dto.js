@@ -16,6 +16,7 @@ class VoucherErrorDetailDto {
     message;
     code;
     line;
+    params;
 }
 exports.VoucherErrorDetailDto = VoucherErrorDetailDto;
 __decorate([
@@ -34,6 +35,16 @@ __decorate([
     (0, swagger_1.ApiProperty)({ required: false }),
     __metadata("design:type", Number)
 ], VoucherErrorDetailDto.prototype, "line", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        required: false,
+        type: Object,
+        additionalProperties: { type: 'string' },
+        example: { party: 'Ravi Traders' },
+        description: 'Values for the wording placeholders, e.g. {party}',
+    }),
+    __metadata("design:type", Object)
+], VoucherErrorDetailDto.prototype, "params", void 0);
 class VoucherErrorResponseDto {
     success;
     message;

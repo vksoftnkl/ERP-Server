@@ -20,7 +20,7 @@ const till_event_service_1 = require("../../till/services/till-event.service");
 const till_enum_1 = require("../../till/types/till-enum");
 const receipt_guards_1 = require("../receipt/receipt.guards");
 const voucher_derive_1 = require("../vouchers/voucher-derive");
-const settlement_format_1 = require("./settlement-format");
+const business_day_1 = require("../../txn-date/business-day");
 const tender_settlement_errors_1 = require("./tender-settlement-errors");
 const tender_settlement_service_1 = require("./tender-settlement.service");
 const tender_settlement_enum_1 = require("./types/tender-settlement-enum");
@@ -54,7 +54,7 @@ let TenderSettlementExceptionService = class TenderSettlementExceptionService {
             await this.requireReason(tx, head.asiCompanyId, dto.reasonId);
             const gross = new client_1.Prisma.Decimal(line.aslGrossAmount);
             const suspense = await this.settlement.roleLedger(tx, tender_settlement_enum_1.SettlementRole.TENDER_SUSPENSE, head);
-            const today = (0, settlement_format_1.istDate)(new Date());
+            const today = await (0, business_day_1.businessTodayFor)(tx, { companyId: head.asiCompanyId, branchId: head.asiBranchId });
             let row = null;
             let creditLedger = null;
             if (dto.resolution === tender_settlement_enum_1.SettlementResolution.LINKED) {
@@ -204,7 +204,7 @@ let TenderSettlementExceptionService = class TenderSettlementExceptionService {
                 : dto.treatment === tender_settlement_enum_1.WriteOffTreatment.LOSS
                     ? await this.settlement.roleLedger(tx, tender_settlement_enum_1.SettlementRole.WRITE_OFF, scope)
                     : await this.recoveryLedger(tx, dto.companyId, dto.recoveryLedgerId ?? null);
-            const today = (0, settlement_format_1.istDate)(new Date());
+            const today = await (0, business_day_1.businessTodayFor)(tx, { companyId: dto.companyId, branchId: dto.branchId });
             const accYear = (0, voucher_derive_1.accYearOfDate)(today);
             let voucher = null;
             if (debitLedger !== creditLedger) {

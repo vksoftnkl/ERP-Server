@@ -579,7 +579,7 @@ class SaleReturnBillReader {
       SELECT fy_year_name AS y FROM public.fiscal_years
        WHERE comp_id = ${companyId}::uuid AND is_deleted = false
          AND fy_year_name = ANY(${want}::text[])
-         AND (fy_status <> 'OPEN' OR (fy_lock_date IS NOT NULL AND fy_lock_date <= CURRENT_DATE))`;
+         AND fy_status <> 'OPEN'`;
         return new Set(rows.map((r) => String(r.y).trim()));
     }
     async customerBalance(c, companyId, partyId) {

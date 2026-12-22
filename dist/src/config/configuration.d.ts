@@ -19,6 +19,7 @@ declare const _default: () => {
     database: {
         url: string;
         readOnlyUrl: string;
+        aiUrl: string;
         host: string;
         port: number;
         username: string;
@@ -49,11 +50,23 @@ declare const _default: () => {
         tls: boolean;
         connectTimeoutMs: number;
     };
+    server: {
+        role: import("../modules/clock/server-role").ServerRole;
+    };
+    clock: {
+        internetUrl: string;
+    };
     cloudSync: {
         enabled: boolean;
         url: string;
         intervalSeconds: number;
         batchSize: number;
+    };
+    ai: {
+        apiKey: string;
+        model: string;
+        timeoutMs: number;
+        allowFake: boolean;
     };
 };
 export default _default;

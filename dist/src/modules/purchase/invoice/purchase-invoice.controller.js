@@ -89,7 +89,8 @@ exports.PurchaseInvoiceController = PurchaseInvoiceController;
 __decorate([
     (0, common_1.Post)('save'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Save a purchase invoice draft; header.post = true saves and posts in one transaction (stock in, books, bill-wise, shortage).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Save a purchase invoice draft; header.post = true saves and posts in one transaction (stock in, books, bill-wise, shortage).',
+        description: 'Txn date rule (P2-2): 422 with every date refusal in errors[] { field, code, message, params, rule? } on EVERY save, the draft included (owner PE-A12), before anything else — field header.docDate: TXN_YEAR_NOT_SET_UP, VCH_YEAR_CLOSED, TXN_DATE_OUTSIDE_YEAR (rule BOOKS_BEGIN), TXN_DATE_FUTURE, TXN_DATE_BOOKS_LOCKED, TXN_DATE_NO_RIGHT, TXN_DATE_BEYOND_USER_DAYS, TXN_CLOCK_BEHIND_LAST_ENTRY, TXN_DATE_BEFORE_SOURCE (params date, sourceLabel GRN, sourceRef, sourceDate: dated before the latest GRN its lines bill; a bill from a PO only is not judged); TXN_PARTY_DATE_AFTER_DOC on header.supplierInvDate / header.goodsReceivedOn / header.ewbDate / header.transport.lrDate / lines.{i}.allocs.{k}.mfgDate (direct lines; header.transport omitted on a re-save = the stored LR date). A party date may be the IST calendar day between midnight and the cut-off on a bill dated the business day. A re-saved draft is locked and judged under its stored company / branch.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [save_purchase_invoice_dto_1.SavePurchaseInvoiceDto]),
@@ -98,7 +99,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('validate'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'The server calculation of a bill (lines, charges, ITC, short, landed cost, net payable) — nothing is written. Also the WARN / REFUSE strip (warnings[], refusals[]: code, level, lineNo, field, message, needsRight), the per-line check{} and the derived header (bill from, place of supply, reverse charge, agent, due dates).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'The server calculation of a bill (lines, charges, ITC, short, landed cost, net payable) — nothing is written. Also the WARN / REFUSE strip (warnings[], refusals[]: code, level, lineNo, field, message, needsRight), the per-line check{} and the derived header (bill from, place of supply, reverse charge, agent, due dates).',
+        description: 'Txn date rule (P2-2): the date refusals of a save are listed in refusals[] (level REFUSE, field, params, rule?), never thrown — the codes and fields of /save; first, after PUR_DOC_OTHER_BRANCH (owner 16-12 A: header.piId naming a bill stored in another company / branch; field request, lineNo null, params doc, branch — the save refuses it 409).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [save_purchase_invoice_dto_1.SavePurchaseInvoiceDto]),
@@ -107,7 +109,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('post'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Post a saved draft. overrideWarnings (Override right on menu 24) posts past the WARN items that need it — PUR_RATE_ABOVE_PO: no payment hold — and logs it (WARN_OVERRIDE).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Post a saved draft. overrideWarnings (Override right on menu 24) posts past the WARN items that need it — PUR_RATE_ABOVE_PO: no payment hold — and logs it (WARN_OVERRIDE).',
+        description: 'Txn date rule (P2-2): the STORED draft is locked (FOR UPDATE) and judged as a new document — its doc date (header.docDate codes of /save), its GRNs (TXN_DATE_BEFORE_SOURCE) and its stored supplier invoice / goods received / e-way bill / LR / mfg dates (TXN_PARTY_DATE_AFTER_DOC) — one 422 before anything.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [save_purchase_invoice_dto_1.PostPurchaseInvoiceDto]),
@@ -162,7 +165,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('cancel'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Cancel a posted bill nothing has paid or adjusted: stock out, voucher reversed, bill-wise and shortage rows withdrawn.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Cancel a posted bill nothing has paid or adjusted: stock out, voucher reversed, bill-wise and shortage rows withdrawn.',
+        description: 'Txn date rule (P2-2): reversed on its own date — 422 field header.docDate TXN_DATE_BOOKS_LOCKED rule CHANGE when that day is in locked books, VCH_YEAR_CLOSED when its year is not OPEN. No Change date right needed.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [save_purchase_invoice_dto_1.CancelPurchaseInvoiceDto]),

@@ -20,6 +20,14 @@ const api_version_1 = require("../../../common/constants/api-version");
 const http_error_response_dto_1 = require("../../../common/dto/http-error-response.dto");
 const ledger_statement_service_1 = require("./ledger-statement.service");
 const ledger_statement_query_dto_1 = require("./dto/ledger-statement-query.dto");
+const TYPES_NOTE = ' voucherTypeIds ("3,12,24") hides the rows of other types AFTER the running balance is ' +
+    'taken: hiddenRows counts them, shownTotals sums the shown rows over every page. An id ' +
+    'accounts.acc_voucher_types does not have → 422 VOUCHER_TYPE_UNKNOWN. Each row also carries ' +
+    'mainLedger + moreLedgers ("Sales Account +2") and open {voucherId, accYear, branchId, ' +
+    'baseTypeCode, baseMenuId, baseInRegister, src} — a REVERSAL row opens the voucher it reverses. ' +
+    '2026-12-16 (SF-1): a REVERSAL row is filtered, counted and grouped under the type of the ' +
+    'voucher it reverses (row key filterTypeId), so a cancelled pair shows or hides together; ' +
+    'voucherTypeId stays the row’s own type.';
 const SCOPE_NOTE = 'Counts POSTED **and** CANCELLED vouchers (a cancel keeps the original’s legs and posts a ' +
     'POSTED mirror — the pair nets to zero); DRAFT never. branchId absent = All branches (every ' +
     'opening set + every branch’s legs). Amounts are strings with two decimals; sides are DR / CR. ' +
@@ -66,8 +74,12 @@ __decorate([
     (0, swagger_1.ApiOperation)({
         summary: 'The ledger picker (search-as-you-type, PgUp / PgDn within a group)',
         description: 'Ledgers of the company plus the shared ones (led_company_id IS NULL), sorted by name. ' +
-            '`search` matches name, alias, short name, GSTIN or phone.',
+            '`search` matches name, alias, short name, GSTIN, phone or customer code. Each item has ' +
+            'code / area (customers only) and mobile; withBalance=true (needs accYear, else 400 ' +
+            'YEAR_UNKNOWN) adds balance {amount, side}: the year’s opening set of every branch plus ' +
+            'the legs dated up to min(today IST, year end).',
     }),
+    (0, swagger_1.ApiBadRequestResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto, description: 'YEAR_UNKNOWN' }),
     __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [ledger_statement_query_dto_1.LedgerStatementLedgersDto]),
@@ -82,6 +94,11 @@ __decorate([
         description: 'Opening at fromDate, gross debit / credit in the period with voucher counts, closing at ' +
             'toDate, cancelled pairs inside the period, and openingNote = COMPANY_LEVEL_ONLY when a ' +
             'branch is picked but the ledger was opened at company level only. ' +
+            'ledger also carries code, area, groupParentName, whatsappNo, waLang (en / ta), waOff; ' +
+            'the payload closingPctOfLimit (string, null without a limit or on a credit closing), ' +
+            'bills (the PENDING BILLS tile as on toDate from Party Outstanding’s SQL; null unless ' +
+            'bill by bill) and typesInPeriod [{voucherTypeId, name, short, count}] (2026-12-16: a ' +
+            'reversal row counts under the type it reverses; Reversal is no entry of its own). ' +
             SCOPE_NOTE,
     }),
     (0, swagger_1.ApiBadRequestResponse)({
@@ -103,10 +120,13 @@ __decorate([
             'DR / CR legs in the voucher (L3); the balance moves by the net. broughtForward / ' +
             'carriedForward are exact for the page. rowKind NORMAL / CANCELLED / REVERSAL; ' +
             'includeCancelled=false hides a pair only when both halves are in the range. ' +
-            'withLegs=true inlines every leg (L4). Opening / total / closing are not rows. ' +
+            'withLegs=true inlines every leg (L4). Opening / total / closing are not rows.' +
+            TYPES_NOTE +
+            ' ' +
             SCOPE_NOTE,
     }),
     (0, swagger_1.ApiBadRequestResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto }),
+    (0, swagger_1.ApiUnprocessableEntityResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto, description: 'VOUCHER_TYPE_UNKNOWN' }),
     __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [ledger_statement_query_dto_1.LedgerStatementVouchersDto]),
@@ -117,8 +137,16 @@ __decorate([
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, cache_manager_1.CacheTTL)(0),
     (0, swagger_1.ApiOperation)({
-        summary: 'Every leg of one voucher (Alt+F1 / the ▾ toggle)',
-        description: 'av_row_no order; isThisLedger marks the statement ledger’s legs; role = av_role.',
+        summary: 'Every leg of one voucher (Alt+F1 / the ▾ toggle), with the Details pane facts',
+        description: 'av_row_no order; isThisLedger marks the statement ledger’s legs; role = av_role. Also ' +
+            'head {typeName, typeShort, status, branchName, createdBy, createdAt (IST dd/MM/yyyy ' +
+            'hh:mm AM/PM), narration, dueDate}; items [{lineNo, itemName, qty, unit, rate, amount}] ' +
+            'for a sale bill / sale return / delivery challan / DC return / purchase bill / purchase ' +
+            'return ([] otherwise); bill (the bill it raises for this ledger, as of today, with ' +
+            'settledBy) or null; settles [{billNo, billDate, amount}] — both net of retracted rows. ' +
+            '2026-12-16: for a purchase-side document (PURCHASE_BILL, PURCHASE_RETURN, GRN) each ' +
+            'item’s rate and amount are null unless the caller has View on menu 24 (Purchase Entry); ' +
+            'ratesHidden (bool) and ratesHiddenReason (NO_PURCHASE_VIEW | null) say so. The legs never change.',
     }),
     __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
@@ -144,13 +172,19 @@ __decorate([
     (0, cache_manager_1.CacheTTL)(0),
     (0, swagger_1.ApiOperation)({
         summary: 'The MONTH-WISE panel / Monthly tab — every month of the fiscal year',
-        description: 'Always the whole year from fy_begin_date, months with no movement included (closing ' +
-            'carried) and future months flagged isFuture. Also what menu 144 opens (L1). ' +
+        description: 'Without fromDate / toDate: the whole year from fy_begin_date, months with no movement ' +
+            'included (closing carried) and future months flagged isFuture. Also what menu 144 opens ' +
+            '(L1). With fromDate + toDate (both or neither; RANGE_* as /header): only the months ' +
+            'touching the range, debit / credit of dates inside it, opening = the balance on ' +
+            'fromDate − 1, the last closing at toDate. voucherTypeIds narrows debit / credit only ' +
+            '(422 VOUCHER_TYPE_UNKNOWN; a REVERSAL counts under its original’s type, as /vouchers). ' +
             SCOPE_NOTE,
     }),
+    (0, swagger_1.ApiBadRequestResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto }),
+    (0, swagger_1.ApiUnprocessableEntityResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto, description: 'VOUCHER_TYPE_UNKNOWN' }),
     __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [ledger_statement_query_dto_1.LedgerStatementScopeDto]),
+    __metadata("design:paramtypes", [ledger_statement_query_dto_1.LedgerStatementMonthlyDto]),
     __metadata("design:returntype", Promise)
 ], LedgerStatementController.prototype, "monthly", null);
 __decorate([
@@ -160,10 +194,15 @@ __decorate([
     (0, swagger_1.ApiOperation)({
         summary: 'Header + every row, for the client to print / PDF / Excel / WhatsApp',
         description: 'The /vouchers rows unpaged, with the /header panels. Capped at 20,000 rows — beyond ' +
-            'that 422 RANGE_TOO_LARGE with the count. Data only: nothing is rendered or sent. ' +
+            'that 422 RANGE_TOO_LARGE with the count. Data only: nothing is rendered or sent.' +
+            TYPES_NOTE +
+            ' ' +
             SCOPE_NOTE,
     }),
-    (0, swagger_1.ApiUnprocessableEntityResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto, description: 'RANGE_TOO_LARGE' }),
+    (0, swagger_1.ApiUnprocessableEntityResponse)({
+        type: http_error_response_dto_1.HttpErrorResponseDto,
+        description: 'RANGE_TOO_LARGE, VOUCHER_TYPE_UNKNOWN',
+    }),
     __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [ledger_statement_query_dto_1.LedgerStatementExportDto]),

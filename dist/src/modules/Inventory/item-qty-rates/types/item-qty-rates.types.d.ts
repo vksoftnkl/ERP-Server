@@ -15,6 +15,7 @@ export interface QtyRatesItem {
     inclTax: boolean;
     hasCess: boolean;
     plainStock: boolean;
+    trackMrp: boolean;
     trackedAs: string;
     leftOutReason: Exclude<LeftOutReason, 'NO_PRICE_ROW'> | null;
 }
@@ -42,6 +43,7 @@ export interface QtyRatesUnit {
     uomId: string;
     unitName: string | null;
     unitSlno: number;
+    unitDecimals: number;
     parentUomId: string | null;
     parentUnitName: string | null;
     unitsPerParent: number | null;
@@ -59,6 +61,7 @@ export interface QtyRatesUnit {
     stockAvg: number | null;
     rowCost: number | null;
     rowCostWot: number | null;
+    stockCost: number | null;
     cardCost: number;
     profitType: string | null;
     roundOff: number;
@@ -68,6 +71,9 @@ export interface QtyRatesUnit {
     mrpEditable: boolean;
     scheduledFrom: string | null;
 }
+export type QtyRatesSlab = ItemQtyPricePayload & {
+    iqp_other_company: boolean;
+};
 export interface QtyRatesView {
     item: QtyRatesItem;
     rights: QtyRatesRights;
@@ -75,7 +81,7 @@ export interface QtyRatesView {
     today: string;
     levels: QtyRatesLevel[];
     units: QtyRatesUnit[];
-    slabs: ItemQtyPricePayload[];
+    slabs: QtyRatesSlab[];
 }
 export type QtyRatesProblemSource = 'CARD' | 'SLAB';
 export type QtyRatesSeverity = 'REFUSE' | 'ASK' | 'INFO';
@@ -97,7 +103,7 @@ export interface QtyRatesProblem {
 export interface QtyRatesSaveResult {
     needsConfirm: boolean;
     rates: SellingPriceSaveResult | null;
-    slabs: ItemQtyPricePayload[];
+    slabs: QtyRatesSlab[];
     deletedSlabIds: string[];
     problems: QtyRatesProblem[];
     belowCostPolicy: BelowCostPolicy;

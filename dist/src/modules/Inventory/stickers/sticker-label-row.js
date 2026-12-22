@@ -1,9 +1,19 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.labelRunBinds = labelRunBinds;
 exports.labelRow = labelRow;
 const sticker_label_provider_1 = require("../../settings/print-render/data/providers/sticker-label.provider");
 const sticker_rules_1 = require("./sticker.rules");
-function labelRow(line, shop, job, doc = null) {
+function labelRunBinds(line, priceLevel) {
+    return {
+        itemId: line.itemId ?? null,
+        unitId: line.unitId ?? null,
+        lotId: line.lotId ?? null,
+        batchNo: line.batchNo ?? null,
+        priceLevel: priceLevel ?? null,
+    };
+}
+function labelRow(line, shop, job, doc = null, pack = null) {
     return {
         ...(0, sticker_label_provider_1.blankLabelRow)(),
         item_name: line.itemName,
@@ -37,6 +47,7 @@ function labelRow(line, shop, job, doc = null) {
         doc_no: doc?.docNo ?? null,
         doc_date: doc?.docDate ?? null,
         supplier_code: line.supplierCode ?? null,
+        ...(pack ?? {}),
     };
 }
 //# sourceMappingURL=sticker-label-row.js.map

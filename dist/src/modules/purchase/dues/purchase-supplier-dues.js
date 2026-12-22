@@ -142,13 +142,13 @@ __decorate([
     __metadata("design:type", String)
 ], DuesSettleDto.prototype, "cnDate", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ description: 'The settlement date (default today).' }),
+    (0, swagger_1.ApiPropertyOptional)({ description: 'The settlement date (default the shop\'s business day; txn date rule P2-2).' }),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsDateString)(),
     __metadata("design:type", String)
 ], DuesSettleDto.prototype, "docDate", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ description: 'The settlement\'s own year (default the row\'s).' }),
+    (0, swagger_1.ApiPropertyOptional)({ description: 'The settlement\'s own year (default the year holding docDate; P2-2 Q2).' }),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.MaxLength)(9),
@@ -373,7 +373,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('settle'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Settle one or several claim rows in one call — return claims (rows[].returnItemId) and shortage claims on a transporter / insurer (rows[].shortageCloseId): CREDIT (CN / ADJUST, + writeOffRest), SHORT_SETTLED or REJECTED. Cash comes through a Receipt. dryRun = "What Settle writes" (voucher legs), nothing written. Post on menu 297 (View for dryRun).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Settle one or several claim rows in one call — return claims (rows[].returnItemId) and shortage claims on a transporter / insurer (rows[].shortageCloseId): CREDIT (CN / ADJUST, + writeOffRest), SHORT_SETTLED or REJECTED. Cash comes through a Receipt. dryRun = "What Settle writes" (voucher legs), nothing written. Post on menu 297 (View for dryRun).',
+        description: 'Txn date rule (P2-2): every row is judged as the claim settle routes judge it, dryRun too — docDate default the business day, settleAccYear default the year holding it; 422 field docDate (TXN_DATE_* / VCH_YEAR_CLOSED), cnDate after today → TXN_PARTY_DATE_FUTURE (field cnDate).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [DuesSettleDto]),
@@ -382,7 +383,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('settle-undo'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Undo one settlement (claims[].lastAction.settlementId) of a return claim or a shortage claim: a reversal row, a reversing voucher, the bill-wise credit withdrawn, the claim open again. Cancel on menu 297.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Undo one settlement (claims[].lastAction.settlementId) of a return claim or a shortage claim: a reversal row, a reversing voucher, the bill-wise credit withdrawn, the claim open again. Cancel on menu 297.',
+        description: 'Txn date rule (P2-2, owner Q1): judged as a CANCEL on the ORIGINAL settlement date — 422 field docDate TXN_DATE_BOOKS_LOCKED rule CHANGE / VCH_YEAR_CLOSED; the undo row is dated the business day.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [DuesSettleUndoDto]),

@@ -17,6 +17,7 @@ export declare class SaveBillItemDto {
     sbiSrcItemId?: string | null;
     sbiBucket?: string;
     sbiLotId?: string | null;
+    sbiQtyPriceId?: string | null;
     sbiPromoUsageId?: string | null;
     sbiCogsAmt?: string | number | null;
     sbiItemId: string;

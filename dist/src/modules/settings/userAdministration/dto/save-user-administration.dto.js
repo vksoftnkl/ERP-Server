@@ -148,6 +148,7 @@ class SaveUserAdministrationDto {
     usrEditEntry;
     usrEditRate;
     usrMaxDiscPerc;
+    usrBackDateDays;
     usrDesktopLogin;
     usrWebLogin;
     usrMobileLogin;
@@ -304,6 +305,19 @@ __decorate([
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", Object)
 ], SaveUserAdministrationDto.prototype, "usrMaxDiscPerc", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        type: Number,
+        nullable: true,
+        example: 3,
+        description: '"Back date days", read only with usrEditDate ("Change date"): at most this many days before ' +
+            'today. A whole number 0 to 999 (a number or a digit string); null or "" = no day limit. Omit ' +
+            'the key to keep the stored value. Saved as null whenever the tick is off. ' +
+            '400 USER_BACK_DATE_DAYS_INVALID otherwise.',
+    }),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", Object)
+], SaveUserAdministrationDto.prototype, "usrBackDateDays", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)(),
     (0, dtoDecorators_1.OptionalBoolean)(),

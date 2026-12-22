@@ -76,6 +76,7 @@ export interface LineNormal {
         splQty: Dec;
     }>;
     sourceLevel: number | null;
+    priorSlabRates?: Dec[];
 }
 export interface ChargeMasterRule {
     autoApply: boolean;
@@ -91,11 +92,12 @@ export interface LockRefusal {
 }
 export declare function lineDiscountBase(line: LockLine, discAlterBase: boolean): Dec;
 export declare function priorOf(line: LockLine, prior: readonly LockLine[]): LockLine | null;
+export declare function rateKeptOnNewQty(line: LockLine, prior: LockLine | null): boolean;
 export declare function linesNeedingNormal(user: RateLockUser, input: LockInput, allowedLevels?: ReadonlySet<number>): number[];
 export declare function judgeRateDiscount(user: RateLockUser, input: LockInput, normals: ReadonlyMap<number, LineNormal | null>, chargeRules: ReadonlyMap<string, ChargeMasterRule>, allowedLevels?: ReadonlySet<number>, sourceCharges?: ReadonlyMap<string, Dec>): LockRefusal[];
 export type LockClient = SaleLinePriceClient & Pick<Prisma.TransactionClient, 'userMaster' | 'chargeMaster' | 'customer' | 'transactionChargeDetail'>;
 export declare function readRateLockUser(client: Pick<Prisma.TransactionClient, 'userMaster'>, usrId: string | null | undefined): Promise<RateLockUser | null>;
-export declare function readLineNormals(client: LockClient, header: LockHeader, lines: readonly LockLine[], indexes: readonly number[], qtyPriceSetting?: QtyPriceSettingReader): Promise<Map<number, LineNormal | null>>;
+export declare function readLineNormals(client: LockClient, header: LockHeader, lines: readonly LockLine[], indexes: readonly number[], qtyPriceSetting?: QtyPriceSettingReader, priorLines?: readonly LockLine[]): Promise<Map<number, LineNormal | null>>;
 export interface LockOptions {
     qtyPriceSetting?: QtyPriceSettingReader;
     defaultPriceLevel?: (header: LockHeader) => Promise<number | null>;

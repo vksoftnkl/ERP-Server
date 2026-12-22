@@ -38,7 +38,7 @@ export interface EffectiveLabelSheet {
 }
 export declare function hasLabelSheet(sheet: EffectiveLabelSheet): boolean;
 export declare function collectLabelSheetErrors(version: Pick<EffectiveVersion, 'ptvPaperCode' | 'ptvEngine'> & EffectiveLabelSheet, isLabelPurpose: boolean, path?: string): PrintTemplateErrorDetail[];
-export declare function collectLabelBodyErrors(body: string, datasets: readonly Pick<EffectiveDataset, 'ptdRole' | 'ptdSourceKind' | 'ptdProviderCode'>[], path?: string): PrintTemplateErrorDetail[];
+export declare function collectLabelBodyErrors(body: string, datasets: readonly (Pick<EffectiveDataset, 'ptdRole' | 'ptdSourceKind' | 'ptdProviderCode'> & Partial<Pick<EffectiveDataset, 'ptdName'>>)[], path?: string): PrintTemplateErrorDetail[];
 export interface EffectiveDataset {
     ptdRole: string;
     ptdDatasetNo: number;

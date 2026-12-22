@@ -1,4 +1,4 @@
-export type StatutoryValueType = 'AMOUNT' | 'PERCENT' | 'DAYS' | 'HOURS' | 'KM' | 'BOOL' | 'TEXT';
+export type StatutoryValueType = 'AMOUNT' | 'PERCENT' | 'DAYS' | 'HOURS' | 'KM' | 'BOOL' | 'TEXT' | 'MM' | 'QTY';
 export type StatutoryEnforce = 'WARN' | 'REFUSE' | 'INFO';
 export type StatutoryAppliesTo = 'ALL' | 'INTRA_STATE' | 'INTER_STATE' | 'B2B' | 'B2C' | (string & {});
 export type AatoClass = 'LE_1_5CR' | 'LE_5CR' | 'LE_10CR' | 'GT_10CR';
@@ -33,6 +33,9 @@ export declare const STATUTORY_CODES: {
     readonly HSN_DIGITS: "HSN_DIGITS";
     readonly CREDIT_NOTE_CUTOFF: "CREDIT_NOTE_CUTOFF";
     readonly DC_RETURN_WINDOW_DAYS: "DC_RETURN_WINDOW_DAYS";
+    readonly FSSAI_DATE_DDMMYY_MAX_DAYS: "FSSAI_DATE_DDMMYY_MAX_DAYS";
+    readonly LM_UNIT_PRICE_SMALL_MAX: "LM_UNIT_PRICE_SMALL_MAX";
+    readonly LM_NETQTY_MIN_HEIGHT: "LM_NETQTY_MIN_HEIGHT";
 };
 export type StatutoryCode = (typeof STATUTORY_CODES)[keyof typeof STATUTORY_CODES];
 export type CancelWindowKind = 'IRN' | 'EWAYBILL';

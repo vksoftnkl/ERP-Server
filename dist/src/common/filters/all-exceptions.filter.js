@@ -11,6 +11,7 @@ exports.AllExceptionsFilter = void 0;
 const common_1 = require("@nestjs/common");
 const house_validation_1 = require("../validation/house-validation");
 const error_wording_1 = require("../error-wording/error-wording");
+const server_error_sink_1 = require("../bug-capture/server-error-sink");
 let AllExceptionsFilter = AllExceptionsFilter_1 = class AllExceptionsFilter {
     logger = new common_1.Logger(AllExceptionsFilter_1.name);
     catch(exception, host) {
@@ -21,6 +22,12 @@ let AllExceptionsFilter = AllExceptionsFilter_1 = class AllExceptionsFilter {
         const message = exception instanceof common_1.HttpException ? exception.getResponse() : 'Internal server error';
         if (statusCode >= 500) {
             this.logger.error(`${request.method} ${request.url}`, exception instanceof Error ? exception.stack : JSON.stringify(exception));
+            (0, server_error_sink_1.reportServerError)({
+                exception,
+                request,
+                statusCode,
+                code: (0, server_error_sink_1.houseErrorCodeOf)(message) ?? 'INTERNAL_ERROR',
+            });
         }
         if (isHouseErrorBody(message)) {
             response.status(statusCode).json({

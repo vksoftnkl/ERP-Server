@@ -11,6 +11,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.BillBandService = void 0;
 const common_1 = require("@nestjs/common");
+const business_day_1 = require("../../txn-date/business-day");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const txn_status_log_helper_1 = require("../../../common/txn-status-log/txn-status-log.helper");
@@ -134,7 +135,8 @@ let BillBandService = class BillBandService {
         }
     }
     async assertDayOpen(tx, bill) {
-        const d = (0, sales_doc_utils_1.isoDate)(bill.sbBillDate) ?? (0, sales_doc_utils_1.isoToday)();
+        const d = (0, sales_doc_utils_1.isoDate)(bill.sbBillDate) ??
+            (await (0, business_day_1.businessTodayFor)(tx, { companyId: bill.sbCompanyId, branchId: bill.sbBranchId }));
         if (await (0, sales_guards_1.loadDayClosed)(tx, bill.sbCompanyId, bill.sbBranchId, d)) {
             (0, sales_errors_1.throwSalesLocked)(`The books for ${d} are closed at this branch`, posting_types_1.SALES_ERROR_CODES.DAY_CLOSED, 'sbBillDate');
         }

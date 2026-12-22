@@ -35,6 +35,7 @@ const price_master_writer_service_1 = require("../../Inventory/item-price-log/pr
 const price_change_log_types_1 = require("../../Inventory/item-price-log/types/price-change-log.types");
 const rights_1 = require("../../../common/posting/rights");
 const error_wording_1 = require("../../../common/error-wording/error-wording");
+const auth_error_codes_1 = require("../../auth/types/auth-error-codes");
 const PRICE_VERDICT_CODES = {
     ABOVE_MRP: stock_error_codes_1.StockErrorCode.PRICE_ABOVE_MRP,
     BELOW_MIN: stock_error_codes_1.StockErrorCode.PRICE_BELOW_MIN,
@@ -89,6 +90,8 @@ let SellingPriceBulkService = class SellingPriceBulkService {
     }
     async listPriceLines(queryDto) {
         await this.assertCanEditPrices();
+        this.assertCompanyAllowed(queryDto.companyId);
+        await this.assertBranchOfCompany(queryDto.companyId, queryDto.branchId);
         await this.assertBranchAllowed(queryDto.branchId);
         const limit = Math.min(queryDto.limit ?? list_selling_price_query_dto_1.DEFAULT_PRICE_GRID_LIMIT, list_selling_price_query_dto_1.MAX_PRICE_GRID_LIMIT);
         const offset = Math.max(queryDto.offset ?? 0, 0);
@@ -181,18 +184,22 @@ let SellingPriceBulkService = class SellingPriceBulkService {
     }
     async listBuckets(itemId, queryDto) {
         await this.assertCanEditPrices();
+        this.assertCompanyAllowed(queryDto.companyId);
+        await this.assertBranchOfCompany(queryDto.companyId, queryDto.branchId);
         await this.assertBranchAllowed(queryDto.branchId);
         const records = await this.gateway.listBuckets(itemId, queryDto.companyId, queryDto.branchId);
         return this.toGridRows(records, 0);
     }
     async saveBulk(dto, purchase) {
         await this.assertCanEditPrices();
+        this.assertCompanyAllowed(dto.companyId);
+        await this.assertBranchOfCompany(dto.companyId, dto.branchId);
         await this.assertBranchAllowed(dto.branchId);
         this.assertScopeAllowed(dto.scope ?? 'BRANCH');
         this.assertRowScopesAllowed(dto.rows);
         const via = dto.originMenuId ? await this.describeOriginMenu(dto.originMenuId) : null;
         const confirmed = dto.confirmed === true;
-        const policy = await this.resolveBelowCostPolicy(dto);
+        const { policy, skipMrp } = await this.resolveSavePolicy(dto);
         const actor = (0, module_service_utils_1.resolveActor)(dto.userId, this.requestContext.getUserId());
         return this.prisma.$transaction(async (tx) => {
             if (purchase?.beforePrepare) {
@@ -202,6 +209,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
                 actor,
                 policy,
                 keepLineCost: true,
+                menu30Rules: { skipMrp },
                 ...(purchase?.ownCostOnly ? { ownCostOnly: purchase.ownCostOnly } : {}),
             });
             if (purchase) {
@@ -257,6 +265,9 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             salePrice: row.salePrice ?? null,
         })), dto.companyId, dto.branchId, scheduledFrom, taxRates);
         this.assertUnitsBelong(dto.rows, costs);
+        if (ctx.menu30Rules) {
+            await this.assertLevelsPriced(tx, dto.rows, costs);
+        }
         const candidates = dto.rows.map((row, index) => this.toCandidate(row, index, dto.companyId, ctx.actor, taxRates, costs[index], ctx));
         const resolutions = dto.rows.map((row) => (0, selling_price_scope_helper_1.resolveTargetScope)(row.scope ?? dto.scope ?? 'BRANCH', this.rowScopeOf(row), dto.branchId));
         this.assertOneRowPerBucket(candidates, resolutions);
@@ -287,8 +298,11 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             problems.push(...this.gateway.branchProblems(chainAt.map((index) => candidates[index]), branches, { activeLevels, levelNames }));
         }
         const blocking = problems.filter((problem) => !selling_price_bulk_types_1.CONFIRMABLE_VERDICTS.includes(problem.verdict));
-        if (blocking.length) {
-            this.throwProblems(blocking, 'These prices cannot be saved');
+        const aboveLineMrp = ctx.menu30Rules && !ctx.menu30Rules.skipMrp
+            ? this.aboveLineMrp(dto.rows, candidates, costs, { activeLevels, levelNames })
+            : [];
+        if (blocking.length || aboveLineMrp.length) {
+            this.throwProblems(blocking, 'These prices cannot be saved', aboveLineMrp);
         }
         const belowCost = problems.filter((problem) => problem.verdict === 'BELOW_COST');
         if (belowCost.length && (0, below_cost_policy_helper_1.resolveBelowCostAction)(ctx.policy, false) === 'ABORT') {
@@ -420,6 +434,8 @@ let SellingPriceBulkService = class SellingPriceBulkService {
     }
     async listSchedule(queryDto) {
         await this.assertCanEditPrices();
+        this.assertCompanyAllowed(queryDto.companyId);
+        await this.assertBranchOfCompany(queryDto.companyId, queryDto.branchId);
         await this.assertBranchAllowed(queryDto.branchId);
         const records = await this.gateway.listScheduled(queryDto.companyId, queryDto.branchId, queryDto.itemId);
         const taxByDay = new Map();
@@ -443,11 +459,21 @@ let SellingPriceBulkService = class SellingPriceBulkService {
     }
     async cancelSchedule(ipmId) {
         await this.assertCanEditPrices();
+        this.assertCompanyAllowed(null);
+        const work = this.requestContext.getCompanyId();
         const actor = (0, module_service_utils_1.resolveActor)(undefined, this.requestContext.getUserId());
         return this.prisma.$transaction(async (tx) => {
+            const notFound = () => (0, module_service_utils_1.throwStockNotFound)('Scheduled price not found', 'ipmId', `No live price row ${ipmId}.`, stock_error_codes_1.StockErrorCode.PRICE_SCHEDULE_NOT_FOUND);
+            const owner = await this.gateway.scheduledRowOwner(tx, ipmId);
+            if (!owner ||
+                owner.isDeleted ||
+                (owner.companyId !== null && owner.companyId.toLowerCase() !== work.toLowerCase()) ||
+                (owner.branchId !== null && !(await this.gateway.branchOfCompany(tx, work, owner.branchId)))) {
+                notFound();
+            }
             const row = await this.gateway.lockScheduledRow(tx, ipmId);
             if (!row || row.isDeleted) {
-                (0, module_service_utils_1.throwStockNotFound)('Scheduled price not found', 'ipmId', `No live price row ${ipmId}.`, stock_error_codes_1.StockErrorCode.PRICE_SCHEDULE_NOT_FOUND);
+                notFound();
             }
             if (row.started) {
                 (0, module_service_utils_1.throwStockConflict)('This price is already in force', [
@@ -623,7 +649,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             },
         ]);
     }
-    assertRowScopesAllowed(rows) {
+    assertRowScopesAllowed(rows, fieldOf = (lineNo) => `rows.${lineNo}.scope`) {
         if ((0, selling_price_bulk_types_1.isHqUserType)(this.requestContext.getUserType())) {
             return;
         }
@@ -634,7 +660,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             return;
         }
         (0, module_service_utils_1.throwStockForbidden)('These prices cannot be saved', wrong.map(({ row, index }) => ({
-            field: `rows.${row.lineNo ?? index + 1}.scope`,
+            field: fieldOf(row.lineNo ?? index + 1, index),
             code: stock_error_codes_1.StockErrorCode.PRICE_CHAIN_HQ_ONLY,
             message: `Line ${row.lineNo ?? index + 1}: only an HQ user may save prices for all branches. ` +
                 "Save it as this branch's own line instead.",
@@ -657,6 +683,189 @@ let SellingPriceBulkService = class SellingPriceBulkService {
                     : 'This login has no branch of its own (no device branch, no branch on the user), so only head office may work on prices.',
             },
         ]);
+    }
+    assertCompanyAllowed(companyId, field = 'companyId') {
+        const work = this.requestContext.getCompanyId();
+        if (!work) {
+            (0, module_service_utils_1.throwStockForbidden)('This login has no company', [
+                {
+                    field: 'usrCompanyId',
+                    code: auth_error_codes_1.AuthErrorCode.COMPANY_NOT_ALLOWED,
+                    message: 'This login works in no company (no home company, and none picked at login), so it ' +
+                        'cannot see or change prices. Ask the admin to set its company.',
+                },
+            ]);
+        }
+        if (companyId === null || companyId.toLowerCase() === work.toLowerCase()) {
+            return;
+        }
+        (0, module_service_utils_1.throwStockForbidden)("Another company's prices", [
+            {
+                field,
+                code: auth_error_codes_1.AuthErrorCode.COMPANY_NOT_ALLOWED,
+                message: `Company ${companyId} is not the company this login works in (${work}): its prices ` +
+                    'cannot be seen or changed from here.',
+            },
+        ]);
+    }
+    async assertBranchOfCompany(companyId, branchId, field = 'branchId') {
+        if (!branchId || (await this.gateway.branchOfCompany(this.prisma, companyId, branchId))) {
+            return;
+        }
+        (0, module_service_utils_1.throwStockForbidden)("Another company's branch", [
+            {
+                field,
+                code: auth_error_codes_1.AuthErrorCode.BRANCH_NOT_ALLOWED,
+                message: `Branch ${branchId} is not a branch of company ${companyId}: its prices cannot be seen ` +
+                    'or changed from here.',
+            },
+        ]);
+    }
+    async assertLevelsPriced(tx, rows, costs) {
+        const empty = [];
+        const unpriced = [];
+        rows.forEach((row, index) => {
+            const levels = row.levels ?? [];
+            if (!levels.length) {
+                empty.push({ index });
+                return;
+            }
+            for (const level of levels) {
+                const price = level.price ?? null;
+                if (price === null || !(price > 0)) {
+                    unpriced.push({ index, level: level.level, price });
+                }
+            }
+        });
+        if (!empty.length && !unpriced.length) {
+            return;
+        }
+        const names = new Map((await this.gateway.priceLevels(tx)).map((level) => [level.level, level.name]));
+        const of = (index) => {
+            const n = rows[index].lineNo ?? index + 1;
+            const item = costs[index]?.itemName ?? '';
+            const unit = costs[index]?.unitName ?? '';
+            return { n, item, unit, at: `Line ${n} · ${item}${unit ? ` · ${unit}` : ''}` };
+        };
+        const errors = [
+            ...empty.map(({ index }) => {
+                const { n, item, unit, at } = of(index);
+                return {
+                    field: `rows.${n}.levels`,
+                    code: stock_error_codes_1.StockErrorCode.PRICE_NO_LEVELS,
+                    message: `${at}: no level has a price. Type a price above 0.`,
+                    lineNo: n,
+                    itemId: rows[index].itemId,
+                    uomId: rows[index].uomId,
+                    params: { n, item, unit },
+                };
+            }),
+            ...unpriced.map(({ index, level, price }) => {
+                const { n, item, unit, at } = of(index);
+                const name = names.get(level) ?? `Level ${level}`;
+                return {
+                    field: `rows.${n}.levels.${level}.price`,
+                    code: stock_error_codes_1.StockErrorCode.PRICE_ZERO,
+                    message: `${at}: the ${name} price ` +
+                        (price === null ? 'is missing' : `cannot be ${new client_1.Prisma.Decimal(price).toFixed(2)}`) +
+                        ' — type a price above 0.',
+                    lineNo: n,
+                    level,
+                    itemId: rows[index].itemId,
+                    uomId: rows[index].uomId,
+                    price,
+                    params: {
+                        n,
+                        item,
+                        unit,
+                        level: name,
+                        ...(price === null ? {} : { price: new client_1.Prisma.Decimal(price).toFixed(2) }),
+                    },
+                };
+            }),
+        ];
+        (0, module_service_utils_1.throwStockUnprocessable)('These prices cannot be saved', errors);
+    }
+    aboveLineMrp(rows, candidates, costs, opts) {
+        const errors = [];
+        candidates.forEach((candidate, index) => {
+            const cost = costs[index];
+            if (candidate.mrp !== null) {
+                return;
+            }
+            const sent = rows[index].maxPrice;
+            const own = cost.storedMaxPrice ?? null;
+            const from = sent !== undefined && sent !== null
+                ? 'SENT'
+                : (own ?? 0) > 0 || candidate.salePrice === null
+                    ? 'STORED'
+                    : 'HEADLINE';
+            const raw = from === 'SENT' ? sent : from === 'STORED' ? own : (cost.headlineMaxPrice ?? null);
+            if (raw === null || raw === undefined) {
+                return;
+            }
+            const mrp = new client_1.Prisma.Decimal(raw);
+            if (!mrp.greaterThan(0)) {
+                return;
+            }
+            const unit = cost.unitName ?? candidate.unitName ?? '';
+            const at = `Line ${candidate.lineNo} · ${candidate.itemName}${unit ? ` · ${unit}` : ''}`;
+            const itemCard = cost.trackMrp && candidate.salePrice === null && from === 'STORED';
+            const ownPrices = cost.exactLine ? cost.prices : undefined;
+            const shownMrp = new client_1.Prisma.Decimal(cost.storedMaxPrice ?? 0);
+            const mrpMoved = from === 'SENT' && !mrp.toDecimalPlaces(2).equals(shownMrp.toDecimalPlaces(2));
+            const sentLevels = new Set(candidate.levels.map((level) => level.level));
+            const judged = [
+                ...candidate.levels.map((level) => ({ level: level.level, price: level.price })),
+                ...(mrpMoved && ownPrices
+                    ? ownPrices
+                        .map((price, at0) => ({ level: at0 + 1, price }))
+                        .filter((level) => !sentLevels.has(level.level) && level.price > 0)
+                    : []),
+            ];
+            for (const level of judged) {
+                if (!opts.activeLevels.includes(level.level)) {
+                    continue;
+                }
+                const price = new client_1.Prisma.Decimal(level.price);
+                if (!price.greaterThan(mrp)) {
+                    continue;
+                }
+                const stored = ownPrices?.[level.level - 1];
+                if (!mrpMoved &&
+                    stored !== undefined &&
+                    price.toDecimalPlaces(2).equals(new client_1.Prisma.Decimal(stored).toDecimalPlaces(2))) {
+                    continue;
+                }
+                const name = opts.levelNames.get(level.level) ?? `Level ${level.level}`;
+                const above = itemCard
+                    ? `the item's MRP ${mrp.toFixed(2)} (typed on the item card)`
+                    : `the MRP ${mrp.toFixed(2)}`;
+                errors.push({
+                    field: `rows.${candidate.lineNo}.levels.${level.level}.price`,
+                    code: stock_error_codes_1.StockErrorCode.PRICE_ABOVE_MRP,
+                    rule: 'TYPED_MRP',
+                    message: `${at}: ${name} ${price.toFixed(2)} is above ${above}. Lower the price, or correct the MRP.`,
+                    lineNo: candidate.lineNo,
+                    level: level.level,
+                    itemId: candidate.itemId,
+                    uomId: candidate.uomId,
+                    price: level.price,
+                    mrp: mrp.toNumber(),
+                    mrpFrom: from,
+                    mrpMoved,
+                    params: {
+                        n: candidate.lineNo,
+                        item: candidate.itemName,
+                        unit,
+                        level: name,
+                        price: price.toFixed(2),
+                        mrp: mrp.toFixed(2),
+                    },
+                });
+            }
+        });
+        return errors;
     }
     async ownBranchId() {
         const loggedIn = this.requestContext.getBranchId();
@@ -722,6 +931,8 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             codePrefix: 'STOCK_PRICE',
             action: "remove a branch's own price (Back to all branches)",
         });
+        this.assertCompanyAllowed(dto.companyId);
+        await this.assertBranchOfCompany(dto.companyId, dto.branchId);
         await this.assertBranchAllowed(dto.branchId);
         const actor = (0, module_service_utils_1.resolveActor)(undefined, this.requestContext.getUserId());
         return this.prisma.$transaction(async (tx) => {
@@ -830,14 +1041,14 @@ let SellingPriceBulkService = class SellingPriceBulkService {
         const name = menu?.menu_name.replace(/&/g, '').trim();
         return name ? `via ${name} (menu ${menuId})` : `via menu ${menuId}`;
     }
-    async resolveBelowCostPolicy(dto) {
+    async resolveSavePolicy(dto) {
         const effective = await this.appSettingValueService.resolveEffective({
             companyId: dto.companyId,
             branchId: dto.branchId,
             deviceId: this.requestContext.getDeviceId() ?? undefined,
             userId: dto.userId ?? this.requestContext.getUserId() ?? undefined,
         });
-        return (0, below_cost_policy_helper_1.resolveBelowCostPolicy)(effective);
+        return { policy: (0, below_cost_policy_helper_1.resolveBelowCostPolicy)(effective), skipMrp: (0, below_cost_policy_helper_1.resolveSkipMrp)(effective) };
     }
     rowScopeOf(row) {
         return row.priceScope ?? null;
@@ -948,7 +1159,7 @@ let SellingPriceBulkService = class SellingPriceBulkService {
                 : {}),
             ...(row.maxPrice !== undefined && row.maxPrice !== null ? { maxPrice: row.maxPrice } : {}),
             levels: row.levels.map((level) => {
-                const value = (0, selling_price_math_helper_1.recomputeLevel)(level.level, level.price, taxPerc, costRate);
+                const value = (0, selling_price_math_helper_1.recomputeLevel)(level.level, level.price ?? 0, taxPerc, costRate);
                 const sent = level.markupPerc;
                 const keep = sent !== undefined &&
                     sent !== null &&
@@ -1028,16 +1239,16 @@ let SellingPriceBulkService = class SellingPriceBulkService {
             levels: selling_price_bulk_types_1.PRICE_LEVELS.map((level) => (0, selling_price_math_helper_1.recomputeLevel)(level, record.prices[level - 1], taxPerc, costRate)),
         };
     }
-    throwProblems(problems, message) {
-        (0, module_service_utils_1.throwStockUnprocessable)(message, problems.map((problem) => ({
-            field: `rows.${problem.lineNo}`,
-            code: PRICE_VERDICT_CODES[problem.verdict],
-            message: `Line ${problem.lineNo}: ${problem.message}`,
-            ...(problem.rule ? { rule: problem.rule } : {}),
-            ...(problem.params ? { params: problem.params } : {}),
-            ...(problem.branchId ? { branchId: problem.branchId, branchName: problem.branchName } : {}),
-            ...(problem.level !== null ? { level: problem.level } : {}),
-        })));
+    throwProblems(problems, message, extra = []) {
+        (0, module_service_utils_1.throwStockUnprocessable)(message, [...problems.map((problem) => ({
+                field: `rows.${problem.lineNo}`,
+                code: PRICE_VERDICT_CODES[problem.verdict],
+                message: `Line ${problem.lineNo}: ${problem.message}`,
+                ...(problem.rule ? { rule: problem.rule } : {}),
+                ...(problem.params ? { params: problem.params } : {}),
+                ...(problem.branchId ? { branchId: problem.branchId, branchName: problem.branchName } : {}),
+                ...(problem.level !== null ? { level: problem.level } : {}),
+            })), ...extra]);
     }
     async resolveItemTaxRates(tx, itemIds, asOf = new Date()) {
         return (0, item_tax_rate_helper_1.resolveItemTaxRates)(tx, itemIds, asOf);

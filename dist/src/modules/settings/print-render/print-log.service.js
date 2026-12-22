@@ -15,6 +15,8 @@ const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const print_render_constants_1 = require("./print-render.constants");
+const business_day_1 = require("../../txn-date/business-day");
+const till_dates_1 = require("../../till/till-dates");
 const PRINT_COUNTERS = {
     TILL_SESSION_Z: (docId, accYear) => client_1.Prisma.sql `
     UPDATE accounts.till_session SET tss_print_count = tss_print_count + 1
@@ -45,13 +47,12 @@ let PrintLogService = PrintLogService_1 = class PrintLogService {
         this.prisma = prisma;
     }
     async currentAccYear(companyId, fallback) {
+        let today = null;
         try {
-            const current = await this.prisma.fiscalYear.findFirst({
-                where: { compId: companyId, fyIsCurrent: true, isDeleted: false },
-                select: { fyYearName: true },
-            });
-            if (current?.fyYearName && print_render_constants_1.ACC_YEAR_PATTERN.test(current.fyYearName.trim())) {
-                return current.fyYearName.trim();
+            today = await (0, business_day_1.businessTodayFor)(this.prisma, { companyId });
+            const current = await (0, business_day_1.yearHoldingDate)(this.prisma, companyId, today);
+            if (current && print_render_constants_1.ACC_YEAR_PATTERN.test(current.fyYearName)) {
+                return current.fyYearName;
             }
         }
         catch (error) {
@@ -60,9 +61,7 @@ let PrintLogService = PrintLogService_1 = class PrintLogService {
         }
         if (fallback && print_render_constants_1.ACC_YEAR_PATTERN.test(fallback))
             return fallback;
-        const now = new Date();
-        const startYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
-        return `${startYear}-${startYear + 1}`;
+        return (0, till_dates_1.accYearOf)(today ?? new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10));
     }
     async record(entries) {
         if (entries.length === 0)

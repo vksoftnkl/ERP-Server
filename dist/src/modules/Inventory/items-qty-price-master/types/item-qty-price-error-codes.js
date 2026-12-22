@@ -32,5 +32,7 @@ var ItemQtyPriceErrorCode;
     ItemQtyPriceErrorCode["BY_USER_PRICES_KEPT"] = "ITEM_QTY_PRICE_BY_USER_PRICES_KEPT";
     ItemQtyPriceErrorCode["CHAIN_HQ_ONLY"] = "ITEM_QTY_PRICE_CHAIN_HQ_ONLY";
     ItemQtyPriceErrorCode["OTHER_BRANCH"] = "ITEM_QTY_PRICE_OTHER_BRANCH";
+    ItemQtyPriceErrorCode["PCT_RANGE"] = "ITEM_QTY_PRICE_PCT_RANGE";
+    ItemQtyPriceErrorCode["VALUE_NEGATIVE"] = "ITEM_QTY_PRICE_VALUE_NEGATIVE";
 })(ItemQtyPriceErrorCode || (exports.ItemQtyPriceErrorCode = ItemQtyPriceErrorCode = {}));
 //# sourceMappingURL=item-qty-price-error-codes.js.map

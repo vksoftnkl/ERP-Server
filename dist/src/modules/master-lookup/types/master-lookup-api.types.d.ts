@@ -64,6 +64,25 @@ export interface CustomerDetail {
     local_sales: boolean;
     cust_points: number | null;
     billed_date: string | null;
+    last_bill: CustomerLastBillPayload | null;
+}
+export interface CustomerLastBillPayload {
+    sb_id: string;
+    acc_year: string;
+    refno: string;
+    date: string;
+    amount: number;
+}
+export interface ItemLastSalePayload {
+    bill_id: string;
+    bill_acc_year: string;
+    bill_refno: string;
+    bill_date: string;
+    rate: number;
+    qty: number;
+    unit_id: string | null;
+    unit_name: string | null;
+    disc_perc: number;
 }
 export interface BarcodeItemLookup {
     itemId: string;
@@ -119,6 +138,7 @@ export interface ItemPriceLookupPayload {
     item_name: string;
     item_com_code: string | null;
     barcode: string | null;
+    allow_sales: boolean;
     allow_promo: boolean;
     add_freight: boolean;
     item_group_id: string;
@@ -135,7 +155,7 @@ export interface ItemPriceLookupPayload {
     cost_wot: number;
     min_price: number;
     max_price: number;
-    price_source: 'BUCKET' | 'MASTER';
+    price_source: 'BUCKET' | 'MASTER' | 'LOT';
     price_scope: 'BRANCH' | 'CHAIN';
     price_row_id: string;
     buckets: ItemPriceBucketPayload[];
@@ -169,6 +189,8 @@ export interface ItemPriceLookupPayload {
     cgst_output_ledger_id: string | null;
     igst_output_ledger_id: string | null;
     cess_output_ledger_id: string | null;
+    batch_lots: number;
+    last_sale?: ItemLastSalePayload | null;
 }
 export interface ItemUnitOption {
     itemUnitId: string;

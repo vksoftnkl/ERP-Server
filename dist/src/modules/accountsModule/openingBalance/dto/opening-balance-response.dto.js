@@ -291,7 +291,10 @@ __decorate([
     __metadata("design:type", Number)
 ], OpeningBalanceSavePayloadDto.prototype, "created", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({ example: 3 }),
+    (0, swagger_1.ApiProperty)({
+        example: 3,
+        description: 'Saved rows this save changed. A saved row sent back unchanged is not written and not counted (12-12).',
+    }),
     __metadata("design:type", Number)
 ], OpeningBalanceSavePayloadDto.prototype, "updated", void 0);
 __decorate([
@@ -484,7 +487,9 @@ __decorate([
     __metadata("design:type", Number)
 ], OpeningBillsSavePayloadDto.prototype, "created", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)(),
+    (0, swagger_1.ApiProperty)({
+        description: 'Saved open bills this save changed. A bill sent back unchanged is not written and not counted (12-12).',
+    }),
     __metadata("design:type", Number)
 ], OpeningBillsSavePayloadDto.prototype, "updated", void 0);
 __decorate([

@@ -1,6 +1,7 @@
 import { PgService } from '../../database/pg/pg.service';
 import { PrismaService } from '../../database/prisma/prisma.service';
 import { AppSettingValueService } from '../settings/appSettings/app-setting-value.service';
+import { RequestContextService } from '../../common/request-context/request-context.service';
 import { CustomerDetailQueryDto } from './dto/customer-detail-query.dto';
 import { ItemPriceLookupQueryDto } from './dto/item-price-lookup-query.dto';
 import { ItemPriceRefreshQueryDto } from './dto/item-price-refresh-query.dto';
@@ -8,12 +9,13 @@ import { DocumentNumberQueryDto } from './dto/document-number-query.dto';
 import { BarcodeItemLookup, CustomerDetail, DocumentNumberPayload, FiscalYearOption, FreightChargeOption, ItemPriceLookupPayload, ItemUnitCyclePayload, ItemUnitOption, LookupModuleKey, MasterLookupDataPayload, NameIdOption } from './types/master-lookup-api.types';
 export declare class MasterLookupService {
     private readonly prisma;
+    private readonly requestContext?;
     private readonly moduleFetchers;
     private readonly configuredDropdowns;
     private readonly customerDetail;
     private readonly itemPrice;
     private readonly documentNumber;
-    constructor(prisma: PrismaService, pg: PgService, appSettings?: AppSettingValueService);
+    constructor(prisma: PrismaService, pg: PgService, appSettings?: AppSettingValueService, requestContext?: RequestContextService | undefined);
     getAllAccountsAndMasterNameIds(module?: LookupModuleKey, id?: string): Promise<MasterLookupDataPayload>;
     getAllMasters(module?: LookupModuleKey, id?: string): Promise<NameIdOption[]>;
     getDropdownSqlData(dropdownId: number): Promise<NameIdOption[]>;
@@ -29,6 +31,7 @@ export declare class MasterLookupService {
     private fetchModules;
     private fetchModuleItems;
     private fetchAllModuleItems;
+    private homeCompanyFirst;
     private fetchModuleItemsInSourceOrder;
     private toSingleModulePayload;
 }

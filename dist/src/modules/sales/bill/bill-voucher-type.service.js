@@ -60,6 +60,7 @@ let BillVoucherTypeService = class BillVoucherTypeService {
                     billMode: q.billMode,
                     posSeriesPerDevice: settings.posSeriesPerDevice,
                     deviceId: q.deviceId,
+                    formatPrintsDevice: (0, voucher_sequence_helper_1.formatHasDeviceToken)(t.vchrNoPrefix, t.vchrNoSuffix),
                 }),
                 documentDate: today,
             });

@@ -7,6 +7,7 @@ export interface DatasetRunRequest {
     readonly context: RenderContext;
     readonly params: Readonly<Record<string, unknown>>;
     readonly lang: string;
+    readonly labelBinds?: Readonly<Record<string, unknown>>;
 }
 export interface DatasetRunResult {
     readonly data: Record<string, unknown>;

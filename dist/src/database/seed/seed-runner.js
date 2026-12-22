@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.runDatabaseSeeds = exports.resolveSeedDirectory = void 0;
+exports.runDatabaseSeeds = exports.seedAllowedOnThisServer = exports.resolveSeedDirectory = void 0;
 const node_crypto_1 = require("node:crypto");
 const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
@@ -106,6 +106,8 @@ const recordHistory = async (client, seed, status, durationMs, errorMessage) => 
        run_count   = ${HISTORY_TABLE}.run_count + 1,
        last_run_at = now()`, [seed.name, seed.kind, seed.checksum, status, errorMessage, Math.round(durationMs)]);
 };
+const seedAllowedOnThisServer = (entry, env = process.env) => !entry.serverRole || (env.SERVER_ROLE ?? '').trim().toUpperCase() === entry.serverRole;
+exports.seedAllowedOnThisServer = seedAllowedOnThisServer;
 const shouldSkip = (mode, checksum, history, force) => mode === 'once' &&
     !force &&
     history !== undefined &&
@@ -162,6 +164,12 @@ const runDatabaseSeeds = async (options = {}) => {
         const history = await loadHistory(client);
         logger.log(`Running ${sqlEntries.length} SQL seed(s) and ${tsSeeds.length} TS seed(s) from ${seedDir}`);
         for (const entry of sqlEntries) {
+            if (!(0, exports.seedAllowedOnThisServer)(entry)) {
+                results.push({ name: entry.file, kind: 'sql', status: 'skipped', durationMs: 0 });
+                summary.skipped += 1;
+                logger.log(`- ${entry.file} skipped: it runs only where SERVER_ROLE=${entry.serverRole}`);
+                continue;
+            }
             const filePath = (0, node_path_1.join)(seedDir, entry.file);
             const sql = (0, node_fs_1.readFileSync)(filePath, 'utf8');
             const checksum = checksumOf(sql);

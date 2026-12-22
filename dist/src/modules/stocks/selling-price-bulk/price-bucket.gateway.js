@@ -442,7 +442,23 @@ let PriceBucketGateway = class PriceBucketGateway {
              CASE WHEN ${exact} THEN p.ipm_cost_wot   END AS "lineCostWot",
              CASE WHEN ${exact} THEN p.ipm_round_off  END AS "lineRoundOff",
              ${stock.wot}   AS "stockCostWot",
-             ${stock.basis} AS "stockCostBasis"
+             ${stock.basis} AS "stockCostBasis",
+             p.ipm_max_price AS "maxPrice",
+             ${exact} AS "exactLine",
+             -- CSP review R5 (2026-12-03): the unit's headline MRP at the branch, the resolver's
+             -- order (branch before chain, company before shared) — a "sold at" line with no MRP
+             -- of its own is judged against it, as the screen does.
+             (SELECT h.ipm_max_price
+                FROM inventory.item_price_master h
+               WHERE h.ipm_item_id    = k.item_id
+                 AND h.ipm_uc_unit_id = k.uom_id
+                 AND h.ipm_is_deleted = false
+                 AND ${daySql(onDate)} BETWEEN h.ipm_effective_from AND h.ipm_effective_to
+                 AND (h.ipm_company_id IS NULL OR h.ipm_company_id = ${companyId}::uuid)
+                 AND (h.ipm_branch_id  IS NULL OR h.ipm_branch_id  = ${branchId}::uuid)
+                 AND h.ipm_key_mrp = -1 AND h.ipm_key_sp = -1
+               ORDER BY (h.ipm_branch_id IS NULL), (h.ipm_company_id IS NULL), h.ipm_id
+               LIMIT 1) AS "headlineMaxPrice"
         FROM keyed k
         LEFT JOIN inventory.item_unit_master u ON u.unit_id = k.iuc_unit_id
         -- Notes 75: an MRP bucket is costed by its own MRP's stock, as the grid
@@ -483,6 +499,9 @@ let PriceBucketGateway = class PriceBucketGateway {
                 lineRoundOff: orNull(row?.lineRoundOff),
                 stockCostWot: orNull(row?.stockCostWot),
                 stockCostBasis: row?.stockCostBasis ?? null,
+                storedMaxPrice: orNull(row?.maxPrice),
+                exactLine: row?.exactLine === true,
+                headlineMaxPrice: orNull(row?.headlineMaxPrice),
                 itemCode: row?.itemCode ?? null,
                 itemName: row?.itemName ?? '',
                 uomBelongs: row?.uomBelongs ?? false,
@@ -619,6 +638,16 @@ let PriceBucketGateway = class PriceBucketGateway {
        WHERE br_id = ANY(${[...ids]}::uuid[])`;
         return new Map(rows.map((row) => [row.id.toLowerCase(), row.label]));
     }
+    async branchOfCompany(client, companyId, branchId) {
+        const [row] = await client.$queryRaw `
+      SELECT EXISTS (
+               SELECT 1
+                 FROM public.branch_master
+                WHERE br_id = ${branchId}::uuid
+                  AND br_comp_id = ${companyId}::uuid
+             ) AS "ok"`;
+        return row?.ok === true;
+    }
     async taxNames(client, ids) {
         if (!ids.length) {
             return new Map();
@@ -732,9 +761,20 @@ let PriceBucketGateway = class PriceBucketGateway {
     `;
         return row;
     }
+    async scheduledRowOwner(client, ipmId) {
+        const [row] = await client.$queryRaw `
+      SELECT ipm_company_id AS "companyId",
+             ipm_branch_id  AS "branchId",
+             ipm_is_deleted AS "isDeleted"
+        FROM inventory.item_price_master
+       WHERE ipm_id = ${ipmId}::uuid
+    `;
+        return row ?? null;
+    }
     async lockScheduledRow(tx, ipmId) {
         const [row] = await tx.$queryRaw `
       SELECT ipm_id                            AS "ipmId",
+             ipm_company_id                    AS "companyId",
              ipm_branch_id                     AS "branchId",
              ipm_is_deleted                    AS "isDeleted",
              ipm_effective_from <= CURRENT_DATE AS "started",

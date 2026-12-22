@@ -4,6 +4,7 @@ export interface QtyRatesUnitRecord {
     uomId: string;
     unitName: string | null;
     unitSlno: number;
+    unitDecimals: number;
     toBase: Prisma.Decimal;
     unitFactor: Prisma.Decimal;
     parentUomId: string | null;
@@ -27,6 +28,7 @@ export declare class ItemQtyRatesGateway {
         groupName: string | null;
         brandName: string | null;
     }>;
+    tracksMrp(client: Pick<Prisma.TransactionClient, '$queryRaw'>, itemId: string, companyId: string, branchId: string, onDate: string): Promise<boolean>;
     today(client: Pick<Prisma.TransactionClient, '$queryRaw'>): Promise<string>;
 }
 export type { Client as QtyRatesClient };

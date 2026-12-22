@@ -162,7 +162,11 @@ __decorate([
     (0, swagger_1.ApiOperation)({ summary: 'Get branches for a specific company' }),
     (0, swagger_1.ApiParam)({ name: 'companyId', type: String, description: 'UUID of the company' }),
     (0, swagger_1.ApiOkResponse)({ type: master_lookup_response_dto_1.NameIdOptionListSuccessDto }),
-    __param(0, (0, common_1.Param)('companyId')),
+    (0, swagger_1.ApiBadRequestResponse)({
+        type: http_error_response_dto_1.HttpErrorResponseDto,
+        description: 'VALIDATION_IS_UUID: companyId is not a uuid (it used to reach the database and answer 500).',
+    }),
+    __param(0, (0, common_1.Param)('companyId', new common_1.ParseUUIDPipe())),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", Promise)
@@ -173,7 +177,11 @@ __decorate([
     (0, swagger_1.ApiOperation)({ summary: 'Get fiscal years for a specific company' }),
     (0, swagger_1.ApiParam)({ name: 'companyId', type: String, description: 'UUID of the company' }),
     (0, swagger_1.ApiOkResponse)({ type: master_lookup_response_dto_1.FiscalYearOptionListSuccessDto }),
-    __param(0, (0, common_1.Param)('companyId')),
+    (0, swagger_1.ApiBadRequestResponse)({
+        type: http_error_response_dto_1.HttpErrorResponseDto,
+        description: 'VALIDATION_IS_UUID: companyId is not a uuid (it used to reach the database and answer 500).',
+    }),
+    __param(0, (0, common_1.Param)('companyId', new common_1.ParseUUIDPipe())),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", Promise)
@@ -235,7 +243,11 @@ __decorate([
     }),
     (0, swagger_1.ApiParam)({ name: 'itemId', type: String, description: 'UUID of the item' }),
     (0, swagger_1.ApiOkResponse)({ type: master_lookup_response_dto_1.ItemUnitOptionListSuccessDto }),
-    __param(0, (0, common_1.Param)('itemId')),
+    (0, swagger_1.ApiBadRequestResponse)({
+        type: http_error_response_dto_1.HttpErrorResponseDto,
+        description: 'VALIDATION_IS_UUID: itemId is not a uuid (it used to reach the database and answer 500).',
+    }),
+    __param(0, (0, common_1.Param)('itemId', new common_1.ParseUUIDPipe())),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", Promise)
@@ -302,6 +314,12 @@ __decorate([
         required: false,
         description: '1=A, 2=B, 3=C, 4=D, 5=MRP/max, 6=min, 7=cost (defaults to 1)',
         schema: { type: 'integer', minimum: 1, maximum: 7, default: 1 },
+    }),
+    (0, swagger_1.ApiQuery)({
+        name: 'last_sale',
+        required: false,
+        description: 'Sales Bill rework R2: when true, the answer carries last_sale (the newest POSTED sale of this item to customer_id in company_id); left out = the key is not sent.',
+        schema: { type: 'boolean', default: false },
     }),
     (0, swagger_1.ApiOkResponse)({ type: master_lookup_response_dto_1.ItemPriceLookupSuccessDto }),
     (0, swagger_1.ApiBadRequestResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto }),

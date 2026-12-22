@@ -379,7 +379,7 @@ let GstinLookupService = GstinLookupService_1 = class GstinLookupService {
             await this.prisma.gstApiLog.create({
                 data: {
                     galCompanyId: companyId,
-                    galBranchId: this.requestContextService.getBranchId(),
+                    galBranchId: this.requestContextService.getWorkBranchId(),
                     galAccYear: (0, gst_auth_service_1.istAccYear)(startedOn),
                     galGpvId: route.provider.gpvId,
                     galService: SERVICE,

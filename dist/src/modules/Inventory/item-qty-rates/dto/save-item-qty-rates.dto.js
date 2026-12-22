@@ -17,9 +17,18 @@ const dtoDecorators_1 = require("../../../../common/dto/dtoDecorators");
 const save_selling_price_bulk_dto_1 = require("../../../stocks/selling-price-bulk/dto/save-selling-price-bulk.dto");
 const save_item_qty_price_dto_1 = require("../../items-qty-price-master/dto/save-item-qty-price.dto");
 const item_qty_rates_types_1 = require("../types/item-qty-rates.types");
-class SaveQtyRatesCardRowDto extends (0, swagger_1.OmitType)(save_selling_price_bulk_dto_1.SaveSellingPriceRowDto, ['itemId']) {
+class SaveQtyRatesCardRowDto extends (0, swagger_1.OmitType)(save_selling_price_bulk_dto_1.SaveSellingPriceRowDto, ['itemId', 'levels']) {
+    levels;
 }
 exports.SaveQtyRatesCardRowDto = SaveQtyRatesCardRowDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ type: save_selling_price_bulk_dto_1.SaveSellingPriceLevelStrictDto, isArray: true }),
+    (0, class_validator_1.IsArray)(),
+    (0, class_validator_1.ArrayNotEmpty)(),
+    (0, class_validator_1.ValidateNested)({ each: true }),
+    (0, class_transformer_1.Type)(() => save_selling_price_bulk_dto_1.SaveSellingPriceLevelStrictDto),
+    __metadata("design:type", Array)
+], SaveQtyRatesCardRowDto.prototype, "levels", void 0);
 class SaveQtyRatesCardDto {
     rows;
 }
@@ -29,9 +38,10 @@ __decorate([
         type: SaveQtyRatesCardRowDto,
         isArray: true,
         description: 'CHANGED rows only, each as get-with-rates loaded it (uomId, bucketId, priceScope, mrp and ' +
-            'salePrice echoed) with what was typed. On a Plain-stock row send costPrice always (typed, ' +
-            'or as loaded — C4). maxPrice (a typed MRP) and costPrice on a Plain-stock item only. Saved ' +
-            'at THIS branch from today, as Quick Rate saves (D3).',
+            'salePrice echoed) with what was typed. costPrice on any row (2026-12-21, the item card): ' +
+            "typed, as loaded, or absent — absent keeps the row's stored cost. maxPrice on any row of an " +
+            'item not kept by MRP (item.trackMrp false). Saved at THIS branch from today, as Quick Rate ' +
+            'saves (D3).',
     }),
     (0, class_validator_1.IsArray)(),
     (0, class_validator_1.ArrayMaxSize)(item_qty_rates_types_1.MAX_QTY_RATES_CARD_ROWS),

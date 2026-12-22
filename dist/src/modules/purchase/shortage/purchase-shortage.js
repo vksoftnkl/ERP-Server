@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PurchaseShortageController = exports.PurchaseShortageService = exports.CloseUndoDto = exports.CloseShortageDto = exports.OpenShortagesQueryDto = exports.ShortageReceiptCancelDto = exports.ShortageReceiptRefDto = exports.SaveShortageReceiptDto = exports.ShortageReceiptHeaderDto = exports.ShortageReceiptLineDto = exports.SHORTAGE_CLAIM_ACTIONS = exports.SHORTAGE_CLAIM_SETTLE_DOC = exports.SHORTAGE_MENU_ID = void 0;
+exports.PurchaseShortageController = exports.PurchaseShortageService = exports.CloseUndoDto = exports.CloseShortageDto = exports.OpenShortagesQueryDto = exports.ShortageReceiptCancelDto = exports.ShortageReceiptRefDto = exports.SaveShortageReceiptDto = exports.ShortageReceiptHeaderDto = exports.ShortageReceiptLineDto = exports.SHORTAGE_CLAIM_ACTIONS = exports.SHORTAGE_CLAIM_SETTLE_DOC = exports.SHR_DATE_FIELD = exports.SHORTAGE_MENU_ID = void 0;
 exports.nextShortageCloseRef = nextShortageCloseRef;
 const common_1 = require("@nestjs/common");
 const swagger_1 = require("@nestjs/swagger");
@@ -30,8 +30,13 @@ const purchase_claim_locks_1 = require("../common/purchase-claim-locks");
 const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
 const save_purchase_invoice_dto_1 = require("../invoice/dto/save-purchase-invoice.dto");
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
+const txn_date_service_1 = require("../../txn-date/txn-date.service");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
+const purchase_doc_dates_1 = require("../common/purchase-doc-dates");
 exports.SHORTAGE_MENU_ID = 195;
 const DOC = 'SHORTAGE_RECEIPT';
+exports.SHR_DATE_FIELD = { DOC: 'header.docDate', EVENT: 'docDate', EVENT_CN: 'cnDate' };
+const SOURCE_LABEL = { PURCHASE_BILL: 'purchase bill', GRN: 'GRN', PURCHASE_RETURN: 'purchase return' };
 const CLOSE_DOC = 'SHORTAGE_CLOSE';
 exports.SHORTAGE_CLAIM_SETTLE_DOC = 'SHORTAGE_CLAIM_SETTLEMENT';
 function nextShortageCloseRef(prefix, taken) {
@@ -175,7 +180,7 @@ __decorate([
     __metadata("design:type", String)
 ], ShortageReceiptHeaderDto.prototype, "docDate", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ description: 'When the goods came (date-time, ISO 8601 with offset). Default: now on the first save, then kept.' }),
+    (0, swagger_1.ApiPropertyOptional)({ description: 'When the goods came (date-time, ISO 8601 with offset). Default: now on the first save, then kept. Composed onto docDate\'s BUSINESS day at its IST time of day (txn date rule P2-2), never after now.' }),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsDateString)(),
     __metadata("design:type", String)
@@ -314,7 +319,7 @@ __decorate([
     __metadata("design:type", String)
 ], CloseShortageDto.prototype, "accYear", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ description: 'The close row\'s own year (default: the shortage\'s).' }),
+    (0, swagger_1.ApiPropertyOptional)({ description: 'The close row\'s own year (default: the year holding docDate; txn date rule P2-2 Q2).' }),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.MaxLength)(9),
@@ -363,7 +368,7 @@ __decorate([
     __metadata("design:type", String)
 ], CloseShortageDto.prototype, "cnDate", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)(),
+    (0, swagger_1.ApiPropertyOptional)({ description: 'The close date (default: the shop\'s business day; txn date rule P2-2).' }),
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsDateString)(),
     __metadata("design:type", String)
@@ -403,11 +408,51 @@ let PurchaseShortageService = class PurchaseShortageService {
     ctx;
     vouchers;
     stockPosting;
-    constructor(prisma, ctx, vouchers, stockPosting) {
+    txnDate;
+    constructor(prisma, ctx, vouchers, stockPosting, txnDate) {
         this.prisma = prisma;
         this.ctx = ctx;
         this.vouchers = vouchers;
         this.stockPosting = stockPosting;
+        this.txnDate = txnDate;
+    }
+    async shortageSources(db, shortageIds) {
+        const ids = [...new Set(shortageIds)];
+        if (!ids.length)
+            return [];
+        const rows = await db.$queryRaw `
+      SELECT DISTINCT s.psh_src_doc_type AS t, COALESCE(pi.pi_refno, g.grn_refno, r.pr_refno, s.psh_src_doc_refno) AS ref,
+             to_char(COALESCE(pi.pi_doc_date, g.grn_doc_date, r.pr_doc_date), 'YYYY-MM-DD') AS d
+        FROM purchase.pur_shortage s
+        LEFT JOIN purchase.pur_invoice pi ON s.psh_src_doc_type = 'PURCHASE_BILL' AND pi.pi_id = s.psh_src_doc_id AND pi.pi_acc_year = s.psh_src_doc_year
+        LEFT JOIN purchase.pur_grn g ON s.psh_src_doc_type = 'GRN' AND g.grn_id = s.psh_src_doc_id AND g.grn_acc_year = s.psh_src_doc_year
+        LEFT JOIN purchase.pur_return r ON s.psh_src_doc_type = 'PURCHASE_RETURN' AND r.pr_id = s.psh_src_doc_id AND r.pr_acc_year = s.psh_src_doc_year
+       WHERE s.psh_id = ANY(${ids}::uuid[]) AND NOT s.psh_is_deleted`;
+        return rows.filter((r) => r.d).map((r) => ({ date: r.d, label: SOURCE_LABEL[r.t] ?? 'document', ref: (r.ref ?? '').trim() }));
+    }
+    async lockedDraft(tx, psrId, accYear) {
+        await tx.$queryRaw `SELECT psr_id FROM purchase.pur_shortage_receipt WHERE psr_id = ${psrId}::uuid AND psr_acc_year = ${accYear}::bpchar FOR UPDATE`;
+        const cur = await tx.purShortageReceipt.findFirst({ where: { psrId, psrAccYear: accYear, psrIsDeleted: false } });
+        if (!cur)
+            (0, purchase_errors_1.purNotFound)(`Shortage receipt ${psrId} not found`);
+        if (cur.psrStatus !== 'DRAFT')
+            (0, purchase_errors_1.purConflict)(`${cur.psrRefno} is ${cur.psrStatus} — only a draft can be edited.`, purchase_errors_1.PUR.NOT_DRAFT, 'psrId');
+        return cur;
+    }
+    async assertStoredDraftDates(tx, psrId, accYear, actor) {
+        const [s] = await tx.$queryRaw `
+      SELECT psr_status AS status, psr_company_id AS company_id, psr_branch_id AS branch_id, to_char(psr_doc_date, 'YYYY-MM-DD') AS doc
+        FROM purchase.pur_shortage_receipt WHERE psr_id = ${psrId}::uuid AND psr_acc_year = ${accYear}::bpchar AND NOT psr_is_deleted FOR UPDATE`;
+        if (!s || s.status !== 'DRAFT')
+            return;
+        const lines = await tx.$queryRaw `
+      SELECT psri_shortage_id AS id FROM purchase.pur_shortage_receipt_item WHERE psri_psr_id = ${psrId}::uuid AND psri_acc_year = ${accYear}::bpchar AND NOT psri_is_deleted`;
+        const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, {
+            companyId: s.company_id, branchId: s.branch_id, accYear, userId: actor, docDate: s.doc, docField: exports.SHR_DATE_FIELD.DOC, mode: 'NEW',
+            sources: await this.shortageSources(tx, lines.map((l) => l.id)), party: await (0, purchase_doc_dates_1.storedMfgDates)(tx, DOC, psrId, accYear, 'SHORTAGE_RECEIPT'),
+        });
+        if (refusals.length)
+            (0, txn_date_errors_1.throwTxnDate)(refusals);
     }
     actor() {
         const u = this.ctx.getUserId();
@@ -555,6 +600,16 @@ let PurchaseShortageService = class PurchaseShortageService {
         const h = dto.header;
         const id = await this.prisma.$transaction(async (tx) => {
             await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: h.supplierId, field: 'header.supplierId' }]);
+            const cur = h.psrId ? await this.lockedDraft(tx, h.psrId, h.accYear) : null;
+            if (cur)
+                await (0, purchase_doc_helpers_1.refuseOtherBranchResave)(tx, { companyId: cur.psrCompanyId, branchId: cur.psrBranchId, refno: cur.psrRefno }, h);
+            const dateRefusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, {
+                companyId: cur?.psrCompanyId ?? h.companyId, branchId: cur?.psrBranchId ?? h.branchId, accYear: h.accYear, userId: actor,
+                docDate: h.docDate.slice(0, 10), docField: exports.SHR_DATE_FIELD.DOC, mode: 'NEW',
+                sources: await this.shortageSources(tx, dto.lines.map((l) => l.shortageId)), party: (0, purchase_doc_dates_1.mfgPartyDates)(dto.lines),
+            });
+            if (dateRefusals.length)
+                (0, txn_date_errors_1.throwTxnDate)(dateRefusals);
             const facts = await this.facts(tx, dto.lines.map((l) => l.shortageId), h.psrId);
             const want = new Map();
             const problems = [];
@@ -598,12 +653,7 @@ let PurchaseShortageService = class PurchaseShortageService {
             let psrId = h.psrId ?? null;
             let slno, refno, isNew = false;
             let receivedAt = h.receivedAt ? new Date(h.receivedAt) : new Date();
-            if (psrId) {
-                const cur = await tx.purShortageReceipt.findFirst({ where: { psrId, psrAccYear: h.accYear, psrIsDeleted: false } });
-                if (!cur)
-                    (0, purchase_errors_1.purNotFound)(`Shortage receipt ${psrId} not found`);
-                if (cur.psrStatus !== 'DRAFT')
-                    (0, purchase_errors_1.purConflict)(`${cur.psrRefno} is ${cur.psrStatus} — only a draft can be edited.`, purchase_errors_1.PUR.NOT_DRAFT, 'psrId');
+            if (psrId && cur) {
                 slno = cur.psrSlno;
                 refno = cur.psrRefno;
                 if (!h.receivedAt && cur.psrReceivedAt)
@@ -615,9 +665,11 @@ let PurchaseShortageService = class PurchaseShortageService {
                 ({ slno, refno } = await (0, purchase_doc_helpers_1.allocateDocNumber)(tx, 'SHR', h.companyId, h.branchId, h.accYear, h.deviceId));
                 isNew = true;
             }
+            const rc = await (0, purchase_doc_dates_1.receivedAtClock)(tx, { companyId: cur?.psrCompanyId ?? h.companyId, branchId: cur?.psrBranchId ?? h.branchId });
+            receivedAt = (0, purchase_doc_dates_1.receivedAtOnDocDate)(h.docDate, receivedAt, rc.cutoff, rc.now);
             const total = dto.lines.reduce((s, l) => s.plus((0, purchase_doc_helpers_1.r2)((0, purchase_doc_helpers_1.D)(l.qty).times(facts.get(l.shortageId).costRate))), purchase_doc_helpers_1.ZERO);
             const data = {
-                psrCompanyId: h.companyId, psrBranchId: h.branchId, psrAccYear: h.accYear, psrDeviceId: h.deviceId, psrSlno: slno, psrRefno: refno,
+                psrCompanyId: h.companyId, psrBranchId: h.branchId, psrAccYear: h.accYear, psrDeviceId: cur?.psrDeviceId ?? h.deviceId, psrSlno: slno, psrRefno: refno,
                 psrDocDate: (0, purchase_doc_helpers_1.dateOf)(h.docDate), psrSupplierId: h.supplierId, psrGodownId: h.godownId, psrReceivedAt: receivedAt, psrChallanNo: h.challanNo ?? null,
                 psrReceivedBy: h.receivedBy ?? [], psrValue: total, psrRemarks: h.remarks ?? null, psrStatus: 'DRAFT',
                 ...(h.supervisorId !== undefined ? { psrSupervisorId: h.supervisorId } : {}),
@@ -651,12 +703,15 @@ let PurchaseShortageService = class PurchaseShortageService {
             if (h.post)
                 await this.postInTx(tx, psrId, h.accYear, actor);
             return psrId;
-        }, { timeout: 60000, maxWait: 10000 });
+        }, { timeout: 60000, maxWait: 10000 }).catch(purchase_doc_helpers_1.refuseDocNumberClash);
         return this.get(id, h.accYear);
     }
     async post(psrId, accYear) {
         const actor = this.actor();
-        await this.prisma.$transaction((tx) => this.postInTx(tx, psrId, accYear, actor), { timeout: 60000, maxWait: 10000 });
+        await this.prisma.$transaction(async (tx) => {
+            await this.assertStoredDraftDates(tx, psrId, accYear, actor);
+            return this.postInTx(tx, psrId, accYear, actor);
+        }, { timeout: 60000, maxWait: 10000 });
         return this.get(psrId, accYear);
     }
     async postInTx(tx, psrId, accYear, actor) {
@@ -783,11 +838,19 @@ let PurchaseShortageService = class PurchaseShortageService {
     async cancel(dto) {
         const actor = this.actor();
         await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw `SELECT psr_id FROM purchase.pur_shortage_receipt WHERE psr_id = ${dto.psrId}::uuid AND psr_acc_year = ${dto.accYear}::bpchar FOR UPDATE`;
             const r = await tx.purShortageReceipt.findFirst({ where: { psrId: dto.psrId, psrAccYear: dto.accYear, psrIsDeleted: false } });
             if (!r)
                 (0, purchase_errors_1.purNotFound)(`Shortage receipt ${dto.psrId} not found`);
             if (r.psrStatus === 'CANCELLED')
                 (0, purchase_errors_1.purConflict)(`${r.psrRefno} is already cancelled.`, purchase_errors_1.PUR.NOT_POSTED, 'psrId');
+            if (r.psrStatus === 'POSTED') {
+                const stored = (0, purchase_doc_helpers_1.isoDate)(r.psrDocDate);
+                const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, { companyId: r.psrCompanyId, branchId: r.psrBranchId, accYear: r.psrAccYear.trim(), userId: actor,
+                    docDate: stored, docField: exports.SHR_DATE_FIELD.DOC, mode: 'CANCEL', storedDate: stored });
+                if (refusals.length)
+                    (0, txn_date_errors_1.throwTxnDate)(refusals);
+            }
             if (r.psrStatus === 'POSTED') {
                 await (0, purchase_doc_helpers_1.cancelShadowStock)(tx, this.stockPosting, DOC, dto.psrId, dto.accYear, r.psrCompanyId, r.psrBranchId, this.rules(), actor, dto.reason);
                 if (r.psrPostedVoucherId)
@@ -815,6 +878,15 @@ let PurchaseShortageService = class PurchaseShortageService {
             const reserved = (await this.facts(tx, [dto.shortageId])).get(dto.shortageId);
             if (!f)
                 (0, purchase_errors_1.purNotFound)(`Shortage ${dto.shortageId} not found`);
+            const docDate = (0, purchase_doc_dates_1.dayOf)(dto.docDate) ?? await this.txnDate.businessToday(tx, { companyId: f.companyId, branchId: f.branchId });
+            const accYear = dto.closeAccYear ?? (await this.txnDate.yearHolding(tx, f.companyId, docDate)) ?? dto.accYear;
+            {
+                const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, { companyId: f.companyId, branchId: f.branchId, accYear, userId: actor, docDate,
+                    docField: exports.SHR_DATE_FIELD.EVENT, mode: 'NEW',
+                    party: [{ date: dto.cnDate, field: exports.SHR_DATE_FIELD.EVENT_CN, label: 'credit note date', mayFollowDoc: true }] });
+                if (refusals.length)
+                    (0, txn_date_errors_1.throwTxnDate)(refusals);
+            }
             if (dto.kind === 'SUPPLIER_CN')
                 await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, [{ id: f.supplierId, field: 'shortageId' }]);
             if (dto.kind === 'CLAIM')
@@ -825,8 +897,6 @@ let PurchaseShortageService = class PurchaseShortageService {
             if (!q.greaterThan(0) || q.greaterThan(reserved?.open ?? purchase_doc_helpers_1.ZERO))
                 (0, purchase_errors_1.purRefuse)(`Qty must be more than 0 and at most the open ${reserved?.open ?? 0} (draft receipts hold the rest).`, purchase_errors_1.PUR.QTY_INVALID, 'qty');
             const p = f.value.greaterThan(0) ? this.piece(f, q) : { value: purchase_doc_helpers_1.ZERO, gst: purchase_doc_helpers_1.ZERO, heads: [] };
-            const accYear = dto.closeAccYear ?? dto.accYear;
-            const docDate = dto.docDate ?? (0, purchase_doc_helpers_1.isoDate)(new Date());
             const prefix = f.srcRefno ?? 'SHORT';
             await tx.$queryRaw `SELECT count(pg_advisory_xact_lock(hashtext('purchase_shortage_close_ref'), hashtext(${`${f.companyId}|${prefix}`})))::int AS locked`;
             const taken = await tx.$queryRaw `
@@ -891,6 +961,16 @@ let PurchaseShortageService = class PurchaseShortageService {
             const [undone] = await tx.$queryRaw `SELECT count(*) AS n FROM purchase.pur_shortage_close WHERE psc_reversal_of_id = ${dto.closeId}::uuid AND NOT psc_is_deleted`;
             if (Number(undone.n) > 0)
                 (0, purchase_errors_1.purConflict)('That close is already undone.', purchase_errors_1.PUR.NOT_POSTED, 'closeId');
+            if (c.pscVoucherId) {
+                const [v] = await tx.$queryRaw `
+          SELECT to_char(avh_voucher_date, 'YYYY-MM-DD') AS d FROM accounts.acc_voucher_header WHERE avh_voucher_id = ${c.pscVoucherId}::uuid AND avh_acc_year = ${c.pscAccYear}::bpchar`;
+                if (v?.d) {
+                    const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, { companyId: c.pscCompanyId, branchId: c.pscBranchId, accYear: c.pscAccYear.trim(), userId: actor,
+                        docDate: v.d, docField: exports.SHR_DATE_FIELD.EVENT, mode: 'CANCEL', storedDate: v.d });
+                    if (refusals.length)
+                        (0, txn_date_errors_1.throwTxnDate)(refusals);
+                }
+            }
             await (0, purchase_doc_helpers_1.assertBillsUnsettled)(tx, CLOSE_DOC, dto.closeId, 'The supplier credit');
             if (c.pscKind === 'CLAIM' && (await this.claimSettled(tx, [c.pscId])).get(c.pscId)?.settled.greaterThan(0))
                 (0, purchase_errors_1.purConflict)('That claim is already part-settled on Supplier dues — undo the settlement first.', purchase_errors_1.PUR.EDIT_LOCKED_PAID, 'closeId');
@@ -993,8 +1073,15 @@ let PurchaseShortageService = class PurchaseShortageService {
         const amount = dto.action === 'CREDIT' ? (0, purchase_doc_helpers_1.r2)((0, purchase_doc_helpers_1.D)(dto.amount ?? open)) : open;
         if (!amount.greaterThan(0) || amount.greaterThan(open))
             (0, purchase_errors_1.purRefuse)(`Amount must be more than 0 and at most the open ${open.toFixed(2)}.`, purchase_errors_1.PUR.QTY_INVALID, 'amount');
-        const accYear = dto.settleAccYear ?? dto.accYear;
-        const docDate = dto.docDate ?? (0, purchase_doc_helpers_1.isoDate)(new Date());
+        const docDate = (0, purchase_doc_dates_1.dayOf)(dto.docDate) ?? await this.txnDate.businessToday(tx, { companyId: c.pscCompanyId, branchId: c.pscBranchId });
+        const accYear = dto.settleAccYear ?? (await this.txnDate.yearHolding(tx, c.pscCompanyId, docDate)) ?? dto.accYear;
+        {
+            const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, { companyId: c.pscCompanyId, branchId: c.pscBranchId, accYear, userId: actor, docDate,
+                docField: exports.SHR_DATE_FIELD.EVENT, mode: 'NEW',
+                party: [{ date: dto.cnDate, field: exports.SHR_DATE_FIELD.EVENT_CN, label: 'credit note date', mayFollowDoc: true }] });
+            if (refusals.length)
+                (0, txn_date_errors_1.throwTxnDate)(refusals);
+        }
         const receivedAs = dto.action === 'CREDIT' ? (dto.receivedAs ?? 'CN') : null;
         const label = `Shortage claim ${ref}`;
         const legs = [{ role: 'CLAIM_RECEIVABLE', drCr: 'CR', amount: (0, purchase_doc_helpers_1.num2)(amount), roleTag: 'CLAIM_RECEIVABLE', remarks: label }];
@@ -1046,6 +1133,14 @@ let PurchaseShortageService = class PurchaseShortageService {
         const [undone] = await tx.$queryRaw `SELECT count(*) AS n FROM purchase.pur_claim_settlement WHERE pcs_reversal_of_id = ${settlementId}::uuid AND NOT pcs_is_deleted`;
         if (Number(undone.n) > 0)
             (0, purchase_errors_1.purConflict)('That settlement is already undone.', purchase_errors_1.PUR.NOT_POSTED, 'settlementId');
+        {
+            const settledOn = (0, purchase_doc_helpers_1.isoDate)(s.pcsDocDate);
+            const refusals = await (0, purchase_doc_dates_1.docDateRefusals)(this.txnDate, tx, { companyId: s.pcsCompanyId, branchId: s.pcsBranchId, accYear: s.pcsAccYear.trim(), userId: actor,
+                docDate: settledOn, docField: exports.SHR_DATE_FIELD.EVENT, mode: 'CANCEL', storedDate: settledOn });
+            if (refusals.length)
+                (0, txn_date_errors_1.throwTxnDate)(refusals);
+        }
+        const undoneOn = await this.txnDate.businessToday(tx, { companyId: s.pcsCompanyId, branchId: s.pcsBranchId });
         await (0, purchase_doc_helpers_1.assertBillsUnsettled)(tx, exports.SHORTAGE_CLAIM_SETTLE_DOC, settlementId, 'The credit');
         const [v] = s.pcsVoucherId ? await tx.$queryRaw `
       SELECT avh_doc_refno AS refno FROM accounts.acc_voucher_header WHERE avh_voucher_id = ${s.pcsVoucherId}::uuid AND avh_acc_year = ${s.pcsAccYear}::bpchar` : [];
@@ -1053,7 +1148,7 @@ let PurchaseShortageService = class PurchaseShortageService {
                 pcsCompanyId: s.pcsCompanyId, pcsBranchId: s.pcsBranchId, pcsAccYear: s.pcsAccYear, pcsDeviceId: s.pcsDeviceId,
                 pcsShortageCloseId: s.pcsShortageCloseId, pcsShortageCloseAccYear: s.pcsShortageCloseAccYear, pcsAction: s.pcsAction, pcsReceivedAs: s.pcsReceivedAs,
                 pcsAmount: s.pcsAmount.negated(), pcsGstReavailed: s.pcsGstReavailed.negated(), pcsCnNo: s.pcsCnNo, pcsCnDate: s.pcsCnDate,
-                pcsReason: reason.slice(0, 250), pcsDocDate: (0, purchase_doc_helpers_1.dateOf)((0, purchase_doc_helpers_1.isoDate)(new Date())), pcsReversalOfId: s.pcsId, pcsCreatedBy: actor,
+                pcsReason: reason.slice(0, 250), pcsDocDate: (0, purchase_doc_helpers_1.dateOf)(undoneOn), pcsReversalOfId: s.pcsId, pcsCreatedBy: actor,
             }, select: { pcsId: true } });
         if (s.pcsVoucherId)
             await this.vouchers.reverseLegs(tx, s.pcsVoucherId, s.pcsAccYear, `Shortage claim settlement undone: ${reason}`, actor);
@@ -1077,7 +1172,8 @@ exports.PurchaseShortageService = PurchaseShortageService;
 exports.PurchaseShortageService = PurchaseShortageService = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService, request_context_service_1.RequestContextService,
-        voucher_posting_service_1.VoucherPostingService, stock_posting_service_1.StockPostingService])
+        voucher_posting_service_1.VoucherPostingService, stock_posting_service_1.StockPostingService,
+        txn_date_service_1.TxnDateService])
 ], PurchaseShortageService);
 let PurchaseShortageController = class PurchaseShortageController {
     service;
@@ -1143,7 +1239,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('receipt/save'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Save a Shortage Receipt draft; header.post = true saves and posts (stock in at the shortage\'s cost, receivable / GRNI cleared, GST released).' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Save a Shortage Receipt draft; header.post = true saves and posts (stock in at the shortage\'s cost, receivable / GRNI cleared, GST released).',
+        description: 'Txn date rule (P2-2): 422 with every date refusal in errors[] { field, code, message, params, rule? } before anything is written — header.docDate: TXN_YEAR_NOT_SET_UP, VCH_YEAR_CLOSED, TXN_DATE_OUTSIDE_YEAR (rule BOOKS_BEGIN), TXN_DATE_FUTURE, TXN_DATE_BOOKS_LOCKED, TXN_DATE_NO_RIGHT, TXN_DATE_BEYOND_USER_DAYS, TXN_CLOCK_BEHIND_LAST_ENTRY, TXN_DATE_BEFORE_SOURCE (params date, sourceLabel purchase bill / GRN / purchase return, sourceRef, sourceDate: the latest source of its lines); lines.{i}.allocs.{k}.mfgDate: TXN_PARTY_DATE_AFTER_DOC. header.receivedAt is composed by BUSINESS day as on GRN (a time before the day cut-off lands on docDate + 1), never after now. A re-saved draft is locked and judged under its stored company / branch.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [SaveShortageReceiptDto]),
@@ -1152,7 +1249,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('receipt/post'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Post a saved Shortage Receipt draft.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Post a saved Shortage Receipt draft.',
+        description: 'Txn date rule (P2-2): the STORED draft is locked and judged as new — its date (the /receipt/save codes, TXN_DATE_BEFORE_SOURCE included) and stored mfg dates; one 422 before anything.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [ShortageReceiptRefDto]),
@@ -1170,7 +1268,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('receipt/cancel'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Cancel a Shortage Receipt: stock out, voucher reversed, the shortage open again.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Cancel a Shortage Receipt: stock out, voucher reversed, the shortage open again.',
+        description: 'Txn date rule (P2-2): a POSTED receipt reverses on its own date — 422 header.docDate TXN_DATE_BOOKS_LOCKED rule CHANGE / VCH_YEAR_CLOSED. A DRAFT takes no date check.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [ShortageReceiptCancelDto]),
@@ -1179,7 +1278,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('close'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Close a shortage without goods: SUPPLIER_CN (bill-wise credit), CLAIM (on a transporter / insurer: claim receivable) or WRITE_OFF.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Close a shortage without goods: SUPPLIER_CN (bill-wise credit), CLAIM (on a transporter / insurer: claim receivable) or WRITE_OFF.',
+        description: 'Txn date rule (P2-2): docDate default = the shop\'s business day (send the working date); closeAccYear default = the year holding docDate. Judged NEW on docDate (422 field docDate: the TXN_DATE_* / VCH_YEAR_CLOSED codes); cnDate after today → TXN_PARTY_DATE_FUTURE (field cnDate; it may follow docDate).' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [CloseShortageDto]),
@@ -1188,7 +1288,8 @@ __decorate([
 __decorate([
     (0, common_1.Post)('close-undo'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'Undo a shortage close: a reversing row, the voucher reversed.' }),
+    (0, swagger_1.ApiOperation)({ summary: 'Undo a shortage close: a reversing row, the voucher reversed.',
+        description: 'Txn date rule (P2-2, owner Q1): judged as a CANCEL on the ORIGINAL close date (its voucher\'s) — 422 field docDate TXN_DATE_BOOKS_LOCKED rule CHANGE / VCH_YEAR_CLOSED. A close with no voucher takes no date check.' }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [CloseUndoDto]),

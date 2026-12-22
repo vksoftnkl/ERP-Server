@@ -24,6 +24,7 @@ class SavePrintTemplateDatasetDto {
     ptdSourceKind;
     ptdProviderCode;
     ptdSql;
+    ptdRequiresCompany;
     ptdParentNo;
     ptdLinkFields;
     ptdRowLimit;
@@ -118,6 +119,15 @@ __decorate([
     (0, dtoDecorators_1.NullableString)(),
     __metadata("design:type", Object)
 ], SavePrintTemplateDatasetDto.prototype, "ptdSql", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        default: true,
+        description: "The designer's Company-scoped box. Stored only: no guard reads it and nothing is refused " +
+            'because of it. The designer warns when a SQL query does not use :company_id while it is true.',
+    }),
+    (0, dtoDecorators_1.OptionalBoolean)(),
+    __metadata("design:type", Boolean)
+], SavePrintTemplateDatasetDto.prototype, "ptdRequiresCompany", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         nullable: true,

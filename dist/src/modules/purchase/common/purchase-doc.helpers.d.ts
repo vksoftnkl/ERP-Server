@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { TxnStatusDocType, TxnStatusEvent } from "../../../common/txn-status-log/txn-status-log.helper";
 import type { StockPostingService } from "../../stocks/posting/stock-posting.service";
 import type { StockVoucherTypeRules } from "../../stocks/stock-voucher/types/stock-voucher.types";
+import type { PurIssue } from '../invoice/purchase-invoice-checks';
 export type Tx = Prisma.TransactionClient;
 export declare const D: (v: Prisma.Decimal.Value | null | undefined) => Prisma.Decimal;
 export declare const ZERO: Prisma.Decimal;
@@ -11,6 +12,10 @@ export declare const isoDate: (d: Date) => string;
 export declare const dateOf: (iso: string | null | undefined) => Date | null;
 export declare const SRC_MODULE = "PURCHASE";
 declare const NUMBER_TABLES: {
+    readonly PUR: {
+        readonly table: "purchase.pur_invoice";
+        readonly p: "pi";
+    };
     readonly PO: {
         readonly table: "purchase.pur_order";
         readonly p: "po";
@@ -33,6 +38,38 @@ export declare function allocateDocNumber(tx: Tx, kind: NumberKind, companyId: s
     slno: bigint;
     refno: string;
 }>;
+export declare function isDocNumberClash(error: unknown): boolean;
+export declare function refuseDocNumberClash(error: unknown): never;
+export interface StoredDocPlace {
+    companyId: string;
+    branchId: string;
+    refno: string | null | undefined;
+}
+export declare function isOtherBranchResave(stored: StoredDocPlace, request: {
+    companyId: string;
+    branchId: string;
+}): boolean;
+export type OtherBranchProblem = {
+    field: string;
+    code: string;
+    message: string;
+    params: {
+        doc: string;
+        branch: string;
+    };
+};
+export declare function otherBranchResaveProblem(db: Pick<Tx, '$queryRaw'>, stored: StoredDocPlace, request: {
+    companyId: string;
+    branchId: string;
+}): Promise<OtherBranchProblem | null>;
+export declare function refuseOtherBranchResave(db: Pick<Tx, '$queryRaw'>, stored: StoredDocPlace, request: {
+    companyId: string;
+    branchId: string;
+}): Promise<void>;
+export declare function otherBranchRefusals(db: Pick<Tx, '$queryRaw'>, stored: StoredDocPlace | null, request: {
+    companyId: string;
+    branchId: string;
+}): Promise<PurIssue[]>;
 export interface UnitRow {
     iuc_id: string;
     iuc_item_id: string;

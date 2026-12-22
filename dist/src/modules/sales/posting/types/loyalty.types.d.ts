@@ -132,6 +132,13 @@ export interface LoyaltyBillSource {
     custGroupId?: string | null;
     lines: LoyaltyBillLine[];
 }
+export type LoyaltyMemberSource = Pick<LoyaltyBillSource, 'companyId' | 'branchId' | 'accYear' | 'custId' | 'docDate'> & {
+    memberId?: string | null;
+};
+export type LoyaltySchemeSource = Pick<LoyaltyBillSource, 'companyId' | 'branchId' | 'custId' | 'docDate'> & {
+    billType?: string | null;
+    custGroupId?: string | null;
+};
 export interface LoyaltyEarnResult {
     memberId: string | null;
     schemeId: string | null;
@@ -207,4 +214,40 @@ export interface LoyaltyAdjustResult {
     rowsWritten: number;
     balance: number;
     redeemable: number;
+}
+export interface LoyaltyEnrolInput {
+    companyId: string;
+    branchId: string;
+    accYear: string;
+    custId: string;
+    enrolledOn: string;
+    schemeId: string;
+    cardNo?: string | null;
+    createdBy?: string | null;
+}
+export interface LoyaltyOpeningInput {
+    companyId: string;
+    branchId: string;
+    accYear: string;
+    memberId: string;
+    schemeId: string;
+    points: number;
+    txnDate: string;
+    expiresOn?: string | null;
+    srcKey: string;
+    srcRefno: string;
+    srcModule?: LoyaltySrcModule;
+    remarks?: string | null;
+    userId?: string | null;
+    deviceId?: string | null;
+    createdBy?: string | null;
+}
+export interface LoyaltyOpeningResult {
+    ledgerId: string;
+    accYear: string;
+    docId: string;
+    points: number;
+    expiresOn: string | null;
+    rowsWritten: 0 | 1;
+    balance: number;
 }

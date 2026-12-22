@@ -40,6 +40,10 @@ export declare const PUR: {
     readonly GRN_REAL_SUPPLIER_REQUIRED: "PUR_GRN_REAL_SUPPLIER_REQUIRED";
     readonly GRN_UNKNOWN_SUPPLIER_ASK: "PUR_GRN_UNKNOWN_SUPPLIER_ASK";
     readonly UNKNOWN_SUPPLIER_NOT_SET: "PUR_UNKNOWN_SUPPLIER_NOT_SET";
+    readonly GRN_RATE_REQUIRED: "PUR_GRN_RATE_REQUIRED";
+    readonly GRN_NO_VALUE: "PUR_GRN_NO_VALUE";
+    readonly NUMBER_TAKEN: "SEQUENCE_NUMBER_TAKEN";
+    readonly DOC_OTHER_BRANCH: "PUR_DOC_OTHER_BRANCH";
 };
 export interface PurErrorDetail {
     field: string;

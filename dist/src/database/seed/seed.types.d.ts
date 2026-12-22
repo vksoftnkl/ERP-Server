@@ -3,6 +3,7 @@ export type SeedMode = 'always' | 'once';
 export interface SeedManifestEntry {
     file: string;
     mode?: SeedMode;
+    serverRole?: 'SITE' | 'LIVE';
     description?: string;
 }
 export interface SeedManifest {

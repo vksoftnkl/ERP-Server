@@ -26,6 +26,7 @@ let RequestContextMiddleware = class RequestContextMiddleware {
             companyId: null,
             branchId: null,
             deviceId: null,
+            headerBranchId: null,
         }, next);
     }
     extractClientIp(request) {

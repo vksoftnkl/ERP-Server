@@ -4,6 +4,7 @@ import { SaveCompanyMasterDto } from './dto/save-company-master.dto';
 import { CompanyMasterErrorDetail, CompanyMasterPayload } from './types/company-master-api.types';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { BranchMasterService } from '../branchMaster/branch-master.service';
+import { AccYearPartitionsService } from '../../../common/acc-year-partitions/acc-year-partitions.service';
 export declare const DEFAULT_CURRENCY_SYMBOL = "Rs.";
 export declare function companyCodeBase(name: string): string | null;
 export declare function uniqueRaceDetail(target: string | null): CompanyMasterErrorDetail;
@@ -12,7 +13,8 @@ export declare class CompanyMasterService {
     private readonly auditLogService;
     private readonly requestContextService;
     private readonly branchMasterService;
-    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, branchMasterService: BranchMasterService);
+    private readonly accYearPartitions;
+    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, branchMasterService: BranchMasterService, accYearPartitions: AccYearPartitionsService);
     save(saveCompanyMasterDto: SaveCompanyMasterDto): Promise<CompanyMasterPayload>;
     getById(compId: string): Promise<CompanyMasterPayload>;
     softDelete(compId: string): Promise<{
@@ -35,6 +37,7 @@ export declare class CompanyMasterService {
     private toPayload;
     private handleWriteError;
     private currentYear;
+    private assertBooksLockInPast;
     private assertDeletable;
     private resolveFirstYear;
     private todayInIndia;

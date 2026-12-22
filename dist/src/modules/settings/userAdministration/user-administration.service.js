@@ -13,6 +13,7 @@ exports.UserAdministrationService = exports.GENERATED_PASSWORD_LENGTH = exports.
 exports.describeMenuRightsChange = describeMenuRightsChange;
 exports.generatePassword = generatePassword;
 exports.parseMaxDiscPerc = parseMaxDiscPerc;
+exports.parseBackDateDays = parseBackDateDays;
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 const node_crypto_1 = require("node:crypto");
@@ -51,7 +52,8 @@ let UserAdministrationService = class UserAdministrationService {
     }
     async getById(usrId) {
         const callerId = this.requestContextService.getUserId();
-        if (!callerId || usrId.toLowerCase() !== callerId.toLowerCase()) {
+        const ownRow = !!callerId && usrId.toLowerCase() === callerId.toLowerCase();
+        if (!ownRow) {
             await this.assertRight('view', 'open other users');
         }
         const record = await this.prisma.userMaster.findFirst({
@@ -64,6 +66,11 @@ let UserAdministrationService = class UserAdministrationService {
             },
         });
         if (!record) {
+            this.throwNotFound(usrId);
+        }
+        if (!ownRow &&
+            record.usrType &&
+            (0, super_admin_1.userTypesHiddenFrom)(await (0, super_admin_1.callerUserType)(this.prisma, callerId)).includes(record.usrType)) {
             this.throwNotFound(usrId);
         }
         const payload = this.toPayload(record, record.userMenus);
@@ -107,6 +114,7 @@ let UserAdministrationService = class UserAdministrationService {
                 this.throwNotFound(usrId);
             }
             await this.assertMayTouch(tx, existing, 'delete');
+            await this.assertDeleteKeepsAnAdmin(tx, existing);
             const now = new Date();
             const [, menuCount] = await Promise.all([
                 tx.userMaster.updateMany({
@@ -419,6 +427,7 @@ let UserAdministrationService = class UserAdministrationService {
         }
         assertPasswordLength(dto.usrPassword, 'usrPassword');
         const maxDiscPerc = parseMaxDiscPerc(dto.usrMaxDiscPerc);
+        const backDateDays = parseBackDateDays(dto.usrBackDateDays);
         try {
             return this.prisma.$transaction(async (tx) => {
                 await this.assertMayGiveRole(tx, dto.usrType);
@@ -438,6 +447,7 @@ let UserAdministrationService = class UserAdministrationService {
                     usrCreatedBy: this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR,
                 };
                 this.applyOptionalUserFields(data, dto, maxDiscPerc);
+                data.usrBackDateDays = dto.usrEditDate === true ? (backDateDays ?? null) : null;
                 await this.applyPin(data, dto);
                 const created = await tx.userMaster.create({ data });
                 const menus = await this.replaceUserMenus(created.usrId, dto.menus ?? [], this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR, now, tx);
@@ -469,6 +479,7 @@ let UserAdministrationService = class UserAdministrationService {
             assertPasswordLength(dto.usrPassword, 'usrPassword');
         }
         const maxDiscPerc = parseMaxDiscPerc(dto.usrMaxDiscPerc);
+        const backDateDays = parseBackDateDays(dto.usrBackDateDays);
         try {
             return this.prisma.$transaction(async (tx) => {
                 const existing = await tx.userMaster.findFirst({
@@ -501,6 +512,13 @@ let UserAdministrationService = class UserAdministrationService {
                     data.usrMustChangePassword = true;
                 }
                 this.applyOptionalUserFields(data, dto, maxDiscPerc);
+                const tickAfter = dto.usrEditDate !== undefined ? dto.usrEditDate : existing.usrEditDate;
+                if (!tickAfter) {
+                    data.usrBackDateDays = null;
+                }
+                else if (backDateDays !== undefined) {
+                    data.usrBackDateDays = backDateDays;
+                }
                 await this.applyPin(data, dto);
                 const menusBefore = await tx.userMenus.findMany({
                     where: { umUserId: usrId, umIsDeleted: false },
@@ -553,6 +571,40 @@ let UserAdministrationService = class UserAdministrationService {
                     field: 'usrType',
                     code: user_administration_enum_1.UserAdminErrorCode.ROLE_RESERVED,
                     message: 'Only a SUPER ADMIN can make a user SUPER ADMIN',
+                },
+            ]);
+        }
+    }
+    async assertDeleteKeepsAnAdmin(tx, target) {
+        if (target.usrId === this.requestContextService.getUserId()) {
+            (0, module_service_utils_1.throwUnprocessable)('Cannot delete yourself', [
+                {
+                    field: 'usrId',
+                    code: user_administration_enum_1.UserAdminErrorCode.DELETE_SELF,
+                    message: 'You cannot delete your own user. Ask another administrator to do it.',
+                },
+            ]);
+        }
+        const adminTypes = [user_administration_enum_1.UserType.ADMIN, user_administration_enum_1.UserType.SUPER_ADMIN];
+        if (!target.usrIsActive || !target.usrType || !adminTypes.includes(target.usrType)) {
+            return;
+        }
+        const others = await tx.userMaster.count({
+            where: {
+                usrId: { not: target.usrId },
+                usrCompanyId: target.usrCompanyId,
+                usrType: { in: adminTypes },
+                usrIsActive: true,
+                usrIsDeleted: false,
+            },
+        });
+        if (others === 0) {
+            (0, module_service_utils_1.throwUnprocessable)('Cannot delete the last administrator', [
+                {
+                    field: 'usrId',
+                    code: user_administration_enum_1.UserAdminErrorCode.DELETE_LAST_ADMIN,
+                    message: `${target.usrLoginName} is the last administrator. Make another user an administrator first.`,
+                    params: { login: target.usrLoginName },
                 },
             ]);
         }
@@ -855,6 +907,9 @@ let UserAdministrationService = class UserAdministrationService {
             usrMaxDiscPerc: record.usrMaxDiscPerc === null || record.usrMaxDiscPerc === undefined
                 ? null
                 : new client_1.Prisma.Decimal(record.usrMaxDiscPerc).toFixed(2),
+            usrBackDateDays: record.usrEditDate && record.usrBackDateDays !== null && record.usrBackDateDays !== undefined
+                ? Number(record.usrBackDateDays)
+                : null,
             usrDesktopLogin: record.usrDesktopLogin,
             usrWebLogin: record.usrWebLogin,
             usrMobileLogin: record.usrMobileLogin,
@@ -1013,6 +1068,31 @@ function parseMaxDiscPerc(value) {
     }
     const rounded = parsed.toDecimalPlaces(2, client_1.Prisma.Decimal.ROUND_HALF_UP);
     return rounded;
+}
+function parseBackDateDays(value) {
+    if (value === undefined) {
+        return undefined;
+    }
+    if (value === null || (typeof value === 'string' && value.trim() === '')) {
+        return null;
+    }
+    let parsed = null;
+    if (typeof value === 'number' && Number.isInteger(value)) {
+        parsed = value;
+    }
+    else if (typeof value === 'string' && /^\s*\d{1,3}\s*$/.test(value)) {
+        parsed = Number.parseInt(value.trim(), 10);
+    }
+    if (parsed === null || parsed < 0 || parsed > 999) {
+        (0, module_service_utils_1.throwSettingsBadRequest)('Wrong day limit', [
+            {
+                field: 'usrBackDateDays',
+                message: 'Back date days must be a whole number from 0 to 999, or empty for no limit',
+                code: user_administration_enum_1.UserAdminErrorCode.BACK_DATE_DAYS_INVALID,
+            },
+        ]);
+    }
+    return parsed;
 }
 function isLoginNameClash(error) {
     if (!(error instanceof client_1.Prisma.PrismaClientKnownRequestError)) {

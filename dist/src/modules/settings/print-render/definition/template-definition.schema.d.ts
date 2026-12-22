@@ -170,8 +170,8 @@ export declare const textElementSchema: z.ZodObject<{
         justify: "justify";
     }>>;
     vAlign: z.ZodDefault<z.ZodEnum<{
-        top: "top";
         middle: "middle";
+        top: "top";
         bottom: "bottom";
     }>>;
     wrap: z.ZodDefault<z.ZodBoolean>;
@@ -255,8 +255,8 @@ export declare const fieldElementSchema: z.ZodObject<{
         justify: "justify";
     }>>;
     vAlign: z.ZodDefault<z.ZodEnum<{
-        top: "top";
         middle: "middle";
+        top: "top";
         bottom: "bottom";
     }>>;
     wrap: z.ZodDefault<z.ZodBoolean>;
@@ -590,10 +590,10 @@ export declare const qrcodeElementSchema: z.ZodObject<{
     size: z.ZodNumber;
     value: z.ZodString;
     errorCorrection: z.ZodDefault<z.ZodEnum<{
+        H: "H";
         M: "M";
         L: "L";
         Q: "Q";
-        H: "H";
     }>>;
 }, z.core.$strip>;
 export declare const pagebreakElementSchema: z.ZodObject<{
@@ -986,8 +986,8 @@ export declare const elementSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
         justify: "justify";
     }>>;
     vAlign: z.ZodDefault<z.ZodEnum<{
-        top: "top";
         middle: "middle";
+        top: "top";
         bottom: "bottom";
     }>>;
     wrap: z.ZodDefault<z.ZodBoolean>;
@@ -1070,8 +1070,8 @@ export declare const elementSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
         justify: "justify";
     }>>;
     vAlign: z.ZodDefault<z.ZodEnum<{
-        top: "top";
         middle: "middle";
+        top: "top";
         bottom: "bottom";
     }>>;
     wrap: z.ZodDefault<z.ZodBoolean>;
@@ -1400,10 +1400,10 @@ export declare const elementSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
     size: z.ZodNumber;
     value: z.ZodString;
     errorCorrection: z.ZodDefault<z.ZodEnum<{
+        H: "H";
         M: "M";
         L: "L";
         Q: "Q";
-        H: "H";
     }>>;
 }, z.core.$strip>, z.ZodObject<{
     id: z.ZodString;
@@ -1828,8 +1828,8 @@ export declare const bandSchema: z.ZodObject<{
             justify: "justify";
         }>>;
         vAlign: z.ZodDefault<z.ZodEnum<{
-            top: "top";
             middle: "middle";
+            top: "top";
             bottom: "bottom";
         }>>;
         wrap: z.ZodDefault<z.ZodBoolean>;
@@ -1912,8 +1912,8 @@ export declare const bandSchema: z.ZodObject<{
             justify: "justify";
         }>>;
         vAlign: z.ZodDefault<z.ZodEnum<{
-            top: "top";
             middle: "middle";
+            top: "top";
             bottom: "bottom";
         }>>;
         wrap: z.ZodDefault<z.ZodBoolean>;
@@ -2242,10 +2242,10 @@ export declare const bandSchema: z.ZodObject<{
         size: z.ZodNumber;
         value: z.ZodString;
         errorCorrection: z.ZodDefault<z.ZodEnum<{
+            H: "H";
             M: "M";
             L: "L";
             Q: "Q";
-            H: "H";
         }>>;
     }, z.core.$strip>, z.ZodObject<{
         id: z.ZodString;
@@ -2704,8 +2704,8 @@ export declare const templateDefinitionSchema: z.ZodObject<{
                 justify: "justify";
             }>>;
             vAlign: z.ZodDefault<z.ZodEnum<{
-                top: "top";
                 middle: "middle";
+                top: "top";
                 bottom: "bottom";
             }>>;
             wrap: z.ZodDefault<z.ZodBoolean>;
@@ -2788,8 +2788,8 @@ export declare const templateDefinitionSchema: z.ZodObject<{
                 justify: "justify";
             }>>;
             vAlign: z.ZodDefault<z.ZodEnum<{
-                top: "top";
                 middle: "middle";
+                top: "top";
                 bottom: "bottom";
             }>>;
             wrap: z.ZodDefault<z.ZodBoolean>;
@@ -3118,10 +3118,10 @@ export declare const templateDefinitionSchema: z.ZodObject<{
             size: z.ZodNumber;
             value: z.ZodString;
             errorCorrection: z.ZodDefault<z.ZodEnum<{
+                H: "H";
                 M: "M";
                 L: "L";
                 Q: "Q";
-                H: "H";
             }>>;
         }, z.core.$strip>, z.ZodObject<{
             id: z.ZodString;

@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PURCHASE_PRICE_RESULTS = exports.PURCHASE_PRICE_MODES = exports.BELOW_COST_RULES = exports.PRICE_LINE_KINDS = exports.HQ_USER_TYPES = exports.CONFIRMABLE_VERDICTS = exports.PRICE_VERDICTS = exports.BELOW_COST_ACTIONS = exports.DEFAULT_BELOW_COST_POLICY = exports.BELOW_COST_POLICIES = exports.BELOW_COST_PRICE_SETTING_KEY = exports.LEVEL_COLUMN_SUFFIX = exports.PRICE_LEVELS = exports.PRICE_SCOPES = exports.COST_BASES = exports.PRICE_SOURCES = void 0;
+exports.PURCHASE_PRICE_RESULTS = exports.PURCHASE_PRICE_MODES = exports.BELOW_COST_RULES = exports.PRICE_LINE_KINDS = exports.HQ_USER_TYPES = exports.CONFIRMABLE_VERDICTS = exports.PRICE_VERDICTS = exports.BELOW_COST_ACTIONS = exports.DEFAULT_BELOW_COST_POLICY = exports.BELOW_COST_POLICIES = exports.SKIP_MRP_SETTING_KEY = exports.BELOW_COST_PRICE_SETTING_KEY = exports.LEVEL_COLUMN_SUFFIX = exports.PRICE_LEVELS = exports.PRICE_SCOPES = exports.COST_BASES = exports.PRICE_SOURCES = void 0;
 exports.isHqUserType = isHqUserType;
 exports.PRICE_SOURCES = ['BUCKET', 'MASTER'];
 exports.COST_BASES = ['MRP', 'ITEM', 'PRICE_ROW'];
@@ -13,6 +13,7 @@ exports.LEVEL_COLUMN_SUFFIX = {
     4: 'd',
 };
 exports.BELOW_COST_PRICE_SETTING_KEY = 'inventory.below_cost_price';
+exports.SKIP_MRP_SETTING_KEY = 'inventory.skip_mrp';
 exports.BELOW_COST_POLICIES = ['restrict', 'warning', 'allow'];
 exports.DEFAULT_BELOW_COST_POLICY = 'warning';
 exports.BELOW_COST_ACTIONS = ['ABORT', 'CONFIRM', 'PROCEED'];

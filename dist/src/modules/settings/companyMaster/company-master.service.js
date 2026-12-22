@@ -24,6 +24,8 @@ const code_from_name_1 = require("../shared/code-from-name");
 const registered_address_1 = require("../shared/registered-address");
 const company_master_error_codes_1 = require("./types/company-master-error-codes");
 const branch_master_service_1 = require("../branchMaster/branch-master.service");
+const acc_year_partitions_service_1 = require("../../../common/acc-year-partitions/acc-year-partitions.service");
+const business_day_1 = require("../../txn-date/business-day");
 const COMPANY_MASTER_TABLE_NAME = 'companys';
 const COMPANY_MASTER_AUDIT_SCREEN_NAME = 'Company Master';
 const COMPANY_MASTER_OPTIONAL_FIELDS = [
@@ -182,11 +184,13 @@ let CompanyMasterService = class CompanyMasterService {
     auditLogService;
     requestContextService;
     branchMasterService;
-    constructor(prisma, auditLogService, requestContextService, branchMasterService) {
+    accYearPartitions;
+    constructor(prisma, auditLogService, requestContextService, branchMasterService, accYearPartitions) {
         this.prisma = prisma;
         this.auditLogService = auditLogService;
         this.requestContextService = requestContextService;
         this.branchMasterService = branchMasterService;
+        this.accYearPartitions = accYearPartitions;
     }
     async save(saveCompanyMasterDto) {
         if (saveCompanyMasterDto.compId) {
@@ -325,12 +329,18 @@ let CompanyMasterService = class CompanyMasterService {
         });
     }
     async createCompany(saveCompanyMasterDto) {
+        let firstYear = '';
+        let saved;
         try {
-            return await this.prisma.$transaction(async (tx) => {
+            saved = await this.prisma.$transaction(async (tx) => {
                 const compName = this.normalizeRequiredName(saveCompanyMasterDto.compName, 'compName');
                 this.assertRegistrationRules(saveCompanyMasterDto, null);
                 const compStateCode = this.normalizeLengthCode(saveCompanyMasterDto.compStateCode, 2, 'compStateCode');
                 const year = this.resolveFirstYear(saveCompanyMasterDto);
+                firstYear = year.name;
+                if (saveCompanyMasterDto.compBooksLockDate) {
+                    await this.assertBooksLockInPast(tx, saveCompanyMasterDto.compBooksLockDate, null);
+                }
                 const panFromGstin = this.assertGstin(saveCompanyMasterDto.compGstinNo ?? null, compStateCode, saveCompanyMasterDto.compPanNo ?? null);
                 const signature = this.normalizeImage(saveCompanyMasterDto.compAuthorizeSignature, SIGNATURE_IMAGE);
                 const logo = this.normalizeImage(saveCompanyMasterDto.compLogo, LOGO_IMAGE);
@@ -410,6 +420,8 @@ let CompanyMasterService = class CompanyMasterService {
             this.handleWriteError(error);
             throw error;
         }
+        await this.accYearPartitions.ensure(firstYear, `after creating company ${saved.compId}`);
+        return saved;
     }
     async updateCompany(saveCompanyMasterDto) {
         const compId = saveCompanyMasterDto.compId;
@@ -426,6 +438,10 @@ let CompanyMasterService = class CompanyMasterService {
                 }
                 const compName = this.normalizeRequiredName(saveCompanyMasterDto.compName, 'compName');
                 this.assertRegistrationRules(saveCompanyMasterDto, existing);
+                const lockSent = saveCompanyMasterDto.compBooksLockDate;
+                if (lockSent && isoDay(lockSent) !== (existing.compBooksLockDate ? isoDay(existing.compBooksLockDate) : null)) {
+                    await this.assertBooksLockInPast(tx, lockSent, compId);
+                }
                 const compStateCode = this.normalizeLengthCode(saveCompanyMasterDto.compStateCode, 2, 'compStateCode');
                 const panFromGstin = this.assertGstin(saveCompanyMasterDto.compGstinNo !== undefined
                     ? saveCompanyMasterDto.compGstinNo
@@ -718,10 +734,32 @@ let CompanyMasterService = class CompanyMasterService {
             uniqueRaceDetail((0, module_service_utils_1.violatedConstraintOf)(error)),
         ]);
     }
-    currentYear(client, compId) {
-        return client.fiscalYear.findFirst({
-            where: { compId, fyIsCurrent: true, isDeleted: false },
+    async currentYear(client, compId) {
+        const today = await (0, business_day_1.businessTodayFor)(client, {
+            companyId: compId,
+            branchId: this.requestContextService.getWorkBranchId(),
         });
+        const holding = await (0, business_day_1.yearHoldingDate)(client, compId, today);
+        return holding ? client.fiscalYear.findUnique({ where: { fyId: holding.fyId } }) : null;
+    }
+    async assertBooksLockInPast(client, lockDate, compId) {
+        const today = await (0, business_day_1.businessTodayFor)(client, {
+            companyId: compId,
+            branchId: compId ? this.requestContextService.getWorkBranchId() : null,
+        });
+        const lock = isoDay(lockDate);
+        if (lock < today) {
+            return;
+        }
+        const lastDate = (0, business_day_1.addDaysIso)(today, -1);
+        (0, module_service_utils_1.throwUnprocessable)('Lock date too late', [
+            {
+                field: 'compBooksLockDate',
+                code: company_master_error_codes_1.CompanyMasterErrorCode.BOOKS_LOCK_NOT_PAST,
+                message: `The books lock date must be before today (${today}); ${lock} is not. Pick ${lastDate} or earlier`,
+                params: { today: (0, business_day_1.ddmmyyyy)(today), lastDate: (0, business_day_1.ddmmyyyy)(lastDate) },
+            },
+        ]);
     }
     async assertDeletable(tx, existing) {
         if (existing.compDefault) {
@@ -957,6 +995,7 @@ exports.CompanyMasterService = CompanyMasterService = __decorate([
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         audit_log_service_1.AuditLogService,
         request_context_service_1.RequestContextService,
-        branch_master_service_1.BranchMasterService])
+        branch_master_service_1.BranchMasterService,
+        acc_year_partitions_service_1.AccYearPartitionsService])
 ], CompanyMasterService);
 //# sourceMappingURL=company-master.service.js.map

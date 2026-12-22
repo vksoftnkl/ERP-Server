@@ -1,0 +1,26 @@
+"use strict";
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.PriceListModule = void 0;
+const common_1 = require("@nestjs/common");
+const price_list_controller_1 = require("./price-list.controller");
+const price_list_run_store_1 = require("./price-list-run.store");
+const price_list_sent_service_1 = require("./price-list-sent.service");
+const price_list_template_service_1 = require("./price-list-template.service");
+const price_list_service_1 = require("./price-list.service");
+let PriceListModule = class PriceListModule {
+};
+exports.PriceListModule = PriceListModule;
+exports.PriceListModule = PriceListModule = __decorate([
+    (0, common_1.Module)({
+        controllers: [price_list_controller_1.PriceListController],
+        providers: [price_list_service_1.PriceListService, price_list_run_store_1.PriceListRunStore, price_list_template_service_1.PriceListTemplateService, price_list_sent_service_1.PriceListSentService],
+        exports: [price_list_service_1.PriceListService],
+    })
+], PriceListModule);
+//# sourceMappingURL=price-list.module.js.map

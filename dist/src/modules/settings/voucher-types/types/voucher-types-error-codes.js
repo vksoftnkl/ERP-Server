@@ -19,6 +19,7 @@ var VoucherTypeErrorCode;
     VoucherTypeErrorCode["NO_BAD_CHAR"] = "VT_NO_BAD_CHAR";
     VoucherTypeErrorCode["BR_REQUIRED"] = "VT_BR_REQUIRED";
     VoucherTypeErrorCode["PREFIX_TAKEN"] = "VT_PREFIX_TAKEN";
+    VoucherTypeErrorCode["DV_SALES_BILL"] = "VT_DV_SALES_BILL";
     VoucherTypeErrorCode["WIDTH_INVALID"] = "VT_WIDTH_INVALID";
     VoucherTypeErrorCode["START_NO_INVALID"] = "VT_START_NO_INVALID";
     VoucherTypeErrorCode["PURPOSE_INVALID"] = "VT_PURPOSE_INVALID";

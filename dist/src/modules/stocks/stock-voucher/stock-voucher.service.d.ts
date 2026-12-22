@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import { TxnDateService } from "../../txn-date/txn-date.service";
+import type { TxnDateRefusal } from "../../txn-date/txn-date.types";
 import { PrismaService } from "../../../database/prisma/prisma.service";
 import { AuditLogService } from "../../audit-log/audit-log.service";
 import { RequestContextService } from "../../../common/request-context/request-context.service";
@@ -36,7 +38,8 @@ export declare class StockVoucherService {
     private readonly auditLogService;
     private readonly requestContextService;
     private readonly stockPosting;
-    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, stockPosting: StockPostingService);
+    private readonly txnDate;
+    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, stockPosting: StockPostingService, txnDate: TxnDateService);
     save(rules: StockVoucherTypeRules, dto: SaveStockVoucherDto, hooks?: StockPostHooks): Promise<StockVoucherSaveResult>;
     private logRevision;
     private loadRefno;
@@ -56,7 +59,7 @@ export declare class StockVoucherService {
     private sameColumnValue;
     private loadCountHoldings;
     private holdingKey;
-    list(rules: StockVoucherTypeRules, query: ListStockVouchersQuery): Promise<StockVoucherListResult>;
+    list(rules: StockVoucherTypeRules, query: ListStockVouchersQuery, scope?: Prisma.Sql): Promise<StockVoucherListResult>;
     getById(rules: StockVoucherTypeRules, svhId: string, accYear: string, companyId: string, branchId: string, client?: Prisma.TransactionClient | PrismaService): Promise<StockVoucherPayload>;
     validate(rules: StockVoucherTypeRules, svhId: string, accYear: string, companyId: string, branchId: string, tx?: Prisma.TransactionClient): Promise<StockVoucherLineProblem[]>;
     private assertPostable;
@@ -71,6 +74,13 @@ export declare class StockVoucherService {
     variance(rules: StockVoucherTypeRules, svhId: string, accYear: string, companyId: string, branchId: string, limit?: number, offset?: number): Promise<PagedResult<StockVarianceRow>>;
     private loadForWrite;
     private lockForPreflight;
+    private assertTxnDate;
+    private txnDateRefusals;
+    private storedLineMfgDates;
+    validateDates(rules: StockVoucherTypeRules, svhId: string, accYear: string, companyId: string, branchId: string): Promise<(TxnDateRefusal & {
+        lineNo?: number;
+        sviId?: string;
+    })[]>;
     private assertDocDateInYear;
     private actorOf;
     private logStatusChange;

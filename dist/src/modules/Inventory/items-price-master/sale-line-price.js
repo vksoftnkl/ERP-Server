@@ -78,7 +78,8 @@ async function resolveSaleLinePrice(client, query) {
             },
         })
         : null;
-    const basePrice = (0, item_price_utils_1.priceForLevel)(rate, query.priceLevel);
+    const own = lotOwnPrice(query, key, resolved);
+    const basePrice = own.price ?? (0, item_price_utils_1.priceForLevel)(rate, query.priceLevel);
     const customerDiscQty = custRate && query.priceLevel >= 1 && query.priceLevel <= 4 ? (0, module_service_utils_1.toNumber)(custRate.csrDiscQty) : 0;
     return {
         ok: true,
@@ -93,7 +94,18 @@ async function resolveSaleLinePrice(client, query) {
         basePrice,
         customerDiscQty,
         salesPrice: basePrice - customerDiscQty,
+        maxPrice: own.mrp ?? (0, module_service_utils_1.toNumber)(rate.ipmMaxPrice),
+        minPrice: own.price !== null ? 0 : (0, module_service_utils_1.toNumber)(rate.ipmMinPrice),
+        priceFromLot: own.price !== null,
     };
+}
+function lotOwnPrice(query, key, resolved) {
+    if (!query.lotId || resolved.source !== 'MASTER' || (0, price_resolver_1.isHeadlineKey)(key)) {
+        return { mrp: null, price: null };
+    }
+    const level = query.priceLevel;
+    const price = level === 5 ? key.mrp : level >= 1 && level <= 4 ? key.salePrice : null;
+    return { mrp: key.mrp, price };
 }
 async function lineBucketValues(client, query) {
     if (!query.lotId) {

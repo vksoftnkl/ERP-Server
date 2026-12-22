@@ -33,7 +33,7 @@ export declare class BillService {
     constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, chargeDetailService: ChargeDetailService, tenderDetailService: TenderDetailService, saleOrderService: SaleOrderService, quotationService: QuotationService, transportBand: TransportBandService, salesContext: SalesContextService, docBlocks: SalesDocBlocksService, billRead: BillReadService, config: ConfigService);
     save(saveBillDto: SaveBillDto): Promise<BillPayload>;
     prepareSave(saveBillDto: SaveBillDto): void;
-    throwIfDuplicate(error: unknown): void;
+    throwIfDuplicate(error: unknown): Promise<void>;
     getById(sbId: string, sbCompanyId: string, sbBranchId: string, sbAccYear: string): Promise<BillPayload>;
     lockHeader(tx: Prisma.TransactionClient, keys: {
         sbId: string;
@@ -74,6 +74,9 @@ export declare class BillService {
     private syncItems;
     private loadItemTaxIds;
     private softDeleteItems;
+    private assertLineGodownsInBranch;
+    private assertLineItemsForSale;
+    private readonly duplicateLookups;
     private describeDuplicate;
     private ensureBillValuesAreAllowed;
     private ensurePosStateExists;

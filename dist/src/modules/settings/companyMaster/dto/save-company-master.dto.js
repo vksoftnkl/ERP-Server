@@ -351,9 +351,11 @@ __decorate([
         type: String,
         format: 'date',
         nullable: true,
-        description: 'Books lock date (companys.comp_books_lock_date), saved and returned as sent; null clears ' +
-            'it. Nothing enforces it yet (plan Q1: the next job). It is not the fiscal year’s ' +
-            'fy_lock_date, which locks a whole year and is set elsewhere.',
+        description: 'Books lock date (companys.comp_books_lock_date): nothing may be dated on or before it ' +
+            '(txn date rule, the one lock: the year’s fy_lock_date is no longer read). Must be before ' +
+            'today (the business day): 422 COMPANY_BOOKS_LOCK_NOT_PAST otherwise, judged only when the ' +
+            'value changes. Company edit moves it either way (forward or back); the audit log keeps ' +
+            'each move. null clears it.',
     }),
     (0, dtoDecorators_1.NullableDate)(),
     __metadata("design:type", Object)

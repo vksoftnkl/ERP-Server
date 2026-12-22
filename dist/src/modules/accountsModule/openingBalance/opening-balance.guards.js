@@ -1,6 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.OPENING_BILL_SOURCE = void 0;
 exports.assertAccYearWritable = assertAccYearWritable;
+exports.assertYearOpenForDelete = assertYearOpenForDelete;
+exports.openingDateRefusals = openingDateRefusals;
 exports.loadVisibleLedgers = loadVisibleLedgers;
 exports.isBalanceSheetNature = isBalanceSheetNature;
 exports.staleLaterYears = staleLaterYears;
@@ -9,7 +12,9 @@ const module_service_utils_1 = require("../../../common/utils/module-service.uti
 const opening_balance_enum_1 = require("./types/opening-balance-enum");
 const opening_balance_error_codes_1 = require("./types/opening-balance-error-codes");
 const opening_balance_utils_1 = require("./opening-balance.utils");
-async function assertAccYearWritable(client, companyId, accYear, field) {
+const business_day_1 = require("../../txn-date/business-day");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
+async function assertAccYearWritable(_client, _companyId, accYear, field) {
     if (!(0, opening_balance_utils_1.isValidAccYear)(accYear)) {
         (0, module_service_utils_1.throwAccountsBadRequest)('Validation failed', [
             {
@@ -19,33 +24,31 @@ async function assertAccYearWritable(client, companyId, accYear, field) {
             },
         ]);
     }
+}
+async function assertYearOpenForDelete(client, companyId, accYear) {
     const year = await client.fiscalYear.findFirst({
         where: { compId: companyId, fyYearName: accYear, isDeleted: false },
-        select: { fyStatus: true, fyLockDate: true, fyYearName: true },
+        select: { fyStatus: true, fyYearName: true },
     });
-    if (!year) {
-        return;
-    }
-    if (year.fyStatus !== opening_balance_enum_1.FiscalYearStatus.OPEN) {
-        (0, module_service_utils_1.throwAccountsBadRequest)('Validation failed', [
+    if (year && year.fyStatus !== opening_balance_enum_1.FiscalYearStatus.OPEN) {
+        (0, txn_date_errors_1.throwTxnDate)([
             {
-                field,
-                message: `Accounting year ${year.fyYearName} is ${year.fyStatus} and cannot be written to`,
-                code: opening_balance_error_codes_1.OpeningBalanceErrorCode.YEAR_NOT_OPEN,
+                code: txn_date_errors_1.TXN_DATE_ERR.YEAR_CLOSED,
+                field: 'accYear',
+                message: `Accounting year ${year.fyYearName} is ${year.fyStatus}`,
+                params: { accYear: year.fyYearName },
             },
         ]);
     }
-    if (year.fyLockDate && year.fyLockDate.getTime() <= Date.now()) {
-        (0, module_service_utils_1.throwAccountsBadRequest)('Validation failed', [
-            {
-                field,
-                message: `Accounting year ${year.fyYearName} was locked on ${year.fyLockDate
-                    .toISOString()
-                    .slice(0, 10)} and cannot be written to`,
-                code: opening_balance_error_codes_1.OpeningBalanceErrorCode.YEAR_LOCKED,
-            },
-        ]);
-    }
+}
+exports.OPENING_BILL_SOURCE = 'OPENING_BILL';
+async function openingDateRefusals(txnDate, client, p) {
+    const booksBegin = (await (0, business_day_1.booksBeginOf)(client, p.companyId, p.accYear)) ?? `${p.accYear.slice(0, 4)}-04-01`;
+    const all = await txnDate.checkDocDate(client, {
+        companyId: p.companyId, branchId: p.branchId, accYear: p.accYear, docDate: booksBegin, field: p.field, userId: p.userId,
+        kind: 'SETUP', mode: 'NEW',
+    });
+    return { booksBegin, refusals: all.filter((r) => !r.warning) };
 }
 async function loadVisibleLedgers(client, companyId) {
     const ledgers = await client.accLedgerMaster.findMany({

@@ -12,13 +12,13 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.WARNING_TEXTS_MAX_ENCODED = exports.WARNING_TEXTS_MAX = exports.WARNING_TEXTS_HEADER = exports.StickersController = void 0;
-exports.warningTextsHeader = warningTextsHeader;
+exports.warningTextsHeader = exports.WARNING_TEXTS_MAX_ENCODED = exports.WARNING_TEXTS_MAX = exports.WARNING_TEXTS_HEADER = exports.StickersController = void 0;
 const common_1 = require("@nestjs/common");
 const cache_manager_1 = require("@nestjs/cache-manager");
 const swagger_1 = require("@nestjs/swagger");
 const api_version_1 = require("../../../common/constants/api-version");
 const http_error_response_dto_1 = require("../../../common/dto/http-error-response.dto");
+const print_warning_header_1 = require("../../settings/print-render/print-warning-header");
 const sticker_request_dto_1 = require("./dto/sticker-request.dto");
 const sticker_response_dto_1 = require("./dto/sticker-response.dto");
 const sticker_doc_source_service_1 = require("./sticker-doc-source.service");
@@ -39,7 +39,12 @@ const JOB_PDF_NOTE = 'Answers application/pdf with X-Sticker-Job-Id, X-Sticker-J
     'X-Sticker-Labels, X-Sticker-Pages, X-Print-Warnings (the count) and, when there is a warning, ' +
     'X-Print-Warning-Texts (standard base64 of the UTF-8 JSON array of the warning strings, at most 20); ' +
     'inspect=true answers JSON instead (the job is still made; data.warnings holds the same strings). ' +
-    'The job is SENT; the counter reports PRINTED / FAILED through /jobs/status.';
+    'The job is SENT; the counter reports PRINTED / FAILED through /jobs/status. Kit phase 1 B2: a ' +
+    'PACK_LABEL design gets its legal checks (STICKER_PACK_FIELD_MISSING, STICKER_NETQTY_TOO_SMALL) ' +
+    'only on /stickers/preview and the designer /print-render/preview, never on a job print, reprint ' +
+    'or resend (user 2026-12-09); the other render warnings stay. E09 / E11 (2026-12-16): a barcode too wide ' +
+    'for its box at the design’s bar prints narrower, down to 0.25 mm (2 dots at 203 dpi), without a warning; ' +
+    'narrower than that it is refused (STICKER_BARCODE_TOO_WIDE), never printed cut.';
 let StickersController = class StickersController {
     lines;
     jobs;
@@ -118,9 +123,9 @@ let StickersController = class StickersController {
         response.setHeader('X-Print-Pages', String(outcome.pageCount));
         response.setHeader('X-Print-Dpi', String(outcome.printDpi));
         response.setHeader('X-Print-Warnings', String(outcome.warnings.length));
-        const texts = warningTextsHeader(outcome);
+        const texts = (0, print_warning_header_1.warningTextsHeader)(outcome);
         if (texts) {
-            response.setHeader(exports.WARNING_TEXTS_HEADER, texts);
+            response.setHeader(print_warning_header_1.WARNING_TEXTS_HEADER, texts);
         }
         response.setHeader('Cache-Control', 'no-store');
         response.end(outcome.bytes);
@@ -135,7 +140,7 @@ __decorate([
         summary: 'Add items · F3: sticker lines for the items a filter picks',
         description: 'Items of the company (or shared), live, active, not services; stickerOnly (default true) = ticked ' +
             '"Sticker". labelsMode ONE / TYPED (labelsEach) / STOCK (SALEABLE stock here in the Def unit, rounded ' +
-            'down; a decimal unit gives 1; no stock → not added, counted in skipped.noStock). More than 500 items → ' +
+            'down, a decimal unit at least 1; no stock → not added, counted in skipped.noStock). More than 500 items → ' +
             'STICKER_TOO_MANY_ITEMS.',
     }),
     (0, swagger_1.ApiOkResponse)(ok('lines, skipped, assignment', sticker_response_dto_1.StickerFromItemsDataDto)),
@@ -153,19 +158,23 @@ __decorate([
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, cache_manager_1.CacheTTL)(0),
     (0, swagger_1.ApiOperation)({
-        summary: 'Load from a document · Ctrl+O: the sticker lines of a posted purchase bill / shortage receipt',
+        summary: 'Load from a document · Ctrl+O: the sticker lines of a posted purchase bill / shortage receipt / Make',
         description: 'S-P2 §7.1. One line per item + lot of the document (two lines of one item + lot merged, srcLineNos), ' +
             'in the item’s Def unit with the row’s lot: needed (received + free, rounded down, min 1; a decimal ' +
-            'unit 1), printed (this document’s PRINT jobs, not FAILED), carried (a cancelled bill of the same GRN ' +
+            'unit too: 10 kg → 10), printed (this document’s PRINT jobs, not FAILED), carried (a cancelled bill of the same GRN ' +
             'lines), left; labels = left (0 allowed). A bill made from a GRN reads its GRN rows. stickerOnly ' +
             '(default true) = items ticked Sticker; the others are counted in skipped.notTicked. The same counts as ' +
-            'grid 224.',
+            'grid 224. Kit phase 1 B2: docType STOCK_CONVERSION = a posted Make — its made lines with Stickers > 0 ' +
+            'and a lot (needed = the Stickers column, key D:<scvi_id>:<lotId>), in the line’s OWN unit (scvi_uom_id, ' +
+            'the base row: one label per pack — not the Def unit), packed on = the Make’s date, use by = the line’s ' +
+            'expiry; doc.rule = MAKE. A Make line with Stickers > 0 counts whatever its item’s Sticker tick, ' +
+            'stickerOnly too. A Break → STICKER_DOC_TYPE_INVALID rule=BREAK.',
     }),
     (0, swagger_1.ApiOkResponse)(ok('doc, lines, skipped, assignment', sticker_response_dto_1.StickerFromDocDataDto)),
     (0, swagger_1.ApiNotFoundResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto, description: 'STICKER_DOC_NOT_FOUND' }),
     (0, swagger_1.ApiUnprocessableEntityResponse)({
         type: http_error_response_dto_1.HttpErrorResponseDto,
-        description: 'STICKER_BRANCH_NOT_IN_COMPANY, STICKER_PURPOSE_INVALID, STICKER_DOC_TYPE_INVALID, ' +
+        description: 'STICKER_BRANCH_NOT_IN_COMPANY, STICKER_PURPOSE_INVALID, STICKER_DOC_TYPE_INVALID (rule=BREAK), ' +
             'STICKER_DOC_OTHER_BRANCH, STICKER_DOC_NOT_POSTED, STICKER_DOC_NOTHING_TICKED',
     }),
     __param(0, (0, common_1.Query)()),
@@ -182,13 +191,15 @@ __decorate([
         description: 'S-P2 §7.2. Any status (C14). needed / printed / carried / left over the items ticked Sticker, state ' +
             'NONE | NOT | PART | DONE (as grid 224), the document’s jobs, the cancelled bills it carries from, and ' +
             'afterPost = "Stickers after post" for this counter (purchase.labels_after_post with the session’s ' +
-            'device; ASK when unset).',
+            'device; ASK when unset). Kit phase 1 B2: a Make (STOCK_CONVERSION) answers rule = MAKE (Qt’s ' +
+            'STICKER_DOC_ASK / STICKER_DOC_PRINTED variant; the cancel of a Make reads it too) and counts every ' +
+            'made line with Stickers > 0, ticked Sticker or not; a Break → STICKER_DOC_TYPE_INVALID rule=BREAK.',
     }),
     (0, swagger_1.ApiOkResponse)(ok('the document’s sticker state', sticker_response_dto_1.StickerDocStateDataDto)),
     (0, swagger_1.ApiNotFoundResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto, description: 'STICKER_DOC_NOT_FOUND' }),
     (0, swagger_1.ApiUnprocessableEntityResponse)({
         type: http_error_response_dto_1.HttpErrorResponseDto,
-        description: 'STICKER_BRANCH_NOT_IN_COMPANY, STICKER_DOC_TYPE_INVALID, STICKER_DOC_OTHER_BRANCH',
+        description: 'STICKER_BRANCH_NOT_IN_COMPANY, STICKER_DOC_TYPE_INVALID (rule=BREAK), STICKER_DOC_OTHER_BRANCH',
     }),
     __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
@@ -242,7 +253,9 @@ __decorate([
     (0, swagger_1.ApiOperation)({
         summary: 'One label of the selected line (the side pane): a PDF, nothing logged',
         description: 'The label as a person reads it, alone on its page, through the same label path as the jobs. ' +
-            'printerDpi snaps the bars (else the design’s dpi).',
+            'printerDpi snaps the bars (else the design’s dpi). A PACK_LABEL design adds its legal checks ' +
+            '(STICKER_PACK_FIELD_MISSING, STICKER_NETQTY_TOO_SMALL) to X-Print-Warning-Texts here — the ' +
+            'jobs do not (kit phase 1 B2, user 2026-12-09).',
     }),
     (0, swagger_1.ApiProduces)('application/pdf'),
     (0, swagger_1.ApiNotFoundResponse)({
@@ -251,7 +264,8 @@ __decorate([
     }),
     (0, swagger_1.ApiUnprocessableEntityResponse)({
         type: http_error_response_dto_1.HttpErrorResponseDto,
-        description: 'STICKER_DESIGN_NOT_PUBLISHED, STICKER_DESIGN_NOT_LABEL, STICKER_UNIT_NOT_OF_ITEM, STICKER_LOT_NOT_OF_ITEM',
+        description: 'STICKER_DESIGN_NOT_PUBLISHED, STICKER_DESIGN_NOT_LABEL, STICKER_UNIT_NOT_OF_ITEM, STICKER_LOT_NOT_OF_ITEM, ' +
+            'STICKER_BARCODE_TOO_WIDE (params item, value, design, needed, available, dots)',
     }),
     __param(0, (0, common_1.Body)()),
     __param(1, (0, common_1.Res)({ passthrough: true })),
@@ -285,9 +299,11 @@ __decorate([
             'STICKER_DESIGN_NOT_LABEL (rule=PURPOSE), STICKER_NO_PRINTER, STICKER_NOTHING_TO_PRINT, STICKER_TOO_MANY_ITEMS, ' +
             'STICKER_UNIT_NOT_OF_ITEM, STICKER_LOT_NOT_OF_ITEM, STICKER_LOT_REQUIRED, STICKER_LINE_NO_BARCODE, ' +
             'STICKER_LABELS_INVALID, STICKER_TOO_MANY_LABELS, STICKER_BARCODE_TOO_LONG, STICKER_BATCH_TOO_LONG; ' +
-            'S-P2: STICKER_DOC_TYPE_INVALID, STICKER_DOC_OTHER_BRANCH, STICKER_DOC_NOT_POSTED, ' +
-            'STICKER_DOC_LINE_NOT_ON_DOC (rule=UNIT), STICKER_DOC_OVER_LEFT (rule=LEFT; meta itemId, lotId, needed, ' +
-            'printed, carried, left). 404 STICKER_DOC_NOT_FOUND.',
+            'S-P2: STICKER_DOC_TYPE_INVALID (rule=BREAK), STICKER_DOC_OTHER_BRANCH, STICKER_DOC_NOT_POSTED, ' +
+            'STICKER_DOC_LINE_NOT_ON_DOC (rule=UNIT; a Make: rule=MAKE_UNIT), STICKER_DOC_OVER_LEFT (rule=LEFT; meta itemId, lotId, needed, ' +
+            'printed, carried, left). 404 STICKER_DOC_NOT_FOUND. E09 / E11: STICKER_BARCODE_TOO_WIDE (field barcode, line, ' +
+            'params item, value, design, needed, available, dots; meta neededMm, availableMm, moduleDots, designDots, dpi, …): ' +
+            'a barcode that does not fit its box and the label even at 0.25 mm bars — no job, no number.',
     }),
     __param(0, (0, common_1.Body)()),
     __param(1, (0, common_1.Res)({ passthrough: true })),
@@ -329,7 +345,7 @@ __decorate([
         type: http_error_response_dto_1.HttpErrorResponseDto,
         description: 'STICKER_REASON_REQUIRED, STICKER_REASON_INVALID, STICKER_NOTE_REQUIRED, STICKER_REPRINT_NOT_PRINTED, ' +
             'STICKER_LINE_NOT_ON_JOB, STICKER_LABELS_INVALID, STICKER_NOTHING_TO_PRINT, STICKER_TOO_MANY_LABELS, ' +
-            'STICKER_NO_PRINTER',
+            'STICKER_NO_PRINTER, STICKER_BARCODE_TOO_WIDE (line, params as /jobs/print)',
     }),
     __param(0, (0, common_1.Body)()),
     __param(1, (0, common_1.Res)({ passthrough: true })),
@@ -351,7 +367,7 @@ __decorate([
     (0, swagger_1.ApiConflictResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto, description: 'STICKER_ALREADY_RESENT' }),
     (0, swagger_1.ApiUnprocessableEntityResponse)({
         type: http_error_response_dto_1.HttpErrorResponseDto,
-        description: 'STICKER_RESEND_NOT_FAILED, STICKER_NO_PRINTER',
+        description: 'STICKER_RESEND_NOT_FAILED, STICKER_NO_PRINTER, STICKER_BARCODE_TOO_WIDE (line, params as /jobs/print)',
     }),
     __param(0, (0, common_1.Body)()),
     __param(1, (0, common_1.Res)({ passthrough: true })),
@@ -412,35 +428,9 @@ exports.StickersController = StickersController = __decorate([
         sticker_jobs_service_1.StickerJobsService,
         sticker_doc_source_service_1.StickerDocSourceService])
 ], StickersController);
-exports.WARNING_TEXTS_HEADER = 'X-Print-Warning-Texts';
-exports.WARNING_TEXTS_MAX = 20;
-exports.WARNING_TEXTS_MAX_ENCODED = 2048;
-const encodeTexts = (texts) => Buffer.from(JSON.stringify(texts), 'utf8').toString('base64');
-function warningTextsHeader(outcome) {
-    if (outcome.warnings.length === 0) {
-        return null;
-    }
-    let texts = outcome.warnings.slice(0, exports.WARNING_TEXTS_MAX).map((warning) => warning.message);
-    let encoded = encodeTexts(texts);
-    while (encoded.length > exports.WARNING_TEXTS_MAX_ENCODED && texts.length > 1) {
-        texts = texts.slice(0, -1);
-        encoded = encodeTexts(texts);
-    }
-    if (encoded.length <= exports.WARNING_TEXTS_MAX_ENCODED) {
-        return encoded;
-    }
-    const chars = [...texts[0]];
-    let low = 0;
-    let high = chars.length;
-    while (low < high) {
-        const middle = Math.ceil((low + high) / 2);
-        if (encodeTexts([`${chars.slice(0, middle).join('')}…`]).length <= exports.WARNING_TEXTS_MAX_ENCODED) {
-            low = middle;
-        }
-        else {
-            high = middle - 1;
-        }
-    }
-    return encodeTexts([`${chars.slice(0, low).join('')}…`]);
-}
+var print_warning_header_2 = require("../../settings/print-render/print-warning-header");
+Object.defineProperty(exports, "WARNING_TEXTS_HEADER", { enumerable: true, get: function () { return print_warning_header_2.WARNING_TEXTS_HEADER; } });
+Object.defineProperty(exports, "WARNING_TEXTS_MAX", { enumerable: true, get: function () { return print_warning_header_2.WARNING_TEXTS_MAX; } });
+Object.defineProperty(exports, "WARNING_TEXTS_MAX_ENCODED", { enumerable: true, get: function () { return print_warning_header_2.WARNING_TEXTS_MAX_ENCODED; } });
+Object.defineProperty(exports, "warningTextsHeader", { enumerable: true, get: function () { return print_warning_header_2.warningTextsHeader; } });
 //# sourceMappingURL=stickers.controller.js.map

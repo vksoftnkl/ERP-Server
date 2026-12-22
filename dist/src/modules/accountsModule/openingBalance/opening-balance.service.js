@@ -23,6 +23,9 @@ const opening_balance_utils_1 = require("./opening-balance.utils");
 const opening_balance_api_types_1 = require("./types/opening-balance-api.types");
 const opening_balance_error_codes_1 = require("./types/opening-balance-error-codes");
 const purchase_unknown_supplier_1 = require("../../purchase/common/purchase-unknown-supplier");
+const txn_date_service_1 = require("../../txn-date/txn-date.service");
+const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
+const opening_balance_rights_1 = require("./opening-balance.rights");
 const OPENING_ROW_SELECT = {
     opId: true,
     opLedgerId: true,
@@ -33,15 +36,18 @@ const OPENING_ROW_SELECT = {
     opStaleSince: true,
     opStaleReason: true,
     opRemarks: true,
+    opTenantId: true,
 };
 let OpeningBalanceService = class OpeningBalanceService {
     prisma;
     requestContextService;
     appSettings;
-    constructor(prisma, requestContextService, appSettings) {
+    txnDate;
+    constructor(prisma, requestContextService, appSettings, txnDate) {
         this.prisma = prisma;
         this.requestContextService = requestContextService;
         this.appSettings = appSettings;
+        this.txnDate = txnDate;
     }
     async list(query) {
         const accYear = this.requireAccYear(query.accYear, 'accYear');
@@ -108,25 +114,34 @@ let OpeningBalanceService = class OpeningBalanceService {
         const actor = this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR;
         return this.prisma.$transaction(async (tx) => {
             await (0, opening_balance_guards_1.assertAccYearWritable)(tx, dto.opCompanyId, accYear, 'opAccYear');
+            const stored = await tx.accOpeningBalance.findMany({
+                where: this.scopeWhere(dto.opCompanyId, branchId, accYear),
+                select: OPENING_ROW_SELECT,
+            });
+            const storedByLedger = new Map(stored.map((row) => [row.opLedgerId, row]));
+            const seen = new Set(dto.rows.filter((row) => !(0, opening_balance_utils_1.money)(row.opAmount).isZero()).map((row) => row.opLedgerId));
+            const absent = replace ? await this.planAbsentRows(tx, stored, seen, accYear) : { deletable: [], retained: [] };
+            await (0, opening_balance_rights_1.assertOpeningSaveRights)(tx, this.requestContextService.getUserId(), (0, opening_balance_rights_1.tallyEffect)(dto.rows.map((row) => (0, opening_balance_rights_1.openingRowEffect)(row, storedByLedger.get(row.opLedgerId) ?? null, dto.opTenantId)), absent.deletable.length), 'opening balances');
+            const { refusals } = await (0, opening_balance_guards_1.openingDateRefusals)(this.txnDate, tx, {
+                companyId: dto.opCompanyId, branchId, accYear, field: 'opAccYear', userId: this.requestContextService.getUserId() ?? '',
+            });
+            if (refusals.length > 0) {
+                (0, txn_date_errors_1.throwTxnDate)(refusals);
+            }
             const ledgers = await (0, opening_balance_guards_1.loadVisibleLedgers)(tx, dto.opCompanyId);
             this.assertRowsAreWritable(dto.rows, ledgers);
             await (0, purchase_unknown_supplier_1.assertNotUnknownSupplier)(tx, dto.rows
                 .map((row, i) => ({ id: row.opLedgerId, field: `rows.${i}.opLedgerId`, zero: (0, opening_balance_utils_1.money)(row.opAmount).isZero() }))
                 .filter((r) => !r.zero));
             await this.assertInventoryNotOpenedHere(tx, dto.opCompanyId, branchId, dto.rows);
-            const stored = await tx.accOpeningBalance.findMany({
-                where: this.scopeWhere(dto.opCompanyId, branchId, accYear),
-                select: OPENING_ROW_SELECT,
-            });
-            const storedByLedger = new Map(stored.map((row) => [row.opLedgerId, row]));
             await this.assertBillWiseRowsOnlyEcho(tx, dto.rows, ledgers, storedByLedger, accYear);
             const now = new Date();
-            const seen = new Set();
             const flippedToManual = [];
             const moved = new Set();
             let created = 0;
             let updated = 0;
             let skippedZero = 0;
+            let zeroedSaved = 0;
             for (const row of dto.rows) {
                 const existing = storedByLedger.get(row.opLedgerId) ?? null;
                 const amount = (0, opening_balance_utils_1.money)(row.opAmount);
@@ -142,10 +157,13 @@ let OpeningBalanceService = class OpeningBalanceService {
                             where: { opId_opAccYear: { opId: existing.opId, opAccYear: accYear } },
                             data: { opIsDeleted: true, opModifiedAt: now, opModifiedBy: actor },
                         });
+                        zeroedSaved += 1;
                     }
                     continue;
                 }
-                seen.add(row.opLedgerId);
+                if (existing && (0, opening_balance_rights_1.openingRowEffect)(row, existing, dto.opTenantId) === 'SAME') {
+                    continue;
+                }
                 const source = this.resolveSource(existing, row, amount, flippedToManual);
                 if (existing) {
                     await tx.accOpeningBalance.update({
@@ -178,10 +196,20 @@ let OpeningBalanceService = class OpeningBalanceService {
                 });
                 created += 1;
             }
-            const { deleted, retainedWithBills } = replace
-                ? await this.deleteAbsentRows(tx, stored, seen, ledgers, accYear, actor, now)
-                : { deleted: 0, retainedWithBills: [] };
-            const wroteSomething = created > 0 || updated > 0 || deleted > 0;
+            if (absent.deletable.length > 0) {
+                await tx.accOpeningBalance.updateMany({
+                    where: { opId: { in: absent.deletable }, opAccYear: accYear },
+                    data: { opIsDeleted: true, opModifiedAt: now, opModifiedBy: actor },
+                });
+            }
+            const deleted = absent.deletable.length;
+            const retainedWithBills = absent.retained.map((row) => ({
+                opId: row.opId,
+                ledId: row.opLedgerId,
+                ledName: ledgers.get(row.opLedgerId)?.ledName ?? row.opLedgerId,
+                billCount: row.billCount,
+            }));
+            const wroteSomething = created > 0 || updated > 0 || deleted > 0 || zeroedSaved > 0;
             const staledAccYears = wroteSomething
                 ? await (0, opening_balance_guards_1.staleLaterYears)(tx, {
                     companyId: dto.opCompanyId,
@@ -266,6 +294,7 @@ let OpeningBalanceService = class OpeningBalanceService {
                 (0, module_service_utils_1.throwAccountsNotFound)('Opening balance not found', 'opId', `No live opening balance ${opId} in ${year}`, opening_balance_error_codes_1.OpeningBalanceErrorCode.NOT_FOUND);
             }
             await (0, opening_balance_guards_1.assertAccYearWritable)(tx, existing.opCompanyId, year, 'accYear');
+            await (0, opening_balance_guards_1.assertYearOpenForDelete)(tx, existing.opCompanyId, year);
             const billCounts = await (0, opening_balance_guards_1.countBillsByOpening)(tx, year, [existing.opId]);
             const billCount = billCounts.get(existing.opId) ?? 0;
             if (billCount > 0) {
@@ -541,34 +570,23 @@ let OpeningBalanceService = class OpeningBalanceService {
         }
         return opening_balance_api_types_1.OpeningSource.CARRY_FORWARD;
     }
-    async deleteAbsentRows(client, stored, seen, ledgers, accYear, actor, now) {
+    async planAbsentRows(client, stored, seen, accYear) {
         const absent = stored.filter((row) => !seen.has(row.opLedgerId));
         if (absent.length === 0) {
-            return { deleted: 0, retainedWithBills: [] };
+            return { deletable: [], retained: [] };
         }
         const billCounts = await (0, opening_balance_guards_1.countBillsByOpening)(client, accYear, absent.map((row) => row.opId));
-        const retainedWithBills = [];
+        const retained = [];
         const deletable = [];
         for (const row of absent) {
             const billCount = billCounts.get(row.opId) ?? 0;
             if (billCount > 0) {
-                retainedWithBills.push({
-                    opId: row.opId,
-                    ledId: row.opLedgerId,
-                    ledName: ledgers.get(row.opLedgerId)?.ledName ?? row.opLedgerId,
-                    billCount,
-                });
+                retained.push({ opId: row.opId, opLedgerId: row.opLedgerId, billCount });
                 continue;
             }
             deletable.push(row.opId);
         }
-        if (deletable.length > 0) {
-            await client.accOpeningBalance.updateMany({
-                where: { opId: { in: deletable }, opAccYear: accYear },
-                data: { opIsDeleted: true, opModifiedAt: now, opModifiedBy: actor },
-            });
-        }
-        return { deleted: deletable.length, retainedWithBills };
+        return { deletable, retained };
     }
     async createOpening(client, params) {
         try {
@@ -622,6 +640,7 @@ exports.OpeningBalanceService = OpeningBalanceService = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         request_context_service_1.RequestContextService,
-        app_setting_value_service_1.AppSettingValueService])
+        app_setting_value_service_1.AppSettingValueService,
+        txn_date_service_1.TxnDateService])
 ], OpeningBalanceService);
 //# sourceMappingURL=opening-balance.service.js.map

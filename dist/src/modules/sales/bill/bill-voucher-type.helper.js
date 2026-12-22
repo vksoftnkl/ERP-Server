@@ -4,6 +4,7 @@ exports.BILL_VOUCHER_TYPE_ERRORS = exports.DEFAULT_BILL_PRINT_PURPOSE = exports.
 exports.billTypeDeliveryMode = billTypeDeliveryMode;
 exports.billVoucherTypeOf = billVoucherTypeOf;
 exports.billSeriesDeviceCode = billSeriesDeviceCode;
+exports.billTypePrintsDevice = billTypePrintsDevice;
 exports.activeBillChildCount = activeBillChildCount;
 exports.offeredBillTypes = offeredBillTypes;
 exports.billTypeChoices = billTypeChoices;
@@ -19,6 +20,7 @@ exports.billVoucherTypeBlock = billVoucherTypeBlock;
 const client_1 = require("@prisma/client");
 const module_shared_utils_1 = require("../../../common/utils/module-shared.utils");
 const print_design_usable_sql_1 = require("../../settings/print-template-assignment/print-design-usable.sql");
+const voucher_sequence_helper_1 = require("../../../common/Sequence/voucher-sequence.helper");
 const sales_doc_utils_1 = require("../posting/sales-doc.utils");
 exports.BILL_BASE_VCHR_TYPE_ID = sales_doc_utils_1.SALES_VOUCHER_TYPE.BILL;
 exports.OFFER_BASE_BILL_TYPE_KEY = 'sales.offer_base_bill_type';
@@ -53,12 +55,24 @@ function billVoucherTypeOf(bill) {
 }
 function billSeriesDeviceCode(p) {
     const deviceId = p.deviceId?.trim() || null;
+    if (!deviceId) {
+        return null;
+    }
+    if (p.formatPrintsDevice) {
+        return deviceId;
+    }
     return p.vchrTypeId === exports.BILL_BASE_VCHR_TYPE_ID &&
         (p.billMode ?? 'WHOLESALE') === 'POS' &&
-        p.posSeriesPerDevice &&
-        deviceId
+        p.posSeriesPerDevice
         ? deviceId
         : null;
+}
+async function billTypePrintsDevice(client, vchrTypeId) {
+    const [row] = await client.$queryRaw `
+    SELECT vchr_no_prefix, vchr_no_suffix
+      FROM accounts.acc_voucher_types
+     WHERE vchr_type_id = ${vchrTypeId}::int`;
+    return !!row && (0, voucher_sequence_helper_1.formatHasDeviceToken)(row.vchr_no_prefix, row.vchr_no_suffix);
 }
 async function activeBillChildCount(client, companyId) {
     const [row] = await client.$queryRaw `
@@ -71,7 +85,7 @@ async function activeBillChildCount(client, companyId) {
 async function offeredBillTypes(client, companyId, offerBase, offlineSite = false) {
     const rows = await client.$queryRaw `
     SELECT vchr_type_id, vchr_type_code, vchr_type_name, vchr_type_short, vchr_parent_id,
-           vchr_no_prefix, vchr_sort_order, vchr_delivery_mode
+           vchr_no_prefix, vchr_sort_order, vchr_delivery_mode, vchr_no_suffix
       FROM accounts.acc_voucher_types
      WHERE (vchr_parent_id = ${exports.BILL_BASE_VCHR_TYPE_ID}::int AND vchr_company_id = ${companyId}::uuid
             AND vchr_is_active = true)
@@ -84,6 +98,7 @@ async function offeredBillTypes(client, companyId, offerBase, offlineSite = fals
         vchrTypeShort: r.vchr_type_short,
         vchrParentId: r.vchr_parent_id,
         vchrNoPrefix: r.vchr_no_prefix,
+        vchrNoSuffix: r.vchr_no_suffix ?? null,
         vchrSortOrder: r.vchr_sort_order,
         vchrDeliveryMode: r.vchr_delivery_mode ?? null,
     }));

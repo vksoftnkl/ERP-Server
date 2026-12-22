@@ -103,7 +103,7 @@ let BillVoidService = class BillVoidService {
                 tenantId: bill.sbTenantId,
                 accYear: bill.sbAccYear,
                 event: 'VOID_BILL',
-                onDate: (0, sales_doc_utils_1.isoDate)(bill.sbBillDate) ?? (0, sales_doc_utils_1.isoToday)(),
+                onDate: (0, sales_doc_utils_1.isoDate)(bill.sbBillDate) ?? ctx.businessToday,
                 amount: new client_1.Prisma.Decimal(bill.sbBillAmt),
                 requesterId: ctx.actor,
                 deviceId: caller.deviceId,

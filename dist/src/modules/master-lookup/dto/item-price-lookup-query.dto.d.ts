@@ -15,4 +15,5 @@ export declare class ItemPriceLookupQueryDto {
     sale_price?: number;
     lot_id?: string;
     doc_date?: string;
+    last_sale?: boolean;
 }

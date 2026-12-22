@@ -35,6 +35,9 @@ var UserAdminErrorCode;
     UserAdminErrorCode["RESTORE_LOGIN_TAKEN"] = "USER_RESTORE_LOGIN_TAKEN";
     UserAdminErrorCode["PASSWORD_TOO_SHORT"] = "USER_PASSWORD_TOO_SHORT";
     UserAdminErrorCode["MAX_DISC_INVALID"] = "USER_MAX_DISC_INVALID";
+    UserAdminErrorCode["BACK_DATE_DAYS_INVALID"] = "USER_BACK_DATE_DAYS_INVALID";
     UserAdminErrorCode["RESET_PASSWORD_CHOICE"] = "USER_RESET_PASSWORD_CHOICE";
+    UserAdminErrorCode["DELETE_SELF"] = "USER_DELETE_SELF";
+    UserAdminErrorCode["DELETE_LAST_ADMIN"] = "USER_DELETE_LAST_ADMIN";
 })(UserAdminErrorCode || (exports.UserAdminErrorCode = UserAdminErrorCode = {}));
 //# sourceMappingURL=user-administration.enum.js.map

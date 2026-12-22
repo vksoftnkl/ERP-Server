@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.APPLY_QTY_PRICES_SETTING_KEY = exports.SELLING_SLAB_LEVELS = exports.QTY_PRICE_MODES = void 0;
 exports.dayOf = dayOf;
+exports.dayOfInput = dayOfInput;
 exports.qtySlabOf = qtySlabOf;
 exports.isSellingSlabLevel = isSellingSlabLevel;
 exports.slabSpecificity = slabSpecificity;
@@ -25,6 +26,10 @@ exports.SELLING_SLAB_LEVELS = [1, 2, 3, 4];
 exports.APPLY_QTY_PRICES_SETTING_KEY = 'sales.apply_qty_prices';
 function dayOf(value) {
     return value.toISOString().slice(0, 10);
+}
+function dayOfInput(value) {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value.slice(0, 10) : dayOf(parsed);
 }
 function qtySlabOf(record) {
     return {

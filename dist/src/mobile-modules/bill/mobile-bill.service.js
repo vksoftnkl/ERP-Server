@@ -96,7 +96,7 @@ let MobileBillService = class MobileBillService {
                     return this.resendAnswer(stored, dto);
                 }
             }
-            this.bills.throwIfDuplicate(error);
+            await this.bills.throwIfDuplicate(error);
             throw error;
         }
     }

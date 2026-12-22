@@ -14,6 +14,7 @@ exports.parseQty = parseQty;
 exports.istToday = istToday;
 exports.accYearOf = accYearOf;
 const common_1 = require("@nestjs/common");
+const business_day_1 = require("../../txn-date/business-day");
 const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
@@ -97,7 +98,7 @@ let DeliveryNoteService = class DeliveryNoteService {
             const existing = await this.findForWrite(tx, dto);
             this.assertRight(rights, existing ? 'edit' : 'create');
             if (!existing) {
-                const yearOff = (0, delivery_note_rules_1.yearChangedNote)(dto.accYear, accYearOf(istToday()), null, false);
+                const yearOff = (0, delivery_note_rules_1.yearChangedNote)(dto.accYear, accYearOf(await this.today(tx, dto)), null, false);
                 if (yearOff) {
                     (0, delivery_errors_1.raiseNote)(yearOff);
                 }
@@ -142,7 +143,7 @@ let DeliveryNoteService = class DeliveryNoteService {
                 await this.lineIdFinding(tx, dto, existing),
                 existing && existing.sdnStatus !== delivery_constants_1.DN_STATUS.DRAFT
                     ? null
-                    : (0, delivery_note_rules_1.yearChangedNote)(existing?.sdnAccYear ?? dto.accYear, accYearOf(istToday()), existing?.sdnRefno ?? null, !!existing),
+                    : (0, delivery_note_rules_1.yearChangedNote)(existing?.sdnAccYear ?? dto.accYear, accYearOf(await this.today(tx, dto)), existing?.sdnRefno ?? null, !!existing),
             ].filter((n) => n !== null);
             const notes = [
                 ...ahead,
@@ -177,7 +178,8 @@ let DeliveryNoteService = class DeliveryNoteService {
             if (existing) {
                 this.assertDraft(existing, dto.baseRevision);
             }
-            const yearNow = accYearOf(istToday());
+            const today = await this.today(tx, dto);
+            const yearNow = accYearOf(today);
             const yearOff = (0, delivery_note_rules_1.yearChangedNote)(existing?.sdnAccYear ?? dto.accYear, yearNow, existing?.sdnRefno ?? null, !!existing);
             if (yearOff) {
                 (0, delivery_errors_1.raiseNote)(yearOff);
@@ -220,7 +222,7 @@ let DeliveryNoteService = class DeliveryNoteService {
                 where: { sdnId_sdnAccYear: { sdnId: draft.sdnId, sdnAccYear: draft.sdnAccYear } },
                 data: {
                     sdnStatus: delivery_constants_1.DN_STATUS.POSTED,
-                    sdnDate: new Date(`${istToday()}T00:00:00Z`),
+                    sdnDate: new Date(`${today}T00:00:00Z`),
                     sdnDatetime: now,
                     sdnPostedOn: now,
                     sdnPostedBy: actor,
@@ -267,7 +269,7 @@ let DeliveryNoteService = class DeliveryNoteService {
                     };
                 }),
             });
-            const corrections = await this.corrections.post(tx, this.correctionDoc(posted, posted.sdnAccYear, now), items.map((i) => this.correctionLineOf(i, (0, delivery_pending_service_1.dec)(i.sdniQty))), actor, { undo: false });
+            const corrections = await this.corrections.post(tx, this.correctionDoc(posted, posted.sdnAccYear, now, today), items.map((i) => this.correctionLineOf(i, (0, delivery_pending_service_1.dec)(i.sdniQty))), actor, { undo: false });
             await this.step(tx, posted, txn_status_log_helper_1.TxnStatusEvent.POSTED, delivery_constants_1.DN_STATUS.DRAFT, delivery_constants_1.DN_STATUS.POSTED, actor, now, ticked.length ? `Ticked: ${ticked.join(', ')}` : null);
             await this.revision(tx, posted, before, rights, actor, 'Delivery note posted');
             const bills = await this.status.recompute(tx, billsOf(items));
@@ -428,7 +430,8 @@ let DeliveryNoteService = class DeliveryNoteService {
         return this.prisma.$transaction(async (tx) => {
             const rights = await this.rights(tx);
             this.assertRight(rights, 'post');
-            const todayYear = accYearOf(istToday());
+            const today = await this.today(tx, dto);
+            const todayYear = accYearOf(today);
             await (0, sales_guards_1.assertAccYearWritable)(tx, dto.companyId, todayYear, 'accYear');
             const note = await this.lockNote(tx, dto.companyId, dto.sdnId, dto.branchId);
             if (!note) {
@@ -545,7 +548,7 @@ let DeliveryNoteService = class DeliveryNoteService {
                     };
                 }),
             });
-            const corrections = await this.corrections.post(tx, this.correctionDoc(note, todayYear, now), asks.map((a) => this.correctionLineOf(a.item, a.qty)), actor, { undo: true });
+            const corrections = await this.corrections.post(tx, this.correctionDoc(note, todayYear, now, today), asks.map((a) => this.correctionLineOf(a.item, a.qty)), actor, { undo: true });
             const total = asks.reduce((s, a) => s.plus(a.qty), Z);
             await this.step(tx, note, txn_status_log_helper_1.TxnStatusEvent.GOODS_BACK, delivery_constants_1.DN_STATUS.POSTED, delivery_constants_1.DN_STATUS.POSTED, actor, now, `${q3(total)} came back: ${reason}`);
             await this.revision(tx, note, before, rights, actor, `Goods back (${q3(total)}): ${reason}`);
@@ -856,7 +859,7 @@ let DeliveryNoteService = class DeliveryNoteService {
                     sdnDeviceId: dto.deviceId,
                     sdnSlno: n.lastNo,
                     sdnRefno: n.refno,
-                    sdnDate: new Date(`${istToday()}T00:00:00Z`),
+                    sdnDate: new Date(`${await this.today(tx, dto)}T00:00:00Z`),
                     sdnDatetime: now,
                     sdnStatus: delivery_constants_1.DN_STATUS.DRAFT,
                     sdnRevisionNo: 1,
@@ -974,7 +977,10 @@ let DeliveryNoteService = class DeliveryNoteService {
        GROUP BY sde_src_line_id`;
         return new Map(rows.map((r) => [r.line_id, (0, delivery_pending_service_1.dec)(r.q)]));
     }
-    correctionDoc(note, shadowAccYear, now) {
+    today(tx, scope) {
+        return (0, business_day_1.businessTodayFor)(tx, { companyId: scope.companyId, branchId: scope.branchId });
+    }
+    correctionDoc(note, shadowAccYear, now, today) {
         return {
             sdnId: note.sdnId,
             noteAccYear: note.sdnAccYear.trim(),
@@ -984,7 +990,7 @@ let DeliveryNoteService = class DeliveryNoteService {
             tenantId: note.sdnTenantId,
             deviceId: note.sdnDeviceId,
             refno: note.sdnRefno,
-            docDate: istToday(),
+            docDate: today,
             docDatetime: now,
         };
     }

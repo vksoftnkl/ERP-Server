@@ -371,9 +371,10 @@ __decorate([
         format: 'date',
         nullable: true,
         example: '2026-09-12',
-        description: 'When the goods are expected. stt_expected_on is a DATE, not an instant — a lorry arrives on a day.',
+        description: 'When the goods are expected. stt_expected_on is a DATE, not an instant — a lorry arrives on a day. A calendar day, yyyy-MM-dd: another form is 400 VALIDATION_MATCHES, a day that does not exist (2026-02-30) 400 VALIDATION_IS_ISO8601, both on header.expectedOn. On a transfer (BO-G06, 13-12) not before docDate: 422 STOCK_TRANSFER_EXPECTED_BEFORE_DOC_DATE, field expectedOn; the same day is allowed.',
     }),
     (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsISO8601)({ strict: true, strictSeparator: true }, { message: 'expectedOn must be a calendar date' }),
     (0, class_validator_1.Matches)(/^\d{4}-\d{2}-\d{2}$/, { message: 'expectedOn must be yyyy-MM-dd' }),
     __metadata("design:type", Object)
 ], SaveStockVoucherHeaderDto.prototype, "expectedOn", void 0);

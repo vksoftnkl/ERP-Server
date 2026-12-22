@@ -3,9 +3,13 @@ export declare const MAX_SAVE_ROWS = 1000;
 export declare const SELLING_PROFIT_TYPES: readonly ["By %", "By Rs", "By User"];
 export declare class SaveSellingPriceLevelDto {
     level: number;
-    price: number;
+    price?: number | null;
     priceWot?: number;
     markupPerc?: number;
+}
+declare const SaveSellingPriceLevelStrictDto_base: import("@nestjs/common").Type<Omit<SaveSellingPriceLevelDto, "price">>;
+export declare class SaveSellingPriceLevelStrictDto extends SaveSellingPriceLevelStrictDto_base {
+    price: number;
 }
 export declare class SaveSellingPriceRowDto {
     lineNo?: number;
@@ -39,3 +43,4 @@ export declare class SaveSellingPriceBulkDto {
     originMenuId?: number;
     fromPurchase?: SaveFromPurchaseDto;
 }
+export {};

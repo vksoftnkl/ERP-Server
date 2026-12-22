@@ -23,5 +23,6 @@ var BranchMasterErrorCode;
     BranchMasterErrorCode["ADDRESS_REQUIRED"] = "BRANCH_ADDRESS_REQUIRED";
     BranchMasterErrorCode["PIN_INVALID"] = "BRANCH_PIN_INVALID";
     BranchMasterErrorCode["BILL_PREFIX_INVALID"] = "BRANCH_BILL_PREFIX_INVALID";
+    BranchMasterErrorCode["BILL_PREFIX_DUPLICATE"] = "BRANCH_BILL_PREFIX_DUPLICATE";
 })(BranchMasterErrorCode || (exports.BranchMasterErrorCode = BranchMasterErrorCode = {}));
 //# sourceMappingURL=branch-master-error-codes.js.map

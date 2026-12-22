@@ -29,6 +29,7 @@ export declare class UserAdministrationService {
     private updateUser;
     private assertRight;
     private assertMayGiveRole;
+    private assertDeleteKeepsAnAdmin;
     private assertMayTouch;
     private replaceUserMenus;
     private ensureLoginNameUnique;
@@ -49,3 +50,4 @@ export declare class UserAdministrationService {
 export declare function describeMenuRightsChange(before: readonly UserMenus[], after: readonly UserMenus[], menuNames: ReadonlyMap<number, string>): string;
 export declare function generatePassword(length?: number): string;
 export declare function parseMaxDiscPerc(value: unknown): Prisma.Decimal | null | undefined;
+export declare function parseBackDateDays(value: unknown): number | null | undefined;

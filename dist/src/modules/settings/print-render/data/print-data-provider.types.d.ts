@@ -5,6 +5,7 @@ export interface ProviderRequest {
     readonly params: Readonly<Record<string, unknown>>;
     readonly lang: string;
     readonly rowLimit: number;
+    readonly versionId?: string | null;
 }
 export interface PrintDataProviderField {
     readonly name: string;

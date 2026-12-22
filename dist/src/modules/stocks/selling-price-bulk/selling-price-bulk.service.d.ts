@@ -54,6 +54,9 @@ export interface PrepareBulkContext {
         mrp: number | null;
         salePrice: number | null;
     }, cost: RowCost) => boolean;
+    menu30Rules?: {
+        skipMrp: boolean;
+    };
 }
 export interface PurchaseSaveHooks {
     beforePrepare?: (tx: Prisma.TransactionClient) => Promise<void>;
@@ -124,14 +127,18 @@ export declare class SellingPriceBulkService {
     private resolveStartDay;
     private toSavedRow;
     private assertScopeAllowed;
-    private assertRowScopesAllowed;
+    assertRowScopesAllowed(rows: ReadonlyArray<Pick<SaveSellingPriceRowDto, 'scope' | 'lineNo'>>, fieldOf?: (lineNo: number, index: number) => string): void;
     assertBranchAllowed(branchId: string, field?: string): Promise<void>;
+    assertCompanyAllowed(companyId: string | null, field?: string): void;
+    assertBranchOfCompany(companyId: string, branchId: string | null | undefined, field?: string): Promise<void>;
+    private assertLevelsPriced;
+    private aboveLineMrp;
     private ownBranchId;
     private assertNewLines;
     backToAllBranches(dto: BackToAllBranchesDto): Promise<SellingPriceBackResult>;
     assertCanEditPrices(): Promise<void>;
     describeOriginMenu(menuId: number): Promise<string>;
-    private resolveBelowCostPolicy;
+    private resolveSavePolicy;
     private rowScopeOf;
     private assertUnitsBelong;
     private assertOneRowPerBucket;

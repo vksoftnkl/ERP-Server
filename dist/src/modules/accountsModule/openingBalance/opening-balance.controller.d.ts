@@ -1,3 +1,5 @@
+import { RequestContextService } from '../../../common/request-context/request-context.service';
+import { PrismaService } from '../../../database/prisma/prisma.service';
 import { OpeningBalanceService } from './opening-balance.service';
 import { BillWiseService } from './bill-wise.service';
 import { CarryForwardService } from './carry-forward.service';
@@ -10,7 +12,10 @@ export declare class OpeningBalanceController {
     private readonly openingBalanceService;
     private readonly billWiseService;
     private readonly carryForwardService;
-    constructor(openingBalanceService: OpeningBalanceService, billWiseService: BillWiseService, carryForwardService: CarryForwardService);
+    private readonly prisma;
+    private readonly ctx;
+    constructor(openingBalanceService: OpeningBalanceService, billWiseService: BillWiseService, carryForwardService: CarryForwardService, prisma: PrismaService, ctx: RequestContextService);
+    private right;
     list(query: ListOpeningBalanceQueryDto): Promise<OpeningBalanceSuccessResponse<OpeningBalanceListPayload>>;
     save(dto: SaveOpeningBalanceDto): Promise<OpeningBalanceSuccessResponse<OpeningBalanceSavePayload>>;
     trialBalance(query: ListOpeningBalanceQueryDto): Promise<OpeningBalanceSuccessResponse<TrialBalancePayload>>;

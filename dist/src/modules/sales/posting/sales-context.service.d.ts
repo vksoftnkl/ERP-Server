@@ -12,6 +12,7 @@ export interface SalesCallContext {
     settings: SalesSettings;
     cogsMode: 'PERPETUAL' | 'PERIODIC';
     rights: RightsBlock;
+    businessToday: string;
 }
 export declare class SalesContextService {
     private readonly prisma;

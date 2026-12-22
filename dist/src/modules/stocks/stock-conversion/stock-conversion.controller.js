@@ -120,7 +120,7 @@ __decorate([
     (0, common_1.HttpCode)(200),
     (0, swagger_1.ApiOperation)({
         summary: 'Post a DRAFT: REPACK_OUT then REPACK_IN through the stock engine, Q4 prices, the SCV accounts voucher (PERPETUAL), in one transaction',
-        description: 'data.notes [ { code, field, lineNo, message, params, rule?, user } ] (the /cancel shape): PUR_PRICE_KEPT_NEWER (field items.N, params n, item, unit, when, who, source) when a typed MRP / RET lost its new price line to another writer at the same moment; usually empty.',
+        description: 'data.notes [ { code, field, lineNo, message, params, rule?, user } ] (the /cancel shape): PUR_PRICE_KEPT_NEWER (rule MAKE, field items.N, params n, item, unit, when, who, source) when a typed MRP / RET lost its new price line to another writer at the same moment; usually empty.',
     }),
     (0, swagger_1.ApiOkResponse)({ type: stock_conversion_response_dto_1.StockConversionDocumentResponseDto }),
     (0, swagger_1.ApiConflictResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto }),

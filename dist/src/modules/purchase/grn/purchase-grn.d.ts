@@ -8,6 +8,7 @@ import { PurchaseAllocDto, PurchaseChargeDto, PurchaseTransportDto } from '../in
 import { type PurIssue } from '../invoice/purchase-invoice-checks';
 import { TransportBandService, type TransportBandInput } from "../../sales/posting/transport-band.service";
 import { type GrnLineCheck } from './purchase-grn-checks';
+import { TxnDateService } from "../../txn-date/txn-date.service";
 export declare const GRN_MENU_ID = 196;
 export declare const GRN_AMEND_BILLED = "PUR_GRN_AMEND_BILLED";
 export declare const GRN_AMEND_STOCK_MOVED = "PUR_GRN_AMEND_STOCK_MOVED";
@@ -98,7 +99,9 @@ export declare class PurchaseGrnService {
     private readonly stockPosting;
     private readonly prices;
     private readonly transportBand;
-    constructor(prisma: PrismaService, ctx: RequestContextService, vouchers: VoucherPostingService, stockPosting: StockPostingService, prices: SellingPriceBulkService, transportBand: TransportBandService);
+    private readonly txnDate;
+    constructor(prisma: PrismaService, ctx: RequestContextService, vouchers: VoucherPostingService, stockPosting: StockPostingService, prices: SellingPriceBulkService, transportBand: TransportBandService, txnDate: TxnDateService);
+    private saveDateRefusals;
     private actor;
     private rules;
     private prepare;
@@ -524,6 +527,7 @@ export declare class PurchaseGrnService {
             total: string;
         };
     }>;
+    private assertStoredDraftDates;
     private postInTx;
     private factsOfSaved;
     get(grnId: string, accYear: string): Promise<{

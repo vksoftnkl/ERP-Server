@@ -1,0 +1,42 @@
+import { Prisma } from '@prisma/client';
+type Sql = Prisma.Sql;
+export declare function lookupSql(p: {
+    companyId: string;
+    branchId: string;
+    customerId: string | null;
+    godownId: string | null;
+    groupIds: string[];
+    brandIds: string[];
+    categoryIds: string[];
+}): Sql;
+export declare function levelsSql(): Sql;
+export declare function settingsSql(companyId: string, branchId: string): Sql;
+export interface ProductScope {
+    companyId: string;
+    branchId: string;
+    priceListOnly: boolean;
+    groupIds: string[];
+    brandIds: string[];
+    categoryIds: string[];
+    take: number;
+}
+export declare function productsSql(s: ProductScope): Sql;
+export declare function tickedCountSql(companyId: string, branchId: string): Sql;
+export declare function unitsSql(itemIds: string[]): Sql;
+export declare function pricesSql(itemIds: string[], companyId: string, branchId: string): Sql;
+export declare function custRatesSql(customerId: string): Sql;
+export declare function qtySlabsSql(itemIds: string[]): Sql;
+export declare function changesSql(itemIds: string[], companyId: string, branchId: string, since: string): Sql;
+export declare function lastSentSql(companyId: string, branchId: string, customerId: string | null): Sql;
+export declare function inHandSql(itemIds: string[], companyId: string, branchId: string, godownId: string | null): Sql;
+export declare function orderedSql(itemIds: string[], companyId: string, branchId: string): Sql;
+export declare function inHandByGodownSql(itemId: string, companyId: string, branchId: string, godownId: string | null): Sql;
+export declare function openOrdersSql(itemId: string, companyId: string, branchId: string): Sql;
+export declare function schemesSql(companyId: string, asOn: string): Sql;
+export declare function schemeItemsSql(ids: string[]): Sql;
+export declare function schemePartiesSql(ids: string[]): Sql;
+export declare function schemeBranchesSql(ids: string[]): Sql;
+export declare function schemeSlabsSql(ids: string[]): Sql;
+export declare function momentSql(): Sql;
+export declare function fiscalYearSql(companyId: string, on: string): Sql;
+export {};

@@ -8,8 +8,10 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var CustomerService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CustomerService = void 0;
+exports.customerGstRefusal = customerGstRefusal;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
@@ -23,6 +25,7 @@ const party_gst_type_1 = require("../../../common/party/party-gst-type");
 const party_billed_1 = require("../../../common/party/party-billed");
 const customer_error_codes_1 = require("./types/customer-error-codes");
 const party_gstin_duplicate_1 = require("../../../common/party/party-gstin-duplicate");
+const party_name_offer_1 = require("../../../common/party/party-name-offer");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
 const request_context_service_1 = require("../../../common/request-context/request-context.service");
 const CUSTOMER_TABLE_NAME = 'customers';
@@ -52,7 +55,9 @@ function rethrowLedgerNameClash(error) {
     if (!errors.some((detail) => detail.code === account_ledger_master_error_codes_1.AccountLedgerErrorCode.NAME_TAKEN)) {
         return;
     }
-    (0, module_service_utils_1.throwSalesConflict)('Customer name already exists for this company', [CUSTOMER_NAME_EXISTS_DETAIL]);
+    (0, module_service_utils_1.throwSalesConflict)(CUSTOMER_NAME_EXISTS_MESSAGE, [
+        CUSTOMER_NAME_EXISTS_DETAIL,
+    ]);
 }
 function isLedgerNameUniqueViolation(error) {
     if (!(0, module_service_utils_1.isUniqueConstraintError)(error)) {
@@ -69,6 +74,15 @@ const CUSTOMER_NAME_EXISTS_DETAIL = {
     message: 'Duplicate customer name is not allowed for this company',
     code: customer_error_codes_1.CustomerErrorCode.NAME_EXISTS,
 };
+const CUSTOMER_NAME_EXISTS_MESSAGE = 'Customer name already exists for this company';
+function nameExistsDetailOf(error) {
+    if (!(error instanceof common_1.ConflictException)) {
+        return null;
+    }
+    const body = error.getResponse();
+    const errors = typeof body === 'object' && Array.isArray(body.errors) ? body.errors : [];
+    return errors.find((detail) => detail.code === customer_error_codes_1.CustomerErrorCode.NAME_EXISTS) ?? null;
+}
 const CUSTOMER_OPTIONAL_FIELDS = [
     'cusTitle',
     'cusShort',
@@ -172,13 +186,14 @@ function toLedgerItCollectionFlags(saveCustomerDto) {
     }
     return flags;
 }
-let CustomerService = class CustomerService {
+let CustomerService = CustomerService_1 = class CustomerService {
     prisma;
     auditLogService;
     requestContextService;
     accountLedgerMastersService;
     partyBalanceService;
     partySyncService;
+    logger = new common_1.Logger(CustomerService_1.name);
     constructor(prisma, auditLogService, requestContextService, accountLedgerMastersService, partyBalanceService, partySyncService) {
         this.prisma = prisma;
         this.auditLogService = auditLogService;
@@ -187,7 +202,7 @@ let CustomerService = class CustomerService {
         this.partyBalanceService = partyBalanceService;
         this.partySyncService = partySyncService;
     }
-    async save(saveCustomerDto) {
+    async save(saveCustomerDto, options = {}) {
         if (saveCustomerDto.cusId) {
             if (saveCustomerDto.cusLinkLedId && saveCustomerDto.cusLinkLedId !== saveCustomerDto.cusId) {
                 (0, module_service_utils_1.throwSalesBadRequest)('Validation failed', [
@@ -200,7 +215,7 @@ let CustomerService = class CustomerService {
             }
             return this.updateCustomer(saveCustomerDto);
         }
-        return this.createCustomer(saveCustomerDto);
+        return this.createCustomer(saveCustomerDto, options.auditNote ?? null, options.afterCreate);
     }
     async getById(cusId) {
         const record = await this.prisma.customer.findFirst({
@@ -342,7 +357,7 @@ let CustomerService = class CustomerService {
             };
         });
     }
-    async createCustomer(saveCustomerDto) {
+    async createCustomer(saveCustomerDto, auditNote = null, afterCreate) {
         try {
             return await this.prisma.$transaction(async (tx) => {
                 const linkLedger = saveCustomerDto.cusLinkLedId
@@ -387,7 +402,8 @@ let CustomerService = class CustomerService {
                     confirmed: dto.cusGstinConfirmed,
                 });
                 if (linkLedger) {
-                    const linked = await this.createCustomerOnLedger(tx, data, linkLedger);
+                    const linked = await this.createCustomerOnLedger(tx, data, linkLedger, auditNote);
+                    await afterCreate?.(tx, linked);
                     const supplierLive = (await this.findSupplierRole(tx, linkLedger.ledId)) !== null;
                     return {
                         ...(await this.withLastBilled(tx, linked)),
@@ -416,14 +432,15 @@ let CustomerService = class CustomerService {
                     originalRecord: null,
                     modifiedRecord: payload,
                     userId: createdBy,
-                    notes: 'Customer created',
+                    notes: auditNote ?? 'Customer created',
                 }, tx);
+                await afterCreate?.(tx, payload);
                 return { ...payload, partySync: { ...party_sync_service_1.NO_PARTY_SYNC, fields: [] } };
             });
         }
         catch (error) {
-            if (isLedgerNameUniqueViolation(error)) {
-                (0, module_service_utils_1.throwSalesConflict)('Customer name already exists for this company', [CUSTOMER_NAME_EXISTS_DETAIL]);
+            if (isLedgerNameUniqueViolation(error) || nameExistsDetailOf(error)) {
+                await this.throwNameExistsWithOffer(saveCustomerDto);
             }
             (0, module_service_utils_1.throwOnUniqueConstraintError)(error, 'Customer already exists', [
                 {
@@ -435,7 +452,7 @@ let CustomerService = class CustomerService {
             throw error;
         }
     }
-    async createCustomerOnLedger(tx, data, ledger) {
+    async createCustomerOnLedger(tx, data, ledger, auditNote = null) {
         const cusId = ledger.ledId;
         const previous = await tx.customer.findUnique({ where: { cusId } });
         if (previous && !previous.cusIsDeleted) {
@@ -475,9 +492,8 @@ let CustomerService = class CustomerService {
             originalRecord: previous ? this.toPayload(previous) : null,
             modifiedRecord: payload,
             userId: saved.cusModifiedBy,
-            notes: previous
-                ? 'Customer restored on its existing ledger'
-                : 'Customer created on an existing ledger',
+            notes: auditNote ??
+                (previous ? 'Customer restored on its existing ledger' : 'Customer created on an existing ledger'),
         }, tx);
         return payload;
     }
@@ -536,6 +552,7 @@ let CustomerService = class CustomerService {
     }
     async updateCustomer(saveCustomerDto) {
         const cusId = saveCustomerDto.cusId;
+        let ledgerNameScope = null;
         try {
             return await this.prisma.$transaction(async (tx) => {
                 const lockedLedger = await this.partyBalanceService.lockLedger(tx, cusId);
@@ -623,6 +640,10 @@ let CustomerService = class CustomerService {
                     if (supplierRole) {
                         ledgerDto.ledIsActive = updated.cusIsActive || supplierRole.supIsActive;
                     }
+                    ledgerNameScope = {
+                        name: ledgerDto.ledName,
+                        companyId: companySent ? nextCompanyId : (linkedLedger.ledCompanyId ?? null),
+                    };
                     try {
                         await this.accountLedgerMastersService.updateLedgerWithinTx(ledgerDto, tx);
                     }
@@ -663,8 +684,12 @@ let CustomerService = class CustomerService {
             });
         }
         catch (error) {
-            if (isLedgerNameUniqueViolation(error)) {
-                (0, module_service_utils_1.throwSalesConflict)('Customer name already exists for this company', [CUSTOMER_NAME_EXISTS_DETAIL]);
+            const nameExists = nameExistsDetailOf(error);
+            if (nameExists && 'offer' in nameExists) {
+                throw error;
+            }
+            if (isLedgerNameUniqueViolation(error) || nameExists) {
+                await this.throwNameExistsOnRename(ledgerNameScope, cusId);
             }
             (0, module_service_utils_1.throwOnUniqueConstraintError)(error, 'Customer already exists', [
                 {
@@ -841,16 +866,98 @@ let CustomerService = class CustomerService {
                 supName: { equals: name, mode: 'insensitive' },
                 supId: { not: ownId },
             },
-            select: { supId: true },
+            select: { supId: true, supName: true },
         });
         if (clash) {
-            (0, module_service_utils_1.throwSalesConflict)('Customer name already exists for this company', [
+            const holder = {
+                id: clash.supId,
+                name: clash.supName ?? name,
+                kind: 'SUPPLIER',
+            };
+            (0, module_service_utils_1.throwSalesConflict)(CUSTOMER_NAME_EXISTS_MESSAGE, [
                 {
                     ...CUSTOMER_NAME_EXISTS_DETAIL,
                     message: 'Another supplier of this company has this name; the shared supplier would clash',
+                    offer: 'no',
+                    params: (0, party_name_offer_1.nameExistsParams)(holder, name),
+                    holder,
                 },
             ]);
         }
+    }
+    async throwNameExistsWithOffer(dto) {
+        const name = (dto.cusName ?? '').trim();
+        let detail;
+        try {
+            const area = dto.cusAreaId
+                ? await this.prisma.areaMaster.findFirst({
+                    where: { armId: dto.cusAreaId },
+                    select: { armName: true },
+                })
+                : null;
+            const areaName = area?.armName ?? null;
+            const holders = await (0, party_name_offer_1.loadNameHolders)(this.prisma, {
+                names: (0, party_name_offer_1.offerCandidateNames)(name, areaName, dto.cusPhone1),
+                companyId: dto.cusCompanyId ?? null,
+            });
+            const offer = (0, party_name_offer_1.buildNameOffer)({
+                name,
+                areaId: dto.cusAreaId,
+                areaName,
+                mobile: dto.cusPhone1,
+                holders,
+            });
+            detail = {
+                ...CUSTOMER_NAME_EXISTS_DETAIL,
+                offer: offer.offer,
+                params: (0, party_name_offer_1.nameExistsParams)(offer.holder, name),
+                holder: offer.holder,
+                suggestions: offer.suggestions,
+                looksSame: offer.looksSame,
+            };
+        }
+        catch (lookupError) {
+            this.logger.warn(`Name offer not built: ${String(lookupError)}`);
+            detail = {
+                ...CUSTOMER_NAME_EXISTS_DETAIL,
+                offer: 'no',
+                params: (0, party_name_offer_1.nameExistsParams)(null, name),
+                holder: null,
+                suggestions: [],
+                looksSame: [],
+            };
+        }
+        (0, module_service_utils_1.throwSalesConflict)(CUSTOMER_NAME_EXISTS_MESSAGE, [
+            detail,
+        ]);
+    }
+    async throwNameExistsOnRename(scope, cusId) {
+        if (!scope) {
+            (0, module_service_utils_1.throwSalesConflict)(CUSTOMER_NAME_EXISTS_MESSAGE, [
+                CUSTOMER_NAME_EXISTS_DETAIL,
+            ]);
+        }
+        let holder = null;
+        try {
+            const holders = await (0, party_name_offer_1.loadNameHolders)(this.prisma, {
+                names: [scope.name],
+                companyId: scope.companyId,
+                excludeId: cusId,
+            });
+            const found = (0, party_name_offer_1.holderOf)(scope.name, holders);
+            holder = found ? (0, party_name_offer_1.offerHolderOf)(found) : null;
+        }
+        catch (lookupError) {
+            this.logger.warn(`Name holder not read: ${String(lookupError)}`);
+        }
+        (0, module_service_utils_1.throwSalesConflict)(CUSTOMER_NAME_EXISTS_MESSAGE, [
+            {
+                ...CUSTOMER_NAME_EXISTS_DETAIL,
+                offer: 'no',
+                params: (0, party_name_offer_1.nameExistsParams)(holder, scope.name),
+                holder,
+            },
+        ]);
     }
     async ensureStateCodeExists(tx, stateCode) {
         const state = await tx.stateCode.findFirst({
@@ -1026,7 +1133,7 @@ let CustomerService = class CustomerService {
     }
 };
 exports.CustomerService = CustomerService;
-exports.CustomerService = CustomerService = __decorate([
+exports.CustomerService = CustomerService = CustomerService_1 = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         audit_log_service_1.AuditLogService,

@@ -86,6 +86,7 @@ function snapshotFromRows(bill, items, charges, tenders) {
             itemUnitId: i.sbiItemUnitId,
             godownId: i.sbiGodownId,
             lotId: i.sbiLotId,
+            priceLevel: i.sbiPriceLevel,
             bucket: i.sbiBucket ?? 'SALEABLE',
             qty: (0, sales_doc_utils_1.num)(i.sbiBillQty),
             isFree: i.sbiIsFree,
@@ -177,8 +178,8 @@ function transportFromDto(dto) {
 function chargeTypeOf(v) {
     return v === 'DEDUCT' ? 'DEDUCT' : 'ADD';
 }
-function snapshotFromDto(dto, tenderMasters, chargeTypes = new Map()) {
-    const billDate = dto.sbBillDate ?? (0, sales_doc_utils_1.isoToday)();
+function snapshotFromDto(dto, tenderMasters, chargeTypes = new Map(), today = (0, sales_doc_utils_1.isoToday)()) {
+    const billDate = dto.sbBillDate ?? today;
     return withChallanSourceRule({
         transport: transportFromDto(dto),
         sbId: dto.sbId ?? null,
@@ -244,6 +245,7 @@ function snapshotFromDto(dto, tenderMasters, chargeTypes = new Map()) {
             itemUnitId: i.sbiItemUnitId,
             godownId: i.sbiGodownId,
             lotId: i.sbiLotId ?? null,
+            priceLevel: i.sbiPriceLevel ? i.sbiPriceLevel : (dto.sbPriceLevel ?? null),
             bucket: i.sbiBucket ?? 'SALEABLE',
             qty: (0, sales_doc_utils_1.num)(i.sbiBillQty),
             isFree: i.sbiIsFree ?? false,

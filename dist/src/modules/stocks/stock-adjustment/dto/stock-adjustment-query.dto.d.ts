@@ -1,4 +1,6 @@
 import { type StockBucket } from '../../stock-voucher/types/stock-voucher.types';
+export declare const PICK_STOCK_MENU_IDS: readonly [264, 41, 192];
+export type PickStockMenuId = (typeof PICK_STOCK_MENU_IDS)[number];
 export declare class StockAdjustmentScopeQueryDto {
     companyId: string;
     branchId: string;
@@ -26,4 +28,5 @@ export declare class PickStockQueryDto {
     search?: string;
     batchNo?: string;
     limit?: number;
+    menuId?: PickStockMenuId;
 }

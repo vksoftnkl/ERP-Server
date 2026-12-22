@@ -19,6 +19,8 @@ const master_lookup_error_codes_1 = require("./types/master-lookup-error-codes")
 const pg_service_1 = require("../../database/pg/pg.service");
 const prisma_service_1 = require("../../database/prisma/prisma.service");
 const app_setting_value_service_1 = require("../settings/appSettings/app-setting-value.service");
+const request_context_service_1 = require("../../common/request-context/request-context.service");
+const business_day_1 = require("../txn-date/business-day");
 const configured_dropdown_lookup_1 = require("./lookups/configured-dropdown.lookup");
 const customer_detail_lookup_1 = require("./lookups/customer-detail.lookup");
 const document_number_lookup_1 = require("./lookups/document-number.lookup");
@@ -29,13 +31,15 @@ const master_lookup_api_types_1 = require("./types/master-lookup-api.types");
 const lookup_option_utils_1 = require("./utils/lookup-option.utils");
 let MasterLookupService = class MasterLookupService {
     prisma;
+    requestContext;
     moduleFetchers;
     configuredDropdowns;
     customerDetail;
     itemPrice;
     documentNumber;
-    constructor(prisma, pg, appSettings) {
+    constructor(prisma, pg, appSettings, requestContext) {
         this.prisma = prisma;
+        this.requestContext = requestContext;
         this.moduleFetchers = (0, module_fetchers_1.buildModuleFetchers)(prisma);
         this.configuredDropdowns = new configured_dropdown_lookup_1.ConfiguredDropdownLookup(prisma, pg);
         this.customerDetail = new customer_detail_lookup_1.CustomerDetailLookup(prisma);
@@ -94,15 +98,29 @@ let MasterLookupService = class MasterLookupService {
                 fyStatus: true,
                 fyIsCurrent: true,
             },
-            orderBy: [{ fyIsCurrent: 'desc' }, { fyBeginDate: 'desc' }, { fyId: 'desc' }],
+            orderBy: [{ fyBeginDate: 'desc' }, { fyId: 'desc' }],
         });
-        return rows.map((row) => ({
+        if (rows.length === 0) {
+            return [];
+        }
+        const today = await (0, business_day_1.businessTodayFor)(this.prisma, {
+            companyId,
+            branchId: this.requestContext?.getWorkBranchId() ?? null,
+        });
+        const holds = (row) => {
+            const begin = (0, lookup_option_utils_1.toDateOnly)(row.fyBeginDate);
+            const end = (0, lookup_option_utils_1.toDateOnly)(row.fyEndDate);
+            return begin !== null && end !== null && begin <= today && today <= end;
+        };
+        const current = rows.find(holds) ?? rows.find((row) => row.fyIsCurrent) ?? null;
+        const ordered = current ? [current, ...rows.filter((row) => row !== current)] : rows;
+        return ordered.map((row) => ({
             id: row.fyId,
             name: row.fyYearName.trim(),
             beginDate: (0, lookup_option_utils_1.toDateOnly)(row.fyBeginDate),
             endDate: (0, lookup_option_utils_1.toDateOnly)(row.fyEndDate),
             status: row.fyStatus,
-            isCurrent: row.fyIsCurrent,
+            isCurrent: row === current,
         }));
     }
     async getFreightChargesForDistance(distance) {
@@ -234,8 +252,17 @@ let MasterLookupService = class MasterLookupService {
         return id === undefined ? items : items.filter((item) => String(item.id) === id);
     }
     async fetchAllModuleItems(module, configuredDropdowns) {
-        const items = await this.fetchModuleItemsInSourceOrder(module, configuredDropdowns);
+        const fetched = await this.fetchModuleItemsInSourceOrder(module, configuredDropdowns);
+        const items = module === 'companies' ? this.homeCompanyFirst(fetched) : fetched;
         return master_lookup_constants_1.ID_ORDERED_LOOKUP_MODULES.has(module) ? (0, lookup_option_utils_1.sortOptionsById)(items) : items;
+    }
+    homeCompanyFirst(items) {
+        const home = this.requestContext?.getHomeCompanyId()?.toLowerCase() ?? null;
+        const at = home === null ? -1 : items.findIndex((item) => String(item.id).toLowerCase() === home);
+        if (at <= 0) {
+            return items;
+        }
+        return [items[at], ...items.slice(0, at), ...items.slice(at + 1)];
     }
     async fetchModuleItemsInSourceOrder(module, configuredDropdowns) {
         const config = configuredDropdowns.get(module);
@@ -257,9 +284,11 @@ exports.MasterLookupService = MasterLookupService;
 exports.MasterLookupService = MasterLookupService = __decorate([
     (0, common_1.Injectable)(),
     __param(2, (0, common_1.Optional)()),
+    __param(3, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         pg_service_1.PgService,
-        app_setting_value_service_1.AppSettingValueService])
+        app_setting_value_service_1.AppSettingValueService,
+        request_context_service_1.RequestContextService])
 ], MasterLookupService);
 function pickModules(byModule, moduleKeys) {
     return Object.fromEntries(moduleKeys.map((key) => [key, byModule[key]]));

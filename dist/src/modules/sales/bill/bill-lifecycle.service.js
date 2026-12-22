@@ -46,6 +46,8 @@ const transport_band_service_1 = require("../posting/transport-band.service");
 const dc_common_1 = require("../delivery-challan/dc-common");
 const sales_guards_1 = require("../posting/sales.guards");
 const sales_errors_1 = require("../posting/sales.errors");
+const bill_line_godown_rule_1 = require("./bill-line-godown.rule");
+const bill_line_sale_item_rule_1 = require("./bill-line-sale-item.rule");
 const posting_types_1 = require("../posting/types/posting.types");
 const sales_doc_utils_1 = require("../posting/sales-doc.utils");
 const bill_service_1 = require("./bill.service");
@@ -111,7 +113,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
         const masters = await this.tenderMasters(this.prisma, (dto.tenders ?? []).map((t) => t.tdTenderId));
         const chargeTypes = await this.bills.chargeTypesOf(this.prisma, dto.charges);
         await (0, source_lines_1.resolveSourceLines)(this.prisma, dto.items, source_lines_1.BILL_SOURCE_KEYS, ['SALES_ORDER', 'DELIVERY_CHALLAN']);
-        const snap = (0, bill_snapshot_1.snapshotFromDto)(dto, masters, chargeTypes);
+        const snap = (0, bill_snapshot_1.snapshotFromDto)(dto, masters, chargeTypes, ctx.businessToday);
         const guard = (0, posting_types_1.createGuardContext)({
             overrides: dto.overrides ?? [],
             canOverride: ctx.rights.override,
@@ -196,7 +198,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             }, exports.POST_TX_OPTIONS);
         }
         catch (error) {
-            this.bills.throwIfDuplicate(error);
+            await this.bills.throwIfDuplicate(error);
             throw error;
         }
         const result = done;
@@ -522,7 +524,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
     }
     async runGuards(tx, snap, ctx, g, opts) {
         const s = ctx.settings;
-        const today = (0, sales_doc_utils_1.isoToday)();
+        const today = ctx.businessToday;
         await (0, sales_guards_1.assertAccYearWritable)(tx, snap.companyId, snap.accYear, 'sbAccYear');
         await (0, sales_guards_1.assertVoucherPartitionExists)(tx, snap.accYear, 'sbAccYear');
         if (snap.billDate > today) {
@@ -546,6 +548,15 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.STOCK_QTY_MISMATCH, 'A bill with no lines cannot be posted', {
                 field: 'items',
             });
+        }
+        for (const r of await (0, bill_line_godown_rule_1.billLineGodownRefusals)(tx, snap.branchId, snap.items)) {
+            (0, sales_guards_1.refuse)(g, r.code, r.message, { field: r.field, line: r.line, params: r.params });
+        }
+        const priorLines = opts.priorItems
+            ? (0, bill_line_sale_item_rule_1.priorLinesOf)(opts.priorItems)
+            : await (0, bill_line_sale_item_rule_1.storedBillLines)(tx, snap.sbId, snap.accYear);
+        for (const r of await (0, bill_line_sale_item_rule_1.billLineNotForSaleRefusals)(tx, snap.items, priorLines)) {
+            (0, sales_guards_1.refuse)(g, r.code, r.message, { field: r.field, line: r.line, params: r.params });
         }
         await (0, sales_guards_1.assertSalesmen)(tx, snap.companyId, snap.salesmanId.length ? snap.salesmanId : null, {
             field: 'sbSalesmanId',
@@ -584,12 +595,25 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             }
             await (0, sales_guards_1.assertCreditLimit)(tx, g, { custId: snap.custId, partyLedgerId: snap.custId }, snap.companyId, outstanding, s, snap.billDate);
         }
+        const lotPriced = s.rateBelowMinMode === 'REFUSE'
+            ? await (0, bill_line_sale_item_rule_1.lotPricedLines)(tx, {
+                companyId: snap.companyId,
+                branchId: snap.branchId,
+                custId: snap.custId,
+                billDate: snap.billDate,
+            }, snap.items.filter((i) => !!i.lotId &&
+                !i.isFree &&
+                i.minPrice !== null &&
+                i.minPrice > 0 &&
+                i.rate < i.minPrice - 0.001))
+            : new Set();
         for (const i of snap.items) {
             if (s.rateBelowMinMode !== 'ALLOW' &&
                 i.minPrice !== null &&
                 i.minPrice > 0 &&
                 !i.isFree &&
-                i.rate < i.minPrice - 0.001) {
+                i.rate < i.minPrice - 0.001 &&
+                !lotPriced.has(i)) {
                 const msg = `Line ${i.lineNo}: rate ${i.rate} is below the minimum ${i.minPrice}`;
                 if (s.rateBelowMinMode === 'REFUSE') {
                     (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.RATE_BELOW_MIN, msg, { field: 'items', line: i.lineNo });
@@ -1235,7 +1259,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
         };
     }
     async assertUnwindable(tx, bill, ctx, reason, verb, amend) {
-        const docDate = (0, sales_doc_utils_1.isoDate)(bill.sbBillDate) ?? (0, sales_doc_utils_1.isoToday)();
+        const docDate = (0, sales_doc_utils_1.isoDate)(bill.sbBillDate) ?? ctx.businessToday;
         await (0, sales_guards_1.assertAccYearWritable)(tx, bill.sbCompanyId, bill.sbAccYear, 'sbAccYear');
         if (await (0, sales_guards_1.loadDayClosed)(tx, bill.sbCompanyId, bill.sbBranchId, docDate)) {
             (0, sales_errors_1.throwSalesLocked)(`The books for ${docDate} are closed at this branch`, posting_types_1.SALES_ERROR_CODES.DAY_CLOSED, 'sbBillDate');

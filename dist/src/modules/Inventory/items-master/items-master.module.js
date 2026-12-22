@@ -40,6 +40,7 @@ exports.ItemsMasterModule = ItemsMasterModule = __decorate([
         ],
         controllers: [items_master_controller_1.ItemsMasterController],
         providers: [items_master_service_1.ItemsMasterService, item_master_update_service_1.ItemMasterUpdateService, item_hsn_check_service_1.ItemHsnCheckService, item_exception_filter_1.ItemExceptionFilter],
+        exports: [items_master_service_1.ItemsMasterService, item_hsn_check_service_1.ItemHsnCheckService],
     })
 ], ItemsMasterModule);
 //# sourceMappingURL=items-master.module.js.map

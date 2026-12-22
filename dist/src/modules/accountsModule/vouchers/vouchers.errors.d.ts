@@ -64,17 +64,21 @@ export declare const VCH: {
     readonly MONEY_LINE_NO_TENDER: "VCH_MONEY_LINE_NO_TENDER";
     readonly NO_TENDER_FOR_LEDGER: "VCH_NO_TENDER_FOR_LEDGER";
     readonly MONEY_LEDGER_NOT_ALLOWED: "VCH_MONEY_LEDGER_NOT_ALLOWED";
+    readonly JOURNAL_PARTY_BOTH_SIDES: "VCH_JOURNAL_PARTY_BOTH_SIDES";
+    readonly JOURNAL_PARTY_TWICE: "VCH_JOURNAL_PARTY_TWICE";
 };
 export type VoucherErrorCode = (typeof VCH)[keyof typeof VCH];
 export interface VoucherErrorDetail extends AccountsErrorDetail {
     code: string;
     line?: number;
+    params?: Record<string, string>;
 }
 export interface VoucherRefusal {
     code: string;
     message: string;
     field?: string;
     line?: number;
+    params?: Record<string, string>;
 }
 export interface VoucherWarning extends VoucherRefusal {
     level: 'INFO' | 'WARN';
@@ -95,6 +99,7 @@ export declare function newGuardContext(opts: {
 export declare function refuse(ctx: VoucherGuardContext, code: string, message: string, opts?: {
     field?: string;
     line?: number;
+    params?: Record<string, string>;
 }): void;
 export declare function warn(ctx: VoucherGuardContext, code: string, message: string, opts?: {
     field?: string;

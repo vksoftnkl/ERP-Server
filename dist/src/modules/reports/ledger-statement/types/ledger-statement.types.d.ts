@@ -11,6 +11,7 @@ export declare const LEDGER_STATEMENT_ERROR: {
     readonly RANGE_TOO_LARGE: "RANGE_TOO_LARGE";
     readonly VOUCHER_NOT_FOUND: "VOUCHER_NOT_FOUND";
     readonly NO_MENU_RIGHT: "NO_MENU_RIGHT";
+    readonly VOUCHER_TYPE_UNKNOWN: "VOUCHER_TYPE_UNKNOWN";
 };
 export interface LedgerPickItem {
     ledgerId: string;
@@ -20,9 +21,21 @@ export interface LedgerPickItem {
     isBillByBill: boolean;
     isShared: boolean;
     isDeleted: boolean;
+    code: string | null;
+    area: string | null;
+    mobile: string | null;
+    balance?: SidedAmount;
+}
+export interface LedgerNeighbour {
+    ledgerId: string;
+    name: string;
 }
 export interface LedgerPickPayload {
     items: LedgerPickItem[];
+    neighbours?: {
+        prev: LedgerNeighbour | null;
+        next: LedgerNeighbour | null;
+    };
 }
 export interface LedgerFacts {
     ledgerId: string;
@@ -35,6 +48,12 @@ export interface LedgerFacts {
     mobile: string | null;
     creditDays: number | null;
     creditLimit: string | null;
+    code: string | null;
+    area: string | null;
+    groupParentName: string | null;
+    whatsappNo: string | null;
+    waLang: 'en' | 'ta';
+    waOff: boolean;
 }
 export interface PeriodSummary {
     fromDate: string;
@@ -52,9 +71,31 @@ export interface PeriodSummary {
     cancelledPairs: number;
     openingNote: string | null;
 }
-export interface LedgerHeaderPayload {
+export interface LedgerHeaderCore {
     ledger: LedgerFacts;
     period: PeriodSummary;
+}
+export type OutstandingSideName = 'RECEIVABLE' | 'PAYABLE';
+export interface PendingBillsTile {
+    asOn: string;
+    side: OutstandingSideName;
+    pendingCount: number;
+    pendingAmount: string;
+    overdueCount: number;
+    overdueAmount: string;
+    oldestOverdueDays: number | null;
+    differenceFromClosing: string;
+}
+export interface TypeInPeriod {
+    voucherTypeId: number;
+    name: string | null;
+    short: string | null;
+    count: number;
+}
+export interface LedgerHeaderPayload extends LedgerHeaderCore {
+    closingPctOfLimit: string | null;
+    bills: PendingBillsTile | null;
+    typesInPeriod: TypeInPeriod[];
 }
 export interface VoucherLeg {
     rowNo: number;
@@ -65,6 +106,20 @@ export interface VoucherLeg {
     role: string | null;
     isThisLedger: boolean;
     remarks: string | null;
+}
+export interface SrcRef {
+    module: string | null;
+    docType: string | null;
+    docId: string | null;
+}
+export interface OpenTarget {
+    voucherId: string;
+    accYear: string;
+    branchId: string | null;
+    baseTypeCode: string | null;
+    baseMenuId: number | null;
+    baseInRegister: boolean;
+    src: SrcRef;
 }
 export interface VoucherRow {
     voucherId: string;
@@ -88,12 +143,19 @@ export interface VoucherRow {
     credit: string;
     balance: SidedAmount;
     createdBy: string | null;
-    src: {
-        module: string | null;
-        docType: string | null;
-        docId: string | null;
-    };
+    src: SrcRef;
     legs?: VoucherLeg[];
+    mainLedger: {
+        ledgerId: string;
+        name: string | null;
+    } | null;
+    moreLedgers: number;
+    open: OpenTarget;
+    filterTypeId: number;
+}
+export interface ShownTotals {
+    debit: string;
+    credit: string;
 }
 export interface VouchersPayload {
     broughtForward: SidedAmount;
@@ -104,6 +166,46 @@ export interface VouchersPayload {
         pageSize: number;
         totalRows: number;
     };
+    hiddenRows: number;
+    shownTotals: ShownTotals;
+}
+export interface VoucherHead {
+    typeName: string | null;
+    typeShort: string | null;
+    status: string;
+    branchName: string | null;
+    createdBy: string | null;
+    createdAt: string | null;
+    narration: string | null;
+    dueDate: string | null;
+}
+export interface VoucherItemLine {
+    lineNo: number;
+    itemName: string | null;
+    qty: string;
+    unit: string | null;
+    rate: string | null;
+    amount: string | null;
+}
+export type RatesHiddenReason = 'NO_PURCHASE_VIEW';
+export interface BillSettlement {
+    date: string;
+    voucherNo: string | null;
+    typeShort: string | null;
+    amount: string;
+}
+export interface RaisedBill {
+    billNo: string | null;
+    billAmount: string;
+    pending: string;
+    dueDate: string | null;
+    settledOn: string | null;
+    settledBy: BillSettlement[];
+}
+export interface SettledBill {
+    billNo: string | null;
+    billDate: string | null;
+    amount: string;
 }
 export interface VoucherLegsPayload {
     voucherId: string;
@@ -112,6 +214,12 @@ export interface VoucherLegsPayload {
     date: string;
     status: string;
     legs: VoucherLeg[];
+    head: VoucherHead;
+    items: VoucherItemLine[];
+    ratesHidden: boolean;
+    ratesHiddenReason: RatesHiddenReason | null;
+    bill: RaisedBill | null;
+    settles: SettledBill[];
 }
 export interface DailyRow {
     date: string;
@@ -137,9 +245,11 @@ export interface MonthlyPayload {
     months: MonthlyRow[];
     closing: SidedAmount;
 }
-export interface ExportPayload extends LedgerHeaderPayload {
+export interface ExportPayload extends LedgerHeaderCore {
     broughtForward: SidedAmount;
     rows: VoucherRow[];
     carriedForward: SidedAmount;
     totalRows: number;
+    hiddenRows: number;
+    shownTotals: ShownTotals;
 }

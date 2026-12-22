@@ -27,6 +27,7 @@ const stock_transfer_service_1 = require("./stock-transfer.service");
 const save_stock_transfer_dto_1 = require("./dto/save-stock-transfer.dto");
 const list_stock_transfer_query_dto_1 = require("./dto/list-stock-transfer-query.dto");
 const post_stock_transfer_dto_1 = require("./dto/post-stock-transfer.dto");
+const stock_transfer_types_1 = require("./types/stock-transfer.types");
 const stock_transfer_response_dto_1 = require("./dto/stock-transfer-response.dto");
 const TRANSFER_OUT_RULES = {
     voucherType: 'TRANSFER_OUT',
@@ -52,6 +53,10 @@ const TRANSFER_OUT_RULES = {
 exports.TRANSFER_OUT_RULES = TRANSFER_OUT_RULES;
 exports.STOCK_TRANSFER_MENU_ID = 41;
 exports.BRANCH_OUTWARD_MENU_ID = 192;
+const TRANSFER_SCREENS = {
+    GODOWN: { menuId: exports.STOCK_TRANSFER_MENU_ID, noun: 'stock transfer' },
+    BRANCH: { menuId: exports.BRANCH_OUTWARD_MENU_ID, noun: 'branch outward' },
+};
 let StockTransferController = class StockTransferController {
     stockTransferService;
     stockVoucherService;
@@ -64,9 +69,17 @@ let StockTransferController = class StockTransferController {
         this.requestContext = requestContext;
     }
     async save(dto) {
-        await this.requireRight(dto.header.svhId ? 'edit' : 'create', 'save a stock transfer');
-        if (dto.header.post === true || dto.header.status === 'POSTED') {
-            await this.requireRight('post', 'despatch a stock transfer');
+        const { header } = dto;
+        const kind = (0, stock_transfer_types_1.transferKindOf)(header.toBranchId, header.branchId);
+        await this.requireRight(kind, header.svhId ? 'edit' : 'create', (noun) => `save a ${noun}`);
+        if (header.svhId) {
+            const stored = await this.stockTransferService.documentKind(header.svhId, header.accYear, header.companyId, header.branchId);
+            if (stored !== null && stored !== kind) {
+                await this.requireRight(stored, 'edit', (noun) => `save a ${noun}`);
+            }
+        }
+        if (header.post === true || header.status === 'POSTED') {
+            await this.requireRight(kind, 'post', (noun) => `despatch a ${noun}`);
         }
         const data = await this.stockTransferService.save(TRANSFER_OUT_RULES, dto);
         return {
@@ -78,16 +91,17 @@ let StockTransferController = class StockTransferController {
         };
     }
     async listOrLoad(query) {
-        await this.requireRight('view', 'view stock transfers');
         if (query.svhId) {
+            await this.requireRightOnDocument(query, query.svhId, 'view', (noun) => `view ${noun}s`);
             const data = await this.stockTransferService.getOne(TRANSFER_OUT_RULES, query.svhId, query.accYear, query.companyId, query.branchId);
             return { success: true, message: 'Stock transfer fetched successfully', data };
         }
-        const data = await this.stockVoucherService.list(TRANSFER_OUT_RULES, query);
+        await this.requireRight('GODOWN', 'view', (noun) => `view ${noun}s`);
+        const data = await this.stockVoucherService.list(TRANSFER_OUT_RULES, query, stock_transfer_types_1.GODOWN_TRANSFER_SCOPE_SQL);
         return { success: true, message: 'Stock transfer list fetched successfully', data };
     }
     async validate(query) {
-        await this.requireRight('view', 'validate a stock transfer');
+        await this.requireRightOnDocument(query, query.svhId, 'view', (noun) => `validate a ${noun}`);
         const data = await this.stockVoucherService.validate(TRANSFER_OUT_RULES, query.svhId, query.accYear, query.companyId, query.branchId);
         const failing = data.filter((row) => row.problem !== null).length;
         return {
@@ -99,7 +113,7 @@ let StockTransferController = class StockTransferController {
         };
     }
     async despatch(dto) {
-        await this.requireRight('post', 'despatch a stock transfer');
+        await this.requireRightOnDocument(dto, dto.svhId, 'post', (noun) => `despatch a ${noun}`);
         const data = await this.stockTransferService.despatch(TRANSFER_OUT_RULES, dto);
         return {
             success: true,
@@ -110,7 +124,7 @@ let StockTransferController = class StockTransferController {
         };
     }
     async cancel(dto) {
-        await this.requireRight('cancel', 'cancel a stock transfer');
+        await this.requireRightOnDocument(dto, dto.svhId, 'cancel', (noun) => `cancel a ${noun}`);
         const data = await this.stockVoucherService.cancel(TRANSFER_OUT_RULES, dto.svhId, dto.accYear, dto.reason, dto.companyId, dto.branchId, dto.userId);
         return {
             success: true,
@@ -134,18 +148,31 @@ let StockTransferController = class StockTransferController {
         };
     }
     async remove(query) {
-        await this.requireRight('delete', 'delete a stock transfer draft');
+        await this.requireRightOnDocument(query, query.svhId, 'delete', (noun) => `delete a ${noun} draft`);
         const data = await this.stockVoucherService.softDelete(TRANSFER_OUT_RULES, query.svhId, query.accYear, query.companyId, query.branchId);
         return { success: true, message: 'Stock transfer deleted successfully', data };
     }
-    async requireRight(right, action) {
+    async requireRight(kind, right, action) {
+        const userId = this.requestContext.getUserId();
+        if (kind === null && userId) {
+            for (const screen of Object.values(TRANSFER_SCREENS)) {
+                if ((await (0, rights_1.loadRights)(this.prisma, userId, screen.menuId))[right]) {
+                    return;
+                }
+            }
+        }
+        const screen = TRANSFER_SCREENS[kind ?? 'GODOWN'];
         await (0, rights_1.assertMenuRight)(this.prisma, {
-            userId: this.requestContext.getUserId(),
-            menuId: exports.STOCK_TRANSFER_MENU_ID,
+            userId,
+            menuId: screen.menuId,
             right,
             codePrefix: 'TRF',
-            action,
+            action: action(screen.noun),
         });
+    }
+    async requireRightOnDocument(scope, svhId, right, action) {
+        const kind = await this.stockTransferService.documentKind(svhId, scope.accYear, scope.companyId, scope.branchId);
+        await this.requireRight(kind, right, action);
     }
 };
 exports.StockTransferController = StockTransferController;
@@ -154,7 +181,7 @@ __decorate([
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, swagger_1.ApiOperation)({
         summary: 'Create or update a stock transfer draft (godown → godown or branch → branch)',
-        description: 'One endpoint for both forms — omit toBranchId, or send this branch, for a godown-to-godown move. Every line names the lot it moves and the SOURCE godown; the destination is on the header. Never send a cost: the engine stamps it and it travels with the stock.',
+        description: 'One endpoint for both forms — omit toBranchId, or send this branch, for a godown-to-godown move. Every line names the lot it moves and the SOURCE godown; the destination is on the header. Never send a cost: the engine stamps it and it travels with the stock. BO-G06: header.expectedOn earlier than header.docDate is 422 STOCK_TRANSFER_EXPECTED_BEFORE_DOC_DATE, field `expectedOn`, params expectedOn / docDate (dd/MM/yyyy); the same day is allowed. Rights (BO-I07): menu 192 when toBranchId names another branch, else 41; re-saving a draft as the other kind needs edit on both.',
     }),
     (0, swagger_1.ApiCreatedResponse)({ type: stock_transfer_response_dto_1.StockTransferDocumentSuccessDto }),
     (0, swagger_1.ApiBadRequestResponse)({ type: stock_transfer_response_dto_1.StockTransferErrorResponseDto }),
@@ -200,7 +227,7 @@ __decorate([
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, swagger_1.ApiOperation)({
         summary: 'Despatch the transfer',
-        description: 'The engine chooses the shape. A same-branch transfer writes the OUT and IN ledger rows as a pair and ends POSTED; an inter-branch despatch writes the OUT row plus one stock_transit row per line and ends IN_TRANSIT. The response says which happened — read from the row, not from the request. LR, vehicle and expected date are written to the transit rows in the same transaction.',
+        description: 'The engine chooses the shape. A same-branch transfer writes the OUT and IN ledger rows as a pair and ends POSTED; an inter-branch despatch writes the OUT row plus one stock_transit row per line and ends IN_TRANSIT. The response says which happened — read from the row, not from the request. LR, vehicle and expected date are written to the transit rows in the same transaction. BO-G06: an expectedOn earlier than the stored document date is 422 STOCK_TRANSFER_EXPECTED_BEFORE_DOC_DATE, field `expectedOn`, params expectedOn / docDate (dd/MM/yyyy), nothing posted; the same day is allowed. Rights (BO-I07): POST on menu 192 for a branch-to-branch transfer, else 41.',
     }),
     (0, swagger_1.ApiOkResponse)({ type: stock_transfer_response_dto_1.StockTransferDespatchSuccessDto }),
     (0, swagger_1.ApiUnprocessableEntityResponse)({ type: stock_transfer_response_dto_1.StockTransferErrorResponseDto }),
@@ -261,6 +288,10 @@ exports.StockTransferController = StockTransferController = __decorate([
     (0, swagger_1.ApiTags)('Stock Transfer'),
     (0, swagger_1.ApiBearerAuth)('access-token'),
     (0, swagger_1.ApiUnauthorizedResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto }),
+    (0, swagger_1.ApiForbiddenResponse)({
+        type: http_error_response_dto_1.HttpErrorResponseDto,
+        description: 'TRF_RIGHT_<RIGHT> (BO-I07): judged on menu 192 (Branch Outward) for a transfer that names another branch, menu 41 (Godown Transfer) otherwise; the recall always on 192.',
+    }),
     (0, common_1.Controller)('stock/transfer'),
     (0, common_1.UseFilters)(stock_voucher_exception_filter_1.StockVoucherExceptionFilter),
     __metadata("design:paramtypes", [stock_transfer_service_1.StockTransferService,

@@ -8,6 +8,9 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 var AuthService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AuthService = exports.MIN_NEW_PASSWORD_LENGTH = exports.LEGACY_LOGIN_APP_VERSION_FIELD = void 0;
@@ -22,6 +25,9 @@ const auth_epoch_service_1 = require("../app-version/services/auth-epoch.service
 const build_policy_service_1 = require("../app-version/services/build-policy.service");
 const client_tracking_service_1 = require("../app-version/services/client-tracking.service");
 const audit_log_service_1 = require("../audit-log/audit-log.service");
+const clock_service_1 = require("../clock/clock.service");
+const user_administration_enum_1 = require("../settings/userAdministration/types/user-administration.enum");
+const business_day_1 = require("../txn-date/business-day");
 const device_audit_helper_1 = require("../fixed/device-list-master/device-audit.helper");
 const auth_session_service_1 = require("./auth-session.service");
 const token_service_1 = require("./token.service");
@@ -41,8 +47,9 @@ let AuthService = AuthService_1 = class AuthService {
     buildPolicy;
     authEpoch;
     auditLogService;
+    clock;
     logger = new common_1.Logger(AuthService_1.name);
-    constructor(tokenService, authSessionService, prisma, requestContextService, clientTracking, buildPolicy, authEpoch, auditLogService) {
+    constructor(tokenService, authSessionService, prisma, requestContextService, clientTracking, buildPolicy, authEpoch, auditLogService, clock) {
         this.tokenService = tokenService;
         this.authSessionService = authSessionService;
         this.prisma = prisma;
@@ -51,6 +58,7 @@ let AuthService = AuthService_1 = class AuthService {
         this.buildPolicy = buildPolicy;
         this.authEpoch = authEpoch;
         this.auditLogService = auditLogService;
+        this.clock = clock;
     }
     async login(loginAuthDto, requestMetadata = { userAgent: null, appVersion: null }) {
         const client = requestMetadata.client ?? null;
@@ -91,6 +99,25 @@ let AuthService = AuthService_1 = class AuthService {
             catch (error) {
                 this.logger.warn(`Login for '${user.usrLoginName}' (${user.usrId}) continues without a device: ${this.describeError(error)}`);
             }
+        }
+        let clockStop = null;
+        if (this.clock) {
+            const isSuperAdmin = user.usrType === user_administration_enum_1.UserType.SUPER_ADMIN;
+            const clockScope = {
+                userId: user.usrId,
+                loginName: user.usrLoginName,
+                deviceId: device?.devId ?? null,
+                companyId: user.usrCompanyId ?? device?.devCompanyId ?? null,
+                branchId: device?.devBranchId ?? user.usrBranchId ?? null,
+            };
+            await this.clock.checkInternetTime({ ...clockScope, isSuperAdmin });
+            clockStop = await this.clock.judgeServerClockAtLogin({ ...clockScope, isSuperAdmin });
+            await this.clock.judgePcTime({
+                ...clockScope,
+                pcTime: requestMetadata.clientTime ?? null,
+                at: 'LOGIN',
+                route: 'POST /auth/login',
+            });
         }
         const sessionScope = {
             branch_id: device?.devBranchId ?? null,
@@ -143,6 +170,9 @@ let AuthService = AuthService_1 = class AuthService {
             device_type: device?.devDeviceType ?? null,
             mustChangePassword: user.usrMustChangePassword === true,
             ...rateLockOf(user),
+            ...dateRightOf(user),
+            serverTime: (0, business_day_1.istIso)(Date.now()),
+            clockStop,
         };
         if (loginAuthDto.app_version !== undefined && loginAuthDto.app_version !== null) {
             this.clientTracking.legacyField(exports.LEGACY_LOGIN_APP_VERSION_FIELD, requestMetadata.client);
@@ -155,6 +185,9 @@ let AuthService = AuthService_1 = class AuthService {
             branchId: device?.devBranchId ?? user.usrBranchId ?? null,
             ip: this.requestContextService.getIpAddress(),
         });
+        if (this.clock) {
+            void this.clock.raiseMark('LOGIN');
+        }
         return appUpdate ? { ...response, appUpdate } : response;
     }
     async refresh(refreshToken, client = null) {
@@ -175,6 +208,8 @@ let AuthService = AuthService_1 = class AuthService {
                 usrMustChangePassword: true,
                 usrEditRate: true,
                 usrMaxDiscPerc: true,
+                usrEditDate: true,
+                usrBackDateDays: true,
             },
         });
         if (!user) {
@@ -217,6 +252,9 @@ let AuthService = AuthService_1 = class AuthService {
             device_type: null,
             mustChangePassword,
             ...rateLockOf(user),
+            ...dateRightOf(user),
+            serverTime: (0, business_day_1.istIso)(Date.now()),
+            clockStop: null,
         };
     }
     async changePassword(dto) {
@@ -592,6 +630,7 @@ let AuthService = AuthService_1 = class AuthService {
 exports.AuthService = AuthService;
 exports.AuthService = AuthService = AuthService_1 = __decorate([
     (0, common_1.Injectable)(),
+    __param(8, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [token_service_1.TokenService,
         auth_session_service_1.AuthSessionService,
         prisma_service_1.PrismaService,
@@ -599,7 +638,8 @@ exports.AuthService = AuthService = AuthService_1 = __decorate([
         client_tracking_service_1.ClientTrackingService,
         build_policy_service_1.BuildPolicyService,
         auth_epoch_service_1.AuthEpochService,
-        audit_log_service_1.AuditLogService])
+        audit_log_service_1.AuditLogService,
+        clock_service_1.ClockService])
 ], AuthService);
 function rateLockOf(user) {
     return {
@@ -607,6 +647,15 @@ function rateLockOf(user) {
         usrMaxDiscPerc: user.usrMaxDiscPerc === null || user.usrMaxDiscPerc === undefined
             ? null
             : new client_1.Prisma.Decimal(user.usrMaxDiscPerc).toFixed(2),
+    };
+}
+function dateRightOf(user) {
+    const tick = user.usrEditDate === true;
+    return {
+        usrEditDate: tick,
+        usrBackDateDays: tick && user.usrBackDateDays !== null && user.usrBackDateDays !== undefined
+            ? Number(user.usrBackDateDays)
+            : null,
     };
 }
 //# sourceMappingURL=auth.service.js.map

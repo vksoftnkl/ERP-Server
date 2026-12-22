@@ -20,7 +20,7 @@ class CustomerDetailLookup {
         if (!customer) {
             (0, module_service_utils_1.throwMasterNotFound)('Customer not found', 'cus_id', `No active customer found for id ${cus_id}`, master_lookup_error_codes_1.MasterLookupErrorCode.CUSTOMER_NOT_FOUND);
         }
-        const [company, ledger, salesman, billed] = await Promise.all([
+        const [company, ledger, salesman, billed, lastBill] = await Promise.all([
             this.prisma.company.findFirst({
                 where: { compId: company_id, compIsDeleted: false },
                 select: { compTcsApplicable: true, compStateCode: true },
@@ -36,6 +36,7 @@ class CustomerDetailLookup {
                 })
                 : Promise.resolve(null),
             (0, party_billed_1.lastBilledOf)(this.prisma, customer.cusId),
+            this.lastBillOf(customer.cusId, company_id),
         ]);
         if (!company) {
             (0, module_service_utils_1.throwMasterNotFound)('Company not found', 'company_id', `No active company found for id ${company_id}`, master_lookup_error_codes_1.MasterLookupErrorCode.COMPANY_NOT_FOUND);
@@ -90,6 +91,27 @@ class CustomerDetailLookup {
             local_sales: customer.cusStateCode === company.compStateCode,
             cust_points: null,
             billed_date: (0, lookup_option_utils_1.formatBilledDate)(billed.date),
+            last_bill: lastBill,
+        };
+    }
+    async lastBillOf(customerId, companyId) {
+        const [row] = await this.prisma.$queryRaw `
+      SELECT b.sb_id::text AS sb_id, b.sb_acc_year::text AS acc_year, b.sb_bill_refno AS refno,
+             to_char(b.sb_bill_date, 'YYYY-MM-DD') AS date, b.sb_bill_amt AS amount
+        FROM sales.sale_bill b
+       WHERE b.sb_company_id = ${companyId}::uuid AND b.sb_cust_id = ${customerId}::uuid
+         AND b.sb_status = 'POSTED' AND b.sb_is_deleted = false
+       ORDER BY b.sb_bill_date DESC, b.sb_bill_slno DESC NULLS LAST
+       LIMIT 1`;
+        if (!row) {
+            return null;
+        }
+        return {
+            sb_id: row.sb_id,
+            acc_year: row.acc_year.trim(),
+            refno: row.refno,
+            date: row.date,
+            amount: (0, module_service_utils_1.toNumber)(row.amount ?? 0),
         };
     }
 }

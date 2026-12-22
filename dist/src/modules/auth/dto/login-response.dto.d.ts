@@ -1,4 +1,9 @@
 import { AppUpdateInfoDto } from '../../app-version/dto/check-update.dto';
+export declare class LoginClockStopDto {
+    code: 'TXN_CLOCK_BEHIND_LAST_ENTRY';
+    markAt: string;
+    serverTime: string;
+}
 export declare class LoginResponseDto {
     access_token: string;
     refresh_token: string;
@@ -15,5 +20,9 @@ export declare class LoginResponseDto {
     mustChangePassword: boolean;
     usrEditRate: boolean;
     usrMaxDiscPerc: string | null;
+    usrEditDate: boolean;
+    usrBackDateDays: number | null;
+    serverTime: string;
+    clockStop: LoginClockStopDto | null;
     appUpdate?: AppUpdateInfoDto;
 }

@@ -35,6 +35,7 @@ let AuthController = class AuthController {
             userAgent: this.extractHeader(request.headers['user-agent']),
             appVersion: this.extractHeader(request.headers['x-app-version']),
             client: (0, client_info_1.clientInfoOf)(request),
+            clientTime: this.extractHeader(request.headers['x-client-time']),
         });
     }
     async refresh(refreshTokenDto, request) {
@@ -70,7 +71,13 @@ __decorate([
             '401 AUTH_CHANNEL_DISABLED (detail `channel`: desktop | web | mobile). ' +
             '`mustChangePassword: true` = an administrator reset the password: this session may call ' +
             'POST /auth/change-password only (anything else is 403 AUTH_PASSWORD_CHANGE_REQUIRED) ' +
-            'until the user has changed it.',
+            'until the user has changed it.\n\n' +
+            'Txn date rule P0: send the PC time as header `X-Client-Time` (UTC `Z`, e.g. ' +
+            '2026-12-04T05:12:05.123Z); never a body key. 403 `AUTH_CLOCK_SKEW` (source pc: the PC clock is ' +
+            'off by more than system.clock_limit_minutes in BLOCK mode; source internet: the shop server ' +
+            'against internet time), 403 `TXN_CLOCK_BEHIND_LAST_ENTRY` (the server clock went back, BLOCK; a ' +
+            'SUPER ADMIN gets in with `clockStop` instead). The answer adds `usrEditDate`, ' +
+            '`usrBackDateDays`, `serverTime` and `clockStop`.',
     }),
     (0, swagger_1.ApiOkResponse)({ type: login_response_dto_1.LoginResponseDto }),
     (0, swagger_1.ApiBadRequestResponse)({ type: http_error_response_dto_1.HttpErrorResponseDto }),

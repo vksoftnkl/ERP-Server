@@ -2,6 +2,12 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TxnStatusEvent = exports.TxnStatusDocType = exports.SRC_MODULE = exports.dateOf = exports.isoDate = exports.num2 = exports.r2 = exports.ZERO = exports.D = void 0;
 exports.allocateDocNumber = allocateDocNumber;
+exports.isDocNumberClash = isDocNumberClash;
+exports.refuseDocNumberClash = refuseDocNumberClash;
+exports.isOtherBranchResave = isOtherBranchResave;
+exports.otherBranchResaveProblem = otherBranchResaveProblem;
+exports.refuseOtherBranchResave = refuseOtherBranchResave;
+exports.otherBranchRefusals = otherBranchRefusals;
 exports.loadUnits = loadUnits;
 exports.loadTaxRates = loadTaxRates;
 exports.supplierRow = supplierRow;
@@ -32,6 +38,7 @@ const stock_voucher_source_1 = require("../../stocks/posting/stock-voucher.sourc
 const stock_voucher_numbering_helper_1 = require("../../stocks/stock-voucher/stock-voucher-numbering.helper");
 const stock_voucher_batch_numbering_helper_1 = require("../../stocks/stock-voucher/stock-voucher-batch-numbering.helper");
 const batch_detail_helper_1 = require("../../stocks/batch-detail/batch-detail.helper");
+const module_shared_utils_1 = require("../../../common/utils/module-shared.utils");
 const purchase_errors_1 = require("./purchase.errors");
 const D = (v) => new client_1.Prisma.Decimal(v ?? 0);
 exports.D = D;
@@ -46,6 +53,7 @@ const dateOf = (iso) => (iso ? new Date(`${iso.slice(0, 10)}T00:00:00Z`) : null)
 exports.dateOf = dateOf;
 exports.SRC_MODULE = 'PURCHASE';
 const NUMBER_TABLES = {
+    PUR: { table: 'purchase.pur_invoice', p: 'pi' },
     PO: { table: 'purchase.pur_order', p: 'po' },
     GRN: { table: 'purchase.pur_grn', p: 'grn' },
     PRN: { table: 'purchase.pur_return', p: 'pr' },
@@ -54,14 +62,53 @@ const NUMBER_TABLES = {
 async function allocateDocNumber(tx, kind, companyId, branchId, accYear, deviceId) {
     const { table, p } = NUMBER_TABLES[kind];
     const devCode = await (0, stock_voucher_numbering_helper_1.resolveDeviceCode)(tx, deviceId);
+    const prefix = `${kind}/${accYear.trim()}/${devCode}/`;
     const lockKey = [kind, companyId, branchId, accYear, deviceId].join('|');
     await tx.$queryRaw `SELECT count(pg_advisory_xact_lock(hashtext('purchase_doc_no'), hashtext(${lockKey})))::int AS locked`;
+    const col = (name) => client_1.Prisma.raw(`${p}_${name}`);
+    const scope = client_1.Prisma.sql `${col('company_id')} = ${companyId}::uuid AND ${col('branch_id')} = ${branchId}::uuid AND ${col('acc_year')} = ${accYear}::bpchar`;
     const [r] = await tx.$queryRaw(client_1.Prisma.sql `
-    SELECT COALESCE(MAX(${client_1.Prisma.raw(`${p}_slno`)}), 0) + 1 AS n FROM ${client_1.Prisma.raw(table)}
-     WHERE ${client_1.Prisma.raw(`${p}_company_id`)} = ${companyId}::uuid AND ${client_1.Prisma.raw(`${p}_branch_id`)} = ${branchId}::uuid
-       AND ${client_1.Prisma.raw(`${p}_acc_year`)} = ${accYear}::bpchar AND ${client_1.Prisma.raw(`${p}_device_id`)} = ${deviceId}::uuid`);
+    SELECT GREATEST(
+             (SELECT COALESCE(MAX(${col('slno')}), 0) FROM ${client_1.Prisma.raw(table)} WHERE ${scope} AND ${col('device_id')} = ${deviceId}::uuid),
+             (SELECT COALESCE(MAX(substring(${col('refno')} FROM '[0-9]+$')::bigint), 0) FROM ${client_1.Prisma.raw(table)}
+               WHERE ${scope} AND left(${col('refno')}, ${prefix.length}::int) = ${prefix})
+           ) + 1 AS n`);
     const slno = BigInt(r.n);
-    return { slno, refno: [kind, accYear.trim(), devCode, slno.toString().padStart(5, '0')].join('/') };
+    return { slno, refno: `${prefix}${slno.toString().padStart(5, '0')}` };
+}
+const NUMBER_COLUMNS = new Set(Object.values(NUMBER_TABLES).flatMap(({ p }) => [`${p}_refno`, `${p}_slno`]));
+function isDocNumberClash(error) {
+    if (!(0, module_shared_utils_1.isUniqueConstraintError)(error))
+        return false;
+    return ((0, module_shared_utils_1.violatedConstraintOf)(error) ?? '').split(',').some((c) => NUMBER_COLUMNS.has(c.trim()));
+}
+function refuseDocNumberClash(error) {
+    if (isDocNumberClash(error)) {
+        (0, purchase_errors_1.purConflict)('This document number is already on another document. Nothing was saved: save again.', purchase_errors_1.PUR.NUMBER_TAKEN);
+    }
+    throw error;
+}
+const sameId = (a, b) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+function isOtherBranchResave(stored, request) {
+    return !sameId(stored.companyId, request.companyId) || !sameId(stored.branchId, request.branchId);
+}
+async function otherBranchResaveProblem(db, stored, request) {
+    if (!isOtherBranchResave(stored, request))
+        return null;
+    const [b] = await db.$queryRaw `SELECT br_name AS name FROM public.branch_master WHERE br_id = ${stored.branchId}::uuid`;
+    const branch = b?.name?.trim() || 'another branch';
+    const doc = (stored.refno ?? '').trim() || 'This document';
+    const message = `${doc} belongs to ${branch}. Nothing was saved: open it in that branch to change it.`;
+    return { field: 'request', code: purchase_errors_1.PUR.DOC_OTHER_BRANCH, message, params: { doc, branch } };
+}
+async function refuseOtherBranchResave(db, stored, request) {
+    const problem = await otherBranchResaveProblem(db, stored, request);
+    if (problem)
+        (0, purchase_errors_1.purConflictMany)(problem.message, [problem]);
+}
+async function otherBranchRefusals(db, stored, request) {
+    const problem = stored ? await otherBranchResaveProblem(db, stored, request) : null;
+    return problem ? [{ code: problem.code, level: 'REFUSE', lineNo: null, field: problem.field, message: problem.message, needsRight: null, params: problem.params }] : [];
 }
 async function loadUnits(tx, uomIds) {
     const ids = [...new Set(uomIds)];

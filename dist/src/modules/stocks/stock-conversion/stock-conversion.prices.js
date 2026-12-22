@@ -33,6 +33,7 @@ function keptNewerNote(lineNo, item, unit, changed) {
     const source = changed ? (0, purchase_price_step_service_1.sourceWords)(changed.source) : null;
     return {
         code: 'PUR_PRICE_KEPT_NEWER',
+        rule: 'MAKE',
         field: `items.${lineNo}`,
         lineNo,
         message: `Line ${lineNo}: ${item} ${unit} price not updated — changed at the same moment` +

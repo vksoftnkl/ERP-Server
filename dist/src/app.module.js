@@ -60,7 +60,13 @@ const transaction_module_1 = require("./modules/accountsModule/transaction/trans
 const receipt_module_1 = require("./modules/accountsModule/receipt/receipt.module");
 const payment_module_1 = require("./modules/accountsModule/payment/payment.module");
 const till_module_1 = require("./modules/till/till.module");
+const clock_module_1 = require("./modules/clock/clock.module");
+const clock_skew_interceptor_1 = require("./modules/clock/clock-skew.interceptor");
+const txn_date_module_1 = require("./modules/txn-date/txn-date.module");
+const fiscal_years_module_1 = require("./modules/settings/fiscal-years/fiscal-years.module");
 const error_messages_module_1 = require("./modules/error-messages/error-messages.module");
+const bug_log_module_1 = require("./modules/bug-log/bug-log.module");
+const ai_report_module_1 = require("./modules/ai-report/ai-report.module");
 const expense_module_1 = require("./modules/accountsModule/expense/expense.module");
 const tender_settlement_module_1 = require("./modules/accountsModule/tenderSettlement/tender-settlement.module");
 const cheques_module_1 = require("./modules/accountsModule/cheques/cheques.module");
@@ -71,6 +77,7 @@ const loyalty_status_module_1 = require("./modules/reports/loyalty-status/loyalt
 const party_outstanding_module_1 = require("./modules/reports/party-outstanding/party-outstanding.module");
 const day_summary_module_1 = require("./modules/reports/day-summary/day-summary.module");
 const tender_day_book_module_1 = require("./modules/reports/tender-day-book/tender-day-book.module");
+const price_list_module_1 = require("./modules/reports/price-list/price-list.module");
 const ledger_map_module_1 = require("./modules/accountsModule/ledgerMap/ledger-map.module");
 const bill_balance_module_1 = require("./modules/accountsModule/billBalance/bill-balance.module");
 const ledger_shipping_address_module_1 = require("./modules/accountsModule/ledgerShippingAddress/ledger-shipping-address.module");
@@ -83,6 +90,9 @@ const sale_loading_charges_module_1 = require("./modules/sales/sale-loading-char
 const city_module_1 = require("./modules/sales/city/city.module");
 const state_module_1 = require("./modules/sales/state/state.module");
 const customer_module_1 = require("./modules/sales/customer/customer.module");
+const customer_import_module_1 = require("./modules/sales/customer-import/customer-import.module");
+const supplier_import_module_1 = require("./modules/purchase/supplier-import/supplier-import.module");
+const item_import_module_1 = require("./modules/Inventory/item-import/item-import.module");
 const mobile_modules_module_1 = require("./mobile-modules/mobile-modules.module");
 const customer_group_module_1 = require("./modules/sales/customer-group/customer-group.module");
 const sale_agent_module_1 = require("./modules/sales/sale-agent/sale-agent.module");
@@ -175,6 +185,7 @@ const parseBoolean = (value, fallback = false) => {
     return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
 };
 const isThrottlerEnabled = parseBoolean(process.env.THROTTLE_ENABLED, true);
+const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.env.REDIS_URL?.trim()));
 let AppModule = class AppModule {
     configure(consumer) {
         consumer.apply(request_context_middleware_1.RequestContextMiddleware, request_logger_middleware_1.RequestLoggerMiddleware).forRoutes('{*path}');
@@ -194,7 +205,7 @@ exports.AppModule = AppModule = __decorate([
             request_context_module_1.RequestContextModule,
             redis_module_1.RedisModule,
             data_changes_module_1.DataChangesModule,
-            queue_module_1.QueueModule,
+            ...(isRedisEnabled ? [queue_module_1.QueueModule] : []),
             configured_grid_sql_module_1.ConfiguredGridSqlModule,
             sequence_module_1.SequenceModule,
             throttler_1.ThrottlerModule.forRoot([
@@ -254,7 +265,12 @@ exports.AppModule = AppModule = __decorate([
             receipt_module_1.ReceiptModule,
             payment_module_1.PaymentModule,
             till_module_1.TillModule,
+            clock_module_1.ClockModule,
+            txn_date_module_1.TxnDateModule,
+            fiscal_years_module_1.FiscalYearsModule,
             error_messages_module_1.ErrorMessagesModule,
+            bug_log_module_1.BugLogModule,
+            ai_report_module_1.AiReportModule,
             expense_module_1.ExpenseModule,
             tender_settlement_module_1.TenderSettlementModule,
             cheques_module_1.ChequesModule,
@@ -263,6 +279,7 @@ exports.AppModule = AppModule = __decorate([
             ledger_statement_module_1.LedgerStatementModule,
             day_summary_module_1.DaySummaryModule,
             tender_day_book_module_1.TenderDayBookModule,
+            price_list_module_1.PriceListModule,
             party_outstanding_module_1.ReportsPartyOutstandingModule,
             loyalty_status_module_1.LoyaltyStatusModule,
             ledger_map_module_1.LedgerMapModule,
@@ -275,6 +292,9 @@ exports.AppModule = AppModule = __decorate([
             sale_freight_charges_module_1.SaleFreightChargeModule,
             sale_loading_charges_module_1.SaleLoadingChargeModule,
             customer_module_1.CustomerModule,
+            customer_import_module_1.CustomerImportModule,
+            supplier_import_module_1.SupplierImportModule,
+            item_import_module_1.ItemImportModule,
             mobile_modules_module_1.MobileModulesModule,
             customer_group_module_1.CustomerGroupModule,
             sale_agent_module_1.SaleAgentModule,
@@ -369,6 +389,10 @@ exports.AppModule = AppModule = __decorate([
             {
                 provide: core_1.APP_INTERCEPTOR,
                 useClass: timeout_interceptor_1.TimeoutInterceptor,
+            },
+            {
+                provide: core_1.APP_INTERCEPTOR,
+                useClass: clock_skew_interceptor_1.ClockSkewInterceptor,
             },
         ],
     })

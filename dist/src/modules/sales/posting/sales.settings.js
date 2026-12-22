@@ -23,7 +23,7 @@ exports.SALES_SETTING_DEFAULTS = {
     tempCreditMaxDays: 0,
     tempCreditMaxAmount: 0,
     tempCreditBlockOpen: 'WARN',
-    posSeriesPerDevice: true,
+    posSeriesPerDevice: false,
     roundOffStep: 1,
 };
 exports.SALES_SETTING_KEYS = {

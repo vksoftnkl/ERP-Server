@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { StockErrorDetail, StockErrorResponse } from "../../../../common/utils/module-service.utils";
 import type { TxnStatusDocType } from "../../../../common/txn-status-log/txn-status-log.helper";
+import type { TxnDateKind } from "../../../txn-date/txn-date.types";
 export interface StockPostHooks {
     beforePost?: (tx: Prisma.TransactionClient, svhId: string) => Promise<void>;
     afterPost?: (tx: Prisma.TransactionClient, rowsPosted: number, svhId: string) => Promise<void>;
@@ -51,6 +52,7 @@ export interface StockVoucherTypeRules {
     zeroesLineCost?: boolean;
     autoBatchNo?: boolean;
     auditScreenName: string;
+    txnDateKind?: TxnDateKind;
     statusDocType: TxnStatusDocType;
     refuseTypes?: readonly StockVoucherType[];
 }
@@ -142,6 +144,7 @@ export interface StockVoucherLinePayload {
     itemCode: string | null;
     itemName: string;
     unitName: string | null;
+    unitDecimalCount?: number | null;
     uomId: string;
     baseUomId: string;
     toBaseFactor: number;

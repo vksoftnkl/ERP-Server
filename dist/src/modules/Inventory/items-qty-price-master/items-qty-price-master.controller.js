@@ -35,6 +35,9 @@ let ItemsQtyPriceMasterController = class ItemsQtyPriceMasterController {
         await this.itemsQtyPriceMasterService.assertSaveRightsOfBody(body);
         const saveItemQtyPriceDtos = await this.resolveSavePayload(body);
         await this.itemsQtyPriceMasterService.assertSaveRights(saveItemQtyPriceDtos);
+        await this.itemsQtyPriceMasterService.assertItemsVisibleOf(saveItemQtyPriceDtos);
+        await this.itemsQtyPriceMasterService.assertOwnCompanySlabsOf(saveItemQtyPriceDtos);
+        await this.itemsQtyPriceMasterService.assertSlabBranchesOfCompanyOf(saveItemQtyPriceDtos);
         await this.itemsQtyPriceMasterService.assertSellingLevelsOf(saveItemQtyPriceDtos);
         await this.itemsQtyPriceMasterService.assertChainSlabsAllowedOf(saveItemQtyPriceDtos);
         await this.itemsQtyPriceMasterService.assertOwnBranchSlabsOf(saveItemQtyPriceDtos);
@@ -69,6 +72,8 @@ let ItemsQtyPriceMasterController = class ItemsQtyPriceMasterController {
         const ids = isArray
             ? deleteItemQtyPriceDto.map((item) => item.iqp_id)
             : deleteItemQtyPriceDto.iqp_id;
+        await this.itemsQtyPriceMasterService.assertSlabItemsVisibleOf(ids);
+        await this.itemsQtyPriceMasterService.assertOwnCompanySlabIdsOf(ids);
         await this.itemsQtyPriceMasterService.assertOwnBranchSlabIdsOf(ids);
         const data = await this.itemsQtyPriceMasterService.softDelete(ids);
         return {
@@ -84,6 +89,8 @@ let ItemsQtyPriceMasterController = class ItemsQtyPriceMasterController {
         const ids = isArray
             ? deleteItemQtyPriceDto.map((item) => item.iqp_id)
             : deleteItemQtyPriceDto.iqp_id;
+        await this.itemsQtyPriceMasterService.assertSlabItemsVisibleOf(ids);
+        await this.itemsQtyPriceMasterService.assertOwnCompanySlabIdsOf(ids);
         await this.itemsQtyPriceMasterService.assertOwnBranchSlabIdsOf(ids);
         const data = await this.itemsQtyPriceMasterService.restore(ids);
         return {
@@ -146,8 +153,17 @@ __decorate([
             'for all branches (branch blank) needs a head-office user type (403 ' +
             'ITEM_QTY_PRICE_CHAIN_HQ_ONLY); any other user type saves only slabs of the branch it ' +
             'logged in at — the stored branch and the branch after the save (403 ' +
-            'ITEM_QTY_PRICE_OTHER_BRANCH, field <index>.iqp_branch_id). The rights are checked before ' +
-            'the body is validated.',
+            'ITEM_QTY_PRICE_OTHER_BRANCH, field <index>.iqp_branch_id). A slab of another company than ' +
+            "the login's (stored, or after the save) is 403 AUTH_COMPANY_NOT_ALLOWED (rule " +
+            'OTHER_COMPANY_SLAB, field <index>.iqp_company_id); a company-blank slab is for every ' +
+            'company. A slab added or changed with a branch must name a branch of its company (company ' +
+            "blank: of the login's), else 403 AUTH_BRANCH_NOT_ALLOWED (rule SLAB_BRANCH_OF_COMPANY, field " +
+            "<index>.iqp_branch_id). An item the login's company (and branch, when it has one) cannot " +
+            'see is 404 LOOKUP_ITEM_NOT_FOUND (field <index>.iqp_item_id), before the company checks. A ' +
+            "company-blank slab on a branch is that branch's company's. % off below 0 or 100 and above is " +
+            '422 ITEM_QTY_PRICE_PCT_RANGE, a ₹ off / fixed price ' +
+            'below 0 422 ITEM_QTY_PRICE_VALUE_NEGATIVE. The rights are checked before the body is ' +
+            'validated.',
     }),
     (0, swagger_1.ApiBody)({
         schema: {
@@ -195,7 +211,10 @@ __decorate([
         description: 'Deletes only — it is not a toggle: a slab that is already deleted is a 409 (use POST ' +
             '/item-qty-prices/restore). A batch is all-or-nothing. Needs DELETE on menu 244 (403 ' +
             'ITEM_QTY_PRICE_RIGHT_DELETE), checked first; a user type that is not head office removes ' +
-            'only slabs of the branch it logged in at (403 ITEM_QTY_PRICE_OTHER_BRANCH).',
+            'only slabs of the branch it logged in at (403 ITEM_QTY_PRICE_OTHER_BRANCH). A slab of ' +
+            "another company than the login's (its company, else its branch's) is 403 " +
+            'AUTH_COMPANY_NOT_ALLOWED (rule OTHER_COMPANY_SLAB). A slab whose item the login cannot see ' +
+            'is 404 LOOKUP_ITEM_NOT_FOUND first.',
     }),
     (0, swagger_1.ApiQuery)({ name: 'iqp_id', required: false, schema: { type: 'string', format: 'uuid' } }),
     (0, swagger_1.ApiBody)({
@@ -228,7 +247,9 @@ __decorate([
         description: '409 when a slab is not deleted, or when a live slab now holds the same key. A batch is ' +
             'all-or-nothing. Needs DELETE on menu 244 (403 ITEM_QTY_PRICE_RIGHT_DELETE), checked ' +
             'first; a user type that is not head office restores only slabs of the branch it logged ' +
-            'in at (403 ITEM_QTY_PRICE_OTHER_BRANCH).',
+            "in at (403 ITEM_QTY_PRICE_OTHER_BRANCH). A slab of another company than the login's is " +
+            '403 AUTH_COMPANY_NOT_ALLOWED (rule OTHER_COMPANY_SLAB; a company-blank slab is its ' +
+            "branch's company's). A slab whose item the login cannot see is 404 LOOKUP_ITEM_NOT_FOUND first.",
     }),
     (0, swagger_1.ApiQuery)({ name: 'iqp_id', required: false, schema: { type: 'string', format: 'uuid' } }),
     (0, swagger_1.ApiBody)({

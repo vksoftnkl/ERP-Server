@@ -3,6 +3,7 @@ import { RequestContextService } from "../../../common/request-context/request-c
 import { PrismaService } from "../../../database/prisma/prisma.service";
 import { PurchaseOrderService } from '../order/purchase-order';
 export declare const REORDER_MENU_ID = 296;
+export declare function queryBool(raw: unknown): boolean | undefined;
 export declare class ReorderQueryDto {
     companyId: string;
     branchId: string;

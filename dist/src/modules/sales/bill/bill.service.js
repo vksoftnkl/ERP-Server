@@ -13,6 +13,7 @@ exports.BillService = void 0;
 exports.lineLevelOf = lineLevelOf;
 exports.flatTransportOf = flatTransportOf;
 const common_1 = require("@nestjs/common");
+const business_day_1 = require("../../txn-date/business-day");
 const bill_delivery_helper_1 = require("./bill-delivery.helper");
 const config_1 = require("@nestjs/config");
 const client_1 = require("@prisma/client");
@@ -38,8 +39,11 @@ const sales_context_service_1 = require("../posting/sales-context.service");
 const sales_doc_blocks_service_1 = require("../posting/sales-doc-blocks.service");
 const transport_band_service_1 = require("../posting/transport-band.service");
 const sales_errors_1 = require("../posting/sales.errors");
+const bill_line_godown_rule_1 = require("./bill-line-godown.rule");
+const bill_line_sale_item_rule_1 = require("./bill-line-sale-item.rule");
 const posting_types_1 = require("../posting/types/posting.types");
 const sale_bill_error_codes_1 = require("./types/sale-bill-error-codes");
+const bill_duplicate_helper_1 = require("./bill-duplicate.helper");
 const sales_doc_utils_1 = require("../posting/sales-doc.utils");
 const bill_read_service_1 = require("./bill-read.service");
 const bill_rate_discount_lock_1 = require("./bill-rate-discount-lock");
@@ -186,6 +190,7 @@ const BILL_ITEM_OPTIONAL_FIELDS = [
     'sbiSrcItemId',
     'sbiBucket',
     'sbiLotId',
+    'sbiQtyPriceId',
     'sbiPromoUsageId',
     'sbiSrcDocType',
     'sbiSrcDocId',
@@ -358,7 +363,11 @@ let BillService = class BillService {
         stripServerOwned(saveBillDto);
         (0, bill_snapshot_1.applyChallanSourceRule)(saveBillDto);
     }
-    throwIfDuplicate(error) {
+    async throwIfDuplicate(error) {
+        if (await (0, bill_duplicate_helper_1.isBillNoClash)(error, this.duplicateLookups)) {
+            const refno = (0, bill_duplicate_helper_1.billNoAttemptOf)(error)?.refno ?? '';
+            (0, sales_errors_1.throwSalesLocked)(`Bill number ${refno} is already used in this branch this year.`, sale_bill_error_codes_1.SaleBillErrorCode.BILL_NO_TAKEN, 'sbBillRefno', { params: { refno } });
+        }
         const duplicate = this.describeDuplicate(error);
         (0, module_service_utils_1.throwOnUniqueConstraintError)(error, duplicate.message, duplicate.errors);
     }
@@ -526,7 +535,7 @@ let BillService = class BillService {
             return await this.prisma.$transaction((tx) => this.createBillInTx(tx, saveBillDto));
         }
         catch (error) {
-            this.throwIfDuplicate(error);
+            await this.throwIfDuplicate(error);
             throw error;
         }
     }
@@ -550,6 +559,7 @@ let BillService = class BillService {
                 billMode: saveBillDto.sbBillMode,
                 posSeriesPerDevice: settings.posSeriesPerDevice,
                 deviceId: saveBillDto.sbDeviceId,
+                formatPrintsDevice: await (0, bill_voucher_type_helper_1.billTypePrintsDevice)(tx, vchrTypeId),
             }),
             documentDate: billDate,
         });
@@ -587,9 +597,19 @@ let BillService = class BillService {
             items: saveBillDto.items,
         });
         await this.applyCustomerSnapshot(tx, data, saveBillDto, settings.defaultCustomerId);
-        const created = await tx.saleBill.create({ data });
+        const created = await tx.saleBill.create({ data }).catch((error) => {
+            (0, bill_duplicate_helper_1.recordBillNoAttempt)(error, {
+                companyId: data.sbCompanyId,
+                branchId: data.sbBranchId,
+                accYear: data.sbAccYear,
+                refno: billNumber.refno,
+            });
+            throw error;
+        });
         const scope = this.toScope(created);
         const items = await this.syncItems(tx, scope, saveBillDto.items, createdBy);
+        await this.assertLineGodownsInBranch(tx, created.sbBranchId, items);
+        await this.assertLineItemsForSale(tx, items, []);
         await this.fillChargeTypes(tx, saveBillDto.charges);
         const charges = await this.chargeDetailService.syncDocumentCharges(tx, this.toChargeScope(scope), saveBillDto.charges, createdBy, bill_api_types_1.BILL_CHARGE_AUDIT);
         await this.assertRateDiscountLock(tx, await this.rateLockUserOf(tx), created, items, null);
@@ -626,7 +646,7 @@ let BillService = class BillService {
             return await this.prisma.$transaction((tx) => this.updateBillInTx(tx, saveBillDto));
         }
         catch (error) {
-            this.throwIfDuplicate(error);
+            await this.throwIfDuplicate(error);
             throw error;
         }
     }
@@ -682,6 +702,8 @@ let BillService = class BillService {
         const lockUser = await this.rateLockUserOf(tx);
         const priorCharges = lockUser ? await this.storedCharges(tx, existing.sbId) : [];
         const items = await this.syncItems(tx, scope, saveBillDto.items, modifiedBy);
+        await this.assertLineGodownsInBranch(tx, updated.sbBranchId, items);
+        await this.assertLineItemsForSale(tx, items, priorItems);
         await this.fillChargeTypes(tx, saveBillDto.charges);
         const charges = await this.chargeDetailService.syncDocumentCharges(tx, this.toChargeScope(scope), saveBillDto.charges, modifiedBy, bill_api_types_1.BILL_CHARGE_AUDIT);
         await this.assertRateDiscountLock(tx, lockUser, updated, items, {
@@ -773,7 +795,9 @@ let BillService = class BillService {
             sbDeviceId: dto.sbDeviceId ?? existing?.sbDeviceId ?? null,
             sbPriceLevel: headerLevel,
             sbCustId: dto.sbCustId !== undefined ? dto.sbCustId : (existing?.sbCustId ?? null),
-            sbBillDate: dto.sbBillDate ?? existing?.sbBillDate ?? null,
+            sbBillDate: dto.sbBillDate ??
+                existing?.sbBillDate ??
+                (await (0, business_day_1.businessTodayFor)(tx, { companyId: dto.sbCompanyId, branchId: dto.sbBranchId })),
             sbDiscAlterBase: dto.sbDiscAlterBase !== undefined
                 ? dto.sbDiscAlterBase
                 : (existing?.sbDiscAlterBase ?? null),
@@ -1086,6 +1110,55 @@ let BillService = class BillService {
             }, tx);
         }
     }
+    async assertLineGodownsInBranch(tx, branchId, items) {
+        const refusals = await (0, bill_line_godown_rule_1.billLineGodownRefusals)(tx, branchId, items.map((i) => ({ lineNo: i.sbiLineNo, godownId: i.sbiGodownId })));
+        if (refusals.length > 0) {
+            (0, sales_errors_1.throwSalesRefusals)('Bill cannot be saved', refusals);
+        }
+    }
+    async assertLineItemsForSale(tx, items, prior) {
+        const refusals = await (0, bill_line_sale_item_rule_1.billLineNotForSaleRefusals)(tx, items.map((i) => ({
+            lineNo: i.sbiLineNo,
+            itemId: i.sbiItemId,
+            sbiId: i.sbiId,
+            srcDocType: i.sbiSrcDocType,
+            srcItemId: i.sbiSrcItemId,
+            isFree: i.sbiIsFree,
+            schemeId: i.sbiSchemeId,
+        })), (0, bill_line_sale_item_rule_1.priorLinesOf)(prior));
+        if (refusals.length > 0) {
+            (0, sales_errors_1.throwSalesRefusals)('Bill cannot be saved', refusals);
+        }
+    }
+    duplicateLookups = {
+        parentIndexOf: async (name) => {
+            try {
+                const rows = await this.prisma.$queryRaw `
+          SELECT parent.relname AS parent_index
+            FROM pg_class child
+            JOIN pg_inherits inh ON inh.inhrelid = child.oid
+            JOIN pg_class parent ON parent.oid = inh.inhparent
+           WHERE child.relname = ${name}`;
+                return rows[0]?.parent_index ?? null;
+            }
+            catch {
+                return null;
+            }
+        },
+        billNoIsLive: async (a) => {
+            const row = await this.prisma.saleBill.findFirst({
+                where: {
+                    sbCompanyId: a.companyId,
+                    sbBranchId: a.branchId,
+                    sbAccYear: a.accYear,
+                    sbBillRefno: a.refno,
+                    sbIsDeleted: false,
+                },
+                select: { sbId: true },
+            });
+            return row !== null;
+        },
+    };
     describeDuplicate(error) {
         void error;
         return {

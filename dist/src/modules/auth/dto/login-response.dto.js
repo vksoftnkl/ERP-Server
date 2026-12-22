@@ -9,9 +9,27 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.LoginResponseDto = void 0;
+exports.LoginResponseDto = exports.LoginClockStopDto = void 0;
 const swagger_1 = require("@nestjs/swagger");
 const check_update_dto_1 = require("../../app-version/dto/check-update.dto");
+class LoginClockStopDto {
+    code;
+    markAt;
+    serverTime;
+}
+exports.LoginClockStopDto = LoginClockStopDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: 'TXN_CLOCK_BEHIND_LAST_ENTRY' }),
+    __metadata("design:type", String)
+], LoginClockStopDto.prototype, "code", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: '2026-12-04T18:02:00.000+05:30', description: 'The last saved work (the mark), +05:30.' }),
+    __metadata("design:type", String)
+], LoginClockStopDto.prototype, "markAt", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: '2026-12-04T15:30:12.345+05:30', description: "The server's time now, +05:30." }),
+    __metadata("design:type", String)
+], LoginClockStopDto.prototype, "serverTime", void 0);
 class LoginResponseDto {
     access_token;
     refresh_token;
@@ -28,6 +46,10 @@ class LoginResponseDto {
     mustChangePassword;
     usrEditRate;
     usrMaxDiscPerc;
+    usrEditDate;
+    usrBackDateDays;
+    serverTime;
+    clockStop;
     appUpdate;
 }
 exports.LoginResponseDto = LoginResponseDto;
@@ -113,6 +135,42 @@ __decorate([
     }),
     __metadata("design:type", Object)
 ], LoginResponseDto.prototype, "usrMaxDiscPerc", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        example: true,
+        description: 'Txn date rule P0: the user\'s "Change date" tick (user_master.usr_edit_date) at login / ' +
+            'refresh. false = documents are dated today only (the server refuses anything else: ' +
+            'TXN_DATE_NO_RIGHT).',
+    }),
+    __metadata("design:type", Boolean)
+], LoginResponseDto.prototype, "usrEditDate", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        type: Number,
+        nullable: true,
+        example: 3,
+        description: 'Txn date rule P0: "Back date days" (user_master.usr_back_date_days) with the tick: at most ' +
+            'this many days before today; null = no day limit. Always null without the tick.',
+    }),
+    __metadata("design:type", Object)
+], LoginResponseDto.prototype, "usrBackDateDays", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        example: '2026-12-04T15:30:12.345+05:30',
+        description: "Txn date rule P0: the server's time at login / refresh, ISO on the shop's clock (+05:30).",
+    }),
+    __metadata("design:type", String)
+], LoginResponseDto.prototype, "serverTime", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        type: LoginClockStopDto,
+        nullable: true,
+        description: 'Txn date rule P0: null, except for a SUPER ADMIN let in while the server clock is behind ' +
+            'the last saved work (system.clock_check BLOCK): open the main window, then the clock-stop ' +
+            'popup with the reason box (POST /clock/reset). Always null on a refresh and in WARN / OFF.',
+    }),
+    __metadata("design:type", Object)
+], LoginResponseDto.prototype, "clockStop", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         type: check_update_dto_1.AppUpdateInfoDto,
