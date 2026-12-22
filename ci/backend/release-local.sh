@@ -20,6 +20,10 @@
 # Work folder: $RELEASE_WORK, default ../release-local beside the repo (the worktree while
 # building, the node.exe cache, and out/ with every zip built).
 #
+# compat.json: desktop = this build, enforced (a desktop login from any other build gets
+# 426 UPDATE_REQUIRED once the server runs this build); release the desktop with
+# NexERP/scripts/release-windows.sh right after. DESKTOP_BUILD= ENFORCE= (empty) turn it off.
+#
 # Build number: one above the higher of the server's latest.json, every backend-build-* tag
 # and 2000 (the workflow's BUILD_OFFSET); BUILD=<n> overrides it. A GitHub run that later
 # gets a number at or below it is refused by publish.sh, and nothing is overwritten.
@@ -200,7 +204,13 @@ step "5/8 build (no source maps) + build-info.json"
 npx nest build --path tsconfig.release.json
 maps="$(find dist -name '*.map' -type f | head -n 5)"
 [[ -z "$maps" ]] || die "source maps in dist/: $maps"
-BUILD="$build" COMMIT="$commit" VERSION="$version" node "$ci/write-package-files.mjs"
+# Desktop build match (2026-12-22): every server that installs this build refuses a desktop
+# login from any desktop build but $build (426 UPDATE_REQUIRED), the number
+# NexERP/scripts/release-windows.sh gives the desktop it pairs with this backend. Web and
+# mobile are not switched. DESKTOP_BUILD= / ENFORCE= in the environment change it.
+BUILD="$build" COMMIT="$commit" VERSION="$version" \
+  DESKTOP_BUILD="${DESKTOP_BUILD-$build}" ENFORCE="${ENFORCE-desktop}" \
+  node "$ci/write-package-files.mjs"
 
 # ---------------------------------------------------------------- 6a. Linux runtime + zip
 step "6a/8 linux-x64: production dependencies, node, package"

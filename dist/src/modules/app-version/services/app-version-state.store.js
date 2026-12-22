@@ -88,18 +88,23 @@ let AppVersionStateStore = class AppVersionStateStore {
             const policiesNoValue = [];
             for (const platform of client_info_1.CLIENT_PLATFORMS) {
                 const entry = input.manifest.clients[platform];
-                if (entry.expectedBuild === null && entry.message === null && entry.downloadUrl === null) {
+                if (entry.expectedBuild === null &&
+                    entry.enforce === null &&
+                    entry.message === null &&
+                    entry.downloadUrl === null) {
                     policiesNoValue.push(platform);
                     continue;
                 }
                 const written = await tx.$executeRaw `
           INSERT INTO public.app_build_policy AS p
-                 (abp_platform, abp_expected_build, abp_message, abp_download_url,
+                 (abp_platform, abp_enforce, abp_expected_build, abp_message, abp_download_url,
                   abp_source, abp_created_by, abp_modified_on, abp_modified_by)
-          VALUES (${platform}, ${entry.expectedBuild}::int, ${entry.message},
+          VALUES (${platform}, COALESCE(${entry.enforce}::boolean, false),
+                  ${entry.expectedBuild}::int, ${entry.message},
                   ${entry.downloadUrl}, 'manifest', ${input.actor}, now(), ${input.actor})
           ON CONFLICT (abp_platform) DO UPDATE
-             SET abp_expected_build = COALESCE(EXCLUDED.abp_expected_build, p.abp_expected_build),
+             SET abp_enforce        = COALESCE(${entry.enforce}::boolean, p.abp_enforce),
+                 abp_expected_build = COALESCE(EXCLUDED.abp_expected_build, p.abp_expected_build),
                  abp_message        = COALESCE(EXCLUDED.abp_message, p.abp_message),
                  abp_download_url   = COALESCE(EXCLUDED.abp_download_url, p.abp_download_url),
                  abp_source         = 'manifest',

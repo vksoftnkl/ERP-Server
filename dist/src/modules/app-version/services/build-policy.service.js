@@ -82,7 +82,7 @@ let BuildPolicyService = BuildPolicyService_1 = class BuildPolicyService {
         const saved = await this.store.writePolicy(platform, 'manifest', actor, (current) => {
             const base = current ?? noPolicy(platform);
             const next = {
-                enforce: base.enforce,
+                enforce: entry.enforce ?? base.enforce,
                 expectedBuild: entry.expectedBuild ?? base.expectedBuild,
                 message: entry.message ?? base.message,
                 downloadUrl: entry.downloadUrl ?? base.downloadUrl,

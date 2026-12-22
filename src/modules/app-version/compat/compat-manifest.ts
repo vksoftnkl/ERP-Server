@@ -20,21 +20,30 @@ import {
  *     "generatedAt": "2026-11-11T10:00:00Z", free-form keys for people: generatedAt, commit, version, comment
  *     "clients": {
  *       "web": 24,                           a bare number = { "expectedBuild": 24 }
- *       "desktop": { "expectedBuild": 120, "message": "…", "downloadUrl": "https://…" },
+ *       "desktop": { "expectedBuild": 120, "enforce": true, "message": "…", "downloadUrl": "https://…" },
  *       "mobile": null
  *     }
  *   }
  *
- * It NEVER switches enforcement (Step 4): `enforce` is an admin's call
- * (PATCH /app-version/policy/:platform), and a manifest that carries it is
- * refused. A platform left out, or null, means "no new value": the stored
- * expected build stays as it is. Anything malformed rejects the WHOLE file; the
- * backend then behaves as if it were missing (no logout, no policy change).
- * Located like every package file (common/package-files).
+ * `enforce` (2026-12-22, the user's call: desktop build matching switches on
+ * with every release): true / false switches the platform's build check on the
+ * first start of this build, like the other values; left out or null keeps the
+ * stored switch. `enforce: true` needs an expectedBuild in the SAME entry, so a
+ * file can never switch a platform on with no build to compare against
+ * (ck_abp_enforce_build). The local release writes desktop =
+ * { expectedBuild: <this backend's build>, enforce: true } (ci/backend/release-local.sh).
+ * A row an admin set by hand ('manual') is left alone, enforce included.
+ *
+ * A platform left out, or null, means "no new value": the stored policy stays as
+ * it is. Anything malformed rejects the WHOLE file; the backend then behaves as
+ * if it were missing (no logout, no policy change). Located like every package
+ * file (common/package-files).
  */
 export interface CompatManifestEntry {
   /** null = keep the stored value. */
   expectedBuild: number | null;
+  /** null = keep the stored switch. true only together with expectedBuild. */
+  enforce: boolean | null;
   message: string | null;
   downloadUrl: string | null;
 }
@@ -52,7 +61,12 @@ export type CompatManifestResult =
 
 const MAX_MESSAGE_LENGTH = 500;
 const MAX_URL_LENGTH = 500;
-const ENTRY_KEYS: ReadonlySet<string> = new Set(['expectedBuild', 'message', 'downloadUrl']);
+const ENTRY_KEYS: ReadonlySet<string> = new Set([
+  'expectedBuild',
+  'enforce',
+  'message',
+  'downloadUrl',
+]);
 const TOP_KEYS: ReadonlySet<string> = new Set([
   'backendBuild',
   'clients',
@@ -123,26 +137,29 @@ export function parseCompatManifest(
 
 function parseEntry(entry: unknown): CompatManifestEntry | string {
   if (entry === undefined || entry === null) {
-    return { expectedBuild: null, message: null, downloadUrl: null };
+    return { expectedBuild: null, enforce: null, message: null, downloadUrl: null };
   }
   if (typeof entry === 'number') {
     return isBuildNumber(entry)
-      ? { expectedBuild: entry, message: null, downloadUrl: null }
+      ? { expectedBuild: entry, enforce: null, message: null, downloadUrl: null }
       : `a build must be an integer 1..${MAX_CLIENT_BUILD}`;
   }
   if (!isPlainObject(entry)) {
     return 'not a build number or an object';
   }
-  if ('enforce' in entry) {
-    return 'enforce is not read from compat.json; switch it with PATCH /app-version/policy/:platform';
-  }
   const unknown = Object.keys(entry).filter((key) => !ENTRY_KEYS.has(key));
   if (unknown.length > 0) {
     return `unknown key(s) ${unknown.join(', ')}`;
   }
-  const { expectedBuild, message, downloadUrl } = entry;
+  const { expectedBuild, enforce, message, downloadUrl } = entry;
   if (expectedBuild !== undefined && expectedBuild !== null && !isBuildNumber(expectedBuild)) {
     return `expectedBuild must be an integer 1..${MAX_CLIENT_BUILD} or null`;
+  }
+  if (enforce !== undefined && enforce !== null && typeof enforce !== 'boolean') {
+    return 'enforce must be true, false or null';
+  }
+  if (enforce === true && typeof expectedBuild !== 'number') {
+    return 'enforce: true needs an expectedBuild in the same entry';
   }
   const msg = optionalText(message, MAX_MESSAGE_LENGTH, 'message');
   if (msg instanceof Error) {
@@ -154,6 +171,7 @@ function parseEntry(entry: unknown): CompatManifestEntry | string {
   }
   return {
     expectedBuild: typeof expectedBuild === 'number' ? expectedBuild : null,
+    enforce: typeof enforce === 'boolean' ? enforce : null,
     message: msg,
     downloadUrl: url,
   };

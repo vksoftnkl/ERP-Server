@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { loadCompatManifest, parseCompatManifest } from './compat-manifest';
 
 const parse = (value: unknown, appBuild = 1057) => parseCompatManifest(value, appBuild, '/c.json');
-const NONE = { expectedBuild: null, message: null, downloadUrl: null };
+const NONE = { expectedBuild: null, enforce: null, message: null, downloadUrl: null };
 
 describe('compat.json (Part B Step 4)', () => {
   it('reads a number, an object or nothing per platform', () => {
@@ -24,8 +24,13 @@ describe('compat.json (Part B Step 4)', () => {
         path: '/c.json',
         backendBuild: 1057,
         clients: {
-          web: { expectedBuild: 24, message: null, downloadUrl: null },
-          desktop: { expectedBuild: 120, message: 'Update', downloadUrl: 'https://x/120.exe' },
+          web: { expectedBuild: 24, enforce: null, message: null, downloadUrl: null },
+          desktop: {
+            expectedBuild: 120,
+            enforce: null,
+            message: 'Update',
+            downloadUrl: 'https://x/120.exe',
+          },
           // null or left out = no new value (the stored one stays)
           mobile: NONE,
         },
@@ -37,10 +42,34 @@ describe('compat.json (Part B Step 4)', () => {
     });
   });
 
-  it('never carries enforce: a manifest that does is refused (enforce is an admin call)', () => {
-    const result = parse({ clients: { desktop: { expectedBuild: 120, enforce: true } } });
-    expect(result.ok).toBe(false);
-    expect(result.ok ? '' : result.reason).toContain('enforce is not read from compat.json');
+  it('carries enforce per platform (2026-12-22): true needs a build in the same entry', () => {
+    expect(
+      parse({
+        clients: { desktop: { expectedBuild: 1057, enforce: true }, web: { enforce: false } },
+      }),
+    ).toMatchObject({
+      ok: true,
+      manifest: {
+        clients: {
+          desktop: { expectedBuild: 1057, enforce: true },
+          web: { expectedBuild: null, enforce: false },
+          mobile: NONE,
+        },
+      },
+    });
+    expect(parse({ clients: { desktop: { expectedBuild: 7, enforce: null } } })).toMatchObject({
+      ok: true,
+      manifest: { clients: { desktop: { expectedBuild: 7, enforce: null } } },
+    });
+    for (const desktop of [{ enforce: true }, { expectedBuild: null, enforce: true }]) {
+      const result = parse({ clients: { desktop } });
+      expect(result.ok).toBe(false);
+      expect(result.ok ? '' : result.reason).toBe(
+        'clients.desktop: enforce: true needs an expectedBuild in the same entry',
+      );
+    }
+    const text = parse({ clients: { desktop: { expectedBuild: 7, enforce: 'yes' } } });
+    expect(text.ok ? '' : text.reason).toBe('clients.desktop: enforce must be true, false or null');
   });
 
   it('backendBuild is optional, but when given it must be this build', () => {

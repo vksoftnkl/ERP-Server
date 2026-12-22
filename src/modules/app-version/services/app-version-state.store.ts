@@ -117,7 +117,8 @@ export class AppVersionStateStore {
   /**
    * §5.1, in one transaction under an advisory lock: if APP_BUILD is not the
    * stored build, raise the epoch, record the build, and write the manifest's
-   * expected builds into every platform row whose source is not 'manual'.
+   * expected builds (and enforce switches) into every platform row whose source
+   * is not 'manual'.
    * Same build: nothing changes.
    *
    * `whileLocked` runs after a raise, before the commit, while the advisory
@@ -170,21 +171,29 @@ export class AppVersionStateStore {
       const policiesNoValue: ClientPlatform[] = [];
       for (const platform of CLIENT_PLATFORMS) {
         const entry = input.manifest.clients[platform];
-        if (entry.expectedBuild === null && entry.message === null && entry.downloadUrl === null) {
+        if (
+          entry.expectedBuild === null &&
+          entry.enforce === null &&
+          entry.message === null &&
+          entry.downloadUrl === null
+        ) {
           policiesNoValue.push(platform);
           continue;
         }
-        // Step 4: never touches abp_enforce (an admin's call). A value the
-        // manifest leaves null keeps what is stored, which also keeps the
-        // expected build of an enforced platform (ck_abp_enforce_build).
+        // A value the manifest leaves null keeps what is stored, which also
+        // keeps the expected build of an enforced platform (ck_abp_enforce_build).
+        // enforce (2026-12-22): the manifest's switch when it names one, else the
+        // stored one; the parser lets enforce = true through only with a build.
         const written = await tx.$executeRaw`
           INSERT INTO public.app_build_policy AS p
-                 (abp_platform, abp_expected_build, abp_message, abp_download_url,
+                 (abp_platform, abp_enforce, abp_expected_build, abp_message, abp_download_url,
                   abp_source, abp_created_by, abp_modified_on, abp_modified_by)
-          VALUES (${platform}, ${entry.expectedBuild}::int, ${entry.message},
+          VALUES (${platform}, COALESCE(${entry.enforce}::boolean, false),
+                  ${entry.expectedBuild}::int, ${entry.message},
                   ${entry.downloadUrl}, 'manifest', ${input.actor}, now(), ${input.actor})
           ON CONFLICT (abp_platform) DO UPDATE
-             SET abp_expected_build = COALESCE(EXCLUDED.abp_expected_build, p.abp_expected_build),
+             SET abp_enforce        = COALESCE(${entry.enforce}::boolean, p.abp_enforce),
+                 abp_expected_build = COALESCE(EXCLUDED.abp_expected_build, p.abp_expected_build),
                  abp_message        = COALESCE(EXCLUDED.abp_message, p.abp_message),
                  abp_download_url   = COALESCE(EXCLUDED.abp_download_url, p.abp_download_url),
                  abp_source         = 'manifest',

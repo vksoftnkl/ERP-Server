@@ -7,7 +7,12 @@ const client_info_1 = require("../../../common/client-info/client-info");
 const package_files_1 = require("../../../common/package-files/package-files");
 const MAX_MESSAGE_LENGTH = 500;
 const MAX_URL_LENGTH = 500;
-const ENTRY_KEYS = new Set(['expectedBuild', 'message', 'downloadUrl']);
+const ENTRY_KEYS = new Set([
+    'expectedBuild',
+    'enforce',
+    'message',
+    'downloadUrl',
+]);
 const TOP_KEYS = new Set([
     'backendBuild',
     'clients',
@@ -62,26 +67,29 @@ function parseCompatManifest(raw, appBuild, path) {
 }
 function parseEntry(entry) {
     if (entry === undefined || entry === null) {
-        return { expectedBuild: null, message: null, downloadUrl: null };
+        return { expectedBuild: null, enforce: null, message: null, downloadUrl: null };
     }
     if (typeof entry === 'number') {
         return isBuildNumber(entry)
-            ? { expectedBuild: entry, message: null, downloadUrl: null }
+            ? { expectedBuild: entry, enforce: null, message: null, downloadUrl: null }
             : `a build must be an integer 1..${client_info_1.MAX_CLIENT_BUILD}`;
     }
     if (!(0, package_files_1.isPlainObject)(entry)) {
         return 'not a build number or an object';
     }
-    if ('enforce' in entry) {
-        return 'enforce is not read from compat.json; switch it with PATCH /app-version/policy/:platform';
-    }
     const unknown = Object.keys(entry).filter((key) => !ENTRY_KEYS.has(key));
     if (unknown.length > 0) {
         return `unknown key(s) ${unknown.join(', ')}`;
     }
-    const { expectedBuild, message, downloadUrl } = entry;
+    const { expectedBuild, enforce, message, downloadUrl } = entry;
     if (expectedBuild !== undefined && expectedBuild !== null && !isBuildNumber(expectedBuild)) {
         return `expectedBuild must be an integer 1..${client_info_1.MAX_CLIENT_BUILD} or null`;
+    }
+    if (enforce !== undefined && enforce !== null && typeof enforce !== 'boolean') {
+        return 'enforce must be true, false or null';
+    }
+    if (enforce === true && typeof expectedBuild !== 'number') {
+        return 'enforce: true needs an expectedBuild in the same entry';
     }
     const msg = optionalText(message, MAX_MESSAGE_LENGTH, 'message');
     if (msg instanceof Error) {
@@ -93,6 +101,7 @@ function parseEntry(entry) {
     }
     return {
         expectedBuild: typeof expectedBuild === 'number' ? expectedBuild : null,
+        enforce: typeof enforce === 'boolean' ? enforce : null,
         message: msg,
         downloadUrl: url,
     };

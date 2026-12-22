@@ -128,26 +128,32 @@ describe('BuildPolicyService (Part B Step 2 Rev 2)', () => {
     });
   });
 
-  it('use-manifest writes the bundled values back as source manifest, keeps enforce; no manifest is 409', async () => {
+  it('use-manifest writes the bundled values back as source manifest, keeps enforce it names none; no manifest is 409', async () => {
     await load(
       policy({ source: 'manual', enforce: true, expectedBuild: 12, downloadUrl: 'https://old' }),
     );
-    const none = { expectedBuild: null, message: null, downloadUrl: null };
+    const none = { expectedBuild: null, enforce: null, message: null, downloadUrl: null };
     const manifest = {
       path: '/c.json',
       backendBuild: 57,
       clients: {
         web: none,
-        desktop: { expectedBuild: 20, message: 'Update', downloadUrl: null },
-        mobile: none,
+        desktop: { expectedBuild: 20, enforce: null, message: 'Update', downloadUrl: null },
+        mobile: { expectedBuild: 57, enforce: true, message: null, downloadUrl: null },
       },
     } as CompatManifest;
     await expect(service.useManifest('desktop', manifest, 'user-1')).resolves.toMatchObject({
       source: 'manifest',
-      enforce: true, // never touched by the manifest (Step 4)
+      enforce: true, // the manifest named no switch: the stored one stays
       expectedBuild: 20,
       message: 'Update',
       downloadUrl: 'https://old', // the manifest named none: the stored one stays
+    });
+    // 2026-12-22: a switch the manifest does name is taken.
+    await expect(service.useManifest('mobile', manifest, 'user-1')).resolves.toMatchObject({
+      source: 'manifest',
+      enforce: true,
+      expectedBuild: 57,
     });
     await expect(service.useManifest('desktop', null, 'user-1')).rejects.toBeInstanceOf(
       ConflictException,

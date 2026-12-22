@@ -1,6 +1,7 @@
 import { type ClientPlatform } from '../../../common/client-info/client-info';
 export interface CompatManifestEntry {
     expectedBuild: number | null;
+    enforce: boolean | null;
     message: string | null;
     downloadUrl: string | null;
 }

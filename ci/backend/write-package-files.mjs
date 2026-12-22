@@ -13,6 +13,13 @@
 // No registry (CI_API_URL unset, as in the release pipeline test repo): the
 // release list is empty and compat.json carries only the overrides, if any.
 //
+// ENFORCE (2026-12-22): a comma list of platforms (e.g. "desktop") whose entry
+// also carries "enforce": true, so every server that installs this package
+// switches that platform's build match on at its first start. A listed
+// platform must have an expected build (override or registry), else exit 1.
+// Platforms not listed carry no enforce key: their stored switch stays.
+// ci/backend/release-local.sh passes DESKTOP_BUILD=<this build> ENFORCE=desktop.
+//
 // Env:
 //   BUILD          required, this backend's build (run_number + offset)
 //   COMMIT         default: git rev-parse HEAD
@@ -21,6 +28,7 @@
 //   CI_API_URL     e.g. https://cloud.example.com/api/v1   (release registry)
 //   CI_USER / CI_PASSWORD   the ci-release user (RELEASE MANAGER)
 //   WEB_BUILD / DESKTOP_BUILD / MOBILE_BUILD   optional overrides (blank = registry)
+//   ENFORCE        optional, e.g. "desktop" (blank = no platform switched by this package)
 //
 // Node 20+ (global fetch). Exit 1 on any failure: a package must never ship
 // with a half-written compat.json or release list.
@@ -49,6 +57,20 @@ function optionalOverride(name) {
   return text ? buildNumber(text, name) : null;
 }
 
+function enforcedPlatforms() {
+  const listed = (process.env.ENFORCE ?? '')
+    .split(',')
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  const unknown = listed.filter((p) => !PLATFORMS.includes(p));
+  if (unknown.length > 0) {
+    fail(
+      `ENFORCE names unknown platform(s) ${unknown.join(', ')} (expected ${PLATFORMS.join(' | ')})`,
+    );
+  }
+  return new Set(listed);
+}
+
 async function api(base, path, { token, method = 'GET', body } = {}) {
   const response = await fetch(`${base}${path}`, {
     method,
@@ -74,6 +96,7 @@ async function api(base, path, { token, method = 'GET', body } = {}) {
 
 async function main() {
   const build = buildNumber(process.env.BUILD, 'BUILD');
+  const enforce = enforcedPlatforms();
   const outDir = process.env.OUT_DIR?.trim() || '.';
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   const version = (process.env.VERSION ?? '').trim() || pkg.version || 'unknown';
@@ -133,6 +156,17 @@ async function main() {
     } else {
       console.log(`compat: ${platform} = none registered (left out)`);
     }
+    if (enforce.has(platform)) {
+      if (!clients[platform]) {
+        fail(
+          `ENFORCE names ${platform}, but there is no ${platform} build to expect (set ${platform.toUpperCase()}_BUILD)`,
+        );
+      }
+      clients[platform].enforce = true;
+      console.log(
+        `compat: ${platform} enforced (a login from any other ${platform} build is refused)`,
+      );
+    }
   }
 
   const write = (name, value) => {
@@ -142,7 +176,9 @@ async function main() {
   write('build-info.json', { version, build, commit, builtAt: now });
   write('compat.json', { backendBuild: build, generatedAt: now, commit, version, clients });
   write('releases.json', { generatedAt: now, source: base ? 'registry' : 'none', releases });
-  console.log(`releases.json: ${releases.length} release(s), ${releases.filter((r) => r.isDeleted).length} yanked`);
+  console.log(
+    `releases.json: ${releases.length} release(s), ${releases.filter((r) => r.isDeleted).length} yanked`,
+  );
 }
 
 main().catch((error) => fail(error instanceof Error ? error.message : String(error)));

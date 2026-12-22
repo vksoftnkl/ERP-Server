@@ -105,9 +105,9 @@ backend build it was last raised for. At every start, in `onApplicationBootstrap
    the release import;
 2. in one transaction under `pg_advisory_xact_lock(hashtext('app_version'),
    hashtext('backend_update'))`, if the build ≠ `aas_last_build`: raises the
-   epoch by one, stores the build, writes the expected builds into
-   `app_build_policy` (rows with `abp_source = 'manual'` are left alone;
-   `abp_enforce` is never touched) and imports `releases.json` into
+   epoch by one, stores the build, writes the expected builds (and any
+   `enforce` switch the file names, 2026-12-22) into `app_build_policy` (rows
+   with `abp_source = 'manual'` are left alone) and imports `releases.json` into
    `app_release`. Two API processes starting together do it once;
 3. still under the lock, best effort: closes the open `audit.user_login_sessions`
    rows (`uls_logout_type = 'BACKEND_UPDATE'`) and drops the Redis
@@ -151,8 +151,17 @@ takes the latest live release of each platform from the registry, or a
 ```
 
 - `backendBuild` is optional. If it is given, it must equal this backend's build.
-- It **never switches enforcement**: `enforce` is an admin's call
-  (`PATCH policy/:platform`), and a file that carries it is refused.
+- `enforce` (2026-12-22, the user's call: desktop build matching switches on
+  with every release): `true` / `false` per platform switches the build check
+  on the first start of that build; left out or null keeps the stored switch.
+  `enforce: true` needs an `expectedBuild` in the same entry, or the whole file
+  is refused. `ci/backend/release-local.sh` writes
+  `"desktop": {"expectedBuild": <this backend's build>, "enforce": true}`
+  (`DESKTOP_BUILD` / `ENFORCE` env, `ENFORCE=` empty to leave it out); web and
+  mobile are not switched. An admin's `PATCH policy/:platform {"enforce": false}`
+  holds only until the next backend build: to keep a platform off across
+  updates, set the row by hand (any of expectedBuild / message / downloadUrl
+  makes it `manual`).
 - A platform that is null or left out keeps its stored values; so does any
   field the file leaves null.
 - Anything malformed rejects the whole file. The backend then behaves as if it
@@ -231,8 +240,9 @@ except 401 and 404 as one `[HttpError]` line, 426 included:
 
 ## Turning enforcement on (Rev 2 §9)
 
-Deploy with `enforce: false` for every platform. Turn a platform on
-(`PATCH policy/:platform {"enforce": true}`; `compat.json` never does) only when:
+Desktop is switched on by every local release since 2026-12-22 (`compat.json`
+above). Web and mobile start with `enforce: false`. Turn one on
+(`PATCH policy/:platform {"enforce": true}`, or `ENFORCE` in the release) only when:
 its client build with 426 / 401 handling is installed; `GET installations`
 shows that platform's devices sending headers; the expected build can be
 downloaded. If it goes wrong, `PATCH policy/:platform {"enforce": false}` lets

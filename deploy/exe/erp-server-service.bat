@@ -11,6 +11,12 @@ rem
 rem The server writes its own logs\app.log and logs\error.log. This script writes
 rem logs\service.log: when the server started and stopped, plus anything it printed
 rem as an error (a crash before its logger was up included).
+rem
+rem Node packages: from build 2058 on, a build zip carries no node_modules; the
+rem update adds them from a separate package and makes the Prisma client. A build
+rem copied by hand has neither, so the server would crash at once and be started
+rem again every 10 s. When node_modules\dotenv or the Prisma client is missing,
+rem this script writes how to fix it to logs\service.log and stops instead.
 setlocal
 cd /d "%~dp0"
 if not exist logs mkdir logs
@@ -32,6 +38,16 @@ if not defined DB_PORT set "DB_PORT=5432"
 
 set "RUN=erp-server.exe"
 if exist "node.exe" if exist "dist\src\main.js" set "RUN=node.exe dist\src\main.js"
+
+if not "%RUN%"=="node.exe dist\src\main.js" goto loop
+set "MISSING="
+if not exist "node_modules\dotenv\package.json" set "MISSING= node_modules\dotenv"
+if not exist "node_modules\.prisma\client\index.js" set "MISSING=%MISSING% node_modules\.prisma\client"
+if not defined MISSING goto loop
+echo [%date% %time%] The server cannot start: Node packages missing in this folder:%MISSING%>>"%LOG%"
+echo [%date% %time%]   A build from the update server brings them in a separate package. Run the update with UPDATE-ERP-SERVER.bat or ERP-Server-Update.exe, or copy node_modules from the vknex-backend-modules zip into this folder and run install-dependencies.ps1 -VerifyOnly -MakeClient.>>"%LOG%"
+echo [%date% %time%]   Then start it again: schtasks /run /tn "ERP Server", or restart the PC.>>"%LOG%"
+exit /b 1
 
 :loop
 call :rotate

@@ -111,7 +111,7 @@ export class BuildPolicyService {
 
   /**
    * Hands a platform back to the bundled compat.json: its values (a value it
-   * leaves null keeps the stored one), source 'manifest'. Enforce is kept.
+   * leaves null keeps the stored one, enforce included), source 'manifest'.
    */
   async useManifest(
     platform: ClientPlatform,
@@ -132,7 +132,7 @@ export class BuildPolicyService {
     const saved = await this.store.writePolicy(platform, 'manifest', actor, (current) => {
       const base = current ?? noPolicy(platform);
       const next: BuildPolicyValues = {
-        enforce: base.enforce,
+        enforce: entry.enforce ?? base.enforce,
         expectedBuild: entry.expectedBuild ?? base.expectedBuild,
         message: entry.message ?? base.message,
         downloadUrl: entry.downloadUrl ?? base.downloadUrl,

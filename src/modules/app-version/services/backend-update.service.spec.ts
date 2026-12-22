@@ -120,7 +120,7 @@ describe('BackendUpdateService startup step (Part B Step 2 Rev 2 §5.1)', () => 
         manifest: expect.objectContaining({
           path: manifestPath,
           clients: expect.objectContaining({
-            desktop: { expectedBuild: 120, message: null, downloadUrl: null },
+            desktop: { expectedBuild: 120, enforce: null, message: null, downloadUrl: null },
           }),
         }),
         releases: [expect.objectContaining({ platform: 'desktop', build: 120, isDeleted: false })],

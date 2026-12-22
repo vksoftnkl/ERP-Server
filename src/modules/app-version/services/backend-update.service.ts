@@ -20,8 +20,8 @@ import { BuildPolicyService } from './build-policy.service';
  *   2. In one transaction under an advisory lock (so of two API processes only
  *      the first does it): if the build is not the one stored in
  *      app_auth_state, raise the token epoch by one, store the build, write the
- *      expected builds into app_build_policy (rows set by hand stay as they are;
- *      enforce is never touched), and import releases.json into app_release.
+ *      expected builds and enforce switches into app_build_policy (rows set by
+ *      hand stay as they are), and import releases.json into app_release.
  *   3. After a raise, best effort and still under the lock: close the open
  *      audit.user_login_sessions rows and drop the Redis sessions. The `ep`
  *      claim already refuses the old tokens; this only tidies what is stored

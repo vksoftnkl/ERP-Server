@@ -812,7 +812,7 @@ quoted it was filed.
 
 ═══════════════════════════════════════════════════════════════════════════
 WHICH DOCUMENT RAISES THE ROW DEPENDS ON accounts.tcs_basis
-══════════════════════════════════════════���════════════════════════════════
+═══════════════════════════════════════════════════════════════════════════
 
 206C(1H) liability arises on RECEIPT of the money, not on the invoice. So:
 
@@ -7461,6 +7461,7 @@ Table pur_invoice {
   piModifiedBy String
   piVehicleNo String
   piDriverName String
+  piIsGstBill Boolean [not null, default: true, note: 'GST Bill (3.0 purchases.real_purchase), ticked on a new bill: false = the supplier\'s bill carries no GST — every line 0 %, no input tax; posts and reports like any purchase (20261221140000).']
   purAgent pur_agent
   purInvoiceItem pur_invoice_item [not null]
 
@@ -7550,6 +7551,7 @@ Table pur_invoice_item {
   piiWastageQty Decimal [not null, default: 0, note: 'Billed × piiWastagePerQty, rounded to the unit\'s decimals (server).']
   piiSrcQty Decimal [note: 'Source line qty snapshot at save (PO poi_qty · GRN received + damaged); null = direct line.']
   piiSrcRate Decimal [note: 'Source line rate snapshot at save (PO poi_rate · GRN its PO rate, else provisional); null = direct line.']
+  piiPriceRows Json [note: 'The item card price rows the bill shows for this line (bought unit + the units that follow): Rule, R.Off, cost, every level\'s price / wot / profit, MRP, MIN. NULL = a line saved before 20261221140000 (the Sell A–D path).']
   purInvoice pur_invoice [not null]
 
   indexes {
@@ -9256,7 +9258,7 @@ EXCLUDE row beats an INCLUDE row at equal priority.
 
 Read only when lsc_cust_scope = \'LIST\'.
 
-── WRITING THIS MODEL ──────────────────────────────────────────────────
+── WRITING THIS MODEL ──────────���───────────────────────────────────────
 NEVER set custId / custGroupId, and never use their nested `connect`s.
 Postgres computes those columns and rejects any write. Set lspKind +
 lspScopeId; read the relations back.
