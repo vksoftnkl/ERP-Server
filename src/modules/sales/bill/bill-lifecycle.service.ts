@@ -2528,7 +2528,7 @@ export class BillLifecycleService {
     // 5 · promotions and charge carry.
     await this.promo.reverse(tx, { docId: bill.sbId, accYear: bill.sbAccYear }, reason, actor);
     const charges = await this.prismaChargesOf(tx, bill);
-    await this.chargeCarry.release(tx, charges);
+    await this.chargeCarry.release(tx, charges, bill.sbId);
     // 6 · the set-offs and the receivable.
     const abl = await tx.accBillBalance.findFirst({
       where: {
@@ -3037,6 +3037,24 @@ export class BillLifecycleService {
     };
   }
 
+  /** What this bill, when POSTED, has itself taken of each order charge: free again on its amend. */
+  private async ownCarried(
+    tx: Prisma.TransactionClient,
+    sbId: string | null,
+  ): Promise<Map<string, Prisma.Decimal>> {
+    if (!sbId) {
+      return new Map();
+    }
+    const rows = await tx.$queryRaw<{ cd_src_cd_id: string; taken: Prisma.Decimal }[]>`
+      SELECT c.cd_src_cd_id, SUM(ABS(c.cd_amount)) AS taken
+        FROM public.txn_charge_detail c
+        JOIN sales.sale_bill b ON b.sb_id = c.cd_doc_id AND b.sb_acc_year = c.cd_acc_year
+       WHERE c.cd_doc_type = 'INVOICE' AND c.cd_doc_id = ${sbId}::uuid
+         AND c.cd_is_deleted = false AND c.cd_src_cd_id IS NOT NULL AND b.sb_status = 'POSTED'
+       GROUP BY c.cd_src_cd_id`;
+    return new Map(rows.map((r) => [r.cd_src_cd_id, r.taken]));
+  }
+
   private async prismaChargesOf(tx: Prisma.TransactionClient, bill: SaleBill) {
     const rows = await tx.$queryRaw<
       {
@@ -3117,6 +3135,7 @@ export class BillLifecycleService {
           snap.items
             .filter((i) => i.srcItemId)
             .map((i) => ({ srcLineId: i.srcItemId!, taxableAmt: i.taxableAmt })),
+          { own: await this.ownCarried(tx, snap.sbId) },
         );
         out.charges = props.map((p) => ({
           cdSrcCdId: p.srcChargeId,

@@ -317,9 +317,9 @@ export function snapshotFromRows(
       taxApl: c.cdTaxApl,
       insideTaxable: chargeInsideTaxable(c),
       taxId: c.cdTaxCode ?? null,
-      srcChargeId: (c as unknown as { cdSrcCdId?: string | null }).cdSrcCdId ?? null,
-      srcAccYear: (c as unknown as { cdSrcAccYear?: string | null }).cdSrcAccYear?.trim() ?? null,
-      carryBasis: (c as unknown as { cdCarryBasis?: string | null }).cdCarryBasis ?? null,
+      srcChargeId: c.cdSrcCdId,
+      srcAccYear: c.cdSrcAccYear,
+      carryBasis: c.cdCarryBasis,
     })),
     tenders: tenders.map((t) => ({
       tdId: t.tdId,

@@ -397,6 +397,14 @@ describe('ChargeDetailService', () => {
     });
   });
 
+  it('answers the row a charge was carried from, its year trimmed; nulls when none', async () => {
+    const src = { cdSrcCdId: OTHER_DOC_ID, cdSrcAccYear: `${ACC_YEAR} `, cdCarryBasis: 'FULL' };
+    prisma.transactionChargeDetail.findMany.mockResolvedValue([makeCharge(src), makeCharge()]);
+    const [carried, own] = await service.getByDocument(ChargeDocType.INVOICE, DOC_ID);
+    expect(carried).toMatchObject({ ...src, cdSrcAccYear: ACC_YEAR });
+    expect(own).toMatchObject({ cdSrcCdId: null, cdSrcAccYear: null, cdCarryBasis: null });
+  });
+
   describe('softDelete', () => {
     it('flags the row deleted and inactive, and audits the change', async () => {
       prisma.transactionChargeDetail.findFirst.mockResolvedValueOnce(makeCharge());

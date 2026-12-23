@@ -106,6 +106,16 @@ export class ChargeDetailPayloadDto {
   cdNetAmt!: number | null;
   @ApiPropertyOptional({ maxLength: 255, nullable: true })
   cdRemarks!: string | null;
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description: "The charge row this one was carried from (a bill: its order's), else null",
+  })
+  cdSrcCdId!: string | null;
+  @ApiPropertyOptional({ minLength: 9, maxLength: 9, nullable: true })
+  cdSrcAccYear!: string | null;
+  @ApiPropertyOptional({ nullable: true, enum: ['PRORATA', 'FULL', 'MANUAL', 'NONE'] })
+  cdCarryBasis!: string | null;
   @ApiProperty()
   cdIsActive!: boolean;
   @ApiProperty()

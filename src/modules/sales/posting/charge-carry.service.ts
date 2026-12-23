@@ -53,7 +53,14 @@ export class ChargeCarryService {
     tx: Prisma.TransactionClient,
     order: { orderId: string; accYear: string },
     billLines: { srcLineId: string; taxableAmt: number }[],
-    opts: { defaultBasis?: ChargeCarryBasis } = {},
+    opts: {
+      defaultBasis?: ChargeCarryBasis;
+      /**
+       * What this same bill, POSTED, has itself taken (cd_id → amount). Its amend gives that
+       * back before it takes again, so it is offered as free.
+       */
+      own?: ReadonlyMap<string, Prisma.Decimal>;
+    } = {},
   ): Promise<ChargeCarryProposal[]> {
     const charges = await tx.$queryRaw<
       {
@@ -102,7 +109,7 @@ export class ChargeCarryService {
 
     return charges.map((c) => {
       const amount = Number(c.cd_amount);
-      const carried = Number(c.cd_carried_amt ?? 0);
+      const carried = round2(Number(c.cd_carried_amt ?? 0) - Number(opts.own?.get(c.cd_id) ?? 0));
       const remaining = round2(amount - carried);
       const basis = (c.cd_carry_basis ?? opts.defaultBasis ?? 'PRORATA') as ChargeCarryBasis;
 
@@ -159,29 +166,66 @@ export class ChargeCarryService {
     if (carrying.length === 0) {
       return 0;
     }
-    return this.move(tx, carrying, +1, opts.canOverride ?? false);
+    return this.take(tx, carrying, opts.canOverride ?? false);
   }
 
-  /** Cancel: give it back. The same rows, the other way. */
-  async release(tx: Prisma.TransactionClient, rows: ChargeCarryRow[]): Promise<number> {
-    const carrying = rows.filter((r) => r.srcChargeId && r.amount !== 0);
-    if (carrying.length === 0) {
-      return 0;
-    }
-    // A release can never over-carry, so the guard is off for it.
-    return this.move(tx, carrying, -1, true);
-  }
-
-  private async move(
+  /**
+   * Cancel, void, or the start of an amend: the bill's share goes back.
+   *
+   * The source row is set to what the OTHER posted bills carry of it, not lowered by this bill's
+   * amount: bills posted before 23-12-2026 never marked the order (their rows were read without
+   * cd_src_cd_id), so taking theirs off made cd_carried_amt negative and the charge was offered
+   * again, larger. Counting the others cannot go below 0, and keeps their share whoever posted
+   * first. Read after the lock, so a bill posting on the same row is already counted or waits.
+   *
+   * NO KEY UPDATE, here and in take(): two of them still wait for each other, but not for the
+   * KEY SHARE a new bill's own charge row puts on the order's (fk_cd_src) before that bill
+   * locks the order. FOR UPDATE did, with the order held: a deadlock (live test 23-12). The
+   * rows are never deleted and their key never changes.
+   */
+  async release(
     tx: Prisma.TransactionClient,
     rows: ChargeCarryRow[],
-    sign: 1 | -1,
+    billId: string,
+  ): Promise<number> {
+    const ids = [
+      ...new Set(rows.filter((r) => r.srcChargeId && r.amount !== 0).map((r) => r.srcChargeId!)),
+    ].sort();
+    if (ids.length === 0) {
+      return 0;
+    }
+    await tx.$queryRaw`
+      SELECT cd_id FROM public.txn_charge_detail
+       WHERE cd_id = ANY(${ids}::uuid[]) ORDER BY cd_id FOR NO KEY UPDATE`;
+    const others = await tx.$queryRaw<{ cd_src_cd_id: string; taken: Prisma.Decimal }[]>`
+      SELECT c.cd_src_cd_id, SUM(ABS(c.cd_amount)) AS taken
+        FROM public.txn_charge_detail c
+        JOIN sales.sale_bill b ON b.sb_id = c.cd_doc_id AND b.sb_acc_year = c.cd_acc_year
+       WHERE c.cd_src_cd_id = ANY(${ids}::uuid[]) AND c.cd_doc_type = 'INVOICE'
+         AND c.cd_is_deleted = false
+         AND b.sb_status = 'POSTED' AND b.sb_is_deleted = false AND b.sb_id <> ${billId}::uuid
+       GROUP BY c.cd_src_cd_id`;
+    const takenBy = new Map(others.map((o) => [o.cd_src_cd_id, o.taken]));
+    let touched = 0;
+    for (const id of ids) {
+      const taken = new Prisma.Decimal(takenBy.get(id) ?? 0).toFixed(2);
+      touched += await tx.$executeRaw`
+        UPDATE public.txn_charge_detail
+           SET cd_carried_amt = ${taken}::numeric, cd_modified_on = now()
+         WHERE cd_id = ${id}::uuid`;
+    }
+    return touched;
+  }
+
+  private async take(
+    tx: Prisma.TransactionClient,
+    rows: ChargeCarryRow[],
     canOverride: boolean,
   ): Promise<number> {
     const ids = [...new Set(rows.map((r) => r.srcChargeId!))].sort();
 
     // Lock the source rows first, in id order, so two bills against one order
-    // cannot interleave. Plain FOR UPDATE: they must serialise, not skip.
+    // cannot interleave: they must serialise, not skip (NO KEY: see release).
     const locked = await tx.$queryRaw<
       { cd_id: string; cd_amount: Prisma.Decimal; cd_carried_amt: Prisma.Decimal | null }[]
     >`
@@ -189,17 +233,17 @@ export class ChargeCarryService {
         FROM public.txn_charge_detail
        WHERE cd_id = ANY(${ids}::uuid[])
        ORDER BY cd_id
-         FOR UPDATE`;
+         FOR NO KEY UPDATE`;
     const byId = new Map(locked.map((l) => [l.cd_id, l]));
 
     // Several bill rows may point at one order charge; net them first so the
     // over-carry test sees the whole move, not each half of it.
     const delta = new Map<string, number>();
     for (const r of rows) {
-      delta.set(r.srcChargeId!, round2((delta.get(r.srcChargeId!) ?? 0) + sign * r.amount));
+      delta.set(r.srcChargeId!, round2((delta.get(r.srcChargeId!) ?? 0) + r.amount));
     }
 
-    if (sign > 0 && !canOverride) {
+    if (!canOverride) {
       for (const [id, d] of delta) {
         const src = byId.get(id);
         if (!src) {

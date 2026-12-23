@@ -68,6 +68,13 @@ describe('ChargeCarryService', () => {
       expect(queryRaw).toHaveBeenCalledTimes(1);
     });
 
+    it('counts what this same posted bill took as free again, for its amend', async () => {
+      const { tx } = orderTx([chargeRow({ cd_carried_amt: new Prisma.Decimal(100) })], 0);
+      const own = new Map([[CHARGE_A, new Prisma.Decimal(100)]]);
+      const [mine] = await service.propose(tx, ORDER, billLines, { own });
+      expect(mine).toMatchObject({ alreadyCarried: 0, proposed: 100 });
+    });
+
     it('offers a PRORATA charge in proportion to the taxable value the bill takes', async () => {
       const { tx } = orderTx([chargeRow()], 2);
 
@@ -146,7 +153,7 @@ describe('ChargeCarryService', () => {
 
   describe('consume / release', () => {
     const carryTx = (locked: unknown[]) => {
-      const queryRaw = routedQuery([['FOR UPDATE', locked]]);
+      const queryRaw = routedQuery([['FOR NO KEY UPDATE', locked]]);
       const executeRaw = jest.fn().mockResolvedValue(1);
       return {
         queryRaw,
@@ -184,6 +191,8 @@ describe('ChargeCarryService', () => {
       ]);
 
       expect(queryRaw.mock.calls[0][1]).toEqual([CHARGE_A, CHARGE_B]);
+      // Not FOR UPDATE: it would wait for a new bill's foreign key lock on the same row.
+      expect((queryRaw.mock.calls[0][0] as string[]).join('?')).toContain('FOR NO KEY UPDATE');
     });
 
     it('nets several bill rows on one charge into one write', async () => {
@@ -230,22 +239,51 @@ describe('ChargeCarryService', () => {
     it('lets an override carry past the order charge', async () => {
       const { tx, executeRaw } = carryTx([locked(CHARGE_A, 100, 80)]);
 
-      await service.consume(
-        tx,
-        [{ srcChargeId: CHARGE_A, srcAccYear: '2026-2027', amount: 30 }],
-        { canOverride: true },
-      );
+      await service.consume(tx, [{ srcChargeId: CHARGE_A, srcAccYear: '2026-2027', amount: 30 }], {
+        canOverride: true,
+      });
 
       expect(deltasWritten(executeRaw)).toEqual([[CHARGE_A, '30.00']]);
     });
 
-    it('gives a cancelled bill its carry back as a negative move, never refused', async () => {
-      const { tx, executeRaw } = carryTx([locked(CHARGE_A, 100, 120)]);
+    describe('release', () => {
+      const BILL = '019c6f6c-be87-7a11-8905-36092c46acc3';
+      const mine = [{ srcChargeId: CHARGE_A, srcAccYear: '2026-2027', amount: 33.33 }];
+      const releaseTx = (others: number | null) => {
+        const executeRaw = jest.fn().mockResolvedValue(1);
+        const queryRaw = routedQuery([
+          ['FOR NO KEY UPDATE', []],
+          [
+            'SUM(ABS(c.cd_amount))',
+            others === null ? [] : [{ cd_src_cd_id: CHARGE_A, taken: new Prisma.Decimal(others) }],
+          ],
+        ]);
+        const tx = { $queryRaw: queryRaw, $executeRaw: executeRaw };
+        return { queryRaw, executeRaw, tx: tx as unknown as Prisma.TransactionClient };
+      };
 
-      await expect(
-        service.release(tx, [{ srcChargeId: CHARGE_A, srcAccYear: '2026-2027', amount: 33.33 }]),
-      ).resolves.toBe(1);
-      expect(deltasWritten(executeRaw)).toEqual([[CHARGE_A, '-33.33']]);
+      it('leaves on the order row what the other posted bills carry, 0 when there are none', async () => {
+        for (const [others, left] of [
+          [66.67, '66.67'],
+          [null, '0.00'],
+        ] as const) {
+          const { tx, executeRaw, queryRaw } = releaseTx(others);
+          await expect(service.release(tx, mine, BILL)).resolves.toBe(1);
+          expect(deltasWritten(executeRaw)).toEqual([[CHARGE_A, left]]);
+          // The lock first, then the count, without the bill itself.
+          const sql = queryRaw.mock.calls.map((c) => (c[0] as string[]).join('?'));
+          expect(sql[0]).toContain('FOR NO KEY UPDATE');
+          expect(sql[1]).toContain("b.sb_status = 'POSTED'");
+          expect(queryRaw.mock.calls[1][2]).toBe(BILL);
+        }
+      });
+
+      it('touches nothing for a bill that carried nothing', async () => {
+        const { tx, queryRaw } = releaseTx(null);
+        const own = [{ srcChargeId: null, srcAccYear: null, amount: 50 }];
+        await expect(service.release(tx, own, BILL)).resolves.toBe(0);
+        expect(queryRaw).not.toHaveBeenCalled();
+      });
     });
   });
 });

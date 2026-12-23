@@ -2015,7 +2015,8 @@ export class SaleOrderService {
         byOrder.set(key, entry);
       }
     }
-    return [...byOrder.values()];
+    // so_id order, as lockSourceOrders: the callers lock the orders one by one in this order.
+    return [...byOrder.values()].sort((a, b) => (a.soId < b.soId ? -1 : a.soId > b.soId ? 1 : 0));
   }
   private async syncOneOrderFulfilment(
     tx: Prisma.TransactionClient,

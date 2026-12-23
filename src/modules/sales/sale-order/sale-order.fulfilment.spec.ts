@@ -561,6 +561,21 @@ describe('SaleOrderService — bill-driven paths', () => {
       expect(sqls.filter((q) => q.includes('sales.sale_dc_item'))).toHaveLength(1);
     });
 
+    it('locks several orders in so_id order, whichever the bill names first', async () => {
+      const ids = [ORDER_ID, OTHER_ORDER_ID];
+      tx.saleOrder.findMany.mockResolvedValue(ids.map((soId) => ({ soId })));
+      const lockedFor = async (refs: SaleOrderLineRef[]) => {
+        tx.$queryRaw.mockClear();
+        await sync(refs);
+        return (tx.$queryRaw.mock.calls as unknown[][])
+          .filter((c) => (c[0] as string[]).join('?').includes('FOR UPDATE'))
+          .map((c) => c[1]);
+      };
+      const orders = [headerRef(OTHER_ORDER_ID), headerRef(ORDER_ID)];
+      expect(await lockedFor(orders)).toEqual(ids);
+      expect(await lockedFor(orders.reverse())).toEqual(ids);
+    });
+
     it('refuses a line number the order does not have, on the line-number field', async () => {
       const refusal = await refusalOf(sync([lineRef(ORDER_ID, 9)]));
 

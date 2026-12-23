@@ -25,7 +25,7 @@ export interface ChargeCarryProposal {
  * A charge row on the BILL that points back at one on the order.
  *
  * `amount` is what the bill actually carried, positive. `consume()` adds it to
- * the source and `release()` subtracts it; neither takes a pre-signed figure.
+ * the source; `release()` counts the source again without the bill.
  */
 export interface ChargeCarryRow {
   srcChargeId: string | null;

@@ -89,6 +89,11 @@ export interface ChargeDetailPayload {
   cdCessAmt: number | null;
   cdNetAmt: number | null;
   cdRemarks: string | null;
+  // The order's (a sale return: the bill's) charge row this one was carried from, and how much
+  // of it was taken. The bill's post reads them here to mark that row (cd_carried_amt).
+  cdSrcCdId: string | null;
+  cdSrcAccYear: string | null;
+  cdCarryBasis: string | null;
   cdIsActive: boolean;
   cdIsDeleted: boolean;
   cdSyncDate: string | null;
