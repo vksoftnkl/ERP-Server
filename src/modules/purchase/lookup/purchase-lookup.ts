@@ -165,7 +165,8 @@ export class PurchaseLookupService {
     let supplierItem: Record<string, unknown> | null = null;
     if (q.supplierId) {
       const pending = await this.orders.pendingLines({ companyId: q.companyId, branchId: q.branchId, supplierId: q.supplierId! } as PendingPoLinesQueryDto) as Record<string, unknown>[];
-      const p = pending.find((r) => r.itemId === q.itemId);
+      // a line with only free pieces due has no paid rate to offer (batch B)
+      const p = pending.find((r) => r.itemId === q.itemId && D(r.pendingQty as Prisma.Decimal).greaterThan(0));
       if (p) {
         const net = D(p.rate as Prisma.Decimal).times(D(1).minus(D(p.discPct as Prisma.Decimal).div(100))).times(D(1).minus(D(p.schPct as Prisma.Decimal).div(100)));
         poRate = { poId: p.poId, poiId: p.poiId, accYear: p.accYear, discPct: p.discPct, schPct: p.schPct, refno: p.refno, rate: p.rate, netRate: net.toDecimalPlaces(4), unitName: p.unitName, pendingQty: p.pendingQty };

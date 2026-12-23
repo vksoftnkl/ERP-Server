@@ -42,6 +42,16 @@ export class TxnAdjacentQueryDto {
   direction!: 'prev' | 'next';
 
   @ApiPropertyOptional({
+    enum: ['date', 'entry'],
+    description:
+      'Which document is the newest on an EMPTY screen (no docId): `date` (default) = by document date, as the walk; ' +
+      '`entry` = the one entered last, whatever its date (Purchase Entry, owner 23-12-2026). Ignored with a docId.',
+  })
+  @IsOptional()
+  @IsIn(['date', 'entry'])
+  startBy?: 'date' | 'entry';
+
+  @ApiPropertyOptional({
     example: 'ISSUE',
     description:
       'Walk one type only. VOUCHER: a register voucher type code (Jrl, Con, RcpV …), as ' +

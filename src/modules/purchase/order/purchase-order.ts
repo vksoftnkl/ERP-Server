@@ -3,7 +3,7 @@ import { businessTodayFor } from '../../txn-date/business-day';
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { ArrayMinSize, IsArray, IsBoolean, IsDateString, IsInt, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, ValidateNested } from 'class-validator';
-import { Prisma } from '@prisma/client';
+import { Prisma, type PurOrderItem } from '@prisma/client';
 import { API_VERSION } from 'src/common/constants/api-version';
 import { assertMenuRight, type MenuRight } from 'src/common/posting/rights';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
@@ -12,6 +12,7 @@ import { AuditLogService } from 'src/modules/audit-log/audit-log.service';
 import { calcPurchase, type CalcLineIn, type CalcOut } from '../common/purchase-calc';
 import { loadPurchaseChargeMasters, purchaseChargeInput, type PurchaseChargeMaster } from '../common/purchase-charges';
 import { poChargeRate, poFigures, poGoodsValue, poSavedTaxSplit, poSupplierTaxMode } from './purchase-order-figures';
+import { poLineDue, poLineUsage, poUsedRowsSql, type PoLineUsed } from './purchase-order-free';
 import { PurchaseChargeDto } from '../invoice/dto/save-purchase-invoice.dto';
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { pickableTermsId, termsOf } from '../terms/purchase-terms';
@@ -139,11 +140,21 @@ interface PoChargeEstimate {
   taxApl: boolean; taxPct: Prisma.Decimal; cgst: Prisma.Decimal; sgst: Prisma.Decimal; igst: Prisma.Decimal;
 }
 const isoDay = (d: Date | string) => (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10);
-/** DOC-01 line status, derived (never stored): DONE = all came; SHORT_CLOSED = the rest closed; PART = some came; OPEN = nothing yet. */
-export function poLineStatus(qty: Prisma.Decimal, received: Prisma.Decimal, shortClosed: Prisma.Decimal) {
-  if (received.greaterThanOrEqualTo(qty) && qty.greaterThan(0)) return 'DONE';
-  if (shortClosed.greaterThan(0) && received.plus(shortClosed).greaterThanOrEqualTo(qty)) return 'SHORT_CLOSED';
-  if (received.greaterThan(0)) return 'PART';
+/**
+ * DOC-01 line status, derived (never stored): DONE = all came; SHORT_CLOSED = the rest closed; PART = some came; OPEN = nothing yet.
+ * Batch B (22-12): the free pieces count too (`free`, purchase-order-free) — a line is DONE only when no free piece is due, a
+ * free-only line (qty 0) closes when its free is in, and a line whose missing free was closed with a reason is SHORT_CLOSED.
+ */
+export function poLineStatus(qty: Prisma.Decimal, received: Prisma.Decimal, shortClosed: Prisma.Decimal,
+                             free?: { ordered: Prisma.Decimal; received: Prisma.Decimal; pending: Prisma.Decimal; closedByReason: boolean }) {
+  const due = free?.pending ?? ZERO;
+  const freeCut = !!free?.closedByReason && free.received.lessThan(free.ordered);   // some free was given up, with a reason
+  const paidIn = received.greaterThanOrEqualTo(qty), asked = qty.greaterThan(0) || !!free?.ordered.greaterThan(0);
+  if (!due.greaterThan(0)) {
+    if (paidIn && asked && !freeCut) return 'DONE';
+    if ((shortClosed.greaterThan(0) || freeCut) && received.plus(shortClosed).greaterThanOrEqualTo(qty)) return 'SHORT_CLOSED';
+  }
+  if (received.greaterThan(0) || free?.received.greaterThan(0)) return 'PART';
   return 'OPEN';
 }
 /** The status the screen's chip shows — DRAFT / CANCELLED / AWAITING_APPROVAL / NOT_APPROVED / CONFIRMED / PART_RECEIVED / RECEIVED / CLOSED. */
@@ -209,23 +220,12 @@ export function poSaveProblems(dto: Pick<SavePurchaseOrderDto, 'header' | 'lines
   return problems;
 }
 
-/** qty already received / billed per PO line (base units), from the lines whose src_* name it. */
-export async function poUsedQty(tx: Db, poId: string) {
-  const rows = await tx.$queryRaw<{ id: string; q: Prisma.Decimal }[]>`
-    SELECT src_item_id AS id, SUM(q) AS q FROM (
-      SELECT gri.gri_src_item_id AS src_item_id, (gri.gri_received_qty + gri.gri_damaged_qty) * gri.gri_to_base_factor AS q
-        FROM purchase.pur_grn_item gri JOIN purchase.pur_grn g ON g.grn_id = gri.gri_grn_id AND g.grn_acc_year = gri.gri_acc_year
-       WHERE gri.gri_src_doc_type = 'PURCHASE_ORDER' AND gri.gri_src_doc_id = ${poId}::uuid AND NOT gri.gri_is_deleted AND NOT g.grn_is_deleted AND g.grn_status <> 'CANCELLED'
-      UNION ALL
-      SELECT pii.pii_src_item_id, pii.pii_billed_qty * pii.pii_to_base_factor
-        FROM purchase.pur_invoice_item pii JOIN purchase.pur_invoice p ON p.pi_id = pii.pii_pi_id AND p.pi_acc_year = pii.pii_acc_year
-       WHERE pii.pii_src_doc_type = 'PURCHASE_ORDER' AND pii.pii_src_doc_id = ${poId}::uuid AND NOT pii.pii_is_deleted AND NOT p.pi_is_deleted AND p.pi_status <> 'CANCELLED'
-    ) x GROUP BY src_item_id`;
-  return new Map(rows.map((r) => [r.id, D(r.q)]));
-}
+/** A stored PO line's due figures (paid + free, its own unit). */
+const lineDue = (l: PurOrderItem, used: Map<string, PoLineUsed>) =>
+  poLineDue({ qty: l.poiQty, freeQty: l.poiFreeQty, factor: l.poiToBaseFactor, shortClosedQty: l.poiShortClosedQty, shortCloseReason: l.poiShortCloseReason }, used.get(l.poiId));
 
 /**
- * PO-1 (plan 2026-11-04, Q1 = a): the GRNs / purchase bills whose lines name the PO — the documents `poUsedQty` reads
+ * PO-1 (plan 2026-11-04, Q1 = a): the GRNs / purchase bills whose lines name the PO — the documents `poLineUsage` reads
  * (not cancelled, not deleted, DRAFTS INCLUDED), any qty. Their numbers, newest first; none = the PO is not converted.
  */
 export async function poConversions(tx: Db, poId: string) {
@@ -257,16 +257,15 @@ export async function assertPoApproved(tx: Db, poId: string) {
                 'PUR_PO_NOT_APPROVED', 'lines.poItemId');
 }
 
-/** Short-close every pending line of a PO in this transaction; returns how many lines it closed. */
+/** Short-close every pending line of a PO in this transaction — paid or free pieces due (the reason alone closes the free); returns how many lines it closed. */
 async function shortCloseIn(tx: Prisma.TransactionClient, poId: string, accYear: string, reason: string, actor: string, lineIds?: string[]) {
-  const used = await poUsedQty(tx, poId);
+  const used = await poLineUsage(tx, poId);
   const lines = await tx.purOrderItem.findMany({ where: { poiPoId: poId, poiAccYear: accYear, poiIsDeleted: false } });
   let closed = 0;
   for (const l of lines) {
     if (lineIds?.length && !lineIds.includes(l.poiId)) continue;
-    const f = l.poiToBaseFactor.isZero() ? D(1) : l.poiToBaseFactor;
-    const pending = l.poiQty.minus((used.get(l.poiId) ?? ZERO).dividedBy(f)).minus(l.poiShortClosedQty);
-    if (!pending.greaterThan(0)) continue;
+    const { pending, pendingFree } = lineDue(l, used);
+    if (!pending.greaterThan(0) && !pendingFree.greaterThan(0)) continue;
     await tx.purOrderItem.update({ where: { poiId_poiAccYear: { poiId: l.poiId, poiAccYear: accYear } },
       data: { poiShortClosedQty: l.poiShortClosedQty.plus(pending), poiShortCloseReason: reason.slice(0, 250), poiModifiedBy: actor, poiModifiedOn: new Date() } });
     closed++;
@@ -313,6 +312,17 @@ export async function closePosOnFirstBill(tx: Prisma.TransactionClient, a: { piI
     notes.push({ code: 'PUR_PO_CLOSED_ON_FIRST_BILL', field: 'header', message: `${po.po_refno}: the rest (${n} line${n === 1 ? '' : 's'}) is short-closed — first bill of the PO.` });
   }
   return notes;
+}
+
+/** A row of the pending-lines query → what the route answers: the free due added, the working columns out; null = nothing due. */
+export function pendingLineOf(row: Record<string, unknown>): Record<string, unknown> | null {
+  const { usedPaid, usedFree, usedBefore, factor, closeReason, ...r } = row;
+  const dec = (v: unknown) => D(v as Prisma.Decimal.Value | null);
+  const due = poLineDue({ qty: dec(r.orderedQty), freeQty: dec(r.freeQty), factor: dec(factor ?? 1), shortClosedQty: dec(r.shortClosedQty), shortCloseReason: (closeReason as string | null) ?? null },
+                        { paid: dec(usedPaid), free: dec(usedFree), paidBefore: dec(usedBefore) });
+  const paidDue = dec(r.pendingQty).greaterThan(0);
+  if (!paidDue && !due.pendingFree.greaterThan(0)) return null;
+  return { ...r, ...(paidDue ? {} : { pendingQty: ZERO, pendingValue: ZERO }), freeQty: dec(r.freeQty), receivedFreeQty: due.receivedFree, pendingFreeQty: due.pendingFree };
 }
 
 @Injectable()
@@ -510,8 +520,8 @@ export class PurchaseOrderService {
       poRemarks: h.remarks ?? null, poStatus: amending ? 'POSTED' : h.post ? 'POSTED' : 'DRAFT', poApprovalStatus: approval,
     };
     if (amending && cur!.poSupplierId !== h.supplierId) {
-      const used0 = await poUsedQty(tx, poId!);
-      if ([...used0.values()].some((q) => q.greaterThan(0))) purConflict(`${refno}: goods came from this supplier — the supplier cannot change now.`, PUR.NOT_DRAFT, 'header.supplierId');
+      const used0 = await poLineUsage(tx, poId!);
+      if ([...used0.values()].some((u) => u.paid.greaterThan(0) || u.free.greaterThan(0))) purConflict(`${refno}: goods came from this supplier — the supplier cannot change now.`, PUR.NOT_DRAFT, 'header.supplierId');
     }
     if (isNew) poId = (await tx.purOrder.create({ data: { ...data, poCreatedBy: actor }, select: { poId: true } })).poId;
     else await tx.purOrder.update({ where: { poId_poAccYear: { poId: poId!, poAccYear: h.accYear } },
@@ -533,7 +543,7 @@ export class PurchaseOrderService {
         await tx.purOrderItem.create({ data: { ...lineData(i), poiPoId: poId!, poiCompanyId: h.companyId, poiBranchId: h.branchId, poiAccYear: h.accYear, poiCreatedBy: actor } });
     } else {
       // DOC-01 amendment: lines kept by id — GRN / bill lines point at them
-      const used = await poUsedQty(tx, poId!);
+      const used = await poLineUsage(tx, poId!);
       const existing = await tx.purOrderItem.findMany({ where: { poiPoId: poId!, poiAccYear: h.accYear, poiIsDeleted: false } });
       const byId = new Map(existing.map((e) => [e.poiId, e]));
       const kept = new Set<string>();
@@ -545,8 +555,9 @@ export class PurchaseOrderService {
         if (!e) continue;
         kept.add(e.poiId);
         const f = e.poiToBaseFactor.isZero() ? D(1) : e.poiToBaseFactor;
-        const came = (used.get(e.poiId) ?? ZERO).dividedBy(f);
-        if (came.greaterThan(0) && (e.poiItemId !== l.itemId || e.poiUomId !== l.uomId))
+        const came = D(used.get(e.poiId)?.paid).dividedBy(f);
+        // batch B: free pieces that came count too — a GRN / bill line of the old item points at this line
+        if ((came.greaterThan(0) || D(used.get(e.poiId)?.free).greaterThan(0)) && (e.poiItemId !== l.itemId || e.poiUomId !== l.uomId))
           problems.push({ field: `lines.${i}.itemId`, code: PUR.QTY_INVALID, message: `Line ${l.lineNo}: goods came against it — its item and unit cannot change` });
         const floor = came.plus(e.poiShortClosedQty);
         if (D(l.qty).lessThan(floor))
@@ -554,7 +565,7 @@ export class PurchaseOrderService {
       }
       for (const e of existing) {
         if (kept.has(e.poiId)) continue;
-        if ((used.get(e.poiId) ?? ZERO).greaterThan(0))
+        if (D(used.get(e.poiId)?.paid).plus(D(used.get(e.poiId)?.free)).greaterThan(0))
           problems.push({ field: 'lines', code: PUR.QTY_INVALID, message: `Line ${e.poiLineNo}: goods came against it — it cannot be removed (short-close it instead)` });
       }
       if (problems.length) purRefuseMany(problems[0].message, problems);
@@ -661,7 +672,7 @@ export class PurchaseOrderService {
     const header = await db.purOrder.findFirst({ where: { poId, poAccYear: accYear, poIsDeleted: false } });
     if (!header) purNotFound(`Purchase order ${poId} not found`);
     const lines = await db.purOrderItem.findMany({ where: { poiPoId: poId, poiAccYear: accYear, poiIsDeleted: false }, orderBy: { poiLineNo: 'asc' } });
-    const used = await poUsedQty(db, poId);
+    const used = await poLineUsage(db, poId);
     const [sup] = await db.$queryRaw<{ sup_name: string }[]>`SELECT sup_name FROM purchase.suppliers WHERE sup_id = ${header.poSupplierId}::uuid`;
     const names = await unitNames(db as never, lines.map((l) => l.poiUomId));
     // approval: who / when, from the trail (no columns of its own)
@@ -685,16 +696,16 @@ export class PurchaseOrderService {
        WHERE cd_doc_type = 'PURCHASE_ORDER' AND cd_doc_id = ${poId}::uuid AND cd_acc_year = ${accYear}::bpchar AND NOT cd_is_deleted ORDER BY cd_slno`;
     let recdValue = ZERO, pendValue = ZERO, closedValue = ZERO, closedLines = 0;
     const outLines = lines.map((l) => {
-      const f = l.poiToBaseFactor.isZero() ? D(1) : l.poiToBaseFactor;
-      const received = (used.get(l.poiId) ?? ZERO).dividedBy(f).toDecimalPlaces(6);
-      const pendingRaw = l.poiQty.minus(received).minus(l.poiShortClosedQty);
-      const pending = pendingRaw.isNegative() ? ZERO : pendingRaw;
+      const { received, pending, receivedFree, pendingFree } = lineDue(l, used);
       const unit = l.poiQty.isZero() ? ZERO : l.poiTotalAmt.dividedBy(l.poiQty);   // value incl. tax per ordered unit
       recdValue = recdValue.plus(Prisma.Decimal.min(received, l.poiQty).times(unit));
       pendValue = pendValue.plus(pending.times(unit));
-      if (l.poiShortClosedQty.greaterThan(0)) { closedLines++; closedValue = closedValue.plus(l.poiShortClosedQty.times(unit)); }
+      const lineStatus = poLineStatus(l.poiQty, received, l.poiShortClosedQty,
+        { ordered: D(l.poiFreeQty), received: receivedFree, pending: pendingFree, closedByReason: (l.poiShortCloseReason ?? null) !== null });
+      if (l.poiShortClosedQty.greaterThan(0)) closedValue = closedValue.plus(l.poiShortClosedQty.times(unit));
+      if (l.poiShortClosedQty.greaterThan(0) || lineStatus === 'SHORT_CLOSED') closedLines++;   // a line closed for its free only counts, at no value
       return { ...l, ...names.get(l.poiUomId), receivedQty: received.toString(), pendingQty: pending.toString(),
-               lineStatus: poLineStatus(l.poiQty, received, l.poiShortClosedQty) };
+               receivedFreeQty: receivedFree.toString(), pendingFreeQty: pendingFree.toString(), lineStatus };
     });
     const docStatus = poDocStatus(header.poStatus, header.poApprovalStatus, outLines.map((l) => l.lineStatus));
     const net = header.poNetAmt, chg = header.poChargesAmt ?? ZERO;
@@ -723,8 +734,8 @@ export class PurchaseOrderService {
                                                                    docDate: stored, docField: PO_DATE_FIELD.DOC, mode: 'CANCEL', storedDate: stored });
         if (refusals.length) throwTxnDate(refusals);
       }
-      const used = await poUsedQty(tx, dto.poId);
-      if ([...used.values()].some((q) => q.greaterThan(0))) purConflict(`${cur.poRefno} has goods received against it — short-close the rest instead.`, PUR.NOT_DRAFT, 'poId');
+      const used = await poLineUsage(tx, dto.poId);
+      if ([...used.values()].some((u) => u.paid.greaterThan(0) || u.free.greaterThan(0))) purConflict(`${cur.poRefno} has goods received against it — short-close the rest instead.`, PUR.NOT_DRAFT, 'poId');
       await tx.purOrder.update({ where: { poId_poAccYear: { poId: dto.poId, poAccYear: dto.accYear } }, data: { poStatus: 'CANCELLED', poModifiedBy: actor, poModifiedOn: new Date() } });
       await statusLog(tx, { companyId: cur.poCompanyId, branchId: cur.poBranchId, accYear: dto.accYear, docType: TxnStatusDocType.PURCHASE_ORDER, docId: dto.poId, refno: cur.poRefno, event: TxnStatusEvent.CANCELLED, from: cur.poStatus, to: 'CANCELLED', actor, remarks: dto.reason });
     });
@@ -793,7 +804,7 @@ export class PurchaseOrderService {
   }
 
   /**
-   * The PENDING of several confirmed POs of one supplier → one new draft. Lines of the same item,
+   * The PENDING (paid and free) of several confirmed POs of one supplier → one new draft. Lines of the same item,
    * unit, rate, discounts and tax are added together. The sources' pending is short-closed
    * "Merged into …" in the same transaction, so nothing is ordered twice.
    */
@@ -814,19 +825,18 @@ export class PurchaseOrderService {
         if (po.poSupplierId !== first.poSupplierId) purConflict(`${po.poRefno} is from another supplier — merge one supplier's orders only.`, 'PUR_SUPPLIER_MISMATCH', 'sources');
         if (po.poCompanyId !== first.poCompanyId || po.poBranchId !== first.poBranchId) purConflict(`${po.poRefno} is from another branch.`, 'PUR_BRANCH_MISMATCH', 'sources');
       }
-      type Acc = { itemId: string; uomId: string; qty: Prisma.Decimal; rate: Prisma.Decimal; discPct: Prisma.Decimal; schPct: Prisma.Decimal; taxId: string | null; mrp: Prisma.Decimal | null; weight: Prisma.Decimal | null };
+      type Acc = { itemId: string; uomId: string; qty: Prisma.Decimal; freeQty: Prisma.Decimal; rate: Prisma.Decimal; discPct: Prisma.Decimal; schPct: Prisma.Decimal; taxId: string | null; mrp: Prisma.Decimal | null; weight: Prisma.Decimal | null };
       const merged = new Map<string, Acc>();
       for (const po of srcs) {
-        const used = await poUsedQty(tx, po.poId);
+        const used = await poLineUsage(tx, po.poId);
         const lines = await tx.purOrderItem.findMany({ where: { poiPoId: po.poId, poiAccYear: po.poAccYear, poiIsDeleted: false }, orderBy: { poiLineNo: 'asc' } });
         for (const l of lines) {
-          const f = l.poiToBaseFactor.isZero() ? D(1) : l.poiToBaseFactor;
-          const pending = l.poiQty.minus((used.get(l.poiId) ?? ZERO).dividedBy(f)).minus(l.poiShortClosedQty);
-          if (!pending.greaterThan(0)) continue;
+          const { pending, pendingFree } = lineDue(l, used);
+          if (!pending.greaterThan(0) && !pendingFree.greaterThan(0)) continue;
           const k = [l.poiItemId, l.poiUomId, l.poiRate.toString(), l.poiDiscPct.toString(), l.poiSchPct.toString(), l.poiTaxId ?? ''].join('|');
           const a = merged.get(k);
-          if (a) a.qty = a.qty.plus(pending);
-          else merged.set(k, { itemId: l.poiItemId, uomId: l.poiUomId, qty: pending, rate: l.poiRate, discPct: l.poiDiscPct, schPct: l.poiSchPct, taxId: l.poiTaxId, mrp: l.poiMrp, weight: l.poiWeight });
+          if (a) { a.qty = a.qty.plus(pending); a.freeQty = a.freeQty.plus(pendingFree); }
+          else merged.set(k, { itemId: l.poiItemId, uomId: l.poiUomId, qty: pending, freeQty: pendingFree, rate: l.poiRate, discPct: l.poiDiscPct, schPct: l.poiSchPct, taxId: l.poiTaxId, mrp: l.poiMrp, weight: l.poiWeight });
         }
       }
       if (!merged.size) purConflict('Nothing is pending on these orders.', PUR.QTY_INVALID, 'sources');
@@ -837,7 +847,7 @@ export class PurchaseOrderService {
                   docDate: dto.docDate ?? (await businessTodayFor(this.prisma, { companyId: first.poCompanyId, branchId: first.poBranchId })),
                   godownId: first.poDeliverGodownId ?? undefined, creditDays: first.poCreditDays ?? undefined,
                   remarks: `Merged from ${refs.join(', ')}`.slice(0, 500) },
-        lines: [...merged.values()].map((a, i) => ({ lineNo: i + 1, itemId: a.itemId, uomId: a.uomId, qty: Number(a.qty.toDecimalPlaces(6)), rate: Number(a.rate),
+        lines: [...merged.values()].map((a, i) => ({ lineNo: i + 1, itemId: a.itemId, uomId: a.uomId, qty: Number(a.qty.toDecimalPlaces(6)), freeQty: Number(a.freeQty.toDecimalPlaces(6)), rate: Number(a.rate),
           discPct: Number(a.discPct), schPct: Number(a.schPct), taxId: a.taxId ?? undefined, mrp: a.mrp != null ? Number(a.mrp) : undefined, weight: a.weight != null ? Number(a.weight) : undefined })),
       };
       const newId = await this.saveIn(tx, save, actor, { auditNote: `Merged from ${refs.join(', ')}` });
@@ -869,18 +879,13 @@ export class PurchaseOrderService {
    * A supplier's confirmed PO lines with qty still pending — offered on a GRN / bill, and the PO's own pending-orders
    * window (C5). PO rework §5.2 added, per row (additive; the GRN and the Purchase Entry read named keys only):
    * expectedDate, receivedQty (the line's unit, 6 places), shortClosedQty, gstPct, pendingValue (pending × poi_total_amt
-   * ÷ poi_qty, incl. tax, 2 places — as /get's totals.pendingValue) and poNetAmt. pendingQty is unchanged.
+   * ÷ poi_qty, incl. tax, 2 places — as /get's totals.pendingValue) and poNetAmt.
+   * Batch B (22-12) added freeQty, receivedFreeQty, pendingFreeQty (purchase-order-free), deliverGodownId / Name and
+   * poStatus. A line is kept when paid OR free pieces are due; a free-only one has pendingQty 0 and pendingValue 0.
    */
   async pendingLines(q: PendingPoLinesQueryDto) {
     const rows = await this.prisma.$queryRaw<Record<string, unknown>[]>`
-      WITH used AS (
-        SELECT gri.gri_src_item_id AS id, SUM((gri.gri_received_qty + gri.gri_damaged_qty) * gri.gri_to_base_factor) AS q
-          FROM purchase.pur_grn_item gri JOIN purchase.pur_grn g ON g.grn_id = gri.gri_grn_id AND g.grn_acc_year = gri.gri_acc_year
-         WHERE gri.gri_src_doc_type = 'PURCHASE_ORDER' AND NOT gri.gri_is_deleted AND NOT g.grn_is_deleted AND g.grn_status <> 'CANCELLED' GROUP BY 1
-        UNION ALL
-        SELECT pii.pii_src_item_id, SUM(pii.pii_billed_qty * pii.pii_to_base_factor)
-          FROM purchase.pur_invoice_item pii JOIN purchase.pur_invoice p ON p.pi_id = pii.pii_pi_id AND p.pi_acc_year = pii.pii_acc_year
-         WHERE pii.pii_src_doc_type = 'PURCHASE_ORDER' AND NOT pii.pii_is_deleted AND NOT p.pi_is_deleted AND p.pi_status <> 'CANCELLED' GROUP BY 1)
+      WITH used AS (${poUsedRowsSql(null)})
       SELECT po.po_id AS "poId", po.po_acc_year AS "accYear", po.po_refno AS "refno", po.po_doc_date AS "docDate",
              poi.poi_id AS "poiId", poi.poi_line_no AS "lineNo", poi.poi_item_id AS "itemId", im.item_name_en AS "itemName",
              poi.poi_uom_id AS "uomId", u.unit_name AS "unitName", poi.poi_rate AS "rate", poi.poi_disc_pct AS "discPct", poi.poi_sch_pct AS "schPct",
@@ -891,17 +896,21 @@ export class PurchaseOrderService {
              poi.poi_short_closed_qty AS "shortClosedQty",
              poi.poi_gst_pct AS "gstPct",
              ROUND((poi.poi_qty - uq.q / NULLIF(poi.poi_to_base_factor, 0) - poi.poi_short_closed_qty) * poi.poi_total_amt / NULLIF(poi.poi_qty, 0), 2) AS "pendingValue",
-             po.po_net_amt AS "poNetAmt"
+             po.po_net_amt AS "poNetAmt",
+             poi.poi_free_qty AS "freeQty", uq.free AS "usedFree", uq.before AS "usedBefore", poi.poi_to_base_factor AS "factor", poi.poi_short_close_reason AS "closeReason",
+             po.po_deliver_godown_id AS "deliverGodownId", gd.gdl_name AS "deliverGodownName", po.po_status AS "poStatus", uq.q AS "usedPaid"
         FROM purchase.pur_order po
         JOIN purchase.pur_order_item poi ON poi.poi_po_id = po.po_id AND poi.poi_acc_year = po.po_acc_year AND NOT poi.poi_is_deleted
-        CROSS JOIN LATERAL (SELECT COALESCE(SUM(used.q), 0) AS q FROM used WHERE used.id = poi.poi_id) uq
+        CROSS JOIN LATERAL (SELECT COALESCE(SUM(used.q), 0) AS q, COALESCE(SUM(used.free), 0) AS free, COALESCE(SUM(used.before), 0) AS before
+                              FROM used WHERE used.id = poi.poi_id) uq
+        LEFT JOIN inventory.godown_locations gd ON gd.gdl_id = po.po_deliver_godown_id
         JOIN inventory.item_master im ON im.item_id = poi.poi_item_id
         JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = poi.poi_uom_id
         JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
        WHERE po.po_company_id = ${q.companyId}::uuid AND po.po_branch_id = ${q.branchId}::uuid AND po.po_supplier_id = ${q.supplierId}::uuid
          AND po.po_status = 'POSTED' AND NOT po.po_is_deleted AND po.po_approval_status NOT IN ('AWAITING', 'REJECTED')
        ORDER BY po.po_doc_date, po.po_refno, poi.poi_line_no`;
-    return jsonSafe(rows.filter((r) => D(r.pendingQty as Prisma.Decimal).greaterThan(0)));
+    return jsonSafe(rows.map((r) => pendingLineOf(r)).filter((r) => r !== null));
   }
 }
 
@@ -932,13 +941,13 @@ export class PurchaseOrderController {
     await this.right('view', 'check a purchase order');
     return { success: true, message: 'Purchase order calculated', data: await this.service.preview(dto) };
   }
-  @Get('get') @Version(API_VERSION) @ApiOperation({ summary: 'A PO with received / pending per line (derived); header.isConverted / convertedBy (≤ 3 GRN / bill numbers, newest first); header.taxMode (the supplier\'s GST footing now); totals.cgst / sgst / igst / cess (the saved lines\' split).' })
+  @Get('get') @Version(API_VERSION) @ApiOperation({ summary: 'A PO with received / pending per line, paid and free (receivedFreeQty / pendingFreeQty), derived; header.isConverted / convertedBy (≤ 3 GRN / bill numbers, newest first); header.taxMode (the supplier\'s GST footing now); totals.cgst / sgst / igst / cess (the saved lines\' split).' })
   async get(@Query() q: PurchaseOrderRefDto) {
     await this.right('view', 'open a purchase order');
     return { success: true, message: 'Purchase order fetched', data: await this.service.get(q.poId, q.accYear) };
   }
 
-  @Get('pending-lines') @Version(API_VERSION) @ApiOperation({ summary: 'A supplier\'s confirmed PO lines with qty still pending; per row also expectedDate, receivedQty, shortClosedQty, gstPct, pendingValue (incl. tax) and poNetAmt.' })
+  @Get('pending-lines') @Version(API_VERSION) @ApiOperation({ summary: 'A supplier\'s confirmed PO lines with paid or free pieces still pending; per row also expectedDate, receivedQty, shortClosedQty, gstPct, pendingValue (incl. tax), poNetAmt, freeQty, receivedFreeQty, pendingFreeQty, deliverGodownId / Name, poStatus. A free-only line has pendingQty 0 and pendingValue 0.' })
   async pending(@Query() q: PendingPoLinesQueryDto) {
     await this.right('view', 'read pending purchase orders');
     return { success: true, message: 'Pending PO lines', data: await this.service.pendingLines(q) };

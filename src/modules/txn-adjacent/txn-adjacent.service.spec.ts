@@ -150,6 +150,17 @@ describe('TxnAdjacentService', () => {
       });
     });
 
+    it("startBy=entry: an empty screen gets the one entered last; with a document on screen it is ignored", async () => {
+      queryRaw.mockResolvedValueOnce([VIEW_ROW]).mockResolvedValueOnce([nextRow()]);
+      await service.adjacent(query({ direction: 'prev', startBy: 'entry' }));
+      const c = TXN_DOC_REGISTRY.OPENING_STOCK;
+      expect(squash(queryOf(queryRaw, 1))).toContain(`ORDER BY h.${c.createdOn} DESC,h.${c.id} DESC`);
+
+      queryRaw.mockReset().mockResolvedValueOnce([VIEW_ROW]).mockResolvedValueOnce(FOUND).mockResolvedValueOnce([]);
+      await service.adjacent(query({ docId: DOC_ID, direction: 'prev', startBy: 'entry' }));
+      expect(squash(queryOf(queryRaw, 2))).toContain(`ORDER BY h.${c.date} DESC`);
+    });
+
     it('binds only the filters that were set', async () => {
       queryRaw.mockResolvedValueOnce([VIEW_ROW]);
 

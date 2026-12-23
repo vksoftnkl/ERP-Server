@@ -24,7 +24,7 @@ function harness(lock: string | null, po: Record<string, unknown>) {
     if (t.includes('FROM public.companys')) return [{ lock, aato: 'LE_5CR' }];
     if (t.includes('FROM public.user_master')) return [{ tick: true, days: null }];
     if (t.includes('FOR UPDATE')) return [{ locked: 1 }];
-    throw PAST;   // poUsedQty: past the date guard
+    throw PAST;   // poLineUsage: past the date guard
   });
   const tx = { $queryRaw: q, purOrder: { findFirst: jest.fn(async () => po), update: jest.fn() } };
   const prisma = { ...tx, $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)) };

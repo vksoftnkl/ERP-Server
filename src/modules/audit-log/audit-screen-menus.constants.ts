@@ -104,6 +104,8 @@ export const AUDIT_SCREEN_MENUS: ReadonlyMap<string, readonly number[]> = new Ma
       ['Temporary Credit', [257]],
       ['Delivery Note', [305]],
       ['purchase order', [23]],
+      // Purchase Entry batch B (22-12): one revision per save of the bill
+      ['purchase invoice', [24]],
       ['Purchase', [24]],
       ['Purchase Return', [25]],
       ['Shortage Receipt', [195]],

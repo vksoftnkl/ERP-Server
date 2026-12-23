@@ -34,12 +34,14 @@ import { knownProfitType, knownRoundOff, priceRowsOf, type PriceRow } from 'src/
 import { HttpStatus } from '@nestjs/common';
 import {
   allocateDocNumber, assertBillsUnsettled, assertNoLiveReturns, assertShortagesUntouched, numberTextileBatches, payeeLedgers, raiseBillRow, writeTextileDetails, statusLog, voucherTypeId, withdrawBillRows,
-  shelfLifeIssues, refuseDocNumberClash, refuseOtherBranchResave, otherBranchRefusals,
+  shelfLifeIssues, refuseDocNumberClash, refuseOtherBranchResave, otherBranchRefusals, unitNames,
 } from '../common/purchase-doc.helpers';
 import type { SavePurchaseInvoiceDto, PurchaseInvoiceLineDto, CancelPurchaseInvoiceDto, GrnLinesQueryDto, PurchaseInvoiceHoldDto, PurchaseItemPriceRowsQueryDto, PurchaseTransportDto } from './dto/save-purchase-invoice.dto';
 import { checkLines, priceLevelFacts, type LineCheck, type LineFact, type PurIssue } from './purchase-invoice-checks';
 import { cessShareOf, costInclOf, costWotUnitOf, gstBillState, piecesOf, solveTypedCostIncl } from './purchase-invoice-cost';
 import { savedMinPrice, shownMinPrice } from './purchase-invoice-msp';
+import { approxProfit, billNoValueIssue, PI_AUDIT, poSourceOf, receivedByIssue, sellCellsShown } from './purchase-invoice-extras';
+import { AuditLogService } from 'src/modules/audit-log/audit-log.service';
 import { msmeDueDays } from '../lookup/purchase-lookup';
 import { supplierBillFrom, type BillFromRow } from '../common/purchase-bill-from';
 import { TransportBandService, type TransportBandInput } from 'src/modules/sales/posting/transport-band.service';
@@ -144,7 +146,7 @@ type ChargeRow = PurchaseChargeMaster;
 interface GrnFacts {
   gri_id: string; gri_acc_year: string; gri_line_no: number; gri_item_id: string; gri_uom_id: string;
   gri_received_qty: Prisma.Decimal; gri_damaged_qty: Prisma.Decimal; gri_free_qty: Prisma.Decimal; gri_challan_qty: Prisma.Decimal;
-  gri_to_base_factor: Prisma.Decimal; gri_value: Prisma.Decimal; gri_offbill_share: Prisma.Decimal;
+  gri_to_base_factor: Prisma.Decimal; gri_value: Prisma.Decimal; gri_offbill_share: Prisma.Decimal; gri_provisional_rate: Prisma.Decimal;
   grn_id: string; grn_refno: string; grn_doc_date: Date; grn_status: string; grn_company_id: string; grn_branch_id: string; grn_supplier_id: string;
   billed_in: string | null; draft_return: string | null; short_touched: bigint;
   /** the GRN's challan-short row (R3) and what happened to it before the bill: posted receipts (base qty, value), closes (base qty) */
@@ -195,7 +197,7 @@ export function grnOpenFigures(g: {
 /** DOC-04 — the PO line a direct bill line receives (goods came with the bill). */
 interface PoFacts {
   poi_id: string; poi_acc_year: string; poi_line_no: number; poi_item_id: string; poi_to_base_factor: Prisma.Decimal;
-  poi_qty: Prisma.Decimal; poi_short_closed_qty: Prisma.Decimal;
+  poi_qty: Prisma.Decimal; poi_short_closed_qty: Prisma.Decimal; poi_rate: Prisma.Decimal;
   po_id: string; po_acc_year: string; po_refno: string; po_status: string; po_company_id: string; po_branch_id: string; po_supplier_id: string;
   /** base units already received on GRNs / billed on other bills (not cancelled) */
   used_base: Prisma.Decimal;
@@ -217,6 +219,11 @@ interface LineInfo {
   priceRows: PriceRow[] | null;
   /** The same item key on a later line: that line's rows are the ones Post writes (decision 13). */
   priceRowsFrom: number | null;
+  /** B6 — the cess % and cess per unit the calculation used (0 on a line without tax): what the line saves. */
+  cessPct: string; cessPerUnit: string;
+  /** B10 — a GRN / PO line's qty and rate at its source, in the line's unit: the paid pieces kept on the GRN at its provisional rate, or
+   *  the PO's paid qty still due (this bill's own draft not counted) at the PO's rate. Null on a direct line. */
+  srcQty: string | null; srcRate: string | null;
 }
 
 interface Prepared {
@@ -266,6 +273,8 @@ export class PurchaseInvoiceService {
     private readonly priceStep: PurchasePriceStepService,
     /** Txn date rule P2-2 — the one date judge. */
     private readonly txnDate: TxnDateService,
+    /** Batch B (B9) — one revision per save of the bill. */
+    private readonly audit: AuditLogService,
   ) {}
 
   /**
@@ -361,7 +370,7 @@ export class PurchaseInvoiceService {
     const db = this.prisma as unknown as Tx;
     // txn date rule P2-2: the date refusals of a save are LISTED (never thrown), first in refusals[]; before prepare (it drops GRN lines' allocs)
     const stored = dto.header.piId
-      ? await db.purInvoice.findFirst({ where: { piId: dto.header.piId, piAccYear: dto.header.accYear, piIsDeleted: false }, select: { piCompanyId: true, piBranchId: true, piRefno: true } })
+      ? await db.purInvoice.findFirst({ where: { piId: dto.header.piId, piAccYear: dto.header.accYear, piIsDeleted: false }, select: { piCompanyId: true, piBranchId: true, piRefno: true, piReceivedBy: true } })
       : null;
     // owner 16-12 (A): another company's / branch's bill is the save's 409 PUR_DOC_OTHER_BRANCH — listed here, first
     const otherBranch = await otherBranchRefusals(db, stored && { companyId: stored.piCompanyId, branchId: stored.piBranchId, refno: stored.piRefno }, dto.header);
@@ -369,7 +378,12 @@ export class PurchaseInvoiceService {
     const p = await this.prepare(db, dto);
     p.settings = await loadPurchaseSettings(db, dto.header.companyId, dto.header.branchId);
     const { issues, checks } = await this.collectIssues(db, dto, p, p.settings);
-    return { ...this.calcPayload(p, dto, checks), warnings: issues.filter((x) => x.level === 'WARN'), refusals: [...otherBranch, ...dates, ...issues.filter((x) => x.level === 'REFUSE')],
+    const receivedBy = await receivedByIssue(db, dto.header.receivedById, stored?.piReceivedBy);
+    if (receivedBy) issues.unshift(receivedBy);
+    const payload = this.calcPayload(p, dto, checks);
+    const profit = await this.profitOf(db, dto.header.companyId, dto.header.branchId, p.settings.priceUpdate, p.calc.netPayable, p.calc.offbillCharges,
+      dto.lines.map((l, i) => ({ itemId: l.itemId, uomId: l.uomId, mrp: l.mrp ?? null, billed: l.billedQty, free: l.freeQty, sellA: l.sellA, total: p.calc.lines[i]?.total })));
+    return { ...payload, header: { ...payload.header, approxProfit: profit }, warnings: issues.filter((x) => x.level === 'WARN'), refusals: [...otherBranch, ...dates, ...issues.filter((x) => x.level === 'REFUSE')],
              // Pending GRNs S-D: the GRNs the post will move from SUPPLIER NOT KNOWN to this supplier (the Post confirm names them)
              repointGrns: repointGrnsOf(p.grn.values(), p.placeholder?.id, dto.header.supplierId) };
   }
@@ -469,6 +483,8 @@ export class PurchaseInvoiceService {
         if (cur) await refuseOtherBranchResave(tx, { companyId: cur.piCompanyId, branchId: cur.piBranchId, refno: cur.piRefno }, h);
         const dateRefusals = await this.saveDateRefusals(tx, dto, cur, actor);
         if (dateRefusals.length) throwTxnDate(dateRefusals);
+        const receivedBy = await receivedByIssue(tx, h.receivedById, cur?.piReceivedBy);
+        if (receivedBy) purRefuse(receivedBy.message, receivedBy.code, receivedBy.field);
         const p = await this.prepare(tx, dto);
         const settings = await loadPurchaseSettings(tx, h.companyId, h.branchId);
         p.settings = settings;
@@ -485,9 +501,11 @@ export class PurchaseInvoiceService {
 
         let id = h.piId ?? null;
         let slno: bigint, refno: string, fromStatus: string | null = null;
+        let before: object | null = null;   // B9: the bill as this save found it, read before its lines go
         if (id && cur) {
           // read and locked at the top (lockedDraft: 404 / PUR_NOT_DRAFT)
           slno = cur.piSlno; refno = cur.piRefno; fromStatus = 'DRAFT';
+          before = (await this.billDoc(tx, id, h.accYear)).out;
           await tx.purItemAlloc.deleteMany({ where: { piaDocType: DOC_TYPE, piaDocId: id, piaAccYear: h.accYear } });
           await tx.purInvoiceItem.deleteMany({ where: { piiPiId: id, piiAccYear: h.accYear } });
           await tx.$executeRaw`DELETE FROM public.txn_charge_detail WHERE cd_doc_type = ${DOC_TYPE} AND cd_doc_id = ${id}::uuid AND cd_acc_year = ${h.accYear}::bpchar`;
@@ -510,6 +528,7 @@ export class PurchaseInvoiceService {
           // S5: what the override went past is not "on hold" — the PUR_WARN_OVERRIDDEN note says what happened instead
           if (notes.some((n) => n.code === 'PUR_WARN_OVERRIDDEN')) warnings.splice(0, warnings.length, ...warnings.filter((w) => w.code !== 'PUR_RATE_ABOVE_PO'));
         }
+        await this.logRevision(tx, id, h, before, actor);
         return id;
       },
       { timeout: 60000, maxWait: 10000 },
@@ -560,6 +579,9 @@ export class PurchaseInvoiceService {
             : `Invoice amount ${D(h.invoiceAmountPrinted).toFixed(2)} does not match the net payable ${p.calc.netPayable.toFixed(2)} (difference ${diff.toFixed(2)}). Check the lines, charges and round off.` });
       }
     }
+    // B13: nothing to post — a draft lists it, Post refuses it
+    const noValue = billNoValueIssue(p.calc.netPayable, p.calc.offbillCharges);
+    if (noValue) out.push(noValue);
     // WS6: a GRN line billed for less than was kept — the rest are free goods (they share the cost)
     dto.lines.forEach((l, i) => {
       const g = p.grn.get(l.lineNo);
@@ -642,12 +664,49 @@ export class PurchaseInvoiceService {
   //  get
   // ═══════════════════════════════════════════════════════════════════════
   async get(piId: string, accYear: string) {
-    const header = await this.prisma.purInvoice.findFirst({ where: { piId, piAccYear: accYear, piIsDeleted: false } });
+    const db = this.prisma as unknown as Tx;
+    const doc = await this.billDoc(db, piId, accYear);
+    const { header, lines, allocs } = doc.stored;
+    // S7 — the Check column, live (never in a revision's snapshot): the saved rows judged under today's settings
+    const settings = await loadPurchaseSettings(db, header.piCompanyId, header.piBranchId);
+    const judged = await checkLines(db, { companyId: header.piCompanyId, branchId: header.piBranchId, docDate: isoDate(header.piDocDate), piId, tolerancePct: settings.rateTolerancePct },
+                                    this.factsFromStored(lines, allocs, new Map(lines.map((l) => [l.piiItemId, doc.names.get(l.piiUomId)?.itemName ?? '']))));
+    const priceView = await this.priceStep.afterPurchaseView(piId, accYear);
+    const [screen] = await this.prisma.$queryRaw<{ id: number }[]>`
+      SELECT screen_id AS id FROM audit.audit_screen WHERE screen_name = ${PI_AUDIT.screenName} AND screen_status ORDER BY screen_id LIMIT 1`;
+    // B8 — the prices the bill was made under ("After a purchase", snapshotted) say whether it has Sell cells
+    const priceUpdate = ((header.piPolicy ?? {}) as { priceUpdate?: string }).priceUpdate ?? settings.priceUpdate;
+    const profit = await this.profitOf(db, header.piCompanyId, header.piBranchId, priceUpdate, header.piNetPayable, header.piOffbillCharges,
+      lines.map((l) => ({ itemId: l.piiItemId, uomId: l.piiUomId, mrp: l.piiMrp === null ? null : Number(l.piiMrp), billed: l.piiBilledQty, free: l.piiFreeQty, sellA: l.piiSellA, total: l.piiTotalAmt })));
+    return jsonSafe({
+      ...doc.out,
+      // auditScreenId: where History finds the revisions (GET /audit-log…; made per database by the first save) — null until then
+      header: { ...doc.out.header, auditScreenId: screen?.id ?? null, approxProfit: profit },
+      // P2 review N5 — each line's OWN later bill (B5 live; null when none), so its LATER BILL chip names the right one
+      lines: doc.out.lines.map((l) => ({ ...l, check: judged.checks.get(l.piiLineNo) ?? null, laterBill: priceView.lineLaterBills.get(l.piiId) ?? null })),
+      // Change Selling Price P2 §7.4 — the bill's price step, its review state, and whether the caller may open it on menu 30
+      afterPurchase: priceView.state,
+    });
+  }
+
+  /** B8 — the bill's approximate profit; with no Sell cells on the bill (Cost only / Do nothing) a line takes the item's Sell A in force. */
+  private async profitOf(db: Tx, companyId: string, branchId: string, priceUpdate: string, netPayable: Prisma.Decimal, offbill: Prisma.Decimal,
+                         lines: { itemId: string; uomId: string; mrp: number | null; billed: Prisma.Decimal.Value; free: Prisma.Decimal.Value | null | undefined; sellA: Prisma.Decimal.Value | null | undefined; total: Prisma.Decimal.Value | null | undefined }[]) {
+    const current = sellCellsShown(priceUpdate) ? [] : await this.prices.currentSellA(db, companyId, branchId, lines);
+    return approxProfit(lines.map((l, i) => ({ billed: l.billed, free: l.free, sellA: l.sellA ?? current[i] ?? null, total: l.total })), netPayable, offbill);
+  }
+
+  /**
+   * The bill as saved, in the /get shape, from any client: a save reads it inside its transaction for its revision (before and
+   * after), /get adds what is live — the checks, later bills, after-purchase, profit. `stored` = the rows it was read from.
+   */
+  private async billDoc(db: Tx, piId: string, accYear: string) {
+    const header = await db.purInvoice.findFirst({ where: { piId, piAccYear: accYear, piIsDeleted: false } });
     if (!header) purNotFound(`Purchase invoice ${piId} not found`);
     const [lines, allocs, charges, supplier] = await Promise.all([
-      this.prisma.purInvoiceItem.findMany({ where: { piiPiId: piId, piiAccYear: accYear, piiIsDeleted: false }, orderBy: { piiLineNo: 'asc' } }),
-      this.prisma.purItemAlloc.findMany({ where: { piaDocType: DOC_TYPE, piaDocId: piId, piaAccYear: accYear, piaIsDeleted: false }, orderBy: [{ piaRowNo: 'asc' }] }),
-      this.prisma.$queryRaw<Record<string, unknown>[]>`
+      db.purInvoiceItem.findMany({ where: { piiPiId: piId, piiAccYear: accYear, piiIsDeleted: false }, orderBy: { piiLineNo: 'asc' } }),
+      db.purItemAlloc.findMany({ where: { piaDocType: DOC_TYPE, piaDocId: piId, piaAccYear: accYear, piaIsDeleted: false }, orderBy: [{ piaRowNo: 'asc' }] }),
+      db.$queryRaw<Record<string, unknown>[]>`
         SELECT cd.cd_chg_id AS "chgId", cd.cd_chg_name AS "chgName", cd.cd_on_bill AS "onBill", cd.cd_before_tax AS "beforeTax",
                cd.cd_method AS "method", cd.cd_type AS "type", cd.cd_tax_perc AS "taxPct",
                cd.cd_landing_cost AS "landingCost", cd.cd_rate AS "rate", cd.cd_amount AS "amount", cd.cd_party_id AS "partyId",
@@ -656,14 +715,15 @@ export class PurchaseInvoiceService {
           LEFT JOIN accounts.acc_ledger_master l ON l.led_id = cd.cd_party_id
          WHERE cd.cd_doc_type = ${DOC_TYPE} AND cd.cd_doc_id = ${piId}::uuid AND cd.cd_acc_year = ${accYear}::bpchar AND cd.cd_is_deleted = false
          ORDER BY cd.cd_slno`,
-      this.prisma.$queryRaw<{ sup_name: string }[]>`SELECT sup_name FROM purchase.suppliers WHERE sup_id = ${header.piSupplierId}::uuid`,
+      db.$queryRaw<{ sup_name: string }[]>`SELECT sup_name FROM purchase.suppliers WHERE sup_id = ${header.piSupplierId}::uuid`,
     ]);
+    const names = await unitNames(db, lines.map((l) => l.piiUomId));
     const byLine = new Map<string, typeof allocs>();
     for (const a of allocs) byLine.set(a.piaLineId, [...(byLine.get(a.piaLineId) ?? []), a]);
-    const db = this.prisma as unknown as Tx;
-    const [extra] = await this.prisma.$queryRaw<{ godown: string | null; agent: string | null; pos_name: string | null; branch_state: string | null }[]>`
+    const [extra] = await db.$queryRaw<{ godown: string | null; agent: string | null; received_by: string | null; pos_name: string | null; branch_state: string | null }[]>`
       SELECT (SELECT gdl_name FROM inventory.godown_locations WHERE gdl_id = ${header.piGodownId}::uuid) AS godown,
              (SELECT pag_name FROM purchase.pur_agent WHERE pag_id = ${header.piAgentId}::uuid) AS agent,
+             (SELECT emp_name FROM public.employee_master WHERE emp_id = ${header.piReceivedBy}::uuid) AS received_by,
              (SELECT state_name FROM fixed.state_codes WHERE state_code = ${header.piPosStcd}) AS pos_name,
              (SELECT COALESCE(NULLIF(trim(b.br_state_code), ''), NULLIF(trim(c.comp_state_code), '')) FROM public.branch_master b JOIN public.companys c ON c.comp_id = b.br_comp_id
                WHERE b.br_id = ${header.piBranchId}::uuid) AS branch_state`;
@@ -672,11 +732,8 @@ export class PurchaseInvoiceService {
     const billFrom = gstin ? (await this.billFromOptions(db, header.piSupplierId)).find((o) => o.gstin === gstin) ?? null : null;
     const billFromState = billFrom?.state_code ?? (/^\d{2}/.test(gstin) ? gstin.slice(0, 2) : null);
     const pos = header.piPosStcd ?? extra?.branch_state ?? null;
-    const band = await this.transportBand.read({ docType: DOC_TYPE as 'PURCHASE_BILL', docId: piId, accYear });
-    // S6 / S7 — the TOTALS panel and the Check column, computed from the saved rows
-    const settings = await loadPurchaseSettings(db, header.piCompanyId, header.piBranchId);
-    const judged = await checkLines(db, { companyId: header.piCompanyId, branchId: header.piBranchId, docDate: isoDate(header.piDocDate), piId, tolerancePct: settings.rateTolerancePct },
-                                    this.factsFromStored(lines, allocs, await this.itemNames(db, lines.map((l) => l.piiItemId))));
+    const band = await this.transportBand.read({ docType: DOC_TYPE as 'PURCHASE_BILL', docId: piId, accYear }, db);
+    // S6 — the TOTALS panel, computed from the saved rows
     const chargeTax = charges.reduce((a, c) => a.plus(D(c.cgst as Prisma.Decimal)).plus(D(c.sgst as Prisma.Decimal)).plus(D(c.igst as Prisma.Decimal)), ZERO);
     const totals = {
       gross: header.piGrossAmt.toFixed(2), discount: header.piDiscAmt.toFixed(2), taxable: header.piTaxableAmt.toFixed(2),
@@ -695,10 +752,10 @@ export class PurchaseInvoiceService {
         .map((c) => ({ gstPct: D(c.taxPct as Prisma.Decimal), taxable: c.type === 'DEDUCT' ? D(c.amount as Prisma.Decimal).negated() : D(c.amount as Prisma.Decimal),
                        cgst: D(c.cgst as Prisma.Decimal), sgst: D(c.sgst as Prisma.Decimal), igst: D(c.igst as Prisma.Decimal), cess: ZERO })),
     ]);
-    const priceView = await this.priceStep.afterPurchaseView(piId, accYear);
-    return jsonSafe({
+    const out = {
       header: { ...header, supplierName: supplier[0]?.sup_name ?? null, godownName: extra?.godown ?? null,
                 agentName: extra?.agent ?? null,
+                receivedById: header.piReceivedBy ?? null, receivedByName: extra?.received_by ?? null,
                 billFromGstin: gstin || null, billFromAddrId: billFrom?.addr_id ?? null, billFromStateCode: billFromState,
                 posStateName: extra?.pos_name ?? null, interState: !!billFromState && !!pos && billFromState !== pos,
                 // PI item card prices §5.3 — the tick as saved (piIsGstBill rides in the row too) and why the screen locks it
@@ -711,18 +768,24 @@ export class PurchaseInvoiceService {
                 transport: band || header.piVehicleNo || header.piDriverName ? { vehicleNo: header.piVehicleNo ?? null, driverName: header.piDriverName ?? null, mode: band?.mode ?? null, transporterId: band?.transporterId ?? null, transporterName: band?.transporterName ?? null,
                                     transporterGstin: band?.transporterGstin ?? null, lrNo: band?.lrNo ?? null, lrDate: band?.lrDate ? String(band.lrDate).slice(0, 10) : null,
                                     distanceKm: band?.distanceKm ?? null, remarks: band?.remarks ?? null, from: band?.from ?? null, to: band?.to ?? null } : null },
-      // P2 review N5 — each line's OWN later bill (B5 live; null when none), so its LATER BILL chip names the right one
-      lines: lines.map((l) => ({ ...l, allocs: byLine.get(l.piiId) ?? [], check: judged.checks.get(l.piiLineNo) ?? null,
-                                 laterBill: priceView.lineLaterBills.get(l.piiId) ?? null,
+      lines: lines.map((l) => ({ ...l, ...names.get(l.piiUomId), allocs: byLine.get(l.piiId) ?? [],
                                  // PI item card prices §5.3 / §5.5 — Cost w/o and Cost incl. per billed unit (piiPriceRows rides in the row)
                                  costWotUnit: costWotUnitOf(l.piiLandedCostWot, l.piiToBaseFactor).toFixed(6),
                                  costInclUnit: storedCostIncl(l).toFixed(2) })),
       charges,
       totals,
       gstBreakup: breakupJson(breakup),
-      // Change Selling Price P2 §7.4 — the bill's price step, its review state, and whether the caller may open it on menu 30
-      afterPurchase: priceView.state,
-    });
+    };
+    return { stored: { header, lines, allocs }, names, out };
+  }
+
+  /** B9 — the ONE revision of a save: the bill before it (null = new) and after it, in the save's own transaction (as Opening Stock and the PO). */
+  private async logRevision(tx: Tx, piId: string, h: SavePurchaseInvoiceDto['header'], before: object | null, actor: string) {
+    const after = (await this.billDoc(tx, piId, h.accYear)).out;
+    await this.audit.logDocumentRevision({
+      ...PI_AUDIT, docId: piId, displayName: after.header.piRefno, before: before && jsonSafe(before), after: jsonSafe(after), userId: actor, branchId: h.branchId, deviceId: h.deviceId,
+      notes: `Purchase Entry ${before ? 'updated' : 'created'}${h.post ? ' and posted' : ''}`,
+    }, tx);
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -1038,10 +1101,14 @@ export class PurchaseInvoiceService {
       const wotUnit = costWotUnitOf(o.landedCostWot, items.get(l.uomId)!.iuc_to_base_factor);
       const cessShare = cessShareOf(ci.cessPerUnit, billed, piecesOf(l.billedQty, l.receivedQty, l.damagedQty, l.freeQty));
       const incl = costInclOf(wotUnit, o.gstPct, cessOn ? D(ci.cessPct) : ZERO, cessOn ? cessShare : ZERO, o.itcClass);
+      const taxed = taxMode === 'REGULAR' && gstBill, g = grn.get(l.lineNo), poLine = po.get(l.lineNo);
+      const src = g ? { qty: grnKept(g).kept.toDecimalPlaces(6), rate: D(g.gri_provisional_rate) } : poLine ? poSourceOf(poLine, items.get(l.uomId)!.iuc_to_base_factor) : null;
       return {
         rate: l.rate, costIncl: billed.greaterThan(0) ? incl.toFixed(2) : null,
         costWotUnit: wotUnit.toFixed(6), costInclUnit: incl.toFixed(2),
         priceRows: null, priceRowsFrom: null,
+        cessPct: shown(taxed ? D(ci.cessPct) : ZERO), cessPerUnit: shown(taxed ? D(ci.cessPerUnit) : ZERO),
+        srcQty: src ? shown(src.qty) : null, srcRate: src ? shown(src.rate) : null,
         sellA: l.sellA ?? null, markupAPct: pct2(a.markupPct), marginAPct: pct2(a.marginPct),
         sellB: l.sellB ?? null, markupBPct: pct2(b.markupPct), marginBPct: pct2(b.marginPct),
         sellC: l.sellC ?? null, markupCPct: pct2(c.markupPct), marginCPct: pct2(c.marginPct),
@@ -1200,7 +1267,7 @@ export class PurchaseInvoiceService {
     const named = dto.lines.filter((l) => l.poItemId);
     if (!named.length) return out;
     const rows = await tx.$queryRaw<PoFacts[]>`
-      SELECT poi.poi_id, poi.poi_acc_year, poi.poi_line_no, poi.poi_item_id, poi.poi_to_base_factor, poi.poi_qty, poi.poi_short_closed_qty,
+      SELECT poi.poi_id, poi.poi_acc_year, poi.poi_line_no, poi.poi_item_id, poi.poi_to_base_factor, poi.poi_qty, poi.poi_short_closed_qty, poi.poi_rate,
              po.po_id, po.po_acc_year, po.po_refno, po.po_status, po.po_company_id, po.po_branch_id, po.po_supplier_id,
              COALESCE((SELECT SUM((gri.gri_received_qty + gri.gri_damaged_qty) * gri.gri_to_base_factor)
                          FROM purchase.pur_grn_item gri JOIN purchase.pur_grn g ON g.grn_id = gri.gri_grn_id AND g.grn_acc_year = gri.gri_acc_year
@@ -1234,7 +1301,8 @@ export class PurchaseInvoiceService {
     for (const [id, base] of want) {
       const p = byId.get(id)!;
       const pending = p.poi_qty.minus(p.poi_short_closed_qty).times(p.poi_to_base_factor).minus(p.used_base);
-      if (base.greaterThan(pending)) {
+      // only free pieces taken here (batch B): the paid side of the PO line has nothing to say, not even when it came in over
+      if (base.greaterThan(0) && base.greaterThan(pending)) {
         const i = dto.lines.findIndex((l) => l.poItemId === id);
         const unit = p.poi_to_base_factor.isZero() ? base : base.dividedBy(p.poi_to_base_factor);
         problems.push({ field: `lines.${i}.billedQty`, code: PUR.QTY_INVALID,
@@ -1300,7 +1368,7 @@ export class PurchaseInvoiceService {
   private async grnFacts(db: Tx, griIds: string[], exceptPiId: string | null) {
     return db.$queryRaw<GrnFacts[]>`
       SELECT gri.gri_id, gri.gri_acc_year, gri.gri_line_no, gri.gri_item_id, gri.gri_uom_id,
-             gri.gri_received_qty, gri.gri_damaged_qty, gri.gri_free_qty, gri.gri_challan_qty, gri.gri_to_base_factor, gri.gri_value, gri.gri_offbill_share,
+             gri.gri_received_qty, gri.gri_damaged_qty, gri.gri_free_qty, gri.gri_challan_qty, gri.gri_to_base_factor, gri.gri_value, gri.gri_offbill_share, gri.gri_provisional_rate,
              g.grn_id, g.grn_refno, g.grn_doc_date, g.grn_status, g.grn_company_id, g.grn_branch_id, g.grn_supplier_id,
              (SELECT p.pi_refno FROM purchase.pur_invoice_item x
                 JOIN purchase.pur_invoice p ON p.pi_id = x.pii_pi_id AND p.pi_acc_year = x.pii_acc_year
@@ -1369,15 +1437,19 @@ export class PurchaseInvoiceService {
                                                  gri_sell_b: Prisma.Decimal | null; gri_sell_c: Prisma.Decimal | null; gri_sell_d: Prisma.Decimal | null;
                                                  gri_src_doc_refno: string | null; grn_challan_no: string | null; grn_supplier_inv_no: string | null;
                                                  item_name: string; unit_name: string; item_default_tax_id: string | null; poi_disc_pct: Prisma.Decimal | null; poi_rate: Prisma.Decimal | null; poi_tax_id: string | null;
-                                                 sup_name: string | null; grn_vehicle_no: string | null; arm_name: string | null }[]>`
+                                                 sup_name: string | null; grn_vehicle_no: string | null; arm_name: string | null;
+                                                 grn_godown_id: string | null; gdl_name: string | null; grn_supervisor_id: string | null; emp_name: string | null }[]>`
       SELECT gri.gri_id, gri.gri_provisional_rate, gri.gri_mrp, gri.gri_sell_a, gri.gri_sell_b, gri.gri_sell_c, gri.gri_sell_d, po.po_refno AS gri_src_doc_refno, g.grn_challan_no, g.grn_supplier_inv_no,
              im.item_name_en AS item_name, u.unit_name, im.item_default_tax_id,
              poi.poi_disc_pct, poi.poi_rate, poi.poi_tax_id,
-             sp.sup_name, NULLIF(btrim(g.grn_vehicle_no), '') AS grn_vehicle_no, ar.arm_name
+             sp.sup_name, NULLIF(btrim(g.grn_vehicle_no), '') AS grn_vehicle_no, ar.arm_name,
+             g.grn_godown_id, gd.gdl_name, g.grn_supervisor_id, em.emp_name
         FROM purchase.pur_grn_item gri
         JOIN purchase.pur_grn g ON g.grn_id = gri.gri_grn_id AND g.grn_acc_year = gri.gri_acc_year
         LEFT JOIN purchase.suppliers sp ON sp.sup_id = g.grn_supplier_id
         LEFT JOIN sales.area_master ar ON ar.arm_id = g.grn_area_id
+        LEFT JOIN inventory.godown_locations gd ON gd.gdl_id = g.grn_godown_id
+        LEFT JOIN public.employee_master em ON em.emp_id = g.grn_supervisor_id AND NOT em.emp_is_deleted
         JOIN inventory.item_master im ON im.item_id = gri.gri_item_id
         JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = gri.gri_uom_id
         JOIN inventory.item_unit_master u ON u.unit_id = iuc.iuc_unit_id
@@ -1409,6 +1481,8 @@ export class PurchaseInvoiceService {
             ...grnOpenFigures(f),
             isUnknownSupplier: !!placeholder && sameId(f.grn_supplier_id, placeholder.id),
             vehicleNo: e?.grn_vehicle_no ?? null, areaName: e?.arm_name ?? null,
+            // batch B (additive): the GRN's godown, and its supervisor — the bill's Received by starts from him
+            godownId: e?.grn_godown_id ?? null, godownName: e?.gdl_name ?? null, supervisorId: e?.emp_name ? e.grn_supervisor_id : null, supervisorName: e?.emp_name ?? null,
           };
         }),
     );
@@ -1520,6 +1594,7 @@ export class PurchaseInvoiceService {
         allowPriceUpdate: (p.settings?.priceUpdate ?? 'NONE') !== 'NONE', priceUpdate: p.settings?.priceUpdate ?? 'NONE',
       } as Prisma.InputJsonValue,
       piRemarks: h.remarks ?? null,
+      ...(h.receivedById !== undefined ? { piReceivedBy: h.receivedById } : {}),   // B12: not sent = kept (a desktop that has no field yet), null = cleared
       // vehicle / driver ride in the transport object but live on the bill: omitted = kept; transport null = cleared
       ...(h.transport === null ? { piVehicleNo: null, piDriverName: null } : {}),
       ...(h.transport && isPresentField(h.transport, 'vehicleNo') ? { piVehicleNo: h.transport.vehicleNo?.trim() || null } : {}),
@@ -1548,14 +1623,14 @@ export class PurchaseInvoiceService {
              : po ? { piiSrcDocType: 'PURCHASE_ORDER', piiSrcDocId: po.po_id, piiSrcDocYear: po.poi_acc_year, piiSrcItemId: po.poi_id,
                       piiSrcDocLineNo: po.poi_line_no, piiSrcDocRefno: po.po_refno } : {}),
           piiItemId: l.itemId, piiUomId: l.uomId, piiBaseUomId: it.base_iuc_id, piiToBaseFactor: it.iuc_to_base_factor,
-          piiHsnCode: it.item_hsn_code, piiWeight: l.weight ?? null,
+          piiHsnCode: it.item_hsn_code, piiWeight: l.weight ?? null, piiSrcQty: p.info[i].srcQty, piiSrcRate: p.info[i].srcRate,
           piiBilledQty: D(l.billedQty), piiReceivedQty: l.grnItemId && l.receivedQty != null ? D(l.receivedQty) : D(l.billedQty).minus(D(l.damagedQty)).minus(o.shortQty), piiDamagedQty: D(l.damagedQty),   // a GRN line may have received more than billed (WS6)
           piiShortQty: o.pendingShortQty, piiAbsorbedShortQty: o.absorbedShortQty, piiFreeQty: D(l.freeQty),
           piiRate: D(l.rate), piiDiscPct: D(l.discPct), piiDiscPerQty: D(l.discPerQty), piiDiscAmt: o.discAmt,
           piiSchPct: D(l.schPct), piiSchPerQty: D(l.schPerQty), piiSchAmt: o.schAmt, piiExtraDiscAmt: o.extraDiscAmt,
           piiChrgBeforeTax: o.chrgBeforeTax, piiChrgAfterTax: o.chrgAfterTax,
           piiGrossAmt: o.gross, piiTaxableAmt: o.taxable, piiTaxId: l.taxId ?? null, piiGstPct: o.gstPct,
-          piiCgstAmt: o.cgst, piiSgstAmt: o.sgst, piiIgstAmt: o.igst, piiCessPct: D(l.cessPct), piiCessPerUnit: D(l.cessPerUnit), piiCessAmt: o.cess,
+          piiCgstAmt: o.cgst, piiSgstAmt: o.sgst, piiIgstAmt: o.igst, piiCessPct: D(p.info[i].cessPct), piiCessPerUnit: D(p.info[i].cessPerUnit), piiCessAmt: o.cess,
           piiTotalAmt: o.total, piiItcEligibleAmt: o.itcEligible, piiItcPendingAmt: o.itcPending, piiItcIneligibleAmt: o.itcIneligible,
           piiItcClass: o.itcClass, piiLandedCostWot: o.landedCostWot, piiMarkupAPct: l.markupAPct ?? null,
           piiMarkupBPct: l.markupBPct ?? null, piiMarkupCPct: l.markupCPct ?? null, piiMarkupDPct: l.markupDPct ?? null,
@@ -1677,6 +1752,9 @@ export class PurchaseInvoiceService {
     if (!diff.isZero() && policy.invAmountCheck !== 'WARN') {
       purRefuse(`Invoice amount ${pi.piInvoiceAmountPrinted.toFixed(2)} does not match the net payable ${pi.piNetPayable.toFixed(2)} (difference ${diff.toFixed(2)}).`, PUR.INVOICE_AMOUNT_MISMATCH, 'header.invoiceAmountPrinted');
     }
+    // B13: a bill of 0.00 in plain words, before anything is written (it was a 500 at the voucher)
+    const noValue = billNoValueIssue(pi.piNetPayable, pi.piOffbillCharges);
+    if (noValue) purRefuse(noValue.message, noValue.code, noValue.field);
     const lines = await tx.purInvoiceItem.findMany({ where: { piiPiId: piId, piiAccYear: accYear, piiIsDeleted: false }, orderBy: { piiLineNo: 'asc' } });
     const allocs = await tx.purItemAlloc.findMany({ where: { piaDocType: DOC_TYPE, piaDocId: piId, piaAccYear: accYear, piaIsDeleted: false }, orderBy: { piaRowNo: 'asc' } });
     // Pending GRNs PH-04 / PH-05 (review N4): the bill's GRN headers held FIRST — before any stock or price row is locked —
@@ -2209,11 +2287,13 @@ function breakupJson(rows: GstBreakupRow[]) {
     taxable: r.taxable.toFixed(2), cgst: r.cgst.toFixed(2), sgst: r.sgst.toFixed(2), igst: r.igst.toFixed(2), cess: r.cess.toFixed(2), total: r.total.toFixed(2),
   }));
 }
+/** A figure at its own decimals, 2 at least and 6 at most (as `decimals`). */
+const shown = (v: Prisma.Decimal) => v.toFixed(Math.max(2, Math.min(6, v.decimalPlaces())));
 function decimals(o: object): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(o)) {
     if (v === undefined) continue;
-    out[k] = v instanceof Prisma.Decimal ? v.toFixed(Math.max(2, Math.min(6, v.decimalPlaces()))) : v;
+    out[k] = v instanceof Prisma.Decimal ? shown(v) : v;
   }
   return out;
 }

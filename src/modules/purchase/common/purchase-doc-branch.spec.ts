@@ -118,7 +118,7 @@ const head = (r: { companyId: string; branchId: string }) => ({ companyId: r.com
 const kinds: [string, string, () => Harness][] = [
   ['Purchase Invoice (draft re-save)', 'PUR/2026-2027/D14/00001', () => {
     const db = fakeDb('purInvoice', { piId: DOC, piAccYear: YR, piStatus: 'DRAFT', piCompanyId: CO, piBranchId: BR, piRefno: 'PUR/2026-2027/D14/00001', piSlno: 1n, piDeviceId: DEV });
-    const svc = new PurchaseInvoiceService(db.prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, {} as never, noDates);
+    const svc = new PurchaseInvoiceService(db.prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, {} as never, noDates, {} as never);
     return { ...db, run: (r) => svc.save({ header: { ...head(r), piId: DOC, supplierId: 's', supplierInvNo: 'INV-1', supplierInvDate: '2026-12-16' }, lines: [], charges: [] } as never) };
   }],
   ['Purchase Order (draft re-save / confirm / amend)', 'PO/2026-2027/D14/00001', () => {
@@ -293,11 +293,12 @@ const Z = new Prisma.Decimal(0);
 const validateKinds: [string, string, () => ValidateHarness][] = [
   ['Purchase Invoice /invoices/validate', 'PUR/2026-2027/D14/00011', () => {
     const db = validateDb('purInvoice', { piCompanyId: CO, piBranchId: BR, piRefno: 'PUR/2026-2027/D14/00011' });
-    const svc = new PurchaseInvoiceService(db.prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, {} as never, noDates);
+    const svc = new PurchaseInvoiceService(db.prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, {} as never, noDates, {} as never);
     asyncStub(svc, 'saveDateRefusals', []);
-    asyncStub(svc, 'prepare', { grn: new Map(), placeholder: null });
+    asyncStub(svc, 'prepare', { grn: new Map(), placeholder: null, calc: {} });
     asyncStub(svc, 'collectIssues', { issues: [], checks: new Map() });
     stub(svc, 'calcPayload', { header: {}, lines: [], totals: {} });
+    asyncStub(svc, 'profitOf', null);   // batch B: the approximate profit, not what is judged here
     return { ...db, rest: 'totals',
              run: (r, isNew) => svc.preview({ header: { ...head(r), ...(isNew ? {} : { piId: DOC }), supplierId: 's', supplierInvNo: 'INV-1', supplierInvDate: '2026-12-16' }, lines: [], charges: [] } as never) as never };
   }],

@@ -796,6 +796,18 @@ export class SellingPriceBulkService {
     return costs.map((c) => (c.minPrice > 0 ? new Prisma.Decimal(c.minPrice) : null));
   }
 
+  /** Purchase Entry batch B (B8) — the item's Sell A in force here per row (the row currentMinPrices reads), null when the unit has no price. */
+  async currentSellA(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    branchId: string,
+    rows: ReadonlyArray<{ itemId: string; uomId: string; mrp: number | null }>,
+  ): Promise<(Prisma.Decimal | null)[]> {
+    if (!rows.length) return [];
+    const costs = await this.gateway.loadRowCosts(tx, rows.map((r) => ({ itemId: r.itemId, uomId: r.uomId, mrp: r.mrp, salePrice: null })), companyId, branchId);
+    return costs.map((c) => (c.prices && c.prices[0] > 0 ? new Prisma.Decimal(c.prices[0]) : null));
+  }
+
   /**
    * §5.4's toast, built from the same numbers the client can already see.
    *

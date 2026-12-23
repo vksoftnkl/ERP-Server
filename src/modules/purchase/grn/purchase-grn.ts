@@ -15,6 +15,7 @@ import { unreversedLedgerRow } from 'src/modules/stocks/stock-voucher/stock-vouc
 import { SellingPriceBulkService } from 'src/modules/stocks/selling-price-bulk/selling-price-bulk.service';
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { calcPurchase, type CalcChargeIn } from '../common/purchase-calc';
+import { keptFreeExcess } from '../order/purchase-order-free';
 import { PUR, purConflict, purConflictMany, purNotFound, purRefuse, purRefuseMany } from '../common/purchase.errors';
 import {
   allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, otherBranchRefusals, assertNoLiveReturns, payeeLedgers, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, loadUnits, unitNames, num2, postShadowStock, raiseBillRow, statusLog, stockRules,
@@ -258,6 +259,15 @@ export class PurchaseGrnService {
     // provisional rate for the bill; KEEP_FREE takes it as free goods (no value); RETURN = sent back at
     // the gate — it is not in Received, only recorded.
     const excessOf: Prisma.Decimal[] = [];
+    // batch B (22-12): the extra an earlier save of this GRN kept as free comes back inside Free — it stays marked as extra (keptFreeExcess)
+    const storedExtra = new Map<string, Prisma.Decimal>(), typedFree = new Map<string, Prisma.Decimal>();
+    if (h.grnId && dto.lines.some((l) => l.poItemId && l.excessAction === 'KEEP_FREE')) {
+      const rows = await db.$queryRaw<{ id: string; q: Prisma.Decimal; typed: Prisma.Decimal }[]>`
+        SELECT gri_src_item_id AS id, SUM(gri_excess_qty) AS q, SUM(GREATEST(gri_free_qty - gri_excess_qty, 0)) AS typed FROM purchase.pur_grn_item
+         WHERE gri_grn_id = ${h.grnId}::uuid AND gri_acc_year = ${h.accYear}::bpchar AND gri_src_doc_type = 'PURCHASE_ORDER' AND gri_excess_action = 'KEEP_FREE' AND NOT gri_is_deleted
+         GROUP BY 1`;
+      for (const r of rows) { storedExtra.set(r.id, D(r.q)); typedFree.set(r.id, D(r.typed)); }
+    }
     for (let i = 0; i < dto.lines.length; i++) {
       const l = dto.lines[i];
       let excess = ZERO;
@@ -272,7 +282,9 @@ export class PurchaseGrnService {
         if (excess.greaterThan(0)) problems.push({ field: `lines.${i}.receivedQty`, code: 'PUR_EXCESS_IN_RECEIVED',
           message: `Line ${l.lineNo}: ${excess.toString()} over the PO is still in Received — what goes back at the gate is not received (key it as Excess).` });
         excessOf.push(D(l.excessQty));
-      } else if (excess.greaterThan(0) && action === 'KEEP_FREE') {
+      } else if (action === 'KEEP_FREE' && (excess.greaterThan(0) || (l.poItemId && storedExtra.get(l.poItemId)?.greaterThan(0)))) {
+        const freeSent = D(l.freeQty), stored = (l.poItemId && storedExtra.get(l.poItemId)) || ZERO;
+        if (l.poItemId) storedExtra.set(l.poItemId, Prisma.Decimal.max(stored.minus(freeSent), ZERO));   // the PO line's next GRN line gets what is left
         // the excess becomes free goods: out of received, into free — on the line and its rows
         const take = Prisma.Decimal.min(excess, D(l.receivedQty));
         l.receivedQty = Number(D(l.receivedQty).minus(take));
@@ -283,8 +295,9 @@ export class PurchaseGrnService {
           const m = Prisma.Decimal.min(left, D(a.qty));
           a.qty = Number(D(a.qty).minus(m)); a.freeQty = Number(D(a.freeQty).plus(m)); left = left.minus(m);
         }
-        warnings.push({ field: `lines.${i}.receivedQty`, code: 'PUR_EXCESS_KEPT_FREE', message: `Line ${l.lineNo}: ${take.toString()} over the PO taken as free goods (no value).` });
-        excessOf.push(take);
+        const kept = keptFreeExcess(take, freeSent, stored, l.poItemId ? typedFree.get(l.poItemId) : null);
+        if (kept.greaterThan(0)) warnings.push({ field: `lines.${i}.receivedQty`, code: 'PUR_EXCESS_KEPT_FREE', message: `Line ${l.lineNo}: ${kept.toString()} over the PO taken as free goods (no value).` });
+        excessOf.push(kept);
       } else {
         if (excess.greaterThan(0)) warnings.push({ field: `lines.${i}.receivedQty`, code: 'PUR_EXCESS_HELD',
           message: `Line ${l.lineNo}: ${excess.toString()} over the PO — received at the provisional rate; the bill must cover it.` });

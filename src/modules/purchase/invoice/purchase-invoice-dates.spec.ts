@@ -52,7 +52,7 @@ function harness(over: Partial<World> = {}, findFirst: unknown = null) {
   const prisma = { ...tx, $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)) };
   const clock = { settings: jest.fn(async () => ({ check: 'OFF', limitMinutes: 10 })), readServerClock: jest.fn() };
   const svc = new PurchaseInvoiceService(prisma as never, { getUserId: () => USER } as never, {} as never, {} as never, {} as never, {} as never, {} as never,
-                                         new TxnDateService(clock as unknown as ClockService));
+                                         new TxnDateService(clock as unknown as ClockService), {} as never);
   return { svc, q, scopes, tx };
 }
 const dto = (h: Record<string, unknown> = {}, lines: Record<string, unknown>[] = [{}]) => ({

@@ -374,6 +374,8 @@ model PurInvoice {
   piDriverName           String?          @db.VarChar(100) @map("pi_driver_name")
   /// GST Bill (3.0 purchases.real_purchase), ticked on a new bill: false = the supplier's bill carries no GST — every line 0 %, no input tax; posts and reports like any purchase (20261221140000).
   piIsGstBill            Boolean          @default(true) @map("pi_is_gst_bill")
+  /// Received by: employee_master.emp_id (fk_pi_received_by, DB-only FK); null = not given (20261222200000).
+  piReceivedBy           String?          @db.Uuid @map("pi_received_by")
   purAgent               PurAgent?        @relation(fields: [piAgentId], references: [pagId], onDelete: Restrict, map: "fk_pi_agent")
   purInvoiceItem         PurInvoiceItem[]
 

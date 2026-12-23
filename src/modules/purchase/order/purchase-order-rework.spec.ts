@@ -183,12 +183,12 @@ describe('PurchaseOrderService (Prisma mocked)', () => {
   it('pending-lines: the six new keys are in the SELECT; pendingQty keeps its expression; rows with nothing pending dropped', async () => {
     queryRaw.mockResolvedValueOnce([{ poiId: 'a', pendingQty: D(4) }, { poiId: 'b', pendingQty: D(0) }]);
     const rows = await service.pendingLines({ companyId: 'c', branchId: 'b', supplierId: 's' });
-    expect(rows).toEqual([{ poiId: 'a', pendingQty: D(4) }]);
+    expect(rows).toEqual([{ poiId: 'a', pendingQty: D(4), freeQty: D(0), receivedFreeQty: D(0), pendingFreeQty: D(0) }]);
     const sql = sqlOf(queryRaw.mock.calls[0]);
     for (const k of ['po.po_expected_date AS "expectedDate"', 'ROUND(uq.q / NULLIF(poi.poi_to_base_factor, 0), 6) AS "receivedQty"', 'poi.poi_short_closed_qty AS "shortClosedQty"',
                      'poi.poi_gst_pct AS "gstPct"', '* poi.poi_total_amt / NULLIF(poi.poi_qty, 0), 2) AS "pendingValue"', 'po.po_net_amt AS "poNetAmt"',
                      'poi.poi_qty - uq.q / NULLIF(poi.poi_to_base_factor, 0) - poi.poi_short_closed_qty AS "pendingQty"',
-                     'CROSS JOIN LATERAL (SELECT COALESCE(SUM(used.q), 0) AS q FROM used WHERE used.id = poi.poi_id) uq'])
+                     'CROSS JOIN LATERAL (SELECT COALESCE(SUM(used.q), 0) AS q, COALESCE(SUM(used.free), 0) AS free, COALESCE(SUM(used.before), 0) AS before FROM used WHERE used.id = poi.poi_id) uq'])
       expect(sql).toContain(k);
   });
 

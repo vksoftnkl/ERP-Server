@@ -129,10 +129,10 @@ describe('purchase saves: a number clash is a 409', () => {
   const header = { companyId: CO, branchId: BR, accYear: YR, deviceId: DEV, docDate: '2026-12-16', post: false };
 
   const saves: [string, (prisma: unknown) => Promise<unknown>][] = [
-    ['Purchase Invoice save', (prisma) => new PurchaseInvoiceService(prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never)
+    ['Purchase Invoice save', (prisma) => new PurchaseInvoiceService(prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never)
       .save({ header, lines: [], charges: [] } as never)],
     ['Purchase Invoice post (its debit note draws a PRN number)', (prisma) =>
-      new PurchaseInvoiceService(prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never).post('pi', YR)],
+      new PurchaseInvoiceService(prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never).post('pi', YR)],
     ['Purchase Order save', (prisma) => new PurchaseOrderService(prisma as never, ctx, {} as never, {} as never)
       .save({ header, lines: [] } as never)],
     ['GRN save', (prisma) => new PurchaseGrnService(prisma as never, ctx, {} as never, {} as never, {} as never, {} as never, {} as never)

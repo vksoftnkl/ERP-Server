@@ -162,7 +162,8 @@ export class TxnAdjacentService {
     // Both from a closed set the DTO validated; nothing else can reach them.
     const comparison = Prisma.raw(isPrev ? '<' : '>');
     const order = Prisma.raw(isPrev ? 'DESC' : 'ASC');
-    const key = walkKey(spec, 'h');
+    // An empty screen may ask for the document entered last, whatever its date; the walk from a document keeps its own order.
+    const key = !q.docId && q.startBy === 'entry' ? [h(spec.createdOn), h(spec.id)] : walkKey(spec, 'h');
     // The walk key of the document on screen, read in SQL so neither the date
     // nor the microseconds of created_on round-trip through a JS Date. No
     // document → no bound: the first row in walk order is the answer.

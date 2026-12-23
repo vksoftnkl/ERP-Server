@@ -131,6 +131,10 @@ export class PurchaseInvoiceLineDto {
   @ApiPropertyOptional({ type: Number, nullable: true, description: "P9: the line's MSP (minimum selling price), as typed. Saved on the line (pii_min_price) only when sent; omitted = NULL on the line, and /validate shows the item's current minimum at this branch (minPrice). On Post, under the same price policy as Sell A–D, a saved MSP is written to item_price_master.ipm_min_price when it differs (0 = no minimum); NULL leaves it alone. Re-send a draft's piiMinPrice on re-save." })
   @IsOptional() @IsNumber() @Min(0) minPrice?: number | null;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(250) remarks?: string;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'The PO / GRN qty the line was brought in with. Accepted so a screen can send back what it holds; the server works its own for a GRN / PO line (pii_src_qty) and keeps none for a direct line.' })
+  @IsOptional() @IsNumber() srcQty?: number | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'The PO / GRN rate — as srcQty (pii_src_rate).' })
+  @IsOptional() @IsNumber() srcRate?: number | null;
   @ApiPropertyOptional({ type: [PurchaseAllocDto] })
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => PurchaseAllocDto)
   allocs?: PurchaseAllocDto[];
@@ -205,6 +209,8 @@ export class PurchaseInvoiceHeaderDto {
   @ApiPropertyOptional({ description: 'Save and post in one transaction.' }) @IsOptional() @IsBoolean() post?: boolean;
   @ApiPropertyOptional({ default: true, description: "PI item card prices (plan 2026-12-21 §3.4) — 3.0's GST Bill tick. false = the supplier's bill carries no GST: every line and on-bill charge at 0 % GST / cess, no tax id, no input GST, reverse charge off. A COMPOSITION / UNREGISTERED supplier's bill is saved false whatever is sent; a sister-sale bill cannot be false (PUR_GST_BILL_LOCKED)." })
   @IsOptional() @IsBoolean() gstBill?: boolean;
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'Received by — an employee (public.employee_master.emp_id), else 422 PUR_RECEIVED_BY_NOT_FOUND. Omitted on a re-save = the saved one is kept; null = cleared.' })
+  @IsOptional() @IsUUID() receivedById?: string | null;
 }
 
 export class SavePurchaseInvoiceDto {

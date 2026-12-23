@@ -49,6 +49,11 @@ export const PUR = {
   GRN_DELETE_NOT_DRAFT: 'PUR_GRN_DELETE_NOT_DRAFT',
   /** 422 header.areaId — GRN-12: the area is not in sales.area_master, or deleted / inactive (Error_Messages.json 2026-12-02.2). */
   AREA_NOT_FOUND: 'PUR_AREA_NOT_FOUND',
+  // Purchase Entry batch B (purchase/issue-list-2026-12-22/plan-purchase-entry-batch-b.md §4; wording rows from migration 20261222200000)
+  /** 422 header.receivedById — a bill's Received by is not an employee (or a deleted one). */
+  RECEIVED_BY_NOT_FOUND: 'PUR_RECEIVED_BY_NOT_FOUND',
+  /** 422 lines, at Post — the whole bill comes to 0.00 (net payable + own charges); a draft lists it in refusals[]. */
+  BILL_NO_VALUE: 'PUR_BILL_NO_VALUE',
   // Pending GRNs + the placeholder supplier (purchase/mockup-grn-pending-v3-2026-12-02.md §4.3–4.4; Error_Messages.json 2026-12-02.4)
   /** 422 — the placeholder ("SUPPLIER NOT KNOWN", purchase.grn_unknown_supplier_id) named on a money document: a bill's
    *  header.supplierId, a PO, a return, a Shortage Receipt / SUPPLIER_CN close, a payment, a voucher leg / party, an opening balance (N4). */

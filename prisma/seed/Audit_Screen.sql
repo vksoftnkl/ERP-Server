@@ -1221,6 +1221,15 @@ FROM stock.stock_reason_master;$seed$)
     ,(171, 'Stock Conversion'           , 'transaction', 'INVENTORY', true, NULL, NULL)
 ON CONFLICT (screen_id) DO NOTHING;
 
+-- 172 by name as well: the server finds this screen by its name and makes it on the first save
+-- of a purchase bill, so a shop may have it under another id. A second row of the name would
+-- hide the revisions kept under the first.
+INSERT INTO audit.audit_screen
+    (screen_id, screen_name, screen_type, screen_module, screen_status, screen_created_by, screen_audit_sql)
+SELECT 172, 'purchase invoice', 'transaction', 'PURCHASE', true, NULL, NULL
+ WHERE NOT EXISTS (SELECT 1 FROM audit.audit_screen s WHERE s.screen_name = 'purchase invoice')
+ON CONFLICT (screen_id) DO NOTHING;
+
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from
 -- the UI does not collide with one of them.
 SELECT setval(
