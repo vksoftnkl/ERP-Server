@@ -49,7 +49,7 @@ export class PurchaseInvoiceController {
   async post(@Body() dto: PostPurchaseInvoiceDto) {
     await this.right('post', 'post a purchase invoice');
     if (dto.overrideWarnings) await this.right('override', 'post a purchase invoice past its warnings');
-    const data = await this.service.post(dto.piId, dto.accYear, { override: !!dto.overrideWarnings, reason: dto.overrideReason ?? null });
+    const data = await this.service.post(dto.piId, dto.accYear, { override: !!dto.overrideWarnings, reason: dto.overrideReason ?? null, billRead: dto.billRead });
     return { success: true, message: `Purchase ${data.header.piRefno} posted`, data };
   }
 

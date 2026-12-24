@@ -42,6 +42,11 @@ export interface OrderLineQty {
   docId: string;
   lineNo: number;
   baseQty: Prisma.Decimal;
+  /**
+   * The line was DELETED from the order and not keyed again: its item. What the bill gives back
+   * is recorded, nothing is held again (consume).
+   */
+  droppedItemId?: string;
 }
 
 /**
@@ -52,12 +57,12 @@ export interface OrderLineQty {
 export function netOrderLineMoves(entries: OrderLineQty[]): OrderLineQty[] {
   const byLine = new Map<string, OrderLineQty>();
   for (const e of entries) {
-    const key = `${e.docId}|${e.lineNo}`;
+    const key = `${e.docId}|${e.lineNo}|${e.droppedItemId ?? ''}`;
     const seen = byLine.get(key);
     if (seen) {
       seen.baseQty = seen.baseQty.plus(e.baseQty);
     } else {
-      byLine.set(key, { docId: e.docId, lineNo: e.lineNo, baseQty: e.baseQty });
+      byLine.set(key, { ...e });
     }
   }
   return [...byLine.values()].filter((m) => !m.baseQty.toDecimalPlaces(4).isZero());
@@ -184,10 +189,10 @@ export class StockReservationService {
     return { reserved, warnings };
   }
 
-  /** Cancel: every open reservation of the document is released. */
+  /** Cancel: every open reservation of the document (of its one line, with `lineNo`) is released. */
   async release(
     tx: Prisma.TransactionClient,
-    doc: { docType: string; docId: string },
+    doc: { docType: string; docId: string; lineNo?: number },
     reason: string,
     actor: string,
     now: Date,
@@ -197,7 +202,8 @@ export class StockReservationService {
          SET srv_released_qty = srv_reserved_qty - srv_consumed_qty, srv_status = 'RELEASED',
              srv_closed_on = ${now}, srv_close_reason = ${reason}, srv_modified_on = ${now}, srv_modified_by = ${actor}
        WHERE srv_src_doc_type = ${doc.docType} AND srv_src_doc_id = ${doc.docId}::uuid
-         AND srv_status IN ('OPEN', 'PARTIAL') AND srv_is_deleted = false`;
+         AND srv_status IN ('OPEN', 'PARTIAL') AND srv_is_deleted = false
+         AND (${doc.lineNo ?? null}::int IS NULL OR srv_line_no = ${doc.lineNo ?? null}::int)`;
     if (released > 0) {
       await refreshReserved(tx, reservationHoldingsOf(doc.docType, doc.docId), actor, now);
     }
@@ -233,12 +239,16 @@ export class StockReservationService {
    * kept), so its consumed figure follows the bill and no hold comes back
    * (user, 2026-11-11).
    *
+   * A DELETED order line (`droppedItemId`, 23-12-2026): its number may be another
+   * line's by now, so only settled rows of its own item are read; what comes back
+   * is recorded on them and never held again, not even by a live row of the key.
+   *
    * srv_open_qty (generated) and sbl_reserved_qty (refreshReserved) are never
    * written here.
    */
   async consume(
     tx: Prisma.TransactionClient,
-    order: { docId: string; lineNo: number },
+    order: { docId: string; lineNo: number; droppedItemId?: string },
     baseQty: number | Prisma.Decimal,
     actor: string,
     now: Date,
@@ -248,6 +258,10 @@ export class StockReservationService {
       return;
     }
     const giveBack = left.isNegative();
+    const dropped = order.droppedItemId ?? null;
+    if (dropped && !giveBack) {
+      return;
+    }
     const found = await tx.$queryRaw<ConsumeRow[]>`
       SELECT r.srv_id, r.srv_acc_year, r.srv_src_module, r.srv_lot_id, r.srv_godown_id, r.srv_bucket,
              r.srv_status, r.srv_reserved_qty, r.srv_consumed_qty, r.srv_released_qty
@@ -257,6 +271,8 @@ export class StockReservationService {
          AND r.srv_is_deleted = false
          AND (r.srv_status IN ('OPEN', 'PARTIAL', 'CONSUMED')
               OR (${giveBack}::boolean AND r.srv_status = 'RELEASED' AND r.srv_consumed_qty > 0))
+         AND (${dropped}::uuid IS NULL
+              OR (r.srv_item_id = ${dropped}::uuid AND r.srv_status IN ('CONSUMED', 'RELEASED')))
        ORDER BY (r.srv_status = 'RELEASED'), l.slt_expiry_date NULLS LAST, r.srv_reserved_on
        FOR UPDATE OF r`;
     // Every row of the line is held here with its figures as they are AFTER
@@ -296,14 +312,14 @@ export class StockReservationService {
         continue;
       }
       const give = Prisma.Decimal.min(r.consumed, left.negated());
-      const live = LIVE.has(r.status) ? undefined : liveOn(r);
+      const live = dropped || LIVE.has(r.status) ? undefined : liveOn(r);
       if (live) {
         left = left.plus(give);
         await this.releaseGiveBack(tx, r, give, HANDED_OVER_REASON, actor, now);
         await this.holdMore(tx, live, give, actor, now);
         continue;
       }
-      if (r.status === 'RELEASED') {
+      if (dropped || r.status === 'RELEASED') {
         // Released by an amend, a desk close or a cancel, and no live hold on
         // its lot now: the hold does not come back (user, 2026-11-11), but the
         // record follows the bill, so consumed − give and released + give.
@@ -321,10 +337,33 @@ export class StockReservationService {
   }
 
   /**
+   * An order save numbered lines afresh: their settled rows (CONSUMED / RELEASED; the save has
+   * just released the live ones) take the line's new number. One statement, so two lines may
+   * swap. By item too: the number alone could name a line deleted before.
+   */
+  async renumberLines(
+    tx: Prisma.TransactionClient,
+    soId: string,
+    moves: readonly { from: number; to: number; itemId: string }[],
+    actor: string,
+    now: Date,
+  ): Promise<void> {
+    await tx.$executeRaw`
+      UPDATE stock.stock_reservation r
+         SET srv_line_no = m.to_no, srv_modified_on = ${now}, srv_modified_by = ${actor}
+        FROM unnest(${moves.map((m) => m.from)}::int[], ${moves.map((m) => m.to)}::int[],
+                    ${moves.map((m) => m.itemId)}::uuid[]) AS m(from_no, to_no, item_id)
+       WHERE r.srv_src_doc_type = 'SALES_ORDER' AND r.srv_src_doc_id = ${soId}::uuid
+         AND r.srv_line_no = m.from_no AND r.srv_item_id = m.item_id
+         AND r.srv_status IN ('CONSUMED', 'RELEASED') AND r.srv_is_deleted = false`;
+  }
+
+  /**
    * User 2026-11-17 — what an order line's reservations have CONSUMED is
    * re-derived from the documents that drew the line, never incremented:
    *   Σ POSTED bill lines taken straight from it (bill qty × factor, as a
-   *     bill's own consume counts it; by order id + line no, or by the line id)
+   *     bill's own consume counts it; by the line id, else by order id + line no,
+   *     as orderLineOf reads it: a deleted line keyed again is that line)
    * + Σ POSTED challan lines taken from it (dc qty × factor)
    * − Σ POSTED DC-return lines of those challan lines (return qty × factor),
    * in base units. The difference to what the line's rows hold as consumed
@@ -355,10 +394,18 @@ export class StockReservationService {
              COALESCE((SELECT SUM(b.sbi_bill_qty * COALESCE(NULLIF(b.sbi_to_base_factor, 0), 1))
                          FROM sales.sale_bill_item b
                          JOIN sales.sale_bill bh ON bh.sb_id = b.sbi_bill_id AND bh.sb_acc_year = b.sbi_acc_year
+                         LEFT JOIN sales.sale_order_item x
+                                ON x.soi_id = b.sbi_src_item_id AND x.soi_order_id = o.soi_order_id
                         WHERE b.sbi_src_doc_type = 'SALES_ORDER' AND b.sbi_is_deleted = false
                           AND bh.sb_is_deleted = false AND bh.sb_status = 'POSTED'
-                          AND ((b.sbi_src_doc_id = o.soi_order_id AND b.sbi_src_doc_line_no = o.soi_line_no)
-                               OR b.sbi_src_doc_id = o.soi_id)), 0)
+                          AND b.sbi_src_doc_id IN (o.soi_order_id, o.soi_id)
+                          AND CASE
+                                WHEN x.soi_id = o.soi_id OR b.sbi_src_doc_id = o.soi_id THEN true
+                                WHEN x.soi_id IS NOT NULL
+                                  THEN x.soi_is_deleted AND x.soi_line_no = o.soi_line_no
+                                       AND x.soi_item_id = o.soi_item_id
+                                       AND x.soi_item_unit_id = o.soi_item_unit_id
+                                ELSE b.sbi_src_doc_line_no = o.soi_line_no END), 0)
            + COALESCE((SELECT SUM(d.sdi_dc_qty * COALESCE(NULLIF(d.sdi_to_base_factor, 0), 1))
                          FROM sales.sale_dc_item d
                          JOIN sales.sale_dc h ON h.sdc_id = d.sdi_dc_id AND h.sdc_acc_year = d.sdi_acc_year

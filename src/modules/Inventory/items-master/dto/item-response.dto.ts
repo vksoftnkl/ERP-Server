@@ -102,6 +102,16 @@ export class ItemPayloadDto {
   item_scrap_rate!: number | null;
   @ApiProperty({ nullable: true, type: String, format: 'uuid' })
   item_scrap_of_item_id!: string | null;
+  // Count with weight (meat shop step 1). Always answered by /items get and save; optional
+  // here because GET /item-price-details answers this shape without them.
+  @ApiPropertyOptional({ description: 'Count with weight: entered by count AND by kg (live birds).' })
+  item_count_with_weight?: boolean;
+  @ApiPropertyOptional({ nullable: true, type: String, format: 'uuid', description: 'The unit of the count; null while not ticked.' })
+  item_count_unit_id?: string | null;
+  @ApiPropertyOptional({ nullable: true, type: Number, description: 'Kg per 1 count unit, "from"; null = no limit.' })
+  item_count_min_kg?: number | null;
+  @ApiPropertyOptional({ nullable: true, type: Number, description: 'Kg per 1 count unit, "to"; null = no limit.' })
+  item_count_max_kg?: number | null;
   @ApiProperty()
   item_allow_loyalty!: boolean;
   @ApiProperty()
@@ -243,6 +253,12 @@ export class ItemPayloadDto {
     description: 'Kit phase 1 A: the name of item_scrap_of_item_id (composite get and save).',
   })
   item_scrap_of_item_name?: string | null;
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: 'Meat shop step 1: the unit name of item_count_unit_id (GET /items/get; the save answer does not resolve names).',
+  })
+  item_count_unit_name?: string | null;
   @ApiPropertyOptional({
     type: Boolean,
     description:

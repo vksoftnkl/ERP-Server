@@ -778,7 +778,8 @@ export class BillService {
       // POSTED bills count, so this is a no-op unless something was wrong.
       await this.saleOrderService.syncOrderFulfilment(
         tx,
-        { refs: [...this.toOrderHeaderRefs(existing), ...this.toOrderLineRefs(items)] },
+        // Held: a draft whose order (or its line) was deleted since is still deleted.
+        { refs: this.orderRefsOf(existing, items, true) },
         actor,
         now,
       );
@@ -998,7 +999,7 @@ export class BillService {
     // recompute is idempotent and keeps the refs validated.
     await this.saleOrderService.syncOrderFulfilment(
       tx,
-      { refs: [...this.toOrderHeaderRefs(created), ...this.toOrderLineRefs(items)] },
+      { refs: this.draftOrderRefsOf(created, items) },
       createdBy,
       now,
     );
@@ -1173,10 +1174,10 @@ export class BillService {
       tx,
       {
         refs: [
-          ...this.toOrderHeaderRefs(existing),
-          ...this.toOrderHeaderRefs(updated),
-          ...this.toOrderLineRefs(priorItems),
-          ...this.toOrderLineRefs(items),
+          // Held first: what the bill named before may be gone from the order; it is
+          // given back, or kept as it was, and never refused here (the post judges it).
+          ...this.orderRefsOf(existing, priorItems, true),
+          ...this.draftOrderRefsOf(updated, items),
         ],
       },
       modifiedBy,
@@ -1998,9 +1999,17 @@ export class BillService {
   // sbi_src_doc_year is CHAR(9) and comes back space-padded when a client sends
   // it short, so it is trimmed before being used as half of an order's primary
   // key.
-  /** Every order reference this bill makes — header and lines — for the fulfilment recompute. */
-  orderRefsOf(bill: SaleBill, items: SaleBillItem[]): SaleOrderLineRef[] {
-    return [...this.toOrderHeaderRefs(bill), ...this.toOrderLineRefs(items)];
+  /**
+   * Every order reference this bill makes — header and lines — for the fulfilment recompute.
+   * `held`: the bill already had them (a cancel, or the bill as it was before this save).
+   */
+  orderRefsOf(bill: SaleBill, items: SaleBillItem[], held = false): SaleOrderLineRef[] {
+    const refs = [...this.toOrderHeaderRefs(bill), ...this.toOrderLineRefs(items)];
+    return held ? refs.map((ref) => ({ ...ref, held })) : refs;
+  }
+  /** The same for a save: the bill is a DRAFT until its post, which judges a line the order dropped. */
+  private draftOrderRefsOf(bill: SaleBill, items: SaleBillItem[]): SaleOrderLineRef[] {
+    return this.orderRefsOf(bill, items).map((ref) => ({ ...ref, draft: true }));
   }
   private toOrderLineRefs(items: SaleBillItem[]): SaleOrderLineRef[] {
     const refs: SaleOrderLineRef[] = [];
@@ -2021,6 +2030,7 @@ export class BillService {
         srcDocId: item.sbiSrcDocId,
         srcAccYear: item.sbiSrcDocYear.trim(),
         soLineNo: item.sbiSrcDocLineNo,
+        soiId: item.sbiSrcItemId,
         fields: BILL_ITEM_SRC_DOC_FIELDS,
       });
     }

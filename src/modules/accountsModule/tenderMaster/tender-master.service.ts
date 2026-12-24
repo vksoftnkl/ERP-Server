@@ -173,12 +173,23 @@ export class TenderMasterService {
     return this.createTender(saveTenderMasterDto);
   }
 
-  // Every active tender in one shot — no paging, filtering or search, so the
-  // caller gets the whole set the way a POS tender strip needs it.
+  // The working company's live tenders in one shot — no paging or search, the way a POS tender
+  // strip needs it. A tender tied to a branch shows only in that branch (the same rule as the
+  // mobile receipt); a login working in no branch sees them all. A user bound to no company (some
+  // cashiers) works in the company of the counter they logged in at. Neither known: no tenders,
+  // never another company's.
   async list(): Promise<TenderMasterPayload[]> {
+    const branchId = this.requestContextService.getWorkBranchId();
+    const companyId =
+      this.requestContextService.getCompanyId() ?? (await this.companyOfBranch(branchId));
+    if (!companyId) {
+      return [];
+    }
     const records = await this.prisma.accTenderMaster.findMany({
       where: {
+        tndCompanyId: companyId,
         tndIsDeleted: false,
+        ...(branchId ? { OR: [{ tndBranchId: null }, { tndBranchId: branchId }] } : {}),
       },
       include: TENDER_MASTER_NAME_INCLUDE,
       // Mirrors the POS tender strip: configured position first, then name for
@@ -187,6 +198,17 @@ export class TenderMasterService {
     });
 
     return records.map((record) => this.toPayload(record));
+  }
+
+  private async companyOfBranch(brId: string | null): Promise<string | null> {
+    if (!brId) {
+      return null;
+    }
+    const branch = await this.prisma.branchMaster.findUnique({
+      where: { brId },
+      select: { brCompId: true },
+    });
+    return branch?.brCompId ?? null;
   }
 
   async getById(tndId: string): Promise<TenderMasterPayload> {

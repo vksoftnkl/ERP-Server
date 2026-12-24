@@ -109,6 +109,18 @@ export type SaleOrderLineRef = {
   // belongs to.
   srcAccYear: string;
   soLineNo: number | null;
+  // The order LINE's own id beside an order id in srcDocId (a bill line's
+  // sbi_src_item_id). Read before the line number, which moves when the order's
+  // lines are numbered afresh.
+  soiId?: string | null;
+  // The document already HELD this reference (a cancel, the lines an amend or a
+  // draft edit had before): it is settled even when the order line, or the whole
+  // order, has been deleted since, instead of being refused. A reference the
+  // document makes now needs a live line; one that repeats a held one is held.
+  held?: boolean;
+  // A DRAFT makes it: nothing is drawn, so a line (by its id) that the order has
+  // deleted is passed over. The post judges it (422 SALES_ORDER_LINE_OVER).
+  draft?: boolean;
   // The columns THIS reference was read out of, so a rejection names the field
   // the client actually sent — sbSrcDocId for a header reference, sbiSrcDocId
   // for a line one.

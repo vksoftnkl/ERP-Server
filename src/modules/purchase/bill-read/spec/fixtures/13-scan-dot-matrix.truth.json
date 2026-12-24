@@ -1,0 +1,133 @@
+{
+ "file": "13-scan-dot-matrix",
+ "made_up": true,
+ "supplier": "DEMO AGENCIES",
+ "gstin": "33AAAAA0013A1Z4",
+ "bill_no": "DA-1193",
+ "date_printed": "16/12/2026",
+ "taxable": "55,258.04",
+ "tax": "8,251.92",
+ "round_off": "0.04",
+ "total": "63,510.00",
+ "rate_includes_tax": false,
+ "columns": [
+  "sl",
+  "name",
+  "hsn",
+  "qty",
+  "unit",
+  "rate",
+  "gst",
+  "amount"
+ ],
+ "lines": [
+  {
+   "sl": "1",
+   "name": "DAILY CHOICE FILTERED COCONUT OIL 2 L",
+   "hsn": "151219",
+   "qty": "48",
+   "unit": "PKT",
+   "rate": "148.23",
+   "gst": "5",
+   "amount": "7,115.04",
+   "name_first_line": "DAILY CHOICE FILTERED COCONUT OIL 2 L",
+   "page": 1
+  },
+  {
+   "sl": "2",
+   "name": "HARVEST EVERYDAY SONA MASOORI RICE 10 KG",
+   "hsn": "100630",
+   "qty": "36",
+   "unit": "PCS",
+   "rate": "116.94",
+   "gst": "5",
+   "amount": "4,209.84",
+   "name_first_line": "HARVEST EVERYDAY SONA MASOORI RICE 10 KG",
+   "page": 1
+  },
+  {
+   "sl": "3",
+   "name": "CANDY HOUSE NUTTY TOFFEE 50 G",
+   "hsn": "180690",
+   "qty": "24",
+   "unit": "PKT",
+   "rate": "241.63",
+   "gst": "18",
+   "amount": "5,799.12",
+   "name_first_line": "CANDY HOUSE NUTTY TOFFEE 50 G",
+   "page": 1
+  },
+  {
+   "sl": "4",
+   "name": "CRISPY TREAT SALTED MURUKKU 200 G",
+   "hsn": "210690",
+   "qty": "100",
+   "unit": "PKT",
+   "rate": "33.40",
+   "gst": "12",
+   "amount": "3,340.00",
+   "name_first_line": "CRISPY TREAT SALTED MURUKKU 200 G",
+   "page": 1
+  },
+  {
+   "sl": "5",
+   "name": "FRESH SIP CLSC ENERGY DRINK 500 ML",
+   "hsn": "220210",
+   "qty": "20",
+   "unit": "NOS",
+   "rate": "232.47",
+   "gst": "18",
+   "amount": "4,649.40",
+   "name_first_line": "FRESH SIP CLSC ENERGY DRINK 500 ML",
+   "page": 1
+  },
+  {
+   "sl": "6",
+   "name": "SWEET BITE SUGAR FREE DIGESTIVE BISCUIT 75 G",
+   "hsn": "190531",
+   "qty": "20",
+   "unit": "NOS",
+   "rate": "515.09",
+   "gst": "18",
+   "amount": "10,301.80",
+   "name_first_line": "SWEET BITE SUGAR FREE DIGESTIVE BISCUIT 75 G",
+   "page": 1
+  },
+  {
+   "sl": "7",
+   "name": "TINY CARE SMALL BABY DIAPERS 20 PCS",
+   "hsn": "961900",
+   "qty": "10",
+   "unit": "PKT",
+   "rate": "36.48",
+   "gst": "12",
+   "amount": "364.80",
+   "name_first_line": "TINY CARE SMALL BABY DIAPERS 20 PCS",
+   "page": 1
+  },
+  {
+   "sl": "8",
+   "name": "HEALTH HARVEST HIGH FIBRE MILLET FLAKES 1 KG",
+   "hsn": "190410",
+   "qty": "6",
+   "unit": "PKT",
+   "rate": "208.12",
+   "gst": "18",
+   "amount": "1,248.72",
+   "name_first_line": "HEALTH HARVEST HIGH FIBRE MILLET FLAKES 1 KG",
+   "page": 1
+  },
+  {
+   "sl": "9",
+   "name": "DAILY CHOICE CLSC PARATHA 750 G",
+   "hsn": "210690",
+   "qty": "36",
+   "unit": "PKT",
+   "rate": "506.37",
+   "gst": "18",
+   "amount": "18,229.32",
+   "name_first_line": "DAILY CHOICE CLSC PARATHA 750 G",
+   "page": 1
+  }
+ ]
+}

@@ -35,6 +35,91 @@ model PurSupplierItem {
   @@schema("purchase")
 }
 
+/// Read bill (Purchase Entry OCR, 20261223130000_purchase_bill_read): the layout taught once
+/// for a supplier's bill, menu 318. ONE row per company + supplier + kind: pblId = uuid v5 over
+/// `company|supplier|kind` (the PurSupplierItem way), a save is an upsert with pblVersion + 1.
+/// DB-only: ck_pbl_kind (PDF | SCAN), ck_pbl_version, ck_pbl_layout (a json object),
+/// fk_pbl_supplier, the partial indexes ix_pbl_supplier and ix_sync_pending_pur_bill_layout.
+model PurBillLayout {
+  pblId         String    @id(map: "pk_pur_bill_layout") @db.Uuid @map("pbl_id")
+  pblCompanyId  String    @db.Uuid @map("pbl_company_id")
+  pblSupplierId String    @db.Uuid @map("pbl_supplier_id")
+  /// PDF | SCAN
+  pblKind       String    @db.VarChar(4) @map("pbl_kind")
+  pblVersion    Int       @default(1) @db.SmallInt @map("pbl_version")
+  /// The Layout object of purchase/bill-read/parse
+  pblLayout     Json      @map("pbl_layout")
+  pblIsActive   Boolean   @default(true) @map("pbl_is_active")
+  pblIsDeleted  Boolean   @default(false) @map("pbl_is_deleted")
+  pblSyncDate   DateTime? @db.Timestamptz(6) @map("pbl_sync_date")
+  pblCreatedOn  DateTime  @default(now()) @db.Timestamptz(6) @map("pbl_created_on")
+  pblCreatedBy  String    @db.VarChar(50) @map("pbl_created_by")
+  pblModifiedOn DateTime? @db.Timestamptz(6) @map("pbl_modified_on")
+  pblModifiedBy String?   @db.VarChar(50) @map("pbl_modified_by")
+
+  @@map("pur_bill_layout")
+  @@schema("purchase")
+}
+
+/// Read bill: the name a supplier prints for our item, learned when a read bill is posted.
+/// ONE row per company + supplier + psnNameNorm: psnId = uuid v5 over
+/// `company|supplier|name_norm`. DB-only: ck_psn_name_norm, ck_psn_times_used, fk_psn_supplier,
+/// fk_psn_item, fk_psn_uom (item_unit_conversion), the partial indexes ix_psn_supplier,
+/// ix_psn_item and ix_sync_pending_pur_supplier_item_name.
+model PurSupplierItemName {
+  psnId          String    @id(map: "pk_pur_supplier_item_name") @db.Uuid @map("psn_id")
+  psnCompanyId   String    @db.Uuid @map("psn_company_id")
+  psnSupplierId  String    @db.Uuid @map("psn_supplier_id")
+  psnNameNorm    String    @db.VarChar(300) @map("psn_name_norm")
+  psnNamePrinted String    @db.VarChar(300) @map("psn_name_printed")
+  psnItemId      String    @db.Uuid @map("psn_item_id")
+  psnUomId       String?   @db.Uuid @map("psn_uom_id")
+  psnTimesUsed   Int       @default(1) @map("psn_times_used")
+  psnLastUsedOn  DateTime? @db.Date @map("psn_last_used_on")
+  psnIsDeleted   Boolean   @default(false) @map("psn_is_deleted")
+  psnSyncDate    DateTime? @db.Timestamptz(6) @map("psn_sync_date")
+  psnCreatedOn   DateTime  @default(now()) @db.Timestamptz(6) @map("psn_created_on")
+  psnCreatedBy   String    @db.VarChar(50) @map("psn_created_by")
+  psnModifiedOn  DateTime? @db.Timestamptz(6) @map("psn_modified_on")
+  psnModifiedBy  String?   @db.VarChar(50) @map("psn_modified_by")
+
+  @@map("pur_supplier_item_name")
+  @@schema("purchase")
+}
+
+/// Read bill: one row per posted Purchase Entry that was read from a file (written on post
+/// only). uuid v7 key, no UNIQUE, no foreign keys. DB-only: ck_pbr_source (PDF_TEXT | OCR |
+/// MIXED), ck_pbr_file_sha256 (64 lower-case hex), ck_pbr_counts, ck_pbr_pi (id and year both
+/// set or both NULL), ck_pbr_corrections (a json array), the partial indexes ix_pbr_layout,
+/// ix_pbr_pi, ix_pbr_file and ix_sync_pending_pur_bill_read_log.
+model PurBillReadLog {
+  pbrId             String    @id(map: "pk_pur_bill_read_log") @default(dbgenerated("uuidv7()")) @db.Uuid @map("pbr_id")
+  pbrCompanyId      String    @db.Uuid @map("pbr_company_id")
+  pbrBranchId       String    @db.Uuid @map("pbr_branch_id")
+  pbrSupplierId     String?   @db.Uuid @map("pbr_supplier_id")
+  pbrFileSha256     String?   @db.VarChar(64) @map("pbr_file_sha256")
+  /// PDF_TEXT | OCR | MIXED
+  pbrSource         String    @db.VarChar(10) @map("pbr_source")
+  pbrPages          Int       @default(1) @db.SmallInt @map("pbr_pages")
+  pbrLayoutId       String?   @db.Uuid @map("pbr_layout_id")
+  pbrPiId           String?   @db.Uuid @map("pbr_pi_id")
+  pbrPiAccYear      String?   @db.Char(9) @map("pbr_pi_acc_year")
+  pbrFieldsFilled   Int       @default(0) @map("pbr_fields_filled")
+  pbrCellsCorrected Int       @default(0) @map("pbr_cells_corrected")
+  pbrCorrections    Json?     @map("pbr_corrections")
+  pbrUserId         String?   @db.Uuid @map("pbr_user_id")
+  pbrIsDeleted      Boolean   @default(false) @map("pbr_is_deleted")
+  pbrSyncDate       DateTime? @db.Timestamptz(6) @map("pbr_sync_date")
+  pbrCreatedOn      DateTime  @default(now()) @db.Timestamptz(6) @map("pbr_created_on")
+  pbrCreatedBy      String    @db.VarChar(50) @map("pbr_created_by")
+  pbrModifiedOn     DateTime? @db.Timestamptz(6) @map("pbr_modified_on")
+  pbrModifiedBy     String?   @db.VarChar(50) @map("pbr_modified_by")
+
+  @@index([pbrCompanyId, pbrSupplierId, pbrCreatedOn(sort: Desc)], map: "ix_pbr_supplier")
+  @@map("pur_bill_read_log")
+  @@schema("purchase")
+}
+
 /// Purchase agent. pagId = ledger id (the agent IS its ledger).
 model PurAgent {
   pagId             String       @id(map: "pk_pur_agent") @db.Uuid @map("pag_id")

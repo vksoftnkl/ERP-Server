@@ -21,21 +21,27 @@ import { PurchaseSupplierDuesController, PurchaseSupplierDuesService } from './d
 import { PurchaseTermsController, PurchaseTermsService } from './terms/purchase-terms';
 import { PurchaseGrnPendingController, PurchaseGrnPendingService } from './grn-pending/purchase-grn-pending';
 import { TxnDateModule } from 'src/modules/txn-date/txn-date.module';
+import { PurchaseBillReadController } from './bill-read/bill-read.controller';
+import { PurchaseBillReadService } from './bill-read/bill-read.service';
+import { BillReadLearnRepository } from './bill-read/bill-read.repository';
+import { PurchaseBillLayoutController, PurchaseBillLayoutService } from './bill-read/bill-layouts';
 
 /**
  * Purchase — plan-purchase-backend.md. B2 calc (common/purchase-calc.ts), B6
  * Purchase Invoice (direct bill), B4 Purchase Order, B5 GRN, B8 Return / claim, B7 Shortages.
  * Masters: supplier–item map (MST-02, menu 295), agents (MST-05, menu 28), PO terms (pur_terms, rights on menu 23). B9 lookups (supplier / item context).
  * Pending GRNs (menu 310): GET /purchase/grn-pending/books — the GRNI books vs the open list (the lists are grids 232–234).
+ * Read bill (OCR, menu 24): POST /purchase/bill-read/parse — words of a supplier bill → header, lines, matches, checks; writes nothing (bill-read/).
+ * Supplier Bill Layouts (menu 318): /purchase/bill-layouts get / save / active; the list is grid 249 (bill-read/bill-layouts.ts).
  * Txn date rule P2-1: the GRN routes judge their dates with TxnDateService (TxnDateModule).
  */
 @Module({
   imports: [AuditLogModule, CommonPostingModule, StockPostingModule, AccountLedgerMastersModule, SellingPriceBulkModule, TxnDateModule],
   controllers: [PurchaseReorderController, PurchaseInvoiceController, PurchaseOrderController, PurchaseGrnController, PurchaseReturnController, PurchaseShortageController,
                 PurchaseAgentController, PurchaseSupplierItemController, PurchaseLookupController, PurchaseSisterController, PurchaseAttachmentController, PurchaseSupplierDuesController,
-                PurchaseTermsController, PurchaseGrnPendingController],
+                PurchaseTermsController, PurchaseGrnPendingController, PurchaseBillReadController, PurchaseBillLayoutController],
   providers: [PurchaseReorderService, PurchaseInvoiceService, PurchaseOrderService, PurchaseGrnService, PurchaseReturnService, PurchaseShortageService,
               PurchaseAgentService, PurchaseSupplierItemService, PurchaseLookupService, PurchaseSisterService, PurchaseAttachmentService,
-              TransportBandService, PurchaseSupplierDuesService, PurchaseTermsService, PurchaseGrnPendingService],
+              TransportBandService, PurchaseSupplierDuesService, PurchaseTermsService, PurchaseGrnPendingService, PurchaseBillReadService, BillReadLearnRepository, PurchaseBillLayoutService],
 })
 export class PurchaseModule {}

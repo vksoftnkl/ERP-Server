@@ -20,9 +20,14 @@ import {
   BULK_GODOWN_SETTING_KEY,
   EMPTY_BAG_ITEM_SETTING_KEY,
   GRN_UNKNOWN_SUPPLIER_SETTING_KEY,
+  SHIFT1_START_KEY,
+  SHIFT2_START_KEY,
   isScopeWithinMax,
+  isShiftStartKey,
   keyRuleErrors,
   normalizeKeyedValue,
+  shiftOrderOk,
+  shiftTimeErrors,
   toAllowedValues,
   validateSettingValue,
 } from './app-settings.validation';
@@ -82,6 +87,21 @@ interface AppSettingEffectiveRow {
   out_asv_modified_by: string | null;
   out_effective_value: string | null;
   out_source: string;
+}
+
+/** Meat shop step 1: the target a shift time was written or reset at. */
+interface ShiftTarget {
+  scope: AppSettingScope;
+  companyId: string | null;
+  branchId: string | null;
+}
+
+/** One place the shift pair is judged at: the ids the resolver takes, and its name for the refusal. */
+interface ShiftPlace {
+  scope: string;
+  companyId: string | null;
+  branchId: string | null;
+  name: string | null;
 }
 
 const APP_SETTING_VALUE_TABLE_NAME = 'app setting value';
@@ -150,6 +170,25 @@ export class AppSettingValueService {
       for (const [index, saveDto] of saveDtos.entries()) {
         payloads.push(await this.saveOne(tx, saveDto, index));
       }
+      // Meat shop step 1: the shift order is judged once the WHOLE page is written, so a save
+      // that moves both times is judged on the pair it leaves, not on a half-way state.
+      const shiftTargets = new Map<string, { target: ShiftTarget; index: number }>();
+      for (const [index, payload] of payloads.entries()) {
+        if (isShiftStartKey(payload.asvSettingKey)) {
+          const target: ShiftTarget = {
+            scope: payload.asvScope,
+            companyId: payload.asvCompanyId,
+            branchId: payload.asvBranchId,
+          };
+          shiftTargets.set(`${target.scope}:${target.companyId ?? target.branchId ?? ''}`, {
+            target,
+            index,
+          });
+        }
+      }
+      for (const { target, index } of shiftTargets.values()) {
+        await this.ensureShiftOrder(tx, target, this.fieldPath(index, 'asvValue'));
+      }
       return payloads;
     }, APP_SETTING_VALUE_TRANSACTION_OPTIONS);
   }
@@ -215,6 +254,19 @@ export class AppSettingValueService {
         actor,
         notes: `Override reset to the ${existing.asvScope} layer above`,
       });
+      // Meat shop step 1: a reset hands the time back to the layer above; the pair it leaves
+      // must still be in order.
+      if (isShiftStartKey(existing.asvSettingKey)) {
+        await this.ensureShiftOrder(
+          tx,
+          {
+            scope: existing.asvScope as AppSettingScope,
+            companyId: existing.asvCompanyId,
+            branchId: existing.asvBranchId,
+          },
+          'asvId',
+        );
+      }
       return { asvId, asvSettingKey: existing.asvSettingKey, deleted: true };
     });
   }
@@ -582,6 +634,118 @@ export class AppSettingValueService {
     if (keyed.length > 0) {
       throwUnprocessable<AppSettingsErrorDetail>('Invalid setting value', keyed);
     }
+    // Meat shop step 1: the two shift start times are a time of day, HH:MM (422).
+    const time = shiftTimeErrors(def.asdKey, value, def.asdLabel, this.fieldPath(index, 'asvValue'));
+    if (time.length > 0) {
+      throwUnprocessable<AppSettingsErrorDetail>('Invalid setting value', time);
+    }
+  }
+
+  /**
+   * Meat shop step 1 — shift 2 starts after shift 1 (422 APP_SETTING_SHIFT_ORDER).
+   *
+   * Called AFTER the write, inside its transaction, with the target that was written or
+   * reset. The pair is read as it now comes to at that target — the override where one is
+   * set, the layer above where not — through `fn_app_settings_effective`, the one place the
+   * precedence lives. A company (or system-wide) value is also what its branches read where
+   * they have no override of their own, so every company / branch BELOW the target that
+   * holds an override of either time is judged too: a company's new shift 1 must not pass a
+   * branch's own shift 2. A refusal rolls the whole save (or the reset) back.
+   */
+  private async ensureShiftOrder(
+    tx: SettingsWriteClient,
+    target: ShiftTarget,
+    field: string,
+  ): Promise<void> {
+    for (const place of await this.shiftPlaces(tx, target)) {
+      const rows = await tx.$queryRaw<Array<{ key: string; value: string | null }>>`
+        SELECT e.out_asd_key AS "key", e.out_effective_value AS "value"
+          FROM public.fn_app_settings_effective(
+                 ${place.companyId}::uuid, ${place.branchId}::uuid, NULL::uuid, NULL::uuid) e
+         WHERE e.out_asd_key IN (${SHIFT1_START_KEY}, ${SHIFT2_START_KEY})`;
+      const shift1 = rows.find((row) => row.key === SHIFT1_START_KEY)?.value ?? null;
+      const shift2 = rows.find((row) => row.key === SHIFT2_START_KEY)?.value ?? null;
+      if (shiftOrderOk(shift1, shift2)) {
+        continue;
+      }
+      const where = place.name ? `${place.scope} ${place.name}` : 'every company';
+      throwUnprocessable<AppSettingsErrorDetail & { params: Record<string, string> }>(
+        'Invalid setting value',
+        [
+          {
+            field,
+            code: AppSettingsErrorCode.SHIFT_ORDER,
+            message:
+              `Shift 2 (${shift2}) must start after shift 1 (${shift1}) at ${where}: ` +
+              `${SHIFT2_START_KEY} must be later than ${SHIFT1_START_KEY}.`,
+            params: {
+              shift1: shift1 ?? '',
+              shift2: shift2 ?? '',
+              scope: place.scope,
+              name: place.name ?? '',
+            },
+          },
+        ],
+      );
+    }
+  }
+
+  /**
+   * Where a write of a shift time at `target` changes what the pair comes to: the target
+   * itself, then the live companies / branches below it that override either time (one with
+   * no override of its own reads exactly what its parent reads, and is covered by it).
+   */
+  private async shiftPlaces(tx: SettingsWriteClient, target: ShiftTarget): Promise<ShiftPlace[]> {
+    if (target.scope === AppSettingScope.BRANCH && target.branchId) {
+      return tx.$queryRaw<ShiftPlace[]>`
+        SELECT 'BRANCH' AS "scope", b.br_comp_id AS "companyId", b.br_id AS "branchId",
+               b.br_name AS "name"
+          FROM public.branch_master b
+         WHERE b.br_id = ${target.branchId}::uuid`;
+    }
+    if (target.scope === AppSettingScope.COMPANY && target.companyId) {
+      return tx.$queryRaw<ShiftPlace[]>`
+        SELECT 'COMPANY' AS "scope", c.comp_id AS "companyId", NULL::uuid AS "branchId",
+               c.comp_name AS "name", 0 AS "seq"
+          FROM public.companys c
+         WHERE c.comp_id = ${target.companyId}::uuid
+        UNION ALL
+        SELECT 'BRANCH', b.br_comp_id, b.br_id, b.br_name, 1
+          FROM public.branch_master b
+         WHERE b.br_comp_id = ${target.companyId}::uuid
+           AND b.br_is_deleted = false
+           AND EXISTS (SELECT 1 FROM public.app_setting_value v
+                        WHERE v.asv_is_deleted = false
+                          AND v.asv_scope = 'BRANCH'
+                          AND v.asv_branch_id = b.br_id
+                          AND v.asv_setting_key IN (${SHIFT1_START_KEY}, ${SHIFT2_START_KEY}))
+         ORDER BY 5, 4`;
+    }
+    if (target.scope === AppSettingScope.GLOBAL) {
+      return tx.$queryRaw<ShiftPlace[]>`
+        SELECT 'GLOBAL' AS "scope", NULL::uuid AS "companyId", NULL::uuid AS "branchId",
+               NULL::text AS "name", 0 AS "seq"
+        UNION ALL
+        SELECT 'COMPANY', c.comp_id, NULL::uuid, c.comp_name::text, 1
+          FROM public.companys c
+         WHERE EXISTS (SELECT 1 FROM public.app_setting_value v
+                        WHERE v.asv_is_deleted = false
+                          AND v.asv_scope = 'COMPANY'
+                          AND v.asv_company_id = c.comp_id
+                          AND v.asv_setting_key IN (${SHIFT1_START_KEY}, ${SHIFT2_START_KEY}))
+        UNION ALL
+        SELECT 'BRANCH', b.br_comp_id, b.br_id, b.br_name::text, 2
+          FROM public.branch_master b
+         WHERE b.br_is_deleted = false
+           AND EXISTS (SELECT 1 FROM public.app_setting_value v
+                        WHERE v.asv_is_deleted = false
+                          AND v.asv_scope = 'BRANCH'
+                          AND v.asv_branch_id = b.br_id
+                          AND v.asv_setting_key IN (${SHIFT1_START_KEY}, ${SHIFT2_START_KEY}))
+         ORDER BY 5, 4`;
+    }
+    // DEVICE / USER: the two keys stop at BRANCH (asd_max_scope), so nothing reads them here.
+    return [];
   }
 
   /**

@@ -1,6 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
-import { MenuRight, NO_RIGHTS, RIGHT_COLUMN, assertMenuRight, loadRights } from './rights';
+import { FEATURE_RIGHT, MenuRight, NO_RIGHTS, RIGHT_COLUMN, assertMenuFeatureRight, assertMenuRight, loadFeatureRight, loadRights } from './rights';
 
 const USER_ID = '019f0000-0000-7000-8000-0000000000e1';
 const RECEIPTS_MENU = 99;
@@ -133,5 +133,45 @@ describe('assertMenuRight', () => {
         ],
       },
     });
+  });
+});
+
+describe('feature rights: Read bill (um_can_read_bill, menu_verbs READ_BILL)', () => {
+  const sqlOf = (call: unknown[]) => (call[0] as string[]).join('?');
+
+  it('is its own flag: not one of the eleven verbs, so no /get rights block changes', () => {
+    expect(Object.keys(NO_RIGHTS)).toHaveLength(11);
+    expect(NO_RIGHTS).not.toHaveProperty('readBill');
+    expect(FEATURE_RIGHT.readBill).toEqual({ column: 'um_can_read_bill', verb: 'READ_BILL' });
+  });
+
+  it('reads the flag of the user’s live row on that menu', async () => {
+    const { client, $queryRaw } = clientWith([{ granted: true }]);
+
+    expect(await loadFeatureRight(client, USER_ID, 24, 'readBill')).toBe(true);
+    expect(sqlOf($queryRaw.mock.calls[0])).toContain('um_can_read_bill');
+    expect(sqlOf($queryRaw.mock.calls[0])).toContain('um_is_deleted = false');
+    expect($queryRaw.mock.calls[0].slice(1)).toEqual([USER_ID, 24]);
+  });
+
+  it.each([[[{ granted: false }]], [[{ granted: null }]], [[]]])('is not granted by %j', async (rows) => {
+    expect(await loadFeatureRight(clientWith(rows).client, USER_ID, 24, 'readBill')).toBe(false);
+  });
+
+  it('no user: not granted, and nothing is read', async () => {
+    const { client, $queryRaw } = clientWith([{ granted: true }]);
+
+    expect(await loadFeatureRight(client, null, 24, 'readBill')).toBe(false);
+    expect($queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('refuses with <prefix>_RIGHT_READ_BILL, naming the column', async () => {
+    const refusal = assertMenuFeatureRight(clientWith([{ granted: false }]).client, { userId: USER_ID, menuId: 24, right: 'readBill', codePrefix: 'PUR', action: 'use Read bill' });
+
+    await expect(refusal).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(refusal).rejects.toMatchObject({
+      response: { errors: [{ field: 'userId', code: 'PUR_RIGHT_READ_BILL', message: 'This user may not use Read bill (menu 24: um_can_read_bill is not granted)' }] },
+    });
+    await expect(assertMenuFeatureRight(clientWith([{ granted: true }]).client, { userId: USER_ID, menuId: 24, right: 'readBill', codePrefix: 'PUR', action: 'use Read bill' })).resolves.toBeUndefined();
   });
 });

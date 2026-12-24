@@ -36,6 +36,8 @@ export interface UserMenuPayload {
   umCanAmend: boolean;
   umCanOverride: boolean;
   umCanRetender: boolean;
+  /** "Read bill" on Purchase Entry (menu 24). */
+  umCanReadBill: boolean;
   umVisibility: boolean;
   umIsFavourite: boolean;
   umIsPinned: boolean;

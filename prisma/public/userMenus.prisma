@@ -29,6 +29,10 @@ model UserMenus {
   /// sale is not being edited, only the tender — but it moves money between
   /// ledgers, so it is grantable on its own.
   umCanRetender Boolean   @default(false) @map("um_can_retender")
+  /// May use Read bill on Purchase Entry (menu 24 alone holds the READ_BILL verb): fill the
+  /// entry from a supplier's PDF or picture. Ticked by the admin, implied by no other right.
+  /// A user_menus save is a FULL REPLACE: a client that does not send it revokes it.
+  umCanReadBill Boolean   @default(false) @map("um_can_read_bill")
 
   // ── User preferences (user-controlled) ─────────────────────────────────────
   umVisibility  Boolean   @default(true)  @map("um_visibility")

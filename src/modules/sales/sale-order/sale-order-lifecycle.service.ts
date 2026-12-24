@@ -30,6 +30,7 @@ import type {
   SaleOrderKeysDto,
 } from './dto/sale-order-lifecycle.dto';
 import type { SaveSaleOrderDto } from './dto/save-sale-order.dto';
+import { keepTakenOrderLines } from './order-line-taken.guard';
 import { ORDER_TX_OPTIONS } from './sale-order-tx.options';
 import {
   SALE_ORDER_STATUS_SRC_DOC_TYPE,
@@ -246,6 +247,8 @@ export class SaleOrderLifecycleService {
     const lines = await tx.saleOrderItem.findMany({
       where: { soiOrderId: stored.soId, soiAccYear: stored.soAccYear, soiIsDeleted: false },
     });
+    // First, so a taken line sent without its id is known by it below.
+    await keepTakenOrderLines(tx, stored, dto.items);
     capReservedQty(dto, lines);
     const before = await this.orders.getById(
       stored.soId,
@@ -267,7 +270,7 @@ export class SaleOrderLifecycleService {
       SALES_MENU_ID.SALES_ORDER,
       tx,
     );
-    const { held, warnings } = await this.rereserveInTx(tx, fresh, ctx.actor, now);
+    const { held, warnings } = await this.rereserveInTx(tx, fresh, ctx.actor, now, lines);
     await this.orders.writeRevision(tx, fresh, before, ctx.actor, 'Order updated');
     return { ...withHeld(payload, held), warnings };
   }
@@ -288,6 +291,8 @@ export class SaleOrderLifecycleService {
     order: SaleOrder,
     actor: string,
     now: Date,
+    /** The order's lines before the save. */
+    before: readonly SaleOrderItem[],
   ): Promise<{ held: Map<string, HeldFigures>; warnings: ReservationShort[] }> {
     const held = new Map<string, HeldFigures>();
     if (!RESERVING_STATUSES.includes(order.soStatus)) {
@@ -304,6 +309,18 @@ export class SaleOrderLifecycleService {
       actor,
       now,
     );
+    // Reservations key on the line NUMBER: what a line's bills consumed follows
+    // the line to its new number, or a later cancel gives it back to another line.
+    const was = new Map(before.map((l) => [l.soiId, l]));
+    const moved = current.flatMap((l) => {
+      const prev = was.get(l.soiId);
+      return prev && prev.soiLineNo !== l.soiLineNo
+        ? [{ from: prev.soiLineNo, to: l.soiLineNo, itemId: prev.soiItemId }]
+        : [];
+    });
+    if (moved.length > 0) {
+      await this.reservations.renumberLines(tx, order.soId, moved, actor, now);
+    }
     const pendingOf = (l: SaleOrderItem) => new Prisma.Decimal(l.soiPendingQty ?? 0);
     const { reserved, warnings } = await this.reserve(
       tx,
@@ -589,28 +606,7 @@ export class SaleOrderLifecycleService {
       const lines = await tx.saleOrderItem.findMany({
         where: { soiOrderId: order.soId, soiAccYear: order.soAccYear, soiIsDeleted: false },
       });
-      if (dto.items !== undefined) {
-        const byId = new Map((dto.items ?? []).filter((i) => i.soiId).map((i) => [i.soiId!, i]));
-        for (const l of lines) {
-          const delivered = num(l.soiDeliveredQty);
-          if (delivered <= 0) {
-            continue;
-          }
-          const incoming = byId.get(l.soiId);
-          const changed =
-            !incoming ||
-            (incoming.soiItemId !== undefined && incoming.soiItemId !== l.soiItemId) ||
-            (incoming.soiItemUnitId !== undefined && incoming.soiItemUnitId !== l.soiItemUnitId) ||
-            (incoming.soiOrderQty !== undefined && num(incoming.soiOrderQty) < delivered - 0.0005);
-          if (changed) {
-            throwSalesLocked(
-              `Line ${l.soiLineNo} has ${delivered} delivered and cannot be removed, re-itemed or reduced below that`,
-              SALES_ERROR_CODES.ORDER_LINE_DELIVERED,
-              `items.${l.soiLineNo}`,
-            );
-          }
-        }
-      }
+      await keepTakenOrderLines(tx, order, s.items);
       // soi_reserved_qty is the reservations' figure, not the payload's
       // (capReservedQty): step 3 writes what the re-reserve really holds.
       capReservedQty(s, lines);
@@ -648,7 +644,7 @@ export class SaleOrderLifecycleService {
         soBranchId: order.soBranchId,
         soAccYear: order.soAccYear,
       });
-      const { held, warnings } = await this.rereserveInTx(tx, fresh, ctx.actor, now);
+      const { held, warnings } = await this.rereserveInTx(tx, fresh, ctx.actor, now, lines);
       await tx.saleOrder.update({
         where: { soId_soAccYear: { soId: order.soId, soAccYear: order.soAccYear } },
         data: {

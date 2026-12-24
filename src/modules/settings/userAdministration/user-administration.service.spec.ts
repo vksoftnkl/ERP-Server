@@ -86,6 +86,7 @@ const menuRow = (umMenuId: number, overrides: Partial<UserMenus> = {}): UserMenu
   umCanAmend: false,
   umCanOverride: false,
   umCanRetender: false,
+  umCanReadBill: false,
   umVisibility: true,
   umIsFavourite: false,
   umIsPinned: false,
@@ -369,6 +370,27 @@ describe('UserAdministrationService', () => {
         expect(payload.menus.map((menu) => menu.umMenuId)).toEqual([3, 12]);
       });
 
+      // Read bill (um_can_read_bill, 23-12-2026) is newer than desktops in the field
+      it('Read bill: a save that does not send the flag keeps the stored value; one that sends it sets it', async () => {
+        await create({ menus: [{ umMenuId: 24, umCanCreate: true }, { umMenuId: 12, umCanReadBill: true }, { umMenuId: 3, umCanReadBill: false }] });
+
+        const [old, on, off] = upserted();
+        expect(old.update).not.toHaveProperty('umCanReadBill');           // kept as stored
+        expect(old.update).toMatchObject({ umCanCreate: true, umCanPost: false });   // the other flags stay a full replace
+        expect(old.create).toMatchObject({ umCanReadBill: false });       // a brand-new grant starts without it
+        expect(on.update).toMatchObject({ umCanReadBill: true });
+        expect(on.create).toMatchObject({ umCanReadBill: true });
+        expect(off.update).toMatchObject({ umCanReadBill: false });
+      });
+
+      it('Read bill: a menu taken away loses the kept flag, so it cannot come back by itself', async () => {
+        await create({ menus: [{ umMenuId: 12 }] });
+
+        const calls = prisma.userMenus.updateMany.mock.calls.map(([args]) => args as { where: Record<string, unknown>; data: Record<string, unknown> });
+        expect(calls[calls.length - 1]).toEqual({ where: { umUserId: USER_ID, umIsDeleted: true, umCanReadBill: true }, data: { umCanReadBill: false } });
+        expect(prisma.userMenus.updateMany.mock.invocationCallOrder[calls.length - 1]).toBeGreaterThan(prisma.userMenus.upsert.mock.invocationCallOrder[0]);
+      });
+
       it('soft-deletes the old grants before writing the new ones', async () => {
         await create({ menus: [{ umMenuId: 12 }] });
 
@@ -616,7 +638,12 @@ describe('UserAdministrationService', () => {
 
       const payload = await update({ menus: [] });
 
-      expect(prisma.userMenus.updateMany).toHaveBeenCalledTimes(1);
+      // the soft delete, then the Read bill flag of the removed menus is cleared (it is kept-on-omit, so it must not outlive the grant)
+      expect(prisma.userMenus.updateMany).toHaveBeenCalledTimes(2);
+      expect(prisma.userMenus.updateMany).toHaveBeenLastCalledWith({
+        where: { umUserId: USER_ID, umIsDeleted: true, umCanReadBill: true },
+        data: { umCanReadBill: false },
+      });
       expect(prisma.userMenus.upsert).not.toHaveBeenCalled();
       expect(payload.menus).toEqual([]);
     });

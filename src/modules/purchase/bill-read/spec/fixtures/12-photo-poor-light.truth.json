@@ -1,0 +1,133 @@
+{
+ "file": "12-photo-poor-light",
+ "made_up": true,
+ "supplier": "SAMPLE TRADERS",
+ "gstin": "33AAAAA0012A1Z5",
+ "bill_no": "ST/2026/412",
+ "date_printed": "15-12-2026",
+ "taxable": "93,728.16",
+ "tax": "11,439.47",
+ "round_off": "0.37",
+ "total": "1,05,168.00",
+ "rate_includes_tax": false,
+ "columns": [
+  "sl",
+  "name",
+  "hsn",
+  "gst",
+  "qty",
+  "unit",
+  "rate",
+  "amount"
+ ],
+ "lines": [
+  {
+   "sl": "1",
+   "name": "Dairy Pure Salted Paneer 200 g",
+   "hsn": "040120",
+   "gst": "5%",
+   "qty": "24",
+   "unit": "PCS",
+   "rate": "553.07",
+   "amount": "13,273.68",
+   "name_first_line": "Dairy Pure Salted Paneer 200 g",
+   "page": 1
+  },
+  {
+   "sl": "2",
+   "name": "Daily Choice Organic Sona Masoori Rice 5 kg",
+   "hsn": "100630",
+   "gst": "5%",
+   "qty": "36",
+   "unit": "NOS",
+   "rate": "628.43",
+   "amount": "22,623.48",
+   "name_first_line": "Daily Choice Organic Sona Masoori Rice 5 kg",
+   "page": 1
+  },
+  {
+   "sl": "3",
+   "name": "Bright Smile Mint Toothbrush 150 g",
+   "hsn": "330610",
+   "gst": "18%",
+   "qty": "48",
+   "unit": "NOS",
+   "rate": "531.39",
+   "amount": "25,506.72",
+   "name_first_line": "Bright Smile Mint Toothbrush 150 g",
+   "page": 1
+  },
+  {
+   "sl": "4",
+   "name": "Frost Fresh Family Pack Paratha 500 g",
+   "hsn": "210690",
+   "gst": "18%",
+   "qty": "6",
+   "unit": "PCS",
+   "rate": "300.60",
+   "amount": "1,803.60",
+   "name_first_line": "Frost Fresh Family Pack Paratha 500 g",
+   "page": 1
+  },
+  {
+   "sl": "5",
+   "name": "Fresh Glow Classic Hair Cream 90 ml",
+   "hsn": "330510",
+   "gst": "18%",
+   "qty": "12",
+   "unit": "PCS",
+   "rate": "305.18",
+   "amount": "3,662.16",
+   "name_first_line": "Fresh Glow Classic Hair Cream 90 ml",
+   "page": 1
+  },
+  {
+   "sl": "6",
+   "name": "Clean Mate Classic Glass Cleaner 250 ml",
+   "hsn": "340220",
+   "gst": "18%",
+   "qty": "100",
+   "unit": "PCS",
+   "rate": "88.89",
+   "amount": "8,889.00",
+   "name_first_line": "Clean Mate Classic Glass Cleaner 250 ml",
+   "page": 1
+  },
+  {
+   "sl": "7",
+   "name": "Clean Mate Lemon Washing Bar 200 g",
+   "hsn": "340290",
+   "gst": "18%",
+   "qty": "12",
+   "unit": "PKT",
+   "rate": "435.01",
+   "amount": "5,220.12",
+   "name_first_line": "Clean Mate Lemon Washing Bar 200 g",
+   "page": 1
+  },
+  {
+   "sl": "8",
+   "name": "Daily Choice Ruled Pencil 10 pcs",
+   "hsn": "960810",
+   "gst": "12%",
+   "qty": "48",
+   "unit": "PCS",
+   "rate": "211.45",
+   "amount": "10,149.60",
+   "name_first_line": "Daily Choice Ruled Pencil 10 pcs",
+   "page": 1
+  },
+  {
+   "sl": "9",
+   "name": "Snacko Salted Murukku 100 g",
+   "hsn": "210690",
+   "gst": "12%",
+   "qty": "6",
+   "unit": "NOS",
+   "rate": "433.30",
+   "amount": "2,599.80",
+   "name_first_line": "Snacko Salted Murukku 100 g",
+   "page": 1
+  }
+ ]
+}

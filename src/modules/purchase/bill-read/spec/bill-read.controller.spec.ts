@@ -1,0 +1,62 @@
+import { HttpException } from '@nestjs/common';
+import { PurchaseBillReadController } from '../bill-read.controller';
+import type { ParseBillDto } from '../bill-read.dto';
+
+// OCR Read bill — POST purchase/bill-read/parse: company, Create, Read bill, the switch — then the house envelope
+const assertMenuRight = jest.fn();
+const assertMenuFeatureRight = jest.fn();
+jest.mock('src/common/posting/rights', () => ({
+  assertMenuRight: (...a: unknown[]) => assertMenuRight(...a),
+  assertMenuFeatureRight: (...a: unknown[]) => assertMenuFeatureRight(...a),
+}));
+
+describe('PurchaseBillReadController.parse', () => {
+  const CO = '01a2aaaa-0000-7000-8000-0000000000c0';
+  const dto = { companyId: CO, branchId: 'b', accYear: '2026-2027', pages: [] } as unknown as ParseBillDto;
+  const prisma = { marker: 1 };
+  const build = (data: unknown, o: { work?: string | null; enabled?: boolean | null } = {}) => {
+    const parse = jest.fn(async () => data);
+    const readBillEnabled = jest.fn(async () => (o.enabled === undefined ? true : o.enabled));
+    const ctx = { getUserId: () => 'user-1', getCompanyId: () => (o.work === undefined ? CO.toUpperCase() : o.work) };
+    return { parse, readBillEnabled, controller: new PurchaseBillReadController({ parse } as never, prisma as never, ctx as never, { readBillEnabled } as never) };
+  };
+  const refusalOf = async (p: Promise<unknown>) => { try { await p; return null; } catch (e) { const h = e as HttpException; return { status: h.getStatus(), ...(h.getResponse() as { errors: { code: string; field: string }[] }).errors[0] }; } };
+  beforeEach(() => { assertMenuRight.mockReset(); assertMenuFeatureRight.mockReset(); });
+
+  it('refuses a company the login does not work in, before any right is read', async () => {
+    const other = build({}, { work: '01a2aaaa-0000-7000-8000-0000000000c9' });
+    expect(await refusalOf(other.controller.parse(dto))).toMatchObject({ status: 403, code: 'AUTH_COMPANY_NOT_ALLOWED', field: 'companyId' });
+    expect(await refusalOf(build({}, { work: null }).controller.parse(dto))).toMatchObject({ status: 403, code: 'AUTH_COMPANY_NOT_ALLOWED', field: 'usrCompanyId' });
+    expect(assertMenuRight).not.toHaveBeenCalled();
+    expect(other.parse).not.toHaveBeenCalled();
+  });
+  it('asks for Create on Purchase Entry (menu 24) before anything is read', async () => {
+    assertMenuRight.mockRejectedValue(new Error('PUR_RIGHT_CREATE'));
+    const { controller, parse } = build({});
+    await expect(controller.parse(dto)).rejects.toThrow('PUR_RIGHT_CREATE');
+    expect(assertMenuRight).toHaveBeenCalledWith(prisma, expect.objectContaining({ userId: 'user-1', menuId: 24, right: 'create', codePrefix: 'PUR' }));
+    expect(assertMenuFeatureRight).not.toHaveBeenCalled();
+    expect(parse).not.toHaveBeenCalled();
+  });
+  it('asks for the Read bill right on menu 24 as well: Create alone is not enough', async () => {
+    assertMenuFeatureRight.mockRejectedValue(new Error('PUR_RIGHT_READ_BILL'));
+    const { controller, parse, readBillEnabled } = build({});
+    await expect(controller.parse(dto)).rejects.toThrow('PUR_RIGHT_READ_BILL');
+    expect(assertMenuFeatureRight).toHaveBeenCalledWith(prisma, expect.objectContaining({ userId: 'user-1', menuId: 24, right: 'readBill', codePrefix: 'PUR' }));
+    expect(readBillEnabled).not.toHaveBeenCalled();
+    expect(parse).not.toHaveBeenCalled();
+  });
+  it.each([[false], [null]])('refuses while purchase.read_bill is %s (off, or not defined)', async (enabled) => {
+    const { controller, parse, readBillEnabled } = build({}, { enabled });
+    expect(await refusalOf(controller.parse(dto))).toMatchObject({ status: 422, code: 'PUR_READ_BILL_OFF', field: 'companyId' });
+    expect(readBillEnabled).toHaveBeenCalledWith(CO);
+    expect(parse).not.toHaveBeenCalled();
+  });
+  it('answers { success, message, data } and counts what needs the user', async () => {
+    const data = { lines: [{}, {}], checks: [{ level: 'ERROR' }, { level: 'LOOK' }, { level: 'LOOK' }] };
+    const { controller, parse } = build(data);
+    expect(await controller.parse(dto)).toEqual({ success: true, message: 'Bill read: 2 lines, 1 to correct, 2 to look at', data });
+    expect(parse).toHaveBeenCalledWith(dto);
+    expect((await build({ lines: [{}], checks: [] }).controller.parse(dto)).message).toBe('Bill read: 1 line');
+  });
+});

@@ -560,6 +560,262 @@ describe('AppSettingValueService', () => {
     });
   });
 
+  // Meat shop step 1 (plan 2026-12-23 §5): the shift start times and the Warn / Refuse choice.
+  describe('save — meatshop.shift1_start / shift2_start (meat shop step 1)', () => {
+    const S1 = 'meatshop.shift1_start';
+    const S2 = 'meatshop.shift2_start';
+    const OTHER_BRANCH = '019c6f6c-be87-7a11-8905-36092c46f2b2';
+    const shiftDef = (key: string) =>
+      defRow({
+        asdKey: key,
+        asdDataType: AppSettingDataType.TEXT,
+        asdDefaultValue: key === S1 ? '06:00' : '13:30',
+        asdMinValue: null,
+        asdMaxValue: null,
+        asdLabel: key === S1 ? 'Shift 1 starts' : 'Shift 2 starts',
+      });
+    /**
+     * The two raw reads of the order check: the places a write reaches, then the pair as it
+     * comes to at each place. `pairs` answers the second, place by place, in order.
+     */
+    const answerOrderCheck = (
+      places: Array<{ scope: string; companyId: string | null; branchId: string | null; name: string | null }>,
+      pairs: Array<[string | null, string | null]>,
+    ) => {
+      prisma.$queryRaw.mockReset();
+      prisma.$queryRaw.mockResolvedValueOnce(places);
+      for (const [shift1, shift2] of pairs) {
+        prisma.$queryRaw.mockResolvedValueOnce([
+          { key: S1, value: shift1 },
+          { key: S2, value: shift2 },
+        ]);
+      }
+    };
+    const branchPlace = (branchId = BRANCH_ID, name = 'ZT Branch') => ({
+      scope: 'BRANCH',
+      companyId: COMPANY_ID,
+      branchId,
+      name,
+    });
+    const companyPlace = { scope: 'COMPANY', companyId: COMPANY_ID, branchId: null, name: 'ZT Company' };
+
+    beforeEach(() => {
+      prisma.appSettingDef.findFirst.mockImplementation(
+        async ({ where }: { where: { asdKey: string } }) => shiftDef(where.asdKey),
+      );
+    });
+
+    it.each(['25:00', '6 am', '6:00', '06:00 AM'])(
+      'refuses "%s": 422 APP_SETTING_TIME_INVALID with the label, nothing written',
+      async (asvValue) => {
+        const refusal = await refusalOf(service.save([branchOverride({ asvSettingKey: S1, asvValue })]));
+
+        expect(refusal).toMatchObject({
+          status: 422,
+          body: {
+            errors: [
+              {
+                field: 'data[0].asvValue',
+                code: AppSettingsErrorCode.TIME_INVALID,
+                params: { label: 'Shift 1 starts' },
+              },
+            ],
+          },
+        });
+        expect(prisma.appSettingValue.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses the blank for a shift time', async () => {
+      const refusal = await refusalOf(service.save([branchOverride({ asvSettingKey: S2, asvValue: null })]));
+
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: { errors: [{ code: AppSettingsErrorCode.TIME_INVALID, params: { label: 'Shift 2 starts' } }] },
+      });
+    });
+
+    it('stores a good time trimmed, as HH:MM', async () => {
+      answerOrderCheck([branchPlace()], [['07:00', '13:30']]);
+
+      const [saved] = await service.save([branchOverride({ asvSettingKey: S1, asvValue: ' 07:00 ' })]);
+
+      expect(saved.asvValue).toBe('07:00');
+    });
+
+    it('refuses shift 2 not after shift 1 as the pair comes to at the branch: 422 APP_SETTING_SHIFT_ORDER', async () => {
+      // Only shift 1 is overridden at the branch; shift 2 is the layer above (13:30).
+      answerOrderCheck([branchPlace()], [['14:00', '13:30']]);
+
+      const refusal = await refusalOf(service.save([branchOverride({ asvSettingKey: S1, asvValue: '14:00' })]));
+
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: {
+          errors: [
+            {
+              field: 'data[0].asvValue',
+              code: AppSettingsErrorCode.SHIFT_ORDER,
+              params: { shift1: '14:00', shift2: '13:30', scope: 'BRANCH', name: 'ZT Branch' },
+            },
+          ],
+        },
+      });
+    });
+
+    it('refuses equal times', async () => {
+      answerOrderCheck([branchPlace()], [['13:30', '13:30']]);
+
+      const refusal = await refusalOf(service.save([branchOverride({ asvSettingKey: S1, asvValue: '13:30' })]));
+
+      expect(refusal).toMatchObject({ status: 422, body: { errors: [{ code: AppSettingsErrorCode.SHIFT_ORDER }] } });
+    });
+
+    it('judges both times of one save together, once, after both are written', async () => {
+      answerOrderCheck([branchPlace()], [['14:00', '21:00']]);
+
+      await expect(
+        service.save([
+          branchOverride({ asvSettingKey: S1, asvValue: '14:00' }),
+          branchOverride({ asvSettingKey: S2, asvValue: '21:00' }),
+        ]),
+      ).resolves.toHaveLength(2);
+      // Written first (2 creates), judged after: one read of the places, one of the pair.
+      expect(prisma.appSettingValue.create).toHaveBeenCalledTimes(2);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    });
+
+    it('names the last shift entry of the page when the pair it leaves is out of order', async () => {
+      answerOrderCheck([branchPlace()], [['14:00', '09:00']]);
+
+      const refusal = await refusalOf(
+        service.save([
+          branchOverride({ asvSettingKey: S1, asvValue: '14:00' }),
+          branchOverride({ asvSettingKey: S2, asvValue: '09:00' }),
+        ]),
+      );
+
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: { errors: [{ field: 'data[1].asvValue', code: AppSettingsErrorCode.SHIFT_ORDER }] },
+      });
+    });
+
+    it('a company time is judged at the company and at each branch below that overrides a time', async () => {
+      // Company shift 1 moves to 12:30: fine against the company's 13:30, but the branch
+      // keeps its own shift 2 of 12:00.
+      answerOrderCheck(
+        [companyPlace, branchPlace(OTHER_BRANCH, 'ZT Branch 2')],
+        [
+          ['12:30', '13:30'],
+          ['12:30', '12:00'],
+        ],
+      );
+
+      const refusal = await refusalOf(
+        service.save([
+          {
+            asvSettingKey: S1,
+            asvScope: AppSettingScope.COMPANY,
+            asvCompanyId: COMPANY_ID,
+            asvValue: '12:30',
+          },
+        ]),
+      );
+
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: {
+          errors: [
+            {
+              code: AppSettingsErrorCode.SHIFT_ORDER,
+              params: { shift1: '12:30', shift2: '12:00', scope: 'BRANCH', name: 'ZT Branch 2' },
+            },
+          ],
+        },
+      });
+    });
+
+    it('an edit by asvId is judged the same way', async () => {
+      prisma.appSettingValue.findFirst.mockResolvedValue(valueRow({ asvSettingKey: S2, asvValue: '13:30' }));
+      // The stored row with the edit on it (the default mock answers the edit alone).
+      prisma.appSettingValue.update.mockImplementation(async ({ data }: { data: Partial<AppSettingValue> }) =>
+        valueRow({ asvSettingKey: S2, ...data }),
+      );
+      answerOrderCheck([branchPlace()], [['06:00', '05:00']]);
+
+      const refusal = await refusalOf(service.save([{ asvId: ASV_ID, asvValue: '05:00' }]));
+
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: { errors: [{ field: 'data[0].asvValue', code: AppSettingsErrorCode.SHIFT_ORDER }] },
+      });
+    });
+
+    it('a reset that leaves the pair out of order is refused, on asvId', async () => {
+      // The branch held shift 2 = 21:00 over a company shift 1 of 14:00; without it shift 2
+      // falls back to 13:30.
+      prisma.appSettingValue.findFirst.mockResolvedValue(valueRow({ asvSettingKey: S2, asvValue: '21:00' }));
+      answerOrderCheck([branchPlace()], [['14:00', '13:30']]);
+
+      const refusal = await refusalOf(service.softDelete(ASV_ID));
+
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: { errors: [{ field: 'asvId', code: AppSettingsErrorCode.SHIFT_ORDER }] },
+      });
+    });
+
+    it('a reset that leaves the pair in order goes through', async () => {
+      prisma.appSettingValue.findFirst.mockResolvedValue(valueRow({ asvSettingKey: S1, asvValue: '07:00' }));
+      answerOrderCheck([branchPlace()], [['06:00', '13:30']]);
+
+      await expect(service.softDelete(ASV_ID)).resolves.toMatchObject({ deleted: true });
+    });
+
+    it('no other key reads the shift pair', async () => {
+      prisma.appSettingDef.findFirst.mockResolvedValue(defRow());
+
+      await service.save([branchOverride()]);
+
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('save — meatshop.kg_per_bird_check (meat shop step 1)', () => {
+    beforeEach(() => {
+      prisma.appSettingDef.findFirst.mockResolvedValue(
+        defRow({
+          asdKey: 'meatshop.kg_per_bird_check',
+          asdDataType: AppSettingDataType.TEXT,
+          asdDefaultValue: 'WARN',
+          asdAllowedValues: ['WARN', 'REFUSE'],
+          asdMinValue: null,
+          asdMaxValue: null,
+        }),
+      );
+    });
+
+    it.each(['WARN', 'REFUSE'])('takes %s', async (asvValue) => {
+      const [saved] = await service.save([
+        branchOverride({ asvSettingKey: 'meatshop.kg_per_bird_check', asvValue }),
+      ]);
+
+      expect(saved.asvValue).toBe(asvValue);
+    });
+
+    it.each(['BLOCK', 'warn', 'Refuse'])('refuses %s: APP_SETTING_VALUE_NOT_ALLOWED', async (asvValue) => {
+      const refusal = await refusalOf(
+        service.save([branchOverride({ asvSettingKey: 'meatshop.kg_per_bird_check', asvValue })]),
+      );
+
+      expect(refusal).toMatchObject({
+        status: 400,
+        body: { errors: [{ field: 'data[0].asvValue', code: AppSettingsErrorCode.VALUE_NOT_ALLOWED }] },
+      });
+    });
+  });
+
   describe('softDelete — the reset', () => {
     it('refuses an id with no live override', async () => {
       const refusal = await refusalOf(service.softDelete(ASV_ID));

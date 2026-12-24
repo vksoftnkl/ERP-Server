@@ -1,0 +1,77 @@
+{
+ "file": "14-photo-thermal-roll",
+ "made_up": true,
+ "supplier": "EXAMPLE WHOLESALE MART",
+ "gstin": "33AAAAA0014A1Z3",
+ "bill_no": "2214",
+ "date_printed": "17-Dec-2026",
+ "taxable": "50,584.65",
+ "tax": "4,497.75",
+ "round_off": "-0.40",
+ "total": "55,082.00",
+ "rate_includes_tax": true,
+ "columns": [
+  "name",
+  "qty",
+  "rate",
+  "amount"
+ ],
+ "lines": [
+  {
+   "name": "MORNING FRESH FRESH BROWN BREAD 1 PACK",
+   "qty": "12",
+   "rate": "434.97",
+   "amount": "5,219.64",
+   "name_first_line": "MORNING FRESH FRESH",
+   "page": 1
+  },
+  {
+   "name": "HARVEST UNPOLISHED URAD DAL 500 G",
+   "qty": "36",
+   "rate": "234.48",
+   "amount": "8,441.28",
+   "name_first_line": "HARVEST UNPOLISHED URAD",
+   "page": 1
+  },
+  {
+   "name": "SPICE ROUTE EXTRA HOT SAMBAR POWDER 100 G",
+   "qty": "6",
+   "rate": "23.34",
+   "amount": "140.04",
+   "name_first_line": "SPICE ROUTE EXTRA HOT",
+   "page": 1
+  },
+  {
+   "name": "HOME SHIELD ECO SCRUB PAD 25 PCS",
+   "qty": "20",
+   "rate": "427.95",
+   "amount": "8,559.00",
+   "name_first_line": "HOME SHIELD ECO SCRUB",
+   "page": 1
+  },
+  {
+   "name": "CRISPY TREAT MSLA MURUKKU 50 G",
+   "qty": "100",
+   "rate": "112.62",
+   "amount": "11,262.00",
+   "name_first_line": "CRISPY TREAT MSLA",
+   "page": 1
+  },
+  {
+   "name": "FROST FRESH FAM PK PARATHA 500 G",
+   "qty": "12",
+   "rate": "243.34",
+   "amount": "2,920.08",
+   "name_first_line": "FROST FRESH FAM PK",
+   "page": 1
+  },
+  {
+   "name": "DAILY CHOICE EVERYDAY SONA MASOORI RICE 10 KG",
+   "qty": "36",
+   "rate": "515.01",
+   "amount": "18,540.36",
+   "name_first_line": "DAILY CHOICE EVERYDAY",
+   "page": 1
+  }
+ ]
+}

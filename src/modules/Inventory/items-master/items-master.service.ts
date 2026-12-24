@@ -21,6 +21,7 @@ import {
 } from './item-revision';
 import { rowUnitLock, unitRowsInUse } from '../utils/item-unit-in-use.helper';
 import { ItemHsnCheckService } from './item-hsn-check.service';
+import { ITEM_COUNT_CHECKS, resolveItemCountFields, type ItemCountState } from './item-count-weight';
 import { ItemRecipeService } from '../item-recipe/item-recipe.service';
 import { MADE_FROM_USERS_WORDS } from '../item-recipe/item-recipe-error-codes';
 import { madeFromItemFields } from '../item-recipe/item-made-from.fields';
@@ -41,6 +42,7 @@ import {
   throwInventoryConflict,
   throwInventoryNotFound,
   throwUnprocessable,
+  violatedCheckOf,
   violatedConstraintOf,
 } from 'src/common/utils/module-service.utils';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
@@ -102,6 +104,12 @@ const ITEM_FOREIGN_KEYS: Readonly<
     field: 'item_scrap_of_item_id',
     what: 'item',
     code: ItemErrorCode.UNKNOWN_REFERENCE,
+  },
+  // Meat shop step 1: Count unit (20261223130000).
+  fk_item_count_unit: {
+    field: 'item_count_unit_id',
+    what: 'unit',
+    code: ItemErrorCode.UNKNOWN_UNIT,
   },
 };
 /**
@@ -453,6 +461,8 @@ export class ItemsMasterService {
     );
     const unitIds = collect(
       item.item_base_unit_id,
+      // Meat shop step 1: the count unit.
+      item.item_count_unit_id,
       ...unit_conversions.flatMap((r) => [r.iuc_unit_id, r.iuc_base_unit_id]),
       ...prices.map((r) => conversionUnitId(r.ipm_uc_unit_id)),
       ...ean_codes.map((r) => conversionUnitId(r.ean_unit_id)),
@@ -611,6 +621,7 @@ export class ItemsMasterService {
         item_default_tax_name: nameOf(taxName, item.item_default_tax_id),
         item_barcode_sticker_name: nameOf(stickerDesignName, item.item_barcode_sticker_id),
         item_scrap_of_item_name: nameOf(scrapOfName, item.item_scrap_of_item_id),
+        item_count_unit_name: nameOf(unitName, item.item_count_unit_id),
       },
       unit_conversions: unit_conversions.map((r) => ({
         ...r,
@@ -1130,10 +1141,13 @@ export class ItemsMasterService {
       scrapRate: saveItemDto.item_scrap_rate,
       scrapOfItemId: saveItemDto.item_scrap_of_item_id,
     });
+    // Meat shop step 1: Count with weight (before ck_item_count_*). No key sent = the defaults.
+    const countFields = resolveItemCountFields(saveItemDto, null);
+    this.applyCountFields(data, countFields);
     const create = async (client: Prisma.TransactionClient) => {
       await this.assertBranchOfCompany(client, companyId, saveItemDto.item_branch_id ?? null);
       await this.inheritClassDefaults(client, data, saveItemDto);
-      await this.assertReferencesLive(client, saveItemDto, null);
+      await this.assertReferencesLive(client, saveItemDto, null, countFields);
       await this.assertStickerDesign(client, saveItemDto, null, companyId);
       await this.assertUniqueKeys(
         client,
@@ -1408,7 +1422,11 @@ export class ItemsMasterService {
             ? saveItemDto.item_scrap_of_item_id
             : existing.itemScrapOfItemId,
       });
-      await this.assertReferencesLive(client, saveItemDto, existing);
+      // Meat shop step 1: Count with weight as this save leaves it. None of the four keys
+      // sent (an older desktop) = null = nothing written, the stored values stay.
+      const countFields = resolveItemCountFields(saveItemDto, existing);
+      this.applyCountFields(data, countFields);
+      await this.assertReferencesLive(client, saveItemDto, existing, countFields);
       await this.assertStickerDesign(
         client,
         saveItemDto,
@@ -1597,6 +1615,8 @@ export class ItemsMasterService {
     client: Prisma.TransactionClient,
     dto: SaveItemDto,
     existing: ItemMaster | null,
+    /** Meat shop step 1: the count-with-weight columns as the save leaves them (null = not sent). */
+    countFields: ItemCountState | null = null,
   ): Promise<void> {
     type State = { deleted: boolean; active: boolean } | null;
     const checks: Array<{
@@ -1639,6 +1659,21 @@ export class ItemsMasterService {
         field: 'item_base_unit_id',
         value: dto.item_base_unit_id,
         stored: existing?.itemBaseUnitId,
+        unknown: ItemErrorCode.UNKNOWN_UNIT,
+        what: 'unit',
+        load: async (id) => {
+          const row = await client.unit.findUnique({
+            where: { unit_id: id },
+            select: { unit_is_deleted: true, unit_is_active: true },
+          });
+          return row && { deleted: row.unit_is_deleted, active: row.unit_is_active };
+        },
+      },
+      // Meat shop step 1: the count unit, as the save leaves it (empty on an unticked item).
+      {
+        field: 'item_count_unit_id',
+        value: countFields?.itemCountUnitId,
+        stored: existing?.itemCountUnitId,
         unknown: ItemErrorCode.UNKNOWN_UNIT,
         what: 'unit',
         load: async (id) => {
@@ -1892,6 +1927,19 @@ export class ItemsMasterService {
       include: TRACK_PRESET_INCLUDE,
     });
     return this.toPayload(updated);
+  }
+  /** Meat shop step 1: the four count-with-weight columns; null = none sent = nothing written. */
+  private applyCountFields(
+    data: Prisma.ItemMasterUncheckedCreateInput | Prisma.ItemMasterUncheckedUpdateInput,
+    countFields: ItemCountState | null,
+  ): void {
+    if (!countFields) {
+      return;
+    }
+    data.itemCountWithWeight = countFields.itemCountWithWeight;
+    data.itemCountUnitId = countFields.itemCountUnitId;
+    data.itemCountMinKg = countFields.itemCountMinKg;
+    data.itemCountMaxKg = countFields.itemCountMaxKg;
   }
   /**
    * `hasOwnProperty` is true for EVERY field declared on a DTO instance, sent or
@@ -2164,6 +2212,11 @@ export class ItemsMasterService {
         record.itemMinShelfLifePct == null ? null : toNumber(record.itemMinShelfLifePct),
       item_itc_class: record.itemItcClass ?? null,
       item_shortage_pct: record.itemShortagePct == null ? null : toNumber(record.itemShortagePct),
+      // Meat shop step 1: Count with weight.
+      item_count_with_weight: record.itemCountWithWeight,
+      item_count_unit_id: record.itemCountUnitId ?? null,
+      item_count_min_kg: record.itemCountMinKg == null ? null : toNumber(record.itemCountMinKg),
+      item_count_max_kg: record.itemCountMaxKg == null ? null : toNumber(record.itemCountMaxKg),
       item_allow_po: record.itemAllowPo,
       item_allow_so: record.itemAllowSo,
       item_allow_neg_stock: record.itemAllowNegStock,
@@ -2237,6 +2290,17 @@ export class ItemsMasterService {
           code: ItemErrorCode.TRACK_POLICY_CLASH,
           message:
             "The item's stock track policy overlaps another live policy for the same item and scope. Reload the item and save again.",
+        },
+      ]);
+    }
+    // Meat shop step 1: the count-with-weight CHECKs (two saves at once; the save checks first).
+    const countCheck = ITEM_COUNT_CHECKS[violatedCheckOf(error) ?? ''];
+    if (countCheck) {
+      throwUnprocessable<ItemErrorDetail>('Count with weight check', [
+        {
+          field: countCheck.field,
+          code: countCheck.code,
+          message: 'The count with weight fields of the item do not agree. Reload the item and save again.',
         },
       ]);
     }

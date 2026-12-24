@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import { ItemMaster, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
@@ -618,6 +618,167 @@ describe('ItemsMasterService composite endpoints', () => {
       for (const column of MST03) {
         expect(data[column]).toBeNull();
       }
+    });
+  });
+
+  // Meat shop step 1 (plan 2026-12-23 §5): Count with weight, through the house pipe.
+  describe('Count with weight (meat shop step 1)', () => {
+    const COUNT_UNIT_ID = '019c6f6c-be87-7a11-8905-36092c46aa41';
+    const COUNT = ['itemCountWithWeight', 'itemCountUnitId', 'itemCountMinKg', 'itemCountMaxKg'] as const;
+    const piped = async (body: Record<string, unknown>) =>
+      (await createHouseValidationPipe().transform(
+        { item_name_en: 'Widget', item_group_id: GROUP_ID, ...body },
+        { type: 'body', metatype: SaveItemCompositeDto },
+      )) as SaveItemCompositeDto;
+    const ticked = () =>
+      makeItemRecord({
+        itemCountWithWeight: true,
+        itemCountUnitId: COUNT_UNIT_ID,
+        itemCountMinKg: new Prisma.Decimal('0.800'),
+        itemCountMaxKg: new Prisma.Decimal('4.000'),
+      });
+    const refusalOf = async (promise: Promise<unknown>) => {
+      const error = (await promise.then(
+        () => null,
+        (e: unknown) => e,
+      )) as HttpException | null;
+      expect(error).toBeInstanceOf(HttpException);
+      const body = error!.getResponse() as { errors: Array<{ field: string; code: string }> };
+      return { status: error!.getStatus(), ...body.errors[0] };
+    };
+
+    beforeEach(() => {
+      prisma.itemMaster.findFirst.mockResolvedValue(ticked());
+      prisma.itemMaster.update.mockResolvedValue(ticked());
+      prisma.itemMaster.create.mockResolvedValue(ticked());
+    });
+
+    it('an edit that leaves the keys out writes none of the four columns (an older desktop)', async () => {
+      await service.saveComposite(await piped({ item_id: ITEM_ID }));
+
+      const data = prisma.itemMaster.update.mock.calls[0][0].data;
+      for (const column of COUNT) {
+        expect(data).not.toHaveProperty(column);
+      }
+    });
+
+    it('a create that leaves the keys out writes none of them (the column defaults)', async () => {
+      await service.saveComposite(await piped({}));
+
+      const data = prisma.itemMaster.create.mock.calls[0][0].data;
+      for (const column of COUNT) {
+        expect(data).not.toHaveProperty(column);
+      }
+    });
+
+    it('a create stores the tick, the unit and the limits as Decimals, and answers them', async () => {
+      const saved = await service.saveComposite(
+        await piped({
+          item_count_with_weight: true,
+          item_count_unit_id: COUNT_UNIT_ID,
+          item_count_min_kg: 0.8,
+          item_count_max_kg: 4,
+        }),
+      );
+
+      const data = prisma.itemMaster.create.mock.calls[0][0].data as Record<string, unknown>;
+      expect(data.itemCountWithWeight).toBe(true);
+      expect(data.itemCountUnitId).toBe(COUNT_UNIT_ID);
+      expect(data.itemCountMinKg).toBeInstanceOf(Prisma.Decimal);
+      expect(String(data.itemCountMinKg)).toBe('0.8');
+      expect(String(data.itemCountMaxKg)).toBe('4');
+      expect(saved.item).toMatchObject({
+        item_count_with_weight: true,
+        item_count_unit_id: COUNT_UNIT_ID,
+        item_count_min_kg: 0.8,
+        item_count_max_kg: 4,
+      });
+    });
+
+    it('the get answers the count unit by name, and History takes the name too', async () => {
+      prisma.unit.findMany.mockResolvedValue([{ unit_id: COUNT_UNIT_ID, unit_name: 'Birds' }]);
+
+      const got = await service.getComposite(ITEM_ID);
+      expect(got.item).toMatchObject({
+        item_count_with_weight: true,
+        item_count_unit_id: COUNT_UNIT_ID,
+        item_count_unit_name: 'Birds',
+        item_count_min_kg: 0.8,
+        item_count_max_kg: 4,
+      });
+
+      prisma.itemMaster.update.mockResolvedValue({ ...ticked(), itemCountMaxKg: new Prisma.Decimal('4.500') });
+      await service.saveComposite(await piped({ item_id: ITEM_ID, item_count_max_kg: 4.5 }));
+      const revision = (auditLogService.logDocumentRevision as jest.Mock).mock.calls[0][0] as {
+        before: { header: Record<string, unknown> };
+        after: { header: Record<string, unknown> };
+      };
+      expect(revision.before.header).toMatchObject({ item_count_with_weight: 'Yes', item_count_max_kg: 4 });
+      expect(revision.after.header).toMatchObject({
+        item_count_with_weight: 'Yes',
+        item_count_unit_name: 'Birds',
+        item_count_min_kg: 0.8,
+        item_count_max_kg: 4.5,
+      });
+    });
+
+    it('unticking clears the unit and the limits, whatever was sent', async () => {
+      await service.saveComposite(
+        await piped({
+          item_id: ITEM_ID,
+          item_count_with_weight: false,
+          item_count_unit_id: COUNT_UNIT_ID,
+          item_count_min_kg: 0.8,
+          item_count_max_kg: 4,
+        }),
+      );
+
+      expect(prisma.itemMaster.update.mock.calls[0][0].data).toMatchObject({
+        itemCountWithWeight: false,
+        itemCountUnitId: null,
+        itemCountMinKg: null,
+        itemCountMaxKg: null,
+      });
+    });
+
+    it('refuses a tick without a unit: 422 ITEM_COUNT_UNIT_REQUIRED, nothing written', async () => {
+      prisma.itemMaster.findFirst.mockResolvedValue(makeItemRecord());
+
+      expect(
+        await refusalOf(service.saveComposite(await piped({ item_id: ITEM_ID, item_count_with_weight: true }))),
+      ).toEqual(expect.objectContaining({ status: 422, field: 'item_count_unit_id', code: 'ITEM_COUNT_UNIT_REQUIRED' }));
+      expect(prisma.itemMaster.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses "to" not above "from": 422 ITEM_COUNT_KG_INVALID', async () => {
+      expect(
+        await refusalOf(service.saveComposite(await piped({ item_id: ITEM_ID, item_count_max_kg: 0.8 }))),
+      ).toEqual(expect.objectContaining({ status: 422, field: 'item_count_max_kg', code: 'ITEM_COUNT_KG_INVALID' }));
+    });
+
+    it('refuses a count unit that is deleted or does not exist', async () => {
+      const NEW_UNIT = '019c6f6c-be87-7a11-8905-36092c46aa42';
+      prisma.unit.findUnique.mockResolvedValue({ unit_is_deleted: true, unit_is_active: true });
+      expect(
+        await refusalOf(service.saveComposite(await piped({ item_id: ITEM_ID, item_count_unit_id: NEW_UNIT }))),
+      ).toEqual(expect.objectContaining({ status: 400, field: 'item_count_unit_id', code: 'ITEM_REFERENCE_RETIRED' }));
+
+      prisma.unit.findUnique.mockResolvedValue(null);
+      expect(
+        await refusalOf(service.saveComposite(await piped({ item_id: ITEM_ID, item_count_unit_id: NEW_UNIT }))),
+      ).toEqual(expect.objectContaining({ status: 400, field: 'item_count_unit_id', code: 'ITEM_UNKNOWN_UNIT' }));
+    });
+
+    it('answers a ck_item_count_kg violation from the DB as the 422, not a 500', async () => {
+      prisma.itemMaster.update.mockRejectedValue(
+        Object.assign(new Error('ERROR: new row violates check constraint "ck_item_count_kg" (23514)'), {
+          name: 'PrismaClientUnknownRequestError',
+        }),
+      );
+
+      expect(
+        await refusalOf(service.saveComposite(await piped({ item_id: ITEM_ID, item_count_max_kg: 5 }))),
+      ).toEqual(expect.objectContaining({ status: 422, code: 'ITEM_COUNT_KG_INVALID' }));
     });
   });
 

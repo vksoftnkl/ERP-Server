@@ -301,6 +301,9 @@ VALUES
     ,( 269,   60, 'GST Providers'                        , NULL                  , true ,  50.00, NULL, NULL, NULL, true , false)
     ,( 270,   60, 'GST Credentials'                      , NULL                  , true ,  60.00, NULL, NULL, NULL, true , true )
     ,( 295,   26, 'Supplier–Item Map'                    , NULL                  , true ,   5.00, NULL, NULL, NULL, true , false)
+    -- 318 Supplier Bill Layouts (20261223130000_purchase_bill_read, plan-purchase-bill-ocr-2026-12-23 §5.1): the
+    -- layouts master of Read bill, between 295 Supplier–Item Map and 27 Supplier Groups. Verbs below.
+    ,( 318,   26, 'Supplier Bill Layouts'                , NULL                  , true ,   7.00, NULL, NULL, NULL, true , false)
     ,( 296,    2, 'Reorder → PO'                         , NULL                  , true ,   2.50, NULL, NULL, NULL, true , false)
 ON CONFLICT (menu_id) DO NOTHING;
 
@@ -350,7 +353,14 @@ UPDATE fixed.menu_master
 -- Post on a bill (found 2026-12-03). Same guard as above.
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,CANCEL,AMEND,OVERRIDE}'
- WHERE menu_id IN (11, 14, 23, 24, 25, 41, 44, 45, 51, 52, 55, 99, 100)
+ WHERE menu_id IN (11, 14, 23, 25, 41, 44, 45, 51, 52, 55, 99, 100)
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+-- Purchase Entry 24 also holds READ_BILL (20261223130000_purchase_bill_read): Read bill fills the entry from a
+-- supplier's PDF or picture; its right is user_menus.um_can_read_bill, ticked by the admin on this menu alone. The
+-- migration appends the verb on a database that already has the row; this catches a fresh one. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,CANCEL,AMEND,OVERRIDE,READ_BILL}'
+ WHERE menu_id = 24
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,CANCEL,AMEND,OVERRIDE,RETENDER}'
@@ -672,6 +682,16 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,OVERRIDE}'
  WHERE menu_id = 317
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Supplier Bill Layouts (318, 20261223130000_purchase_bill_read, plan-purchase-bill-ocr-2026-12-23 §5.1): VIEW opens
+-- the list and a layout; CREATE teaches a new one; EDIT saves it again (version + 1) and switches it on / off. A
+-- layout is switched off, never deleted, and the screen neither prints nor exports. No user_menus rows here: the
+-- admin ticks each right (rule 11-20). The migration sets the same list; this catches a fresh database. Same guard
+-- as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE,EDIT}'
+ WHERE menu_id = 318
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

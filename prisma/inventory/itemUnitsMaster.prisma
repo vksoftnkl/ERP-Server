@@ -55,6 +55,8 @@ model Unit {
 
   // Back-relations — others
   itemMasters  ItemMaster[]
+  /// Items counted in this unit (item_count_unit_id, meat shop step 1).
+  countItems   ItemMaster[] @relation("ItemCountUnit")
 
   /// The three-letter GST Unit Quantity Code, for the e-invoice, the e-way
   /// bill and the GSTR-1 HSN summary. The table had a Tally name and no UQC.

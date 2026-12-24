@@ -172,6 +172,10 @@
       "description": "fixed.grid_details + fixed.grid_columns for the Sales Bill (menu 12) R2 popups: grid 247 (POPUP - ITEM SALE HISTORY, Last rates) and 248 (POPUP - ITEM LOTS IN STOCK, the lot picker and the lot sticker scan); the same rows as migration 20261218200000_sales_bill_r2_lines, pinned column ids; after Grid_Details.sql / Grid_Columns.sql, which do not carry them"
     },
     {
+      "file": "Purchase_Bill_Read_Grid_249.sql",
+      "description": "fixed.grid_details + fixed.grid_columns for grid 249 (MAIN LIST - SUPPLIER BILL LAYOUTS), the list of Supplier Bill Layouts (menu 318, Read bill of Purchase Entry); the same rows as migration 20261223130000_purchase_bill_read, pinned column ids; after Grid_Details.sql / Grid_Columns.sql, which do not carry it"
+    },
+    {
       "file": "Sale_Order_Widget_Config_Menu11_Desktop.sql",
       "description": "fixed.form_section + fixed.form_field for menu 11 (Sales Order), platform Desktop: 6 sections / 27 fields for the Qt screen's Visibility Settings, matched by name, ids from the sequences; the same rows as migration 20261110200000; after Menu_Master.sql (FK) and Form_Section.sql / Form_Field.sql"
     },

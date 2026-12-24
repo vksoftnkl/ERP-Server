@@ -25,6 +25,7 @@ import { nextStockVoucherSlno } from 'src/modules/stocks/stock-voucher/stock-vou
 import type { StockVoucherTypeRules } from 'src/modules/stocks/stock-voucher/types/stock-voucher.types';
 import { revalueOnHand, reverseCostRevaluation, type CostRevaluationLine } from 'src/modules/stocks/stock-voucher/stock-voucher-posting.helper';
 import { recordSupplierItems } from '../supplier-item/purchase-supplier-item';
+import { recordBillReadLater, type BillReadPostDto } from '../bill-read/bill-read.learn';
 import { closePosOnFirstBill } from '../order/purchase-order';
 import { loadPurchaseSettings, type PurchaseSettings } from '../common/purchase-settings';
 import { calcGstPieces, calcPurchase, gstBreakup, sellLevel, type CalcChargeIn, type CalcIn, type CalcOut, type GstBreakupRow, type ItcClass } from '../common/purchase-calc';
@@ -533,16 +534,19 @@ export class PurchaseInvoiceService {
       },
       { timeout: 60000, maxWait: 10000 },
     ).catch(refuseDocNumberClash);   // a number clash = 409 SEQUENCE_NUMBER_TAKEN, never a 500
+    // Read bill (contract D): the posted bill is committed; its printed names and log row are written apart, the answer does not wait for them
+    if (h.post && dto.billRead) recordBillReadLater(this.prisma, { piId, accYear: h.accYear }, dto.billRead, actor);
     // a WARN setting lets the bill through and says so; a draft lists what Post would refuse
     return { ...(await this.get(piId, h.accYear)), warnings, refusals: h.post ? [] : refusals };
   }
 
-  async post(piId: string, accYear: string, opts: { override?: boolean; reason?: string | null } = {}) {
+  async post(piId: string, accYear: string, opts: { override?: boolean; reason?: string | null; billRead?: BillReadPostDto } = {}) {
     const actor = this.actor();
     const notes = await this.prisma.$transaction(async (tx) => {
       await this.assertStoredDraftDates(tx, piId, accYear, actor);   // txn date rule P2-2
       return this.postInTx(tx, piId, accYear, actor, { override: !!opts.override, reason: opts.reason ?? null });
     }, { timeout: 60000, maxWait: 10000 }).catch(refuseDocNumberClash);   // the rejected-goods debit note draws a PRN number
+    if (opts.billRead) recordBillReadLater(this.prisma, { piId, accYear }, opts.billRead, actor);   // Read bill: after the commit, not waited for, never throws
     return { ...(await this.get(piId, accYear)), warnings: notes.map((n) => this.issueOf(n, 'WARN', null)), refusals: [] as PurIssue[] };
   }
 

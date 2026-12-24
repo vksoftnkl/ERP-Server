@@ -1,0 +1,103 @@
+{
+ "file": "06-pdf-odd-headings",
+ "made_up": true,
+ "supplier": "SAMPLE TRADERS",
+ "gstin": "33AAAAA0006A1Z3",
+ "bill_no": "2206",
+ "date_printed": "17-Dec-2026",
+ "taxable": "79,140.00",
+ "tax": "10,724.62",
+ "round_off": "0.38",
+ "total": "89,865.00",
+ "rate_includes_tax": false,
+ "columns": [
+  "name",
+  "qty",
+  "unit",
+  "rate",
+  "gst",
+  "amount"
+ ],
+ "lines": [
+  {
+   "name": "Daily Choice Toned Paneer 500 ml",
+   "qty": "6",
+   "unit": "NOS",
+   "rate": "243.49",
+   "gst": "5%",
+   "amount": "1,460.94",
+   "name_first_line": "Daily Choice Toned Paneer 500 ml",
+   "page": 1
+  },
+  {
+   "name": "Soft Touch Classic Moisturizer 200 g",
+   "qty": "60",
+   "unit": "NOS",
+   "rate": "119.75",
+   "gst": "18%",
+   "amount": "7,185.00",
+   "name_first_line": "Soft Touch Classic Moisturizer 200 g",
+   "page": 1
+  },
+  {
+   "name": "Grain Basket No Added Sugar Millet Flakes 1 kg",
+   "qty": "36",
+   "unit": "PCS",
+   "rate": "78.44",
+   "gst": "18%",
+   "amount": "2,823.84",
+   "name_first_line": "Grain Basket No Added Sugar Millet Flakes 1 kg",
+   "page": 1
+  },
+  {
+   "name": "Home Taste Classic Murukku 100 g",
+   "qty": "20",
+   "unit": "NOS",
+   "rate": "332.25",
+   "gst": "12%",
+   "amount": "6,645.00",
+   "name_first_line": "Home Taste Classic Murukku 100 g",
+   "page": 1
+  },
+  {
+   "name": "Snacko Classic Digestive Biscuit 100 g",
+   "qty": "48",
+   "unit": "NOS",
+   "rate": "398.82",
+   "gst": "18%",
+   "amount": "19,143.36",
+   "name_first_line": "Snacko Classic Digestive Biscuit 100 g",
+   "page": 1
+  },
+  {
+   "name": "Farm Fresh Organic Sona Masoori Rice 1 kg",
+   "qty": "6",
+   "unit": "PKT",
+   "rate": "64.17",
+   "gst": "5%",
+   "amount": "385.02",
+   "name_first_line": "Farm Fresh Organic Sona Masoori Rice 1 kg",
+   "page": 1
+  },
+  {
+   "name": "Frost Fresh Ready to Cook Paratha 750 g",
+   "qty": "36",
+   "unit": "PKT",
+   "rate": "536.90",
+   "gst": "18%",
+   "amount": "19,328.40",
+   "name_first_line": "Frost Fresh Ready to Cook Paratha 750 g",
+   "page": 1
+  },
+  {
+   "name": "Nature Pure Classic Coconut Oil 2 L",
+   "qty": "36",
+   "unit": "PCS",
+   "rate": "615.79",
+   "gst": "5%",
+   "amount": "22,168.44",
+   "name_first_line": "Nature Pure Classic Coconut Oil 2 L",
+   "page": 1
+  }
+ ]
+}

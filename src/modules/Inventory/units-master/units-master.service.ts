@@ -55,6 +55,13 @@ const UNIT_REFERENCES: readonly LiveReference[] = [
     live: 'item_is_deleted = false',
     label: 'items (as their base unit)',
   },
+  // Meat shop step 1: an item counted in it (item_count_unit_id, fk_item_count_unit RESTRICT).
+  {
+    table: 'inventory.item_master',
+    column: 'item_count_unit_id',
+    live: 'item_is_deleted = false',
+    label: 'items (as their count unit)',
+  },
   // A new item takes its group's / category's default unit (notes 70 D3).
   {
     table: 'inventory.item_group_master',

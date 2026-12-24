@@ -5650,6 +5650,17 @@ model ItemMaster {
   /// The input this scrap is the same material as; NULL = packing scrap.
   /// FK fk_item_scrap_of, SET NULL when that item row goes.
   itemScrapOfItemId    String?  @db.Uuid @map("item_scrap_of_item_id")
+  // Count with weight (meat shop step 1, migration 20261223130000_meat_shop_step1_setup).
+  // CHECKs (DB-only, value-shape): ck_item_count_fields (unit / kg limits only on a ticked
+  // item), ck_item_count_unit (ticked needs a unit), ck_item_count_kg (limits > 0, to > from).
+  /// Count with weight tick: the item is entered by count AND by kg (live birds).
+  itemCountWithWeight  Boolean  @default(false) @map("item_count_with_weight")
+  /// The unit of the count (for example Birds). FK fk_item_count_unit, RESTRICT.
+  itemCountUnitId      String?  @db.Uuid @map("item_count_unit_id")
+  /// Kg per 1 count unit, lower limit; NULL = no check on that side.
+  itemCountMinKg       Decimal? @db.Decimal(9, 3) @map("item_count_min_kg")
+  /// Kg per 1 count unit, upper limit; NULL = no check on that side.
+  itemCountMaxKg       Decimal? @db.Decimal(9, 3) @map("item_count_max_kg")
   itemCustGroup        String?  @db.Uuid @map("item_cust_group")
   // Units / Batch / Expiry
   itemBaseUnitId       String?  @db.Uuid @map("item_base_unit_id")
@@ -5775,6 +5786,8 @@ model ItemMaster {
   // ── Made from + scrap (kit phase 1 A, 20261129100000) ───────────────────
   scrapOf               ItemMaster?               @relation("ItemScrapOf", fields: [itemScrapOfItemId], references: [itemId], onUpdate: Cascade, onDelete: SetNull, map: "fk_item_scrap_of")
   scrapItems            ItemMaster[]              @relation("ItemScrapOf")
+  // ── Count with weight (meat shop step 1, 20261223130000) ────────────────
+  countUnit             Unit?                     @relation("ItemCountUnit", fields: [itemCountUnitId], references: [unit_id], onUpdate: Cascade, onDelete: Restrict, map: "fk_item_count_unit")
   /// This item's recipe lines (it is the made item).
   recipeInputs          ItemRecipeInput[]         @relation("ItemRecipeInputMadeItem")
   /// Recipe lines naming this item as an input ("Used in").
@@ -6615,6 +6628,8 @@ model Unit {
 
   // Back-relations — others
   itemMasters  ItemMaster[]
+  /// Items counted in this unit (item_count_unit_id, meat shop step 1).
+  countItems   ItemMaster[] @relation("ItemCountUnit")
 
   /// The three-letter GST Unit Quantity Code, for the e-invoice, the e-way
   /// bill and the GSTR-1 HSN summary. The table had a Tally name and no UQC.
@@ -11035,6 +11050,10 @@ model UserMenus {
   /// sale is not being edited, only the tender — but it moves money between
   /// ledgers, so it is grantable on its own.
   umCanRetender Boolean   @default(false) @map("um_can_retender")
+  /// May use Read bill on Purchase Entry (menu 24 alone holds the READ_BILL verb): fill the
+  /// entry from a supplier's PDF or picture. Ticked by the admin, implied by no other right.
+  /// A user_menus save is a FULL REPLACE: a client that does not send it revokes it.
+  umCanReadBill Boolean   @default(false) @map("um_can_read_bill")
 
   // ── User preferences (user-controlled) ─────────────────────────────────────
   umVisibility  Boolean   @default(true)  @map("um_visibility")
@@ -11395,6 +11414,91 @@ model PurSupplierItem {
   psiModifiedBy       String?   @db.VarChar(50) @map("psi_modified_by")
 
   @@map("pur_supplier_item")
+  @@schema("purchase")
+}
+
+/// Read bill (Purchase Entry OCR, 20261223130000_purchase_bill_read): the layout taught once
+/// for a supplier's bill, menu 318. ONE row per company + supplier + kind: pblId = uuid v5 over
+/// `company|supplier|kind` (the PurSupplierItem way), a save is an upsert with pblVersion + 1.
+/// DB-only: ck_pbl_kind (PDF | SCAN), ck_pbl_version, ck_pbl_layout (a json object),
+/// fk_pbl_supplier, the partial indexes ix_pbl_supplier and ix_sync_pending_pur_bill_layout.
+model PurBillLayout {
+  pblId         String    @id(map: "pk_pur_bill_layout") @db.Uuid @map("pbl_id")
+  pblCompanyId  String    @db.Uuid @map("pbl_company_id")
+  pblSupplierId String    @db.Uuid @map("pbl_supplier_id")
+  /// PDF | SCAN
+  pblKind       String    @db.VarChar(4) @map("pbl_kind")
+  pblVersion    Int       @default(1) @db.SmallInt @map("pbl_version")
+  /// The Layout object of purchase/bill-read/parse
+  pblLayout     Json      @map("pbl_layout")
+  pblIsActive   Boolean   @default(true) @map("pbl_is_active")
+  pblIsDeleted  Boolean   @default(false) @map("pbl_is_deleted")
+  pblSyncDate   DateTime? @db.Timestamptz(6) @map("pbl_sync_date")
+  pblCreatedOn  DateTime  @default(now()) @db.Timestamptz(6) @map("pbl_created_on")
+  pblCreatedBy  String    @db.VarChar(50) @map("pbl_created_by")
+  pblModifiedOn DateTime? @db.Timestamptz(6) @map("pbl_modified_on")
+  pblModifiedBy String?   @db.VarChar(50) @map("pbl_modified_by")
+
+  @@map("pur_bill_layout")
+  @@schema("purchase")
+}
+
+/// Read bill: the name a supplier prints for our item, learned when a read bill is posted.
+/// ONE row per company + supplier + psnNameNorm: psnId = uuid v5 over
+/// `company|supplier|name_norm`. DB-only: ck_psn_name_norm, ck_psn_times_used, fk_psn_supplier,
+/// fk_psn_item, fk_psn_uom (item_unit_conversion), the partial indexes ix_psn_supplier,
+/// ix_psn_item and ix_sync_pending_pur_supplier_item_name.
+model PurSupplierItemName {
+  psnId          String    @id(map: "pk_pur_supplier_item_name") @db.Uuid @map("psn_id")
+  psnCompanyId   String    @db.Uuid @map("psn_company_id")
+  psnSupplierId  String    @db.Uuid @map("psn_supplier_id")
+  psnNameNorm    String    @db.VarChar(300) @map("psn_name_norm")
+  psnNamePrinted String    @db.VarChar(300) @map("psn_name_printed")
+  psnItemId      String    @db.Uuid @map("psn_item_id")
+  psnUomId       String?   @db.Uuid @map("psn_uom_id")
+  psnTimesUsed   Int       @default(1) @map("psn_times_used")
+  psnLastUsedOn  DateTime? @db.Date @map("psn_last_used_on")
+  psnIsDeleted   Boolean   @default(false) @map("psn_is_deleted")
+  psnSyncDate    DateTime? @db.Timestamptz(6) @map("psn_sync_date")
+  psnCreatedOn   DateTime  @default(now()) @db.Timestamptz(6) @map("psn_created_on")
+  psnCreatedBy   String    @db.VarChar(50) @map("psn_created_by")
+  psnModifiedOn  DateTime? @db.Timestamptz(6) @map("psn_modified_on")
+  psnModifiedBy  String?   @db.VarChar(50) @map("psn_modified_by")
+
+  @@map("pur_supplier_item_name")
+  @@schema("purchase")
+}
+
+/// Read bill: one row per posted Purchase Entry that was read from a file (written on post
+/// only). uuid v7 key, no UNIQUE, no foreign keys. DB-only: ck_pbr_source (PDF_TEXT | OCR |
+/// MIXED), ck_pbr_file_sha256 (64 lower-case hex), ck_pbr_counts, ck_pbr_pi (id and year both
+/// set or both NULL), ck_pbr_corrections (a json array), the partial indexes ix_pbr_layout,
+/// ix_pbr_pi, ix_pbr_file and ix_sync_pending_pur_bill_read_log.
+model PurBillReadLog {
+  pbrId             String    @id(map: "pk_pur_bill_read_log") @default(dbgenerated("uuidv7()")) @db.Uuid @map("pbr_id")
+  pbrCompanyId      String    @db.Uuid @map("pbr_company_id")
+  pbrBranchId       String    @db.Uuid @map("pbr_branch_id")
+  pbrSupplierId     String?   @db.Uuid @map("pbr_supplier_id")
+  pbrFileSha256     String?   @db.VarChar(64) @map("pbr_file_sha256")
+  /// PDF_TEXT | OCR | MIXED
+  pbrSource         String    @db.VarChar(10) @map("pbr_source")
+  pbrPages          Int       @default(1) @db.SmallInt @map("pbr_pages")
+  pbrLayoutId       String?   @db.Uuid @map("pbr_layout_id")
+  pbrPiId           String?   @db.Uuid @map("pbr_pi_id")
+  pbrPiAccYear      String?   @db.Char(9) @map("pbr_pi_acc_year")
+  pbrFieldsFilled   Int       @default(0) @map("pbr_fields_filled")
+  pbrCellsCorrected Int       @default(0) @map("pbr_cells_corrected")
+  pbrCorrections    Json?     @map("pbr_corrections")
+  pbrUserId         String?   @db.Uuid @map("pbr_user_id")
+  pbrIsDeleted      Boolean   @default(false) @map("pbr_is_deleted")
+  pbrSyncDate       DateTime? @db.Timestamptz(6) @map("pbr_sync_date")
+  pbrCreatedOn      DateTime  @default(now()) @db.Timestamptz(6) @map("pbr_created_on")
+  pbrCreatedBy      String    @db.VarChar(50) @map("pbr_created_by")
+  pbrModifiedOn     DateTime? @db.Timestamptz(6) @map("pbr_modified_on")
+  pbrModifiedBy     String?   @db.VarChar(50) @map("pbr_modified_by")
+
+  @@index([pbrCompanyId, pbrSupplierId, pbrCreatedOn(sort: Desc)], map: "ix_pbr_supplier")
+  @@map("pur_bill_read_log")
   @@schema("purchase")
 }
 

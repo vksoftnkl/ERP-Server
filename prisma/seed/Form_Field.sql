@@ -1,10 +1,13 @@
--- Seed: fixed.form_field -- the fields inside each widget-master tab (655 rows).
+-- Seed: fixed.form_field -- the fields inside each widget-master tab (659 rows).
 --
 -- 628 / 622 / 633 (item_is_kit / item_auto_break / item_auto_make, Item Master EAN Table) are out:
 -- kit phase 1 retired those ticks (migration 20261129100000_kit_p1_made_from deletes the rows).
 --
 -- 2026-12-03: the fields of every section of the reference database are carried, and 6 and 72
 -- are written as it holds them.
+--
+-- 1394-1397 (Items / Sticker, expiry and scrap): the Count with weight row of the item card (meat shop
+-- step 1, migration 20261223130000_meat_shop_step1_setup, which adds them to a database that has the section).
 --
 -- Runs after Form_Section.sql -- field_section_id is a foreign key into it, ON DELETE
 -- CASCADE.
@@ -759,6 +762,10 @@ SELECT v.* FROM (VALUES
     ,(1273, 176, 'item_is_scrap'               , 'Scrap'                   , '', 6 , false, 'system')
     ,(1272, 176, 'item_scrap_rate'             , 'Scrap rate'              , '', 7 , false, 'system')
     ,(1271, 176, 'item_scrap_of_item_id'       , 'Scrap of'                , '', 8 , false, 'system')
+    ,(1394, 176, 'item_count_with_weight'      , 'Count with weight'       , '', 9 , true , 'system')
+    ,(1395, 176, 'item_count_unit_id'          , 'Count unit'              , '', 10, true , 'system')
+    ,(1396, 176, 'item_count_min_kg'           , 'Kg per bird from'        , '', 11, true , 'system')
+    ,(1397, 176, 'item_count_max_kg'           , 'Kg per bird to'          , '', 12, true , 'system')
 ) AS v(field_id, field_section_id, field_name, field_gui_name, field_secondary_text, field_position, field_visibility, field_created_by)
 WHERE NOT EXISTS (
   SELECT 1 FROM fixed.form_field existing

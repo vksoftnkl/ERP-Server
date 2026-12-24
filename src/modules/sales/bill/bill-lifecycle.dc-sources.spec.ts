@@ -505,7 +505,7 @@ describe('Sales Bill afterStatusChange — challans an amend dropped are re-deri
     });
     const run = (prior: unknown[]) =>
       (svc as unknown as { afterStatusChange: (...a: unknown[]) => Promise<void> }).afterStatusChange(
-        {} as Prisma.TransactionClient,
+        { $queryRaw: jest.fn(async () => []) } as unknown as Prisma.TransactionClient,
         { sbId: BILL, sbAccYear: '2026-2027', sbBillRefno: 'B1', sbStatus: 'POSTED' },
         [],
         'actor',

@@ -26,6 +26,9 @@ import {
 } from 'src/common/dto/dtoDecorators';
 import { FOOD_TYPES, STOCK_POLICIES } from '../../item-recipe/item-recipe-error-codes';
 
+/** item_count_min_kg / item_count_max_kg are numeric(9,3): the most the column holds. */
+const ITEM_COUNT_KG_MAX = 999999.999;
+
 const toUuidArray = (value: unknown): string[] | undefined => {
   if (value === undefined) {
     return undefined;
@@ -354,6 +357,48 @@ export class SaveItemDto {
   })
   @NullableUuid()
   item_scrap_of_item_id?: string | null;
+
+  // ── Count with weight (meat shop step 1, plan 2026-12-23 §5) ──────────────
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Count with weight: the item is entered by count AND by kg (live birds). Not sent on an ' +
+      'edit = kept. Sent false: item_count_unit_id and both kg limits are stored null, whatever was sent.',
+  })
+  @OptionalNotNullBoolean()
+  item_count_with_weight?: boolean;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description:
+      'The unit of the count (a unit of the Units master, for example Birds). Needed while ' +
+      'item_count_with_weight is true (422 ITEM_COUNT_UNIT_REQUIRED).',
+  })
+  @NullableUuid()
+  item_count_unit_id?: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    maximum: ITEM_COUNT_KG_MAX,
+    description:
+      'Kg per 1 count unit, "from" (3 decimals). null = no check on that side. Above 0 ' +
+      '(422 ITEM_COUNT_KG_INVALID).',
+  })
+  @NullableNumber()
+  @Max(ITEM_COUNT_KG_MAX)
+  item_count_min_kg?: number | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    maximum: ITEM_COUNT_KG_MAX,
+    description:
+      'Kg per 1 count unit, "to" (3 decimals). null = no check on that side. Above 0 and more ' +
+      'than item_count_min_kg when both are given (422 ITEM_COUNT_KG_INVALID).',
+  })
+  @NullableNumber()
+  @Max(ITEM_COUNT_KG_MAX)
+  item_count_max_kg?: number | null;
 
   @ApiPropertyOptional({ default: false })
   @OptionalNotNullBoolean()

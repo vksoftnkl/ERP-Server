@@ -171,6 +171,22 @@ describe('StockReservationService', () => {
       expect(refreshReserved).toHaveBeenCalledWith(tx, `SALES_ORDER:${ORDER_ID}`, 'a', NOW);
     });
 
+    it('releases one line of it with a line number, else every line', async () => {
+      const executeRaw = jest.fn().mockResolvedValue(1);
+      const tx = { $executeRaw: executeRaw } as unknown as Prisma.TransactionClient;
+      const doc = { docType: 'SALES_ORDER', docId: ORDER_ID };
+
+      await service.release(tx, { ...doc, lineNo: 2 }, 'x', 'a', NOW);
+      await service.release(tx, doc, 'x', 'a', NOW);
+
+      const [strings] = executeRaw.mock.calls[0] as [TemplateStringsArray];
+      expect(strings.join('?')).toContain('(?::int IS NULL OR srv_line_no = ?::int)');
+      expect(executeRaw.mock.calls.map((c: unknown[]) => c.slice(-2))).toEqual([
+        [2, 2],
+        [null, null],
+      ]);
+    });
+
     it('leaves the balance alone when nothing was open', async () => {
       const tx = {
         $executeRaw: jest.fn().mockResolvedValue(0),
@@ -252,6 +268,54 @@ describe('StockReservationService', () => {
       expect(queryRaw).not.toHaveBeenCalled();
       expect(executeRaw).not.toHaveBeenCalled();
       expect(refreshReserved).not.toHaveBeenCalled();
+    });
+
+    describe('an order line deleted since (fault 7, 23-12-2026)', () => {
+      const at = { docId: ORDER_ID, lineNo: 1, droppedItemId: 'item-1' };
+
+      it('its give-back is recorded and never held again, not even by a live row', async () => {
+        const { tx, executeRaw, queryRaw } = consumeTx([
+          reservation({ id: 'done', reserved: 5, consumed: 5 }),
+        ]);
+
+        await service.consume(tx, at, -5, 'a', NOW);
+
+        expect(updates(executeRaw)).toEqual([['handed', 'done', 0, 5, 'RELEASED']]);
+        const [strings, ...values] = queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+        expect(strings.join('?')).toContain("r.srv_status IN ('CONSUMED', 'RELEASED')");
+        expect(values).toContain('item-1');
+      });
+
+      it('takes nothing', async () => {
+        const { tx, queryRaw } = consumeTx([]);
+        await service.consume(tx, at, 5, 'a', NOW);
+        expect(queryRaw).not.toHaveBeenCalled();
+      });
+
+      it('is netted apart from the line that has its number now', () => {
+        const q = (n: number) => new Prisma.Decimal(n);
+        const moves = netOrderLineMoves([
+          { docId: ORDER_ID, lineNo: 1, baseQty: q(5) },
+          { ...at, baseQty: q(-5) },
+        ]);
+        expect(moves.map((m) => [m.droppedItemId, m.baseQty.toNumber()])).toEqual([
+          [undefined, 5],
+          ['item-1', -5],
+        ]);
+      });
+
+      it('renumberLines moves the settled rows of every line in one statement', async () => {
+        const { tx, executeRaw } = consumeTx([]);
+        const moves = [
+          { from: 1, to: 2, itemId: 'a' },
+          { from: 2, to: 1, itemId: 'b' },
+        ];
+        await service.renumberLines(tx, ORDER_ID, moves, 'a', NOW);
+        expect(executeRaw).toHaveBeenCalledTimes(1);
+        expect(executeRaw.mock.calls[0]).toEqual(
+          expect.arrayContaining([[1, 2], [2, 1], ['a', 'b'], ORDER_ID]),
+        );
+      });
     });
 
     it('takes from the reservations in order, closing the ones it fills', async () => {
@@ -511,7 +575,10 @@ describe('StockReservationService', () => {
       expect([so, nos]).toEqual([SO, [1, 2]]);
       // bills straight from the order (both grains), challans, less returns: POSTED only
       expect(sql).toContain("b.sbi_src_doc_type = 'SALES_ORDER'");
-      expect(sql).toContain('b.sbi_src_doc_id = o.soi_order_id AND b.sbi_src_doc_line_no = o.soi_line_no');
+      expect(sql).toContain('b.sbi_src_doc_id IN (o.soi_order_id, o.soi_id)');
+      expect(sql).toContain('ELSE b.sbi_src_doc_line_no = o.soi_line_no END');
+      // By the line's id before its number (fault 7, 23-12): the number moves.
+      expect(sql).toContain('WHEN x.soi_id = o.soi_id OR b.sbi_src_doc_id = o.soi_id THEN true');
       expect(sql).toContain("h.sdc_status = 'POSTED'");
       expect(sql).toContain("rh.sdr_status = 'POSTED'");
       expect(sql).toContain("bh.sb_status = 'POSTED'");

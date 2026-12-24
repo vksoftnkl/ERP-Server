@@ -38,6 +38,24 @@ describe('resolveSourceLines (P4)', () => {
     expect(line).toMatchObject({ sdiSrcItemId: SOI1, sdiSrcDocId: SO, sdiSrcLineNo: 1, sdiSrcDocAccYear: YEAR });
   });
 
+  it('a DELETED line’s id is not read by its number, unless it was keyed again (23-12)', async () => {
+    const GONE = '019c6f6c-be87-7a11-8905-36092c46e0f7';
+    const at = (item: string) => ({
+      $queryRaw: jest.fn(async () => [
+        { id: GONE, doc_id: SO, line_no: 1, acc_year: YEAR, item_id: 'rice', unit_id: 'bag', gone: true },
+        { id: SOI1, doc_id: SO, line_no: 1, acc_year: YEAR, item_id: item, unit_id: 'bag', gone: false },
+      ]),
+    });
+    const line = () => ({ sdiSrcDocType: 'SALES_ORDER', sdiSrcDocId: SO, sdiSrcDocAccYear: YEAR, sdiSrcItemId: GONE, sdiSrcLineNo: 1 });
+    const other = line();
+    const out = await resolveSourceLines(at('oil') as never, [other], DC_SOURCE_KEYS, ['SALES_ORDER']);
+    expect(out).toEqual({ unresolved: [0], changed: [] });
+    expect(other.sdiSrcItemId).toBe(GONE);
+    const again = line();
+    await resolveSourceLines(at('rice') as never, [again], DC_SOURCE_KEYS, ['SALES_ORDER']);
+    expect(again.sdiSrcItemId).toBe(SOI1);
+  });
+
   it('resolves the order + line number shape (no line id) to the order line', async () => {
     const line: Record<string, unknown> = { sdiSrcDocType: 'SALES_ORDER', sdiSrcDocId: SO, sdiSrcLineNo: 2 };
     const out = await resolveSourceLines(txOf() as never, [line], DC_SOURCE_KEYS, ['SALES_ORDER']);

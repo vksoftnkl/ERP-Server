@@ -175,16 +175,69 @@ export const EMPTY_BAG_ITEM_SETTING_KEY = 'inventory.empty_bag_item';
 /** Pending GRNs (S-A) — the placeholder supplier a GRN is posted under when the real one is not known (UUID, max scope COMPANY; checked by the service). One spelling: purchase/common. */
 export { GRN_UNKNOWN_SUPPLIER_KEY as GRN_UNKNOWN_SUPPLIER_SETTING_KEY } from '../../purchase/common/purchase-unknown-supplier';
 
+/** Meat shop step 1 — the two shift start times (TEXT "HH:MM", 24-hour, max scope BRANCH). */
+export const SHIFT1_START_KEY = 'meatshop.shift1_start';
+export const SHIFT2_START_KEY = 'meatshop.shift2_start';
+export const SHIFT_START_KEYS: readonly string[] = [SHIFT1_START_KEY, SHIFT2_START_KEY];
+
+export const isShiftStartKey = (key: string): boolean => SHIFT_START_KEYS.includes(key);
+
+/** A time of day as these keys store it: 24-hour HH:MM, 00:00 to 23:59. */
+const TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 /**
- * A key's own spelling of its value, before it is checked and stored. Only
- * the cost-code letters have one: upper-cased and trimmed ("blackhorse" is
- * stored "BLACKHORSE"). Every other key passes through untouched.
+ * A key's own spelling of its value, before it is checked and stored. The
+ * cost-code letters are upper-cased and trimmed ("blackhorse" is stored
+ * "BLACKHORSE"); a shift start time is trimmed. Every other key passes
+ * through untouched.
  */
 export function normalizeKeyedValue(key: string, value: string | null): string | null {
   if (value === null) {
     return null;
   }
+  if (isShiftStartKey(key)) {
+    return value.trim();
+  }
   return key === LABEL_COST_CODE_KEY ? value.trim().toUpperCase() : value;
+}
+
+/**
+ * Meat shop step 1 — a shift start time is a time of day, 24-hour HH:MM. Written for these
+ * two keys only (till.day_cutoff has no format check). The blank (null) is NOT legal here,
+ * unlike every other key: an empty shift start is no time of day, and the shift order could
+ * not be judged against it. params.label is the {label} of the wording.
+ */
+export function shiftTimeErrors(
+  key: string,
+  value: string | null | undefined,
+  label: string | null | undefined,
+  field: string,
+): Array<AppSettingsErrorDetail & { params: Record<string, string> }> {
+  if (!isShiftStartKey(key) || (typeof value === 'string' && TIME_OF_DAY_PATTERN.test(value))) {
+    return [];
+  }
+  return [
+    {
+      field,
+      code: AppSettingsErrorCode.TIME_INVALID,
+      message: `"${value ?? ''}" is not a time of day for setting "${key}": 24-hour HH:MM, like 06:00 or 13:30.`,
+      params: { label: label?.trim() || key },
+    },
+  ];
+}
+
+/**
+ * Shift 2 starts after shift 1. Two HH:MM texts compare as times; a side that is missing or
+ * is not a time (a retired key, a value older than the check) is not judged.
+ */
+export function shiftOrderOk(
+  shift1: string | null | undefined,
+  shift2: string | null | undefined,
+): boolean {
+  if (!shift1 || !shift2 || !TIME_OF_DAY_PATTERN.test(shift1) || !TIME_OF_DAY_PATTERN.test(shift2)) {
+    return true;
+  }
+  return shift2 > shift1;
 }
 
 /**

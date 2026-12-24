@@ -184,6 +184,7 @@ type PrismaMock = {
     update: jest.Mock;
     updateMany: jest.Mock;
   };
+  saleBillItem: { findMany: jest.Mock };
   company: { findMany: jest.Mock };
   branchMaster: { findMany: jest.Mock };
   employeeMaster: { findMany: jest.Mock };
@@ -248,6 +249,7 @@ describe('SaleOrderService — save, delete and read paths the older suite skips
         ),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      saleBillItem: { findMany: jest.fn().mockResolvedValue([]) },
       company: { findMany: jest.fn().mockResolvedValue([]) },
       branchMaster: { findMany: jest.fn().mockResolvedValue([]) },
       employeeMaster: { findMany: jest.fn().mockResolvedValue([]) },
@@ -281,6 +283,7 @@ describe('SaleOrderService — save, delete and read paths the older suite skips
       charges as never,
       tenders as never,
       salesContext as never,
+      {} as never,
     );
   });
 
@@ -512,6 +515,22 @@ describe('SaleOrderService — save, delete and read paths the older suite skips
         body: { errors: [{ field: 'soiId', code: 'SALES_LINE_NOT_FOUND' }] },
       });
       // Refused before any line is retired or written.
+      expect(prisma.saleOrderItem.update).not.toHaveBeenCalled();
+      expect(prisma.saleOrderItem.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses an update whose two rows name the same line, before anything is written', async () => {
+      const line = lineRow();
+      prisma.saleOrderItem.findMany.mockResolvedValue([line]);
+      const one = { soiId: line.soiId } as SaveSaleOrderItemDto;
+
+      const refusal = await refusalOf(service.save(updateDto({ items: [one, { ...one }] })));
+
+      expect(refusal).toMatchObject({
+        status: 409,
+        body: { errors: [{ field: 'items.1.soiId', code: 'SALES_LINE_NO_DUPLICATE' }] },
+      });
+      expect(prisma.saleOrder.update).not.toHaveBeenCalled();
       expect(prisma.saleOrderItem.update).not.toHaveBeenCalled();
       expect(prisma.saleOrderItem.create).not.toHaveBeenCalled();
     });

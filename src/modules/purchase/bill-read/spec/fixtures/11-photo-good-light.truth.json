@@ -1,0 +1,133 @@
+{
+ "file": "11-photo-good-light",
+ "made_up": true,
+ "supplier": "MODEL MARKETING CO",
+ "gstin": "33AAAAA0011A1Z6",
+ "bill_no": "INV/26-27/101",
+ "date_printed": "18.12.26",
+ "taxable": "91,601.82",
+ "tax": "11,829.69",
+ "round_off": "0.49",
+ "total": "1,03,432.00",
+ "rate_includes_tax": false,
+ "columns": [
+  "sl",
+  "name",
+  "hsn",
+  "gst",
+  "qty",
+  "unit",
+  "rate",
+  "amount"
+ ],
+ "lines": [
+  {
+   "sl": "1",
+   "name": "Pure Care Aloe Baby Diapers 50 pcs",
+   "hsn": "961900",
+   "gst": "12",
+   "qty": "20",
+   "unit": "PKT",
+   "rate": "140.91",
+   "amount": "2,818.20",
+   "name_first_line": "Pure Care Aloe Baby Diapers 50 pcs",
+   "page": 1
+  },
+  {
+   "sl": "2",
+   "name": "Nature Pure Cold Pressed Coconut Oil 5 L",
+   "hsn": "151219",
+   "gst": "5",
+   "qty": "10",
+   "unit": "NOS",
+   "rate": "567.99",
+   "amount": "5,679.90",
+   "name_first_line": "Nature Pure Cold Pressed Coconut Oil 5 L",
+   "page": 1
+  },
+  {
+   "sl": "3",
+   "name": "Candy House Fruit Toffee 100 g",
+   "hsn": "180690",
+   "gst": "18",
+   "qty": "12",
+   "unit": "PKT",
+   "rate": "612.35",
+   "amount": "7,348.20",
+   "name_first_line": "Candy House Fruit Toffee 100 g",
+   "page": 1
+  },
+  {
+   "sl": "4",
+   "name": "Candy House Classic Toffee 100 g",
+   "hsn": "180690",
+   "gst": "18",
+   "qty": "20",
+   "unit": "NOS",
+   "rate": "95.87",
+   "amount": "1,917.40",
+   "name_first_line": "Candy House Classic Toffee 100 g",
+   "page": 1
+  },
+  {
+   "sl": "5",
+   "name": "Grain Basket Unpolished Urad Dal 1 kg",
+   "hsn": "071390",
+   "gst": "5",
+   "qty": "60",
+   "unit": "PKT",
+   "rate": "388.91",
+   "amount": "23,334.60",
+   "name_first_line": "Grain Basket Unpolished Urad Dal 1 kg",
+   "page": 1
+  },
+  {
+   "sl": "6",
+   "name": "Pure Care Medium Baby Diapers 20 pcs",
+   "hsn": "961900",
+   "gst": "12",
+   "qty": "20",
+   "unit": "PCS",
+   "rate": "347.59",
+   "amount": "6,951.80",
+   "name_first_line": "Pure Care Medium Baby Diapers 20 pcs",
+   "page": 1
+  },
+  {
+   "sl": "7",
+   "name": "Nutri Pet Veg Cat Food 100 g",
+   "hsn": "230910",
+   "gst": "18",
+   "qty": "48",
+   "unit": "PKT",
+   "rate": "587.59",
+   "amount": "28,204.32",
+   "name_first_line": "Nutri Pet Veg Cat Food 100 g",
+   "page": 1
+  },
+  {
+   "sl": "8",
+   "name": "Tasty Time Masala Murukku 100 g",
+   "hsn": "210690",
+   "gst": "12",
+   "qty": "12",
+   "unit": "PCS",
+   "rate": "417.45",
+   "amount": "5,009.40",
+   "name_first_line": "Tasty Time Masala Murukku 100 g",
+   "page": 1
+  },
+  {
+   "sl": "9",
+   "name": "Care Plus Sensitive Moisturizer 25 g",
+   "hsn": "330499",
+   "gst": "18",
+   "qty": "60",
+   "unit": "PKT",
+   "rate": "172.30",
+   "amount": "10,338.00",
+   "name_first_line": "Care Plus Sensitive Moisturizer 25 g",
+   "page": 1
+  }
+ ]
+}

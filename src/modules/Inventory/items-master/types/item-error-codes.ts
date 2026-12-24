@@ -105,4 +105,9 @@ export enum ItemErrorCode {
    * company's when the item is shared).
    */
   STICKER_DESIGN_INVALID = 'ITEM_STICKER_DESIGN_INVALID',
+  /** 422, meat shop step 1: item_count_with_weight is ticked and the save leaves no item_count_unit_id. */
+  COUNT_UNIT_REQUIRED = 'ITEM_COUNT_UNIT_REQUIRED',
+  /** 422, meat shop step 1: a kg per bird limit is 0 or less, or "to" is not more than "from"
+   *  (either limit may be empty). */
+  COUNT_KG_INVALID = 'ITEM_COUNT_KG_INVALID',
 }

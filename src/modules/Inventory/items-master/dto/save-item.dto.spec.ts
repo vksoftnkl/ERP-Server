@@ -87,6 +87,34 @@ describe('SaveItemDto (notes 137)', () => {
     );
   });
 
+  it('Meat shop step 1. the count with weight keys: left out = undefined, null clears, bad shapes refused', async () => {
+    const UNIT = '019c6f6c-be87-7a11-8905-36092c46aa41';
+    const left = await parse({});
+    for (const key of ['item_count_with_weight', 'item_count_unit_id', 'item_count_min_kg', 'item_count_max_kg'] as const) {
+      expect(left[key]).toBeUndefined();
+    }
+    const sent = await parse({
+      item_count_with_weight: 'true',
+      item_count_unit_id: UNIT,
+      item_count_min_kg: '0.800',
+      item_count_max_kg: 4,
+    });
+    expect(sent).toMatchObject({
+      item_count_with_weight: true,
+      item_count_unit_id: UNIT,
+      item_count_min_kg: 0.8,
+      item_count_max_kg: 4,
+    });
+    const cleared = await parse({ item_count_unit_id: '', item_count_min_kg: null, item_count_max_kg: '' });
+    expect(cleared.item_count_unit_id).toBeNull();
+    expect(cleared.item_count_min_kg).toBeNull();
+    expect(cleared.item_count_max_kg).toBeNull();
+    expect(await codesOf({ item_count_unit_id: 'birds' })).toHaveLength(1);
+    expect(await codesOf({ item_count_min_kg: 'heavy' })).toHaveLength(1);
+    expect(await codesOf({ item_count_max_kg: 1000000 })).toHaveLength(1);
+    expect(await codesOf({ item_count_with_weight: 'maybe' })).toHaveLength(1);
+  });
+
   it('D6. an HSN code holds digits only', async () => {
     expect(await codesOf({ item_hsn_code: '1006 30' })).toEqual([
       'item_hsn_code:VALIDATION_MATCHES',

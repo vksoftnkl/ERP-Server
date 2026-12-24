@@ -172,6 +172,7 @@ describe('SaleOrderService — bill-driven paths', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
   });
 
@@ -258,6 +259,117 @@ describe('SaleOrderService — bill-driven paths', () => {
             soiLineStatus: 'GENERATED',
           },
         ],
+      });
+    });
+
+    describe('a billed line the order has DELETED since (fault 7, 23-12-2026)', () => {
+      const GONE = '019c6f6c-be87-7a11-8905-36092c46a5f7';
+      const gone = (over: Partial<SaleOrderItem> = {}) =>
+        lineRow({
+          soiId: GONE,
+          soiItemId: 'rice',
+          soiItemUnitId: 'bag',
+          soiIsDeleted: true,
+          soiDeliveredQty: D('5'),
+          soiBilledAmt: D('500'),
+          ...over,
+        });
+      const ref = (held: boolean) => ({ ...headerRef(), soLineNo: 1, soiId: GONE, held });
+      const lineWrites = () =>
+        tx.saleOrderItem.update.mock.calls.map(
+          ([c]: [{ where: { soiId_soiAccYear: { soiId: string } }; data: object }]) => [
+            c.where.soiId_soiAccYear.soiId,
+            c.data,
+          ],
+        );
+      beforeEach(() => {
+        // Number 1 is another line by now, or none.
+        lines = [gone(), LINES()[1]];
+      });
+
+      it('the bill’s cancel settles the deleted line and gives the order nothing back', async () => {
+        const [result] = await sync([ref(true)]);
+
+        expect(lineWrites()).toEqual([
+          [GONE, expect.objectContaining({ soiDeliveredQty: D('0'), soiBilledAmt: D('0') })],
+        ]);
+        // Not revived.
+        expect(lineWrites()[0][1]).not.toHaveProperty('soiIsDeleted');
+        expect(headerWrite()).toMatchObject({
+          soTotItems: 1,
+          soPendingAmt: D('250'),
+          soBilledAmt: D('0'),
+          soFulfilStatus: 'PENDING',
+        });
+        expect(headerWrite()).not.toHaveProperty('soStatus');
+        expect(result.soStatus).toBe('CONFIRMED');
+      });
+
+      it('a CANCELLED order stays cancelled', async () => {
+        tx.saleOrder.findFirst.mockResolvedValue(orderRow({ soStatus: 'CANCELLED' }));
+
+        const [result] = await sync([ref(true)]);
+
+        expect(result.soStatus).toBe('CANCELLED');
+        expect(appendTxnStatusLog).not.toHaveBeenCalled();
+      });
+
+      it('the unchanged amend posts on it again: the deleted line follows the bill', async () => {
+        tx.saleBillItem.findMany.mockResolvedValue([
+          { ...billed(ORDER_ID, 1, '5', '400'), sbiSrcItemId: GONE },
+        ]);
+
+        // The amended bill's own reference, and the same one as it was posted.
+        await sync([ref(false), ref(true)]);
+
+        expect(lineWrites()).toEqual([
+          [GONE, expect.objectContaining({ soiDeliveredQty: D('5'), soiBilledAmt: D('400') })],
+        ]);
+        expect(headerWrite()).toMatchObject({ soTotItems: 1, soPendingAmt: D('250') });
+      });
+
+      it('another line that has its number now is not touched', async () => {
+        lines = [gone(), lineRow({ soiItemId: 'oil', soiItemUnitId: 'bag' })];
+
+        await sync([ref(true)]);
+
+        expect(lineWrites().map(([id]) => id)).toEqual([GONE]);
+      });
+
+      it('keyed again under its number, the bill stands on the new line', async () => {
+        lines = [gone(), lineRow({ soiItemId: 'rice', soiItemUnitId: 'bag' })];
+        tx.saleBillItem.findMany.mockResolvedValue([
+          { ...billed(ORDER_ID, 1, '5', '500'), sbiSrcItemId: GONE },
+        ]);
+
+        await sync([ref(false)]);
+
+        expect(lineWrites()).toContainEqual([
+          LINE_1,
+          expect.objectContaining({ soiDeliveredQty: D('5') }),
+        ]);
+      });
+
+      it('a DRAFT’s new link to it is passed over: nothing moves, its post judges it', async () => {
+        await expect(sync([{ ...ref(false), draft: true }])).resolves.toHaveLength(1);
+        expect(lineWrites()).toEqual([]);
+        // Named by number alone, it is still a line the order does not have.
+        const byNo = { ...headerRef(), soLineNo: 1, draft: true };
+        expect(await refusalOf(sync([byNo]))).toMatchObject({ status: 400 });
+        // Nothing live left on the order: its status is not touched.
+        lines = [gone()];
+        tx.saleOrder.updateMany.mockClear();
+        await sync([{ ...ref(false), draft: true }]);
+        expect(tx.saleOrder.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('a new link to it is still refused with the 400', async () => {
+        const refusal = await refusalOf(sync([ref(false)]));
+
+        expect(refusal).toMatchObject({
+          status: 400,
+          body: { errors: [{ code: 'SALES_LINE_NOT_FOUND' }] },
+        });
       });
     });
 
@@ -804,6 +916,7 @@ describe('SaleOrderService — challans draw the order down (user 11-17)', () =>
       tx as unknown as PrismaService,
       { logEntityChange: jest.fn() } as never,
       { getUserId: () => ACTOR } as never,
+      {} as never,
       {} as never,
       {} as never,
       {} as never,

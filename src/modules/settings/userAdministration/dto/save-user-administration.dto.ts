@@ -98,6 +98,15 @@ export class SaveUserMenuDto {
   @OptionalBoolean()
   umCanRetender?: boolean;
 
+  @ApiPropertyOptional({
+    description:
+      'May use Read bill (fill a Purchase Entry from a PDF or a picture). Purchase Entry only ' +
+      '(menu_verbs READ_BILL). Unlike the other flags, OMITTED = keep the stored value: a desktop ' +
+      'older than this right does not send it and must not clear it. Send false to revoke.',
+  })
+  @OptionalBoolean()
+  umCanReadBill?: boolean;
+
   @ApiPropertyOptional()
   @OptionalBoolean()
   umVisibility?: boolean;

@@ -1,4 +1,4 @@
--- Seed: audit.bug_check -- the bug capture rules (Rules v1, 27 rules: T3 added 2026-12-16).
+-- Seed: audit.bug_check -- the bug capture rules (Rules v1, 28 rules: T3 added 2026-12-16, M16 2026-12-23).
 --
 -- Plan of record: Shared/Prathap/admin/bug-capture/plan-bug-capture-2026-12-03.md (P1, Rules v1
 -- with D4 / D5 handed over by the date rule P2-1 on 04-12). The table is migration
@@ -17,6 +17,10 @@
 -- sort and SQL only when one of them differs; bc_active is NEVER written here (a site may switch
 -- a noisy rule off and keeps it off). A code no longer in this file is deleted (its open
 -- Bug Log rows are closed by the runner's next pass, P2).
+--
+-- M16 (20261223130000_purchase_bill_read): purchase.pur_bill_layout and pur_supplier_item_name keep ONE live
+-- row per company + supplier + key by their uuid v5 id alone (no UNIQUE, the offline rule); this rule is the
+-- net under it. The bill read log (pur_bill_read_log) is no document and has no rule.
 --
 -- USER RULE 12-03 (erp-bug-checks-change-with-code): a new transaction form, a renamed or
 -- dropped column, or a posting change updates this file in the same commit.
@@ -1711,6 +1715,41 @@ SELECT c.vchr_company_id AS company_id,
   CROSS JOIN p
  WHERE (c.series = '|' OR c.clash IS NOT NULL)
    AND NOT (p.skip_test AND COALESCE(c.vchr_type_name, '') ~* '^\s*(zt|e2e|zz)')$rule$)
+    ,('M16', 'Read bill: two live bill layouts, or two learned item names, for one supplier and key', 'MASTER', 'BUG', 'SUPPLIER', 360,
+$rule$WITH p AS (SELECT $1::timestamptz AS since, $2::boolean AS skip_test),
+dup AS (
+  SELECT l.pbl_company_id AS company_id, l.pbl_supplier_id AS supplier_id,
+         'bill layout'::text AS what, l.pbl_kind::text AS key_text, count(*) AS n
+    FROM purchase.pur_bill_layout l
+   WHERE l.pbl_is_deleted = false
+   GROUP BY l.pbl_company_id, l.pbl_supplier_id, l.pbl_kind
+  HAVING count(*) > 1
+  UNION ALL
+  SELECT n.psn_company_id, n.psn_supplier_id, 'learned item name'::text, n.psn_name_norm::text, count(*)
+    FROM purchase.pur_supplier_item_name n
+   WHERE n.psn_is_deleted = false
+   GROUP BY n.psn_company_id, n.psn_supplier_id, n.psn_name_norm
+  HAVING count(*) > 1
+),
+per_supplier AS (
+  SELECT d.company_id, d.supplier_id, count(*) AS clashes, sum(d.n) AS row_count,
+         string_agg(d.what || ' "' || d.key_text || '" x ' || d.n::text, ', ' ORDER BY d.what, d.key_text) AS clash_text
+    FROM dup d
+   GROUP BY d.company_id, d.supplier_id
+)
+SELECT x.company_id AS company_id,
+       NULL::uuid AS branch_id,
+       'SUPPLIER'::text AS doc_type,
+       x.supplier_id::text AS doc_id,
+       NULL::text AS doc_acc_year,
+       COALESCE(NULLIF(btrim(s.sup_short), ''), s.sup_name)::text AS doc_no,
+       NULL::uuid AS user_id,
+       format('Supplier "%s" has more than one live row where Read bill allows one: %s.', s.sup_name, left(x.clash_text, 300)) AS message,
+       jsonb_build_object('clashes', x.clashes, 'rows', x.row_count) AS detail
+  FROM per_supplier x
+  CROSS JOIN p
+  JOIN purchase.suppliers s ON s.sup_id = x.supplier_id
+ WHERE NOT (p.skip_test AND COALESCE(s.sup_name, '') ~* '^\s*(zt|e2e|zz)')$rule$)
 ON CONFLICT (bc_code) DO UPDATE SET
     bc_title       = EXCLUDED.bc_title,
     bc_area        = EXCLUDED.bc_area,
@@ -1725,6 +1764,6 @@ ON CONFLICT (bc_code) DO UPDATE SET
         EXCLUDED.bc_sort, EXCLUDED.bc_sql);
 
 DELETE FROM audit.bug_check
- WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15');
+ WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15', 'M16');
 
 COMMIT;

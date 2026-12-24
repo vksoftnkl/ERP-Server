@@ -1,0 +1,133 @@
+{
+ "file": "04-pdf-other-state-igst",
+ "made_up": true,
+ "supplier": "TRIAL STORES",
+ "gstin": "29AAAAA0004A1ZU",
+ "bill_no": "ST/2026/404",
+ "date_printed": "15-12-2026",
+ "taxable": "1,28,306.82",
+ "tax": "9,843.53",
+ "round_off": "-0.35",
+ "total": "1,38,150.00",
+ "rate_includes_tax": false,
+ "columns": [
+  "sl",
+  "name",
+  "hsn",
+  "gst",
+  "qty",
+  "unit",
+  "rate",
+  "amount"
+ ],
+ "lines": [
+  {
+   "sl": "1",
+   "name": "Care Plus Coconut Hair Cream 340 ml",
+   "hsn": "330510",
+   "gst": "18%",
+   "qty": "10",
+   "unit": "NOS",
+   "rate": "597.36",
+   "amount": "5,973.60",
+   "name_first_line": "Care Plus Coconut Hair Cream 340 ml",
+   "page": 1
+  },
+  {
+   "sl": "2",
+   "name": "Sweet Bite Classic Brown Bread 400 g",
+   "hsn": "190590",
+   "gst": "5%",
+   "qty": "36",
+   "unit": "PCS",
+   "rate": "101.32",
+   "amount": "3,647.52",
+   "name_first_line": "Sweet Bite Classic Brown Bread 400 g",
+   "page": 1
+  },
+  {
+   "sl": "3",
+   "name": "Soft Touch Aloe Hair Cream 340 ml",
+   "hsn": "330510",
+   "gst": "18%",
+   "qty": "100",
+   "unit": "PCS",
+   "rate": "22.72",
+   "amount": "2,272.00",
+   "name_first_line": "Soft Touch Aloe Hair Cream 340 ml",
+   "page": 1
+  },
+  {
+   "sl": "4",
+   "name": "Office Mate Plain Pencil 10 pcs",
+   "hsn": "960810",
+   "gst": "12%",
+   "qty": "24",
+   "unit": "NOS",
+   "rate": "272.02",
+   "amount": "6,528.48",
+   "name_first_line": "Office Mate Plain Pencil 10 pcs",
+   "page": 1
+  },
+  {
+   "sl": "5",
+   "name": "Fresh Mint Mint Toothbrush 1 pc",
+   "hsn": "330610",
+   "gst": "18%",
+   "qty": "10",
+   "unit": "PKT",
+   "rate": "50.57",
+   "amount": "505.70",
+   "name_first_line": "Fresh Mint Mint Toothbrush 1 pc",
+   "page": 1
+  },
+  {
+   "sl": "6",
+   "name": "Farm Fresh Fresh Paneer 500 ml",
+   "hsn": "040120",
+   "gst": "5%",
+   "qty": "100",
+   "unit": "PCS",
+   "rate": "553.52",
+   "amount": "55,352.00",
+   "name_first_line": "Farm Fresh Fresh Paneer 500 ml",
+   "page": 1
+  },
+  {
+   "sl": "7",
+   "name": "Cool Wave Diet Energy Drink 500 ml",
+   "hsn": "220210",
+   "gst": "18%",
+   "qty": "6",
+   "unit": "PKT",
+   "rate": "472.42",
+   "amount": "2,834.52",
+   "name_first_line": "Cool Wave Diet Energy Drink 500 ml",
+   "page": 1
+  },
+  {
+   "sl": "8",
+   "name": "Kitchen Gold Classic Coconut Oil 1 L",
+   "hsn": "151219",
+   "gst": "5%",
+   "qty": "48",
+   "unit": "PKT",
+   "rate": "630.50",
+   "amount": "30,264.00",
+   "name_first_line": "Kitchen Gold Classic Coconut Oil 1 L",
+   "page": 1
+  },
+  {
+   "sl": "9",
+   "name": "Nutri Start Sugar Free Chyawanprash 250 g",
+   "hsn": "210690",
+   "gst": "12%",
+   "qty": "100",
+   "unit": "PCS",
+   "rate": "209.29",
+   "amount": "20,929.00",
+   "name_first_line": "Nutri Start Sugar Free Chyawanprash 250 g",
+   "page": 1
+  }
+ ]
+}

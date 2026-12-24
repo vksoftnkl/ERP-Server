@@ -845,6 +845,8 @@ describe('BillService', () => {
         ),
         // Only an order save asks it (the Amend right); a bill never saves one.
         {} as unknown as SalesContextService,
+        // Only /sale-orders/cancel-lines releases a hold here.
+        {} as never,
       ),
       // Real too: what a bill converted from a quotation does is judged by what
       // lands on prisma.saleQuotation.

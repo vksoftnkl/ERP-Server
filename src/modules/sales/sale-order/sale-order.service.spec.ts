@@ -410,6 +410,8 @@ const makeChequeTender = (overrides: Partial<AccTenderDetail> = {}): AccTenderDe
     ...overrides,
   });
 
+/** StockReservationService.release: what /cancel-lines frees. */
+const release = jest.fn(async () => 0);
 type PrismaMock = {
   saleOrder: {
     create: jest.Mock<Promise<SaleOrder>, [SaleOrderCreateArgs]>;
@@ -417,6 +419,7 @@ type PrismaMock = {
     update: jest.Mock<Promise<SaleOrder>, [SaleOrderUpdateArgs]>;
     updateMany: jest.Mock<Promise<Prisma.BatchPayload>, unknown[]>;
   };
+  saleBillItem: { findMany: jest.Mock<Promise<unknown[]>, unknown[]> };
   saleOrderItem: {
     findMany: jest.Mock<Promise<SaleOrderItem[]>, unknown[]>;
     findFirst: jest.Mock<Promise<SaleOrderItem | null>, unknown[]>;
@@ -547,6 +550,7 @@ const makePrismaMock = (): PrismaMock => {
       ),
       updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
     },
+    saleBillItem: { findMany: jest.fn(() => Promise.resolve([])) },
     saleOrderItem: {
       findMany: jest.fn(() => Promise.resolve([] as SaleOrderItem[])),
       // Only cancelOpenLines reads a single line, and only to tell a caller who
@@ -752,6 +756,7 @@ describe('SaleOrderService', () => {
       {
         resolve: jest.fn(() => Promise.resolve({ rights: { amend: true } })),
       } as unknown as SalesContextService,
+      { release } as never,
     );
   });
 
@@ -1807,7 +1812,11 @@ describe('SaleOrderService', () => {
             items: [{ soiId: LINE_A_ID, soiNetQty: 3 } as SaveSaleOrderItemDto],
           }),
         ),
-      ).rejects.toBeInstanceOf(BadRequestException);
+        // Since 23-12-2026 with the amend's own code (fault 7), before the 400.
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { errors: [{ code: 'SALES_ORDER_LINE_DELIVERED', field: 'items.1' }] },
+      });
       // Raising it instead is written straight through, and the DB re-derives
       // what is left pending off it.
       await service.save(
@@ -2211,6 +2220,47 @@ describe('SaleOrderService', () => {
   });
 
   describe('cancelOpenLines', () => {
+    it('releases the stock the closed lines held, under the order lock (23-12-2026)', async () => {
+      const order: string[] = [];
+      prisma.$queryRaw.mockImplementationOnce(async (strings: unknown) => {
+        expect((strings as string[]).join('?')).toMatch(/sales\.sale_order\b[\s\S]*FOR UPDATE/);
+        order.push('lock');
+        return [];
+      });
+      release.mockImplementationOnce(async () => {
+        order.push('release');
+        return 1;
+      });
+      prisma.saleOrderItem.findMany.mockResolvedValue([makeItem()]);
+      await service.cancelOpenLines('SALES', SALE_ORDER_ID, ACC_YEAR, { soiCancelReason: 'Gone' });
+      expect(order).toEqual(['lock', 'release']);
+      expect(release).toHaveBeenCalledWith(
+        expect.anything(),
+        { docType: 'SALES_ORDER', docId: SALE_ORDER_ID, lineNo: undefined },
+        'Gone',
+        USER_ID,
+        expect.any(Date),
+      );
+    });
+
+    it('one line: only that line’s hold is released', async () => {
+      release.mockClear();
+      prisma.saleOrder.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(makeOrder());
+      prisma.saleOrderItem.findFirst.mockResolvedValue(
+        makeItem({ soiId: LINE_B_ID, soiLineNo: 2, soiOrderId: SALE_ORDER_ID }),
+      );
+      prisma.saleOrderItem.findMany.mockResolvedValue([
+        makeItem(),
+        makeItem({ soiId: LINE_B_ID, soiLineNo: 2 }),
+      ]);
+      await service.cancelOpenLines('SALES', LINE_B_ID, ACC_YEAR, {});
+      expect(release).toHaveBeenCalledTimes(1);
+      expect((release.mock.calls as unknown[][])[0].slice(1, 3)).toEqual([
+        { docType: 'SALES_ORDER', docId: SALE_ORDER_ID, lineNo: 2 },
+        'Open lines cancelled',
+      ]);
+    });
+
     // The last saleOrderItem.update issued for a given line, which is what the
     // row ends up holding.
     const lineUpdate = (soiId: string): Prisma.SaleOrderItemUncheckedUpdateInput | undefined => {

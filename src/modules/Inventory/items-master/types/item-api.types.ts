@@ -82,6 +82,13 @@ export interface ItemPayload extends MadeFromItemFields {
   item_min_shelf_life_pct?: number | null;
   item_itc_class?: string | null;
   item_shortage_pct?: number | null;
+  /** Meat shop step 1 — Count with weight: the tick, the count unit, kg per 1 count unit from / to.
+   *  Always answered by the card (/items get and save); optional because GET /item-price-details
+   *  builds this shape too and does not answer them (as item_shortage_pct). */
+  item_count_with_weight?: boolean;
+  item_count_unit_id?: string | null;
+  item_count_min_kg?: number | null;
+  item_count_max_kg?: number | null;
   item_allow_po: boolean;
   item_allow_so: boolean;
   item_allow_neg_stock: boolean;
@@ -132,6 +139,8 @@ export interface ItemPayload extends MadeFromItemFields {
   item_barcode_sticker_name?: string | null;
   /** Kit phase 1 A: the Scrap of item's name (composite get). */
   item_scrap_of_item_name?: string | null;
+  /** Meat shop step 1: the count unit's name (composite get). */
+  item_count_unit_name?: string | null;
   /** Composite get only (item master review 11-20 Q2): any unit row of the item, live or
    *  removed, is on a document line or a stock row — the base unit can no longer be re-picked. */
   item_units_in_use?: boolean;

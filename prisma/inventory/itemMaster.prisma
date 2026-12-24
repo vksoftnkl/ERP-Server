@@ -47,6 +47,17 @@ model ItemMaster {
   /// The input this scrap is the same material as; NULL = packing scrap.
   /// FK fk_item_scrap_of, SET NULL when that item row goes.
   itemScrapOfItemId    String?  @db.Uuid @map("item_scrap_of_item_id")
+  // Count with weight (meat shop step 1, migration 20261223130000_meat_shop_step1_setup).
+  // CHECKs (DB-only, value-shape): ck_item_count_fields (unit / kg limits only on a ticked
+  // item), ck_item_count_unit (ticked needs a unit), ck_item_count_kg (limits > 0, to > from).
+  /// Count with weight tick: the item is entered by count AND by kg (live birds).
+  itemCountWithWeight  Boolean  @default(false) @map("item_count_with_weight")
+  /// The unit of the count (for example Birds). FK fk_item_count_unit, RESTRICT.
+  itemCountUnitId      String?  @db.Uuid @map("item_count_unit_id")
+  /// Kg per 1 count unit, lower limit; NULL = no check on that side.
+  itemCountMinKg       Decimal? @db.Decimal(9, 3) @map("item_count_min_kg")
+  /// Kg per 1 count unit, upper limit; NULL = no check on that side.
+  itemCountMaxKg       Decimal? @db.Decimal(9, 3) @map("item_count_max_kg")
   itemCustGroup        String?  @db.Uuid @map("item_cust_group")
   // Units / Batch / Expiry
   itemBaseUnitId       String?  @db.Uuid @map("item_base_unit_id")
@@ -172,6 +183,8 @@ model ItemMaster {
   // ── Made from + scrap (kit phase 1 A, 20261129100000) ───────────────────
   scrapOf               ItemMaster?               @relation("ItemScrapOf", fields: [itemScrapOfItemId], references: [itemId], onUpdate: Cascade, onDelete: SetNull, map: "fk_item_scrap_of")
   scrapItems            ItemMaster[]              @relation("ItemScrapOf")
+  // ── Count with weight (meat shop step 1, 20261223130000) ────────────────
+  countUnit             Unit?                     @relation("ItemCountUnit", fields: [itemCountUnitId], references: [unit_id], onUpdate: Cascade, onDelete: Restrict, map: "fk_item_count_unit")
   /// This item's recipe lines (it is the made item).
   recipeInputs          ItemRecipeInput[]         @relation("ItemRecipeInputMadeItem")
   /// Recipe lines naming this item as an input ("Used in").

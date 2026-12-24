@@ -1,6 +1,10 @@
 import {
   isCastableToDataType,
   isScopeWithinMax,
+  isShiftStartKey,
+  normalizeKeyedValue,
+  shiftOrderOk,
+  shiftTimeErrors,
   toAllowedValues,
   validateSettingValue,
 } from './app-settings.validation';
@@ -145,5 +149,64 @@ describe('isScopeWithinMax', () => {
     expect(isScopeWithinMax(AppSettingScope.DEVICE, AppSettingScope.BRANCH)).toBe(false);
     expect(isScopeWithinMax(AppSettingScope.USER, AppSettingScope.BRANCH)).toBe(false);
     expect(isScopeWithinMax(AppSettingScope.COMPANY, AppSettingScope.GLOBAL)).toBe(false);
+  });
+});
+
+// Meat shop step 1 (plan 2026-12-23 §5): the two shift start times.
+describe('shift start times (meat shop step 1)', () => {
+  const S1 = 'meatshop.shift1_start';
+  const S2 = 'meatshop.shift2_start';
+
+  it('knows its two keys and no other', () => {
+    expect(isShiftStartKey(S1)).toBe(true);
+    expect(isShiftStartKey(S2)).toBe(true);
+    expect(isShiftStartKey('meatshop.kg_per_bird_check')).toBe(false);
+    expect(isShiftStartKey('till.day_cutoff')).toBe(false);
+  });
+
+  it.each(['00:00', '06:00', '13:30', '23:59'])('accepts %s', (value) => {
+    expect(shiftTimeErrors(S1, value, 'Shift 1 starts', 'data[0].asvValue')).toEqual([]);
+  });
+
+  it.each(['25:00', '24:00', '6 am', '6:00', '06:60', '06:00 AM', '0600', '06:00:00', 'noon', ''])(
+    'refuses "%s": APP_SETTING_TIME_INVALID with the label',
+    (value) => {
+      expect(shiftTimeErrors(S2, value, 'Shift 2 starts', 'data[1].asvValue')).toEqual([
+        expect.objectContaining({
+          field: 'data[1].asvValue',
+          code: 'APP_SETTING_TIME_INVALID',
+          params: { label: 'Shift 2 starts' },
+        }),
+      ]);
+    },
+  );
+
+  it('refuses the blank: an empty shift start is no time of day', () => {
+    expect(shiftTimeErrors(S1, null, 'Shift 1 starts', 'f')).toHaveLength(1);
+    expect(shiftTimeErrors(S1, undefined, null, 'f')[0].params).toEqual({ label: S1 });
+  });
+
+  it('judges no other key, whatever its value', () => {
+    expect(shiftTimeErrors('till.day_cutoff', 'whenever', 'Cut-off', 'f')).toEqual([]);
+    expect(shiftTimeErrors('meatshop.kg_per_bird_check', null, 'Check', 'f')).toEqual([]);
+  });
+
+  it('trims a shift time before it is checked and stored, and leaves other keys alone', () => {
+    expect(normalizeKeyedValue(S1, ' 06:00 ')).toBe('06:00');
+    expect(normalizeKeyedValue(S1, null)).toBeNull();
+    expect(normalizeKeyedValue('till.day_cutoff', ' 04:00 ')).toBe(' 04:00 ');
+  });
+
+  it('shift 2 must be later than shift 1', () => {
+    expect(shiftOrderOk('06:00', '13:30')).toBe(true);
+    expect(shiftOrderOk('06:00', '06:01')).toBe(true);
+    expect(shiftOrderOk('09:59', '10:00')).toBe(true);
+    expect(shiftOrderOk('06:00', '06:00')).toBe(false);
+    expect(shiftOrderOk('14:00', '13:30')).toBe(false);
+  });
+
+  it('does not judge a side that is missing', () => {
+    expect(shiftOrderOk(null, '13:30')).toBe(true);
+    expect(shiftOrderOk('06:00', undefined)).toBe(true);
   });
 });

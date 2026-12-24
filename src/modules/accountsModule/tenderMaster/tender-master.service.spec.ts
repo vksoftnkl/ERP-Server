@@ -125,6 +125,8 @@ const bodyOf = async (promise: Promise<unknown>): Promise<unknown> => {
 
 describe('TenderMasterService', () => {
   let service: TenderMasterService;
+  let workCompanyId: string | null;
+  let workBranchId: string | null;
   let prisma: PrismaMock;
   let auditLogService: { logEntityChange: jest.Mock<Promise<void>, [AuditEntry, unknown]> };
   let userId: string | undefined;
@@ -194,10 +196,16 @@ describe('TenderMasterService', () => {
     auditLogService = {
       logEntityChange: jest.fn<Promise<void>, [AuditEntry, unknown]>(() => Promise.resolve()),
     };
+    workCompanyId = COMPANY_ID;
+    workBranchId = BRANCH_ID;
     service = new TenderMasterService(
       prisma as unknown as PrismaService,
       auditLogService as unknown as AuditLogService,
-      { getUserId: () => userId } as unknown as RequestContextService,
+      {
+        getUserId: () => userId,
+        getCompanyId: () => workCompanyId,
+        getWorkBranchId: () => workBranchId,
+      } as unknown as RequestContextService,
     );
   });
 
@@ -644,7 +652,11 @@ describe('TenderMasterService', () => {
 
       expect(prisma.accTenderMaster.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { tndIsDeleted: false },
+          where: {
+            tndCompanyId: COMPANY_ID,
+            tndIsDeleted: false,
+            OR: [{ tndBranchId: null }, { tndBranchId: BRANCH_ID }],
+          },
           orderBy: [{ tndDisplayPosition: 'asc' }, { tndName: 'asc' }, { tndId: 'asc' }],
         }),
       );
@@ -654,6 +666,41 @@ describe('TenderMasterService', () => {
         tndLedgerName: 'Counter Cash',
         tndBranchName: null,
       });
+    });
+
+    it('shows every branch of the company to a login working in no branch', async () => {
+      workBranchId = null;
+      prisma.accTenderMaster.findMany.mockResolvedValueOnce([]);
+
+      await service.list();
+
+      expect(prisma.accTenderMaster.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { tndCompanyId: COMPANY_ID, tndIsDeleted: false } }),
+      );
+    });
+
+    it("uses the counter branch's company for a user bound to no company", async () => {
+      workCompanyId = null;
+      const findUnique = jest.fn(() => Promise.resolve({ brCompId: COMPANY_ID }));
+      Object.assign(prisma, { branchMaster: { findUnique } });
+      prisma.accTenderMaster.findMany.mockResolvedValueOnce([]);
+
+      await service.list();
+
+      expect(findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { brId: BRANCH_ID } }),
+      );
+      expect(prisma.accTenderMaster.findMany.mock.calls[0][0].where).toMatchObject({
+        tndCompanyId: COMPANY_ID,
+      });
+    });
+
+    it("answers no tender, never another company's, when neither company nor branch is known", async () => {
+      workCompanyId = null;
+      workBranchId = null;
+
+      await expect(service.list()).resolves.toEqual([]);
+      expect(prisma.accTenderMaster.findMany).not.toHaveBeenCalled();
     });
 
     it('reads one live tender with its names', async () => {

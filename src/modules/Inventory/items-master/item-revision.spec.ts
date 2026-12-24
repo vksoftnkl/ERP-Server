@@ -50,6 +50,33 @@ describe('itemRevisionSnapshot', () => {
   });
 });
 
+describe('itemRevisionSnapshot — Count with weight (meat shop step 1)', () => {
+  it('carries the four fields and the unit name in the header; the tick reads Yes / No', () => {
+    const { header } = itemRevisionSnapshot(
+      composite({
+        item_count_with_weight: true,
+        item_count_unit_id: 'unit-birds',
+        item_count_unit_name: 'Birds',
+        item_count_min_kg: 0.8,
+        item_count_max_kg: 4,
+      }),
+    );
+    expect(header).toMatchObject({
+      item_count_with_weight: 'Yes',
+      item_count_unit_id: 'unit-birds',
+      item_count_unit_name: 'Birds',
+      item_count_min_kg: 0.8,
+      item_count_max_kg: 4,
+    });
+  });
+
+  it('a changed limit is a new revision', () => {
+    const before = itemRevisionSnapshot(composite({ item_count_with_weight: true, item_count_max_kg: 4 }));
+    const after = itemRevisionSnapshot(composite({ item_count_with_weight: true, item_count_max_kg: 4.5 }));
+    expect(sameRevision(before, after)).toBe(false);
+  });
+});
+
 describe('sameRevision', () => {
   it('is true for the same item read twice, whatever the key order', () => {
     const a = itemRevisionSnapshot(composite());

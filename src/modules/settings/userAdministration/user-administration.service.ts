@@ -838,7 +838,16 @@ export class UserAdministrationService {
       data: { umIsDeleted: true, umModifiedOn: now, umModifiedBy: actor },
     });
 
+    // A menu taken away loses its kept-on-omit flag with it: the Read bill right must not
+    // come back by itself when the menu is granted again by a desktop that does not send it.
+    const clearKeptFlagsOfRemovedMenus = () =>
+      tx.userMenus.updateMany({
+        where: { umUserId: usrId, umIsDeleted: true, umCanReadBill: true },
+        data: { umCanReadBill: false },
+      });
+
     if (menus.length === 0) {
+      await clearKeptFlagsOfRemovedMenus();
       return [];
     }
 
@@ -880,6 +889,7 @@ export class UserAdministrationService {
             umCanAmend: m.umCanAmend ?? false,
             umCanOverride: m.umCanOverride ?? false,
             umCanRetender: m.umCanRetender ?? false,
+            umCanReadBill: m.umCanReadBill ?? false,
             umVisibility: m.umVisibility ?? true,
             umIsFavourite: m.umIsFavourite ?? false,
             umIsPinned: m.umIsPinned ?? false,
@@ -899,6 +909,9 @@ export class UserAdministrationService {
             umCanAmend: m.umCanAmend ?? false,
             umCanOverride: m.umCanOverride ?? false,
             umCanRetender: m.umCanRetender ?? false,
+            // Read bill is newer than some desktops in the field: one that does not
+            // send the flag keeps what is stored (every other flag above is a full replace).
+            ...(m.umCanReadBill !== undefined ? { umCanReadBill: m.umCanReadBill } : {}),
             umVisibility: m.umVisibility ?? true,
             umIsFavourite: m.umIsFavourite ?? false,
             umIsPinned: m.umIsPinned ?? false,
@@ -910,6 +923,7 @@ export class UserAdministrationService {
         }),
       ),
     );
+    await clearKeptFlagsOfRemovedMenus();
 
     return created.sort((a, b) => a.umMenuId - b.umMenuId);
   }
@@ -1229,6 +1243,7 @@ export class UserAdministrationService {
       umCanAmend: m.umCanAmend,
       umCanOverride: m.umCanOverride,
       umCanRetender: m.umCanRetender,
+      umCanReadBill: m.umCanReadBill,
       umVisibility: m.umVisibility,
       umIsFavourite: m.umIsFavourite,
       umIsPinned: m.umIsPinned,
@@ -1262,7 +1277,7 @@ export class UserAdministrationService {
   }
 }
 
-/** The eleven grantable rights in the order the rights grid shows them. */
+/** The twelve grantable rights in the order the rights grid shows them. */
 const MENU_RIGHT_FLAGS: readonly (readonly [keyof UserMenus, string])[] = [
   ['umCanView', 'View'],
   ['umCanCreate', 'Create'],
@@ -1275,6 +1290,7 @@ const MENU_RIGHT_FLAGS: readonly (readonly [keyof UserMenus, string])[] = [
   ['umCanAmend', 'Amend'],
   ['umCanOverride', 'Override'],
   ['umCanRetender', 'Retender'],
+  ['umCanReadBill', 'Read bill'],
 ];
 
 function grantedRights(menu: UserMenus): string[] {

@@ -19,6 +19,8 @@ export interface MenuMasterUserPermissions {
   canAmend: boolean;
   canOverride: boolean;
   canRetender: boolean;
+  /** "Read bill" (Purchase Entry). Meaningful where `menuVerbs` holds READ_BILL: menu 24. */
+  canReadBill: boolean;
   isVisible: boolean;
   isFavourite: boolean;
   isPinned: boolean;

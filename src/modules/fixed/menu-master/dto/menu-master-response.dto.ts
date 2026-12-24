@@ -55,6 +55,9 @@ export class MenuMasterUserPermissionsDto {
   @ApiProperty({ example: false })
   canRetender!: boolean;
 
+  @ApiProperty({ example: false, description: 'May use Read bill on Purchase Entry (menu_verbs READ_BILL).' })
+  canReadBill!: boolean;
+
   @ApiProperty({ example: true })
   isVisible!: boolean;
 

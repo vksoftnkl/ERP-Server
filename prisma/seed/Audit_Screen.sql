@@ -795,7 +795,8 @@ FROM inventory.item_unit_conversion;$seed$)
   CASE WHEN um.um_can_cancel THEN 'Cancel' END,
   CASE WHEN um.um_can_amend THEN 'Amend' END,
   CASE WHEN um.um_can_override THEN 'Override' END,
-  CASE WHEN um.um_can_retender THEN 'Retender' END
+  CASE WHEN um.um_can_retender THEN 'Retender' END,
+  CASE WHEN um.um_can_read_bill THEN 'Read bill' END
   ))
   FROM public.user_menus um
   JOIN fixed.menu_master m ON m.menu_id = um.um_menu_id

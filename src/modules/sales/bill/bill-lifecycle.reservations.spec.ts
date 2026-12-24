@@ -308,6 +308,75 @@ describe('BillLifecycleService.guardSources — the delivery hold', () => {
     ]);
   });
 
+  describe('the order line was deleted since the bill was posted (fault 7, 23-12-2026)', () => {
+    const gone = (status: string, over: object = {}) => {
+      const queryRaw = jest.fn(async (strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        if (sql.includes('FOR UPDATE OF h'))
+          return [{ ...HELD, so_delivery_hold: false, so_status: status }];
+        if (sql.includes('soi_stands_as'))
+          return [
+            {
+              soi_id: LINE,
+              soi_order_id: SO_A,
+              soi_line_no: 1,
+              soi_item_id: 'rice',
+              soi_stands_as: null,
+            },
+          ];
+        if (sql.includes('SELECT soi_id, soi_order_id'))
+          return [{ soi_id: LINE, soi_order_id: SO_A }];
+        if (sql.includes('soi_pending_qty'))
+          return [
+            {
+              soi_id: LINE,
+              soi_pending_qty: new Prisma.Decimal(0),
+              so_status: status,
+              soi_is_deleted: true,
+              soi_line_no: 1,
+              so_order_refno: 'SO/7',
+              ...over,
+            },
+          ];
+        return [];
+      });
+      return { $queryRaw: queryRaw } as unknown as Prisma.TransactionClient;
+    };
+
+    it.each(['CONFIRMED', 'CANCELLED', 'COMPLETED'])(
+      'the unchanged amend goes through on a %s order',
+      async (status) => {
+        expect(await run(gone(status), snap(4), [prior(4)])).toEqual([]);
+        expect(await run(gone(status), snap(2), [prior(4)])).toEqual([]);
+      },
+    );
+
+    it('taking more is refused', async () => {
+      expect(await run(gone('CONFIRMED'), snap(5), [prior(4)])).toEqual([
+        SALES_ERROR_CODES.ORDER_LINE_OVER,
+      ]);
+      expect(await run(gone('CANCELLED'), snap(5), [prior(4)])).toEqual([
+        SALES_ERROR_CODES.ORDER_NOT_OPEN,
+        SALES_ERROR_CODES.ORDER_LINE_OVER,
+      ]);
+    });
+
+    it('a new bill or a draft on it is refused, in plain words', async () => {
+      const g = createGuardContext({ throwOnRefusal: false });
+      const svc = Object.create(BillLifecycleService.prototype) as {
+        guardSources: (...a: unknown[]) => Promise<void>;
+      };
+      await svc.guardSources(gone('CONFIRMED'), snap(4), g, false);
+      expect(g.refusals).toEqual([
+        expect.objectContaining({
+          code: 'SALES_ORDER_LINE_OVER',
+          message: 'Order SO/7 no longer has line 1: take the line off the bill',
+          field: 'items',
+        }),
+      ]);
+    });
+  });
+
   it('still refuses an order that is not open, read under the same lock', async () => {
     const { tx } = sources([{ ...HELD, so_delivery_hold: false, so_status: 'DRAFT' }]);
 

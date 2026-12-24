@@ -1,0 +1,257 @@
+import { HttpException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PurchaseBillReadService, BR_SVC } from '../bill-read.service';
+import { BillReadLearnRepository } from '../bill-read.repository';
+import { parseBill } from '../bill-read.parser';
+import type { ParseBillDto } from '../bill-read.dto';
+import type { BrPage, BrWord } from '../bill-read.types';
+
+// OCR Read bill — POST purchase/bill-read/parse: what the service adds from the books (prisma stubbed by the table a query reads)
+const assertNotUnknownSupplier = jest.fn();
+jest.mock('../../common/purchase-unknown-supplier', () => ({ assertNotUnknownSupplier: (...a: unknown[]) => assertNotUnknownSupplier(...a) }));
+const loadPurchaseSettings = jest.fn();
+jest.mock('../../common/purchase-settings', () => ({ loadPurchaseSettings: (...a: unknown[]) => loadPurchaseSettings(...a) }));
+
+const CO = '01a2aaaa-0000-7000-8000-0000000000c0', OTHER_CO = '01a2aaaa-0000-7000-8000-0000000000c9', BRANCH = '01a2aaaa-0000-7000-8000-0000000000b0';
+const SUP_ID = '01a2aaaa-0000-7000-8000-00000000005a', SUP = '33AAAAA0001A1Z8', US = '33AAAAA9000A1ZR';
+const TEA = 'tea-item', BREAD = 'bread-item', CREAM = 'cream-item';
+type Cell = [string, number];
+function page(rows: [number, Cell[]][]): BrPage {
+  const words: BrWord[] = rows.flatMap(([y, cells]) => cells.map(([t, x]) => ({ t, x, y, w: t.length * 5, h: 8, c: 100 })));
+  return { source: 'PDF_TEXT', width: 700, height: 800, words, qr: [] };
+}
+const bill = (gstin = SUP) => page([
+  [20, [['DEMO', 30], ['AGENCIES', 60]]],
+  [40, [['GSTIN:', 30], [gstin, 70], ['Bill', 420], ['No.', 445], ['DA-77', 470]]],
+  [55, [['Date', 420], [':', 445], ['16/12/2026', 455]]],
+  [100, [['Code', 30], ['Barcode', 70], ['Description', 160], ['HSN', 300], ['GST%', 360], ['Qty', 415], ['Unit', 445], ['Rate', 500], ['Amount', 570]]],
+  [120, [['8901000000017', 70], ['Green', 160], ['Tea', 190], ['090240', 300], ['5', 370], ['6', 418], ['NOS', 445], ['100.00', 495], ['600.00', 565]]],
+  [136, [['BB4', 30], ['Brown', 160], ['Bread', 190], ['190590', 300], ['12', 370], ['10', 418], ['PKT', 445], ['40.50', 495], ['405.00', 565]]],
+  [152, [['Hair', 160], ['Creme', 185], ['90', 215], ['ml', 230], ['330510', 300], ['18', 370], ['2', 418], ['BOX', 445], ['250.25', 495], ['500.50', 565]]],
+  [168, [['Garden', 160], ['Hose', 195], ['391739', 300], ['18', 370], ['1', 418], ['NOS', 445], ['99.00', 495], ['99.00', 565]]],
+]);
+const dto = (over: Partial<ParseBillDto> = {}): ParseBillDto => ({ companyId: CO, branchId: BRANCH, accYear: '2026-2027', pages: [bill()], ...over } as ParseBillDto);
+
+interface World { suppliers: { sup_id: string; sup_name: string; sup_gst_no: string | null; sup_company_id: string | null }[]; addressGstin?: { id: string; name: string }[]; dup?: boolean; branchOk?: boolean; barcodeItems?: string[]; activeIds?: string[]; offItems?: string[] }
+function build(world: World, learned: Partial<BillReadLearnRepository> = {}) {
+  const seen: { sql: string; values: unknown[] }[] = [];
+  const D = (v: number) => new Prisma.Decimal(v);
+  const $queryRaw = jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const sql = strings.join('?');
+    seen.push({ sql, values });
+    if (sql.includes('FROM public.branch_master b JOIN public.companys')) return world.branchOk === false ? [] : [{ gstin: US }];
+    if (sql.includes('FROM purchase.suppliers WHERE sup_id = ANY')) return (world.activeIds ?? (values[0] as string[])).map((id) => ({ id }));
+    if (sql.includes('FROM purchase.suppliers WHERE sup_id')) return world.suppliers.filter((s) => s.sup_id === values[0]);
+    if (sql.includes("'SUPPLIER' AS kind")) return world.suppliers.filter((s) => s.sup_gst_no === values[0] && (!s.sup_company_id || s.sup_company_id === values[values.length - 1])).map((s) => ({ id: s.sup_id, name: s.sup_name, kind: 'SUPPLIER', company_id: s.sup_company_id }));
+    if (sql.includes('FROM accounts.acc_ship_addrs')) return world.addressGstin ?? [];
+    if (sql.includes('upper(trim(pi.pi_supplier_inv_no))')) return world.dup ? [{ pi_id: 'pi-1', pi_acc_year: '2026-2027', pi_refno: 'PI/0042', br: 'Main' }] : [];
+    if (sql.includes('im.item_default_barcode) AS code')) return (world.barcodeItems ?? [TEA]).map((item_id) => ({ code: '8901000000017', item_id }));
+    if (sql.includes('psi.psi_supplier_item_code)) AS code')) return [{ code: 'BB4', item_id: BREAD }];
+    if (sql.includes('WITH sold AS')) return [
+      { item_id: CREAM, item_name: 'Hair Cream 90 ml', hsn: '330510', pct: D(18), mrp: D(300) },
+      { item_id: 'x1', item_name: 'Hair Cream 180 ml', hsn: '330510', pct: D(18), mrp: D(550) },
+      { item_id: TEA, item_name: 'Green Tea 500 g', hsn: '090240', pct: D(5), mrp: null }];
+    if (sql.includes('im.item_purchase_uom_id AS purchase_uom_id')) return [
+      { item_id: TEA, item_name: 'Green Tea 500 g', hsn: '0902', tax_id: 'tax-5', tax_pct: D(5), purchase_uom_id: 'tea-nos' },
+      { item_id: BREAD, item_name: 'Brown Bread 400 g', hsn: '210690', tax_id: 'tax-5', tax_pct: D(5), purchase_uom_id: null },
+      { item_id: CREAM, item_name: 'Hair Cream 90 ml', hsn: '330510', tax_id: 'tax-18', tax_pct: D(18), purchase_uom_id: 'cream-pcs' }].filter((r) => (values[0] as string[]).includes(r.item_id) && !(sql.includes('im.item_is_active') && world.offItems?.includes(r.item_id)));
+    if (sql.includes('FROM inventory.item_unit_conversion iuc')) return [
+      { iuc_id: 'tea-nos', item_id: TEA, unit_name: 'Numbers', unit_alias: 'Nos', unit_code: 'NOS', unit_uqc: 'NOS', is_base: true, is_default: true },
+      { iuc_id: 'bread-pcs', item_id: BREAD, unit_name: 'Pieces', unit_alias: 'Pcs', unit_code: 'PCS', unit_uqc: 'PCS', is_base: true, is_default: false },
+      { iuc_id: 'bread-pkt', item_id: BREAD, unit_name: 'Packet', unit_alias: 'Pkt', unit_code: 'PAC', unit_uqc: 'PAC', is_base: false, is_default: false },
+      { iuc_id: 'cream-pcs', item_id: CREAM, unit_name: 'Pieces', unit_alias: 'Pcs', unit_code: 'PCS', unit_uqc: 'PCS', is_base: true, is_default: true }];
+    if (sql.includes('psi_buy_uom_id AS uom')) return [];
+    if (sql.includes('FROM inventory.tax_rate_master')) return [{ tax_id: 'tax-5', pct: D(5) }, { tax_id: 'tax-12', pct: D(12) }, { tax_id: 'tax-18', pct: D(18) }];
+    throw new Error(`unexpected query: ${sql.slice(0, 120)}`);
+  });
+  // the books of Read bill are empty unless a test says otherwise (the repository's own SQL is in bill-read.repository.spec.ts)
+  const repo = Object.assign(new BillReadLearnRepository({ $queryRaw: jest.fn(async () => []) } as never), learned);
+  const grnLines = jest.fn(async () => [{ grnId: 'g1', isUnknownSupplier: false }, { grnId: 'g1', isUnknownSupplier: false }, { grnId: 'g2', isUnknownSupplier: false }, { grnId: 'g9', isUnknownSupplier: true }]);
+  const service = new PurchaseBillReadService({ $queryRaw } as never, repo, { grnLines } as never);
+  return { service, seen, grnLines, $queryRaw };
+}
+const ours = { sup_id: SUP_ID, sup_name: 'Demo Agencies', sup_gst_no: SUP, sup_company_id: null };
+const code = async (p: Promise<unknown>) => { try { await p; return 'no refusal'; } catch (e) { const r = (e as HttpException).getResponse() as { errors?: { code: string; field?: string }[] }; return r.errors?.[0]; } };
+
+beforeEach(() => { assertNotUnknownSupplier.mockReset(); loadPurchaseSettings.mockReset().mockResolvedValue({ duplicateBillMode: 'REFUSE' }); });
+
+describe('supplier', () => {
+  it('is found by the GSTIN the bill prints', async () => {
+    const { service, grnLines } = build({ suppliers: [ours] });
+    const r = await service.parse(dto());
+    expect(r.supplier).toEqual({ id: SUP_ID, name: 'Demo Agencies', how: 'GSTIN', gstinRead: SUP });
+    expect(r.duplicate).toBeNull();
+    expect(r.waitingGrns).toBe(2);                                                  // GRNs, not lines; the "supplier not known" GRN is not this supplier's
+    expect(grnLines).toHaveBeenCalledWith({ companyId: CO, branchId: BRANCH, supplierId: SUP_ID });
+    expect(r.layoutUsed).toBe('GENERAL');
+    expect(r.detectedLayout).not.toBeNull();
+  });
+  it('is also found by the GSTIN of one of its bill-from addresses', async () => {
+    const { service } = build({ suppliers: [{ ...ours, sup_gst_no: null }], addressGstin: [{ id: SUP_ID, name: 'Demo Agencies' }] });
+    expect((await service.parse(dto())).supplier).toMatchObject({ id: SUP_ID, how: 'GSTIN' });
+  });
+  it('none has the GSTIN: no supplier, said, and nothing of the books is read for one', async () => {
+    const { service, grnLines } = build({ suppliers: [] });
+    const r = await service.parse(dto());
+    expect(r.supplier).toEqual({ id: null, name: null, how: 'NONE', gstinRead: SUP });
+    expect(r.checks.map((c) => c.code)).toContain(BR_SVC.SUPPLIER_NOT_FOUND);
+    expect([r.duplicate, r.waitingGrns]).toEqual([null, 0]);
+    expect(grnLines).not.toHaveBeenCalled();
+    expect(r.lines.map((l) => l.match.how)).toEqual(['BARCODE', 'NONE', 'NONE', 'NONE']);       // only our own barcode still matches
+  });
+  it('two suppliers have it: none is picked', async () => {
+    const { service } = build({ suppliers: [ours, { ...ours, sup_id: 'other', sup_name: 'Demo Agencies (Old)' }] });
+    const r = await service.parse(dto());
+    expect(r.supplier.how).toBe('NONE');
+    expect(r.checks.find((c) => c.code === BR_SVC.SUPPLIER_AMBIGUOUS)?.message).toMatch(/2 suppliers \(Demo Agencies, Demo Agencies \(Old\)\)/);
+  });
+  it('a switched-off copy with the same GSTIN does not make the right one doubtful; two that are on still do', async () => {
+    const off = { ...ours, sup_id: 'other', sup_name: 'Demo Agencies (Old)' };
+    const r = await build({ suppliers: [ours, off], activeIds: [SUP_ID] }).service.parse(dto());
+    expect(r.supplier).toMatchObject({ id: SUP_ID, how: 'GSTIN' });
+    expect(r.checks.map((c) => c.code)).not.toContain(BR_SVC.SUPPLIER_AMBIGUOUS);
+    expect((await build({ suppliers: [ours, off], activeIds: [] }).service.parse(dto())).supplier.how).toBe('NONE');
+    // the one picked by hand is one of its holders even when it is the switched-off one
+    const given = await build({ suppliers: [ours, off], activeIds: [SUP_ID] }).service.parse(dto({ supplierId: 'other' }));
+    expect(given.checks.map((c) => c.code)).not.toContain(BR_SVC.SUPPLIER_GSTIN_DIFFERS);
+  });
+  it('a supplier of another company is never found by GSTIN', async () => {
+    const { service, seen } = build({ suppliers: [{ ...ours, sup_company_id: OTHER_CO }] });
+    const r = await service.parse(dto());
+    expect(r.supplier).toMatchObject({ id: null, how: 'NONE' });
+    expect(JSON.stringify(r)).not.toContain('Demo Agencies"');
+    expect(seen.find((q) => q.sql.includes("'SUPPLIER' AS kind"))?.values).toContain(CO);
+  });
+  it('a GSTIN with a wrong check digit finds nobody (it is not looked up)', async () => {
+    const { service, seen } = build({ suppliers: [{ ...ours, sup_gst_no: '33AAAAA0001A1Z9' }] });
+    const r = await service.parse(dto({ pages: [bill('33AAAAA0001A1Z9')] }));
+    expect(r.supplier).toEqual({ id: null, name: null, how: 'NONE', gstinRead: '33AAAAA0001A1Z9' });
+    expect(seen.some((q) => q.sql.includes("'SUPPLIER' AS kind"))).toBe(false);
+  });
+  it('the one given is used as given; a different GSTIN on the bill is said', async () => {
+    const { service } = build({ suppliers: [{ ...ours, sup_gst_no: '33AAAAA0002A1Z6' }] });
+    const r = await service.parse(dto({ supplierId: SUP_ID }));
+    expect(r.supplier).toMatchObject({ id: SUP_ID, how: 'GIVEN', gstinRead: SUP });
+    expect(r.checks.map((c) => c.code)).toContain(BR_SVC.SUPPLIER_GSTIN_DIFFERS);
+    expect(assertNotUnknownSupplier).toHaveBeenCalledWith(expect.anything(), [{ id: SUP_ID, field: 'supplierId' }]);
+  });
+  it('refuses a given supplier that is not there, or is another company\'s; and a branch that is not the company\'s', async () => {
+    expect(await code(build({ suppliers: [] }).service.parse(dto({ supplierId: SUP_ID })))).toMatchObject({ code: 'PUR_SUPPLIER_NOT_FOUND' });
+    expect(await code(build({ suppliers: [{ ...ours, sup_company_id: OTHER_CO }] }).service.parse(dto({ supplierId: SUP_ID })))).toMatchObject({ code: 'PUR_SUPPLIER_OTHER_COMPANY', field: 'supplierId' });
+    expect(await code(build({ suppliers: [ours], branchOk: false }).service.parse(dto()))).toMatchObject({ code: 'PUR_NOT_FOUND', field: 'branchId' });
+  });
+});
+
+describe('duplicate bill', () => {
+  it('the same supplier bill no this year: the bill it is entered as, an ERROR (REFUSE) or a LOOK (WARN)', async () => {
+    const a = build({ suppliers: [ours], dup: true });
+    const r = await a.service.parse(dto());
+    expect(r.duplicate).toEqual({ piId: 'pi-1', accYear: '2026-2027', refno: 'PI/0042' });
+    expect(r.checks.find((c) => c.code === BR_SVC.DUPLICATE_BILL)).toMatchObject({ level: 'ERROR', cells: ['billNo'], message: 'Supplier invoice DA-77 is already entered as PI/0042 (Main).' });
+    expect(a.seen.find((q) => q.sql.includes('pi_supplier_inv_no'))?.values).toEqual([CO, SUP_ID, 'DA-77', '2026-2027']);
+    loadPurchaseSettings.mockResolvedValue({ duplicateBillMode: 'WARN' });
+    expect((await build({ suppliers: [ours], dup: true }).service.parse(dto())).checks.find((c) => c.code === BR_SVC.DUPLICATE_BILL)?.level).toBe('LOOK');
+  });
+});
+
+describe('items, tax, unit', () => {
+  it('first hit wins: barcode, the supplier\'s code, a similar name (for a look), else none', async () => {
+    const { service } = build({ suppliers: [ours] });
+    const r = await service.parse(dto());
+    expect(r.lines.map((l) => [l.match.how, l.match.itemId, l.match.itemName, l.cells.name.state])).toEqual([
+      ['BARCODE', TEA, 'Green Tea 500 g', 'OK'], ['CODE', BREAD, 'Brown Bread 400 g', 'OK'], ['SIMILAR', CREAM, 'Hair Cream 90 ml', 'LOOK'], ['NONE', null, null, 'LOOK']]);
+    expect(r.lines[2].match.candidates.map((c) => c.itemId)).toEqual([CREAM, 'x1']);
+    expect(r.lines[3].cells.name.value).toBe('Garden Hose');                         // the printed name stays; no item is made
+    expect(r.lines[3].match).toEqual({ itemId: null, itemName: null, uomId: null, taxId: null, how: 'NONE', candidates: [] });
+  });
+  it('tax is the printed GST %; a rate other than the item\'s own is for a look', async () => {
+    const r = await build({ suppliers: [ours] }).service.parse(dto());
+    expect(r.lines.map((l) => l.match.taxId)).toEqual(['tax-5', 'tax-12', 'tax-18', null]);
+    expect(r.lines[1].cells.gst.state).toBe('LOOK');
+    expect(r.checks.find((c) => c.code === BR_SVC.GST_DIFFERS)).toMatchObject({ lineNo: 2, cells: ['gst'], message: 'Line 2: the bill says GST 12 %, Brown Bread 400 g is kept at 5 %.' });
+  });
+  it('unit is the item\'s unit with the printed name; another unit is offered and said', async () => {
+    const r = await build({ suppliers: [ours] }).service.parse(dto());
+    expect(r.lines.map((l) => l.match.uomId)).toEqual(['tea-nos', 'bread-pkt', 'cream-pcs', null]);
+    expect(r.lines[2].cells.unit.state).toBe('LOOK');
+    expect(r.checks.find((c) => c.code === BR_SVC.UNIT_NOT_ITEMS)).toMatchObject({ lineNo: 3, message: 'Line 3: BOX is not a unit of Hair Cream 90 ml; Pieces is offered.' });
+  });
+  it('HSN: ours as the start of the printed one agrees; another is said', async () => {
+    const r = await build({ suppliers: [ours] }).service.parse(dto());
+    expect(r.checks.filter((c) => c.code === BR_SVC.HSN_DIFFERS).map((c) => [c.lineNo, c.message])).toEqual([[2, 'Line 2: the bill says HSN 190590, Brown Bread 400 g is kept under 210690.']]);
+    expect([r.lines[0].cells.hsn.state, r.lines[1].cells.hsn.state]).toEqual(['OK', 'LOOK']);
+  });
+  it('a barcode on two of our items picks neither', async () => {
+    const r = await build({ suppliers: [ours], barcodeItems: [TEA, BREAD] }).service.parse(dto());
+    expect(r.checks.find((c) => c.code === BR_SVC.ITEM_AMBIGUOUS)).toMatchObject({ lineNo: 1 });
+    expect(r.lines[0].match.how).not.toBe('BARCODE');
+  });
+  it('a learned name comes before a similar one, with its unit', async () => {
+    const learnedNames = jest.fn(async () => [{ nameNorm: 'HAIR CREME 90 ML', itemId: CREAM, uomId: 'cream-pcs' }]);
+    const { service } = build({ suppliers: [ours] }, { learnedNames });
+    const r = await service.parse(dto());
+    expect(r.lines[2].match).toMatchObject({ how: 'LEARNED', itemId: CREAM, uomId: 'cream-pcs', candidates: [] });
+    expect(r.lines[2].cells.name.state).toBe('OK');
+    expect(learnedNames).toHaveBeenCalledWith(CO, SUP_ID, expect.arrayContaining(['HAIR CREME 90 ML', 'GARDEN HOSE']));
+  });
+  it('a learned name read from a picture stays for a look (a dropped pack size would land on another size\'s item)', async () => {
+    const learnedNames = jest.fn(async () => [{ nameNorm: 'HAIR CREME 90 ML', itemId: CREAM, uomId: 'cream-pcs' }]);
+    const scan = bill(); scan.source = 'OCR'; scan.words.forEach((w) => { w.c = 96; });
+    const r = await build({ suppliers: [ours] }, { learnedNames }).service.parse(dto({ pages: [scan] }));
+    expect(r.lines.map((l) => [l.match.how, l.cells.name.state])).toEqual([['BARCODE', 'OK'], ['CODE', 'OK'], ['LEARNED', 'LOOK'], ['NONE', 'LOOK']]);
+  });
+  it('a learned name never fills an item that is switched off', async () => {
+    const learnedNames = jest.fn(async () => [{ nameNorm: 'HAIR CREME 90 ML', itemId: CREAM, uomId: 'cream-pcs' }]);
+    const r = await build({ suppliers: [ours], offItems: [CREAM] }, { learnedNames }).service.parse(dto());
+    expect(r.lines[2].match).toMatchObject({ how: 'NONE', itemId: null, itemName: null });
+    expect(r.lines[2].cells.name.state).toBe('LOOK');
+  });
+  it('a supplier code read from a picture is for a look when the printed name speaks against the item; a PDF is as it was', async () => {
+    const as = (source: 'OCR' | 'PDF_TEXT', words: Record<string, string>) => { const p = bill(); p.source = source; p.words.forEach((w) => { w.c = 96; w.t = words[w.t] ?? w.t; }); return p; };
+    const line2 = async (p: BrPage) => { const l = (await build({ suppliers: [ours] }).service.parse(dto({ pages: [p] }))).lines[1]; return [l.match.how, l.match.itemId, l.cells.name.state]; };
+    expect(await line2(as('OCR', {}))).toEqual(['CODE', BREAD, 'OK']);                                              // Brown Bread
+    expect(await line2(as('OCR', { Brown: 'Floor', Bread: 'Wiper' }))).toEqual(['CODE', BREAD, 'LOOK']);
+    expect(await line2(as('OCR', { Bread: 'Bread 800 g' }))).toEqual(['CODE', BREAD, 'LOOK']);                        // the 400 g pack's code
+    expect(await line2(as('PDF_TEXT', { Brown: 'Floor', Bread: 'Wiper' }))).toEqual(['CODE', BREAD, 'OK']);
+  });
+  it('the items the supplier sold us: this year and the last only, those bought last first', async () => {
+    const { service, seen } = build({ suppliers: [ours] });
+    await service.parse(dto());
+    const q = seen.find((s) => s.sql.includes('WITH sold AS'))!;
+    expect(q.sql).toMatch(/pi\.pi_acc_year = ANY\(\?::bpchar\[\]\) AND pii\.pii_acc_year = ANY/);
+    expect(q.values[0]).toEqual(['2026-2027', '2025-2026']);
+    expect(q.sql).toMatch(/ORDER BY max\(s\.last_on\) DESC NULLS LAST, im\.item_id\s+LIMIT 5000/);
+  });
+  it('every item, supplier-item and bill query is bound to the company', async () => {
+    const { service, seen } = build({ suppliers: [ours] });
+    await service.parse(dto());
+    const bound = seen.filter((q) => /item_master|pur_supplier_item|pur_invoice|suppliers s/.test(q.sql));
+    expect(bound.length).toBeGreaterThanOrEqual(6);
+    for (const q of bound) expect([q.sql.slice(0, 60), q.values.includes(CO)]).toEqual([q.sql.slice(0, 60), true]);
+  });
+});
+
+describe('the answer', () => {
+  it('has every header and line cell of the contract; a column the bill does not print is an empty cell', async () => {
+    const r = await build({ suppliers: [ours] }).service.parse(dto());
+    expect(Object.keys(r)).toEqual(['supplier', 'duplicate', 'waitingGrns', 'header', 'lines', 'checks', 'layoutUsed', 'detectedLayout', 'einvoice']);
+    expect(Object.keys(r.header)).toEqual(['billNo', 'billDate', 'total', 'taxable', 'tax', 'roundOff', 'irn']);
+    expect(Object.keys(r.lines[0])).toEqual(['lineNo', 'page', 'cells', 'match']);
+    expect(Object.keys(r.lines[0].cells)).toEqual(['name', 'code', 'barcode', 'hsn', 'qty', 'free', 'unit', 'mrp', 'rate', 'disc', 'gst', 'batch', 'expiry', 'amount']);
+    expect(Object.keys(r.lines[0].cells.qty)).toEqual(['value', 'raw', 'page', 'box', 'conf', 'state']);
+    expect(Object.keys(r.lines[0].match)).toEqual(['itemId', 'itemName', 'uomId', 'taxId', 'how', 'candidates']);
+    expect(r.lines[0].cells.mrp).toEqual({ value: null, raw: '', page: 1, box: null, conf: 0, state: 'OK' });
+    expect(r.lines[0].cells.qty).toEqual({ value: 6, raw: '6', page: 1, box: { x: 418, y: 120, w: 5, h: 8 }, conf: 100, state: 'OK' });
+  });
+  it('a saved layout of the supplier is used and named; one that does not fit the bill is not', async () => {
+    const layout = parseBill([bill()]).detectedLayout!;
+    const activeLayout = jest.fn(async () => ({ id: 'lay-1', kind: 'PDF' as const, version: 3, layout }));
+    const r = await build({ suppliers: [ours] }, { activeLayout }).service.parse(dto());
+    expect(r.layoutUsed).toEqual({ id: 'lay-1', kind: 'PDF', version: 3 });
+    expect(activeLayout).toHaveBeenCalledWith(CO, SUP_ID, 'PDF');
+    expect(r.lines).toHaveLength(4);
+    const misfit = jest.fn(async () => ({ id: 'lay-2', kind: 'PDF' as const, version: 1, layout: { ...layout, headWords: ['Particulars', 'Batch', 'Expiry', 'MRP', 'Net'] } }));
+    expect((await build({ suppliers: [ours] }, { activeLayout: misfit }).service.parse(dto())).layoutUsed).toBe('GENERAL');
+    expect((await build({ suppliers: [ours] }, { activeLayout }).service.parse(dto({ layout }))).layoutUsed).toBe('GIVEN');     // a layout in the request wins
+  });
+});

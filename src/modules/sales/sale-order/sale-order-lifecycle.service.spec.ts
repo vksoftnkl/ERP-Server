@@ -96,6 +96,7 @@ type PrismaMock = {
   $queryRaw: jest.Mock;
   saleOrder: { findFirst: jest.Mock; update: jest.Mock };
   saleOrderItem: { findMany: jest.Mock; update: jest.Mock; count: jest.Mock };
+  saleBillItem: { findMany: jest.Mock };
   $transaction: jest.Mock;
 };
 
@@ -136,6 +137,7 @@ describe('SaleOrderLifecycleService', () => {
         update: jest.fn().mockResolvedValue({}),
         count: jest.fn().mockResolvedValue(0),
       },
+      saleBillItem: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(async (callback: (tx: PrismaMock) => unknown) => callback(prisma)),
     };
     orders = {
@@ -985,6 +987,19 @@ describe('SaleOrderLifecycleService', () => {
       expect(refusal).toMatchObject({
         status: 409,
         body: { errors: [{ field: 'items.1', code: 'SALES_ORDER_LINE_DELIVERED' }] },
+      });
+      expect(orders.updateOrderInTx).not.toHaveBeenCalled();
+    });
+
+    it('refuses an amend whose two rows name the same line, before anything is written', async () => {
+      prisma.saleOrderItem.findMany.mockResolvedValue([delivered]);
+      const items = [{ soiId: LINE_1 }, { soiId: LINE_1, soiOrderQty: 2 }];
+
+      const refusal = await refusalOf(service.amend(amend({ items } as never)));
+
+      expect(refusal).toMatchObject({
+        status: 409,
+        body: { errors: [{ field: 'items.1.soiId', code: 'SALES_LINE_NO_DUPLICATE' }] },
       });
       expect(orders.updateOrderInTx).not.toHaveBeenCalled();
     });

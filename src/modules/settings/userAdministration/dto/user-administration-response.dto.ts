@@ -63,6 +63,9 @@ export class UserMenuPayloadDto {
   @ApiProperty({ description: 'May re-tender a posted bill. Sales Entry only.' })
   umCanRetender!: boolean;
 
+  @ApiProperty({ description: 'May use Read bill. Purchase Entry only.' })
+  umCanReadBill!: boolean;
+
   @ApiProperty()
   umVisibility!: boolean;
 

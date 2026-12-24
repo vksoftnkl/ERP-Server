@@ -70,4 +70,16 @@ export enum AppSettingsErrorCode {
    * an opening balance — outside the companies it already serves as SUPPLIER NOT KNOWN. A 422; params.name, params.what.
    */
   UNKNOWN_SUPPLIER_HAS_HISTORY = 'APP_SETTING_UNKNOWN_SUPPLIER_HAS_HISTORY',
+  /**
+   * Meat shop step 1: meatshop.shift1_start / meatshop.shift2_start must be a time of day,
+   * 24-hour HH:MM ("06:00", "13:30"). A 422; params.label = the setting's label.
+   */
+  TIME_INVALID = 'APP_SETTING_TIME_INVALID',
+  /**
+   * Meat shop step 1: shift 2 must start after shift 1, as the two come to (override or the
+   * layer above) at the company / branch being saved or reset, and at every branch / company
+   * below it whose pair the change reaches. A 422; params.shift1, params.shift2, params.scope,
+   * params.name (where the two clash).
+   */
+  SHIFT_ORDER = 'APP_SETTING_SHIFT_ORDER',
 }

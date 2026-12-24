@@ -37,11 +37,14 @@ import {
   SaleOrderSrcDocPendingAmount,
   SaleOrderTenderPayload,
 } from './types/sale-order-api.types';
-import { challanDrawsOf } from './order-challan-draws';
+import { challanDrawsOf, type ChallanDraw } from './order-challan-draws';
+import { billedByOrderLine, orderLineOf } from './order-line-source';
+import { keepTakenOrderLines } from './order-line-taken.guard';
 import { SaleOrderErrorCode } from './types/sale-order-error-codes';
 import { SALES_ERROR_CODES } from '../posting/types/posting.types';
 import { throwSalesLocked, throwSalesRight } from '../posting/sales.errors';
 import { SalesContextService } from '../posting/sales-context.service';
+import { StockReservationService } from '../posting/stock-reservation.service';
 import { SALES_MENU_ID } from '../posting/sales-doc.utils';
 // Which sale bills draw quantity down off an order line. Imported rather than
 // restated so the two modules can never disagree about what "billed" means; the
@@ -255,12 +258,16 @@ const SALE_ORDER_FULFIL_STATUS_REMARK = 'Order fulfilment recomputed from its sa
 const SALE_ORDER_REOPEN_REMARK = 'Reopened: a bill against it no longer delivers all of it';
 const SALE_ORDER_STATUS_CONFIRMED = 'CONFIRMED';
 // One order a fulfilment recompute has to visit, with every reference the
-// calling document made to it folded into a single visit: the line numbers it
-// named, and the field names each rejection should be worded from.
+// calling document made to it folded into a single visit: the lines it named,
+// and the field names each rejection should be worded from.
 type OrderFulfilmentTarget = {
   soId: string;
   soAccYear: string;
-  lineNos: Set<number>;
+  // The order lines named, by id and / or number. Which line each one IS now is
+  // read under the order's lock (orderLineOf).
+  lines: { soiId: string | null; lineNo: number | null; held: boolean; draft: boolean }[];
+  // Every reference to the order is a held one: a deleted order is passed over.
+  held: boolean;
   fields: SaleOrderSrcDocFields;
   // Null when the order was reached only by a header reference — nothing named
   // a line, so no unknown-line rejection can arise to need the name.
@@ -776,6 +783,8 @@ export class SaleOrderService {
     // confirmed order is judged on /amend's Amend right (see
     // assertAmendRightToEdit).
     private readonly salesContext: SalesContextService,
+    // What a line closed by /cancel-lines held is free again.
+    private readonly reservations: StockReservationService,
   ) {}
   async save(saveOrderDto: SaveSaleOrderDto): Promise<SaleOrderPayload> {
     this.prepareSave(saveOrderDto);
@@ -1238,6 +1247,15 @@ export class SaleOrderService {
       ]);
     }
     return this.prisma.$transaction(async (tx) => {
+      // The order first (by its id or a line's), before any read and before the
+      // stock rows below: the lock order of every bill, challan and desk action.
+      await tx.$queryRaw`
+        SELECT so_id FROM sales.sale_order
+         WHERE so_acc_year = ${srcAccYear}::bpchar
+           AND (so_id = ${srcDocId}::uuid
+                OR so_id = (SELECT soi_order_id FROM sales.sale_order_item
+                             WHERE soi_id = ${srcDocId}::uuid AND soi_acc_year = ${srcAccYear}::bpchar))
+           FOR UPDATE`;
       let existing = await tx.saleOrder.findFirst({
         where: {
           soId: srcDocId,
@@ -1251,13 +1269,15 @@ export class SaleOrderService {
       // it to cancel, and resolving through it would silently widen the call to
       // its order.
       let targetLineId: string | null = null;
+      let targetLineNo: number | undefined;
       if (!existing) {
         const line = await tx.saleOrderItem.findFirst({
           where: { soiId: srcDocId, soiAccYear: srcAccYear, soiIsDeleted: false },
-          select: { soiId: true, soiOrderId: true },
+          select: { soiId: true, soiOrderId: true, soiLineNo: true },
         });
         if (line) {
           targetLineId = line.soiId;
+          targetLineNo = line.soiLineNo;
           existing = await tx.saleOrder.findFirst({
             where: {
               soId: line.soiOrderId,
@@ -1286,13 +1306,24 @@ export class SaleOrderService {
           { status: existing.soStatus },
         );
       }
+      const actor = this.requestContextService.getUserId() ?? DEFAULT_ACTOR;
+      const now = new Date();
+      // As the desk's close-open-lines (23-12-2026): the closed lines hold no
+      // stock. Also on a repeat call, for an order closed before this did it.
+      await this.reservations.release(
+        tx,
+        { docType: SALE_ORDER_STATUS_SRC_DOC_TYPE, docId: existing.soId, lineNo: targetLineNo },
+        cancelDto?.soiCancelReason || 'Open lines cancelled',
+        actor,
+        now,
+      );
       return this.cancelOrderOpenLines(tx, {
         order: existing,
         srcAccYear,
         targetLineId,
         cancelReason: cancelDto?.soiCancelReason,
-        actor: this.requestContextService.getUserId() ?? DEFAULT_ACTOR,
-        now: new Date(),
+        actor,
+        now,
       });
     });
   }
@@ -1918,7 +1949,16 @@ export class SaleOrderService {
     const targets = await this.resolveOrderRefs(tx, request.refs);
     const results: SaleOrderFulfilmentResult[] = [];
     for (const order of targets) {
-      results.push(await this.syncOneOrderFulfilment(tx, order, actor, now, request.reopenRemark));
+      const result = await this.syncOneOrderFulfilment(
+        tx,
+        order,
+        actor,
+        now,
+        request.reopenRemark,
+      );
+      if (result) {
+        results.push(result);
+      }
     }
     return results;
   }
@@ -1934,10 +1974,9 @@ export class SaleOrderService {
   // learn what two tell it.
   //
   // Deliberately BEFORE the per-order FOR UPDATE lock, because it is only a
-  // mapping from ids to ids. A line soft-deleted in the window between this read
-  // and that lock resolves to a line number the locked read no longer finds, and
-  // comes back as the unknown-line 400 below — a rejection, never a wrong
-  // number.
+  // mapping from ids to orders. Which line each reference stands on is read under
+  // that lock: a line deleted before it is the unknown-line 400 below — a
+  // rejection, never a wrong number — unless the document already held it.
   private async resolveOrderRefs(
     tx: Prisma.TransactionClient,
     refs: SaleOrderLineRef[],
@@ -1952,29 +1991,40 @@ export class SaleOrderService {
       byYear.set(ref.srcAccYear, forYear);
     }
     const byOrder = new Map<string, OrderFulfilmentTarget>();
+    const addressOf = (ref: SaleOrderLineRef) =>
+      [ref.srcAccYear, ref.srcDocId, ref.soiId ?? '', ref.soLineNo ?? ''].join('|');
+    const heldAddresses = new Set(refs.filter((ref) => ref.held).map(addressOf));
     for (const [srcAccYear, yearRefs] of byYear) {
       const srcDocIds = [...new Set(yearRefs.map((ref) => ref.srcDocId))];
+      const lineIds = [
+        ...new Set([...srcDocIds, ...yearRefs.flatMap((ref) => (ref.soiId ? [ref.soiId] : []))]),
+      ];
       const [orders, orderLines] = await Promise.all([
         tx.saleOrder.findMany({
           where: { soId: { in: srcDocIds }, soAccYear: srcAccYear, soIsDeleted: false },
           select: { soId: true },
         }),
-        // A soft-deleted line is not addressable: there is nothing left on it to
-        // draw down, and resolving through it would silently widen the reference
-        // to its whole order — the same rule the cancel endpoint follows.
+        // Deleted lines too, for the documents that held them before. A new
+        // reference in srcDocId to one is not addressable, as ever.
         tx.saleOrderItem.findMany({
-          where: { soiId: { in: srcDocIds }, soiAccYear: srcAccYear, soiIsDeleted: false },
-          select: { soiId: true, soiOrderId: true, soiLineNo: true },
+          where: { soiId: { in: lineIds }, soiAccYear: srcAccYear },
+          select: { soiId: true, soiOrderId: true, soiLineNo: true, soiIsDeleted: true },
         }),
       ]);
       const orderIds = new Set(orders.map((order) => order.soId));
       const lineById = new Map(orderLines.map((line) => [line.soiId, line]));
       for (const ref of yearRefs) {
-        // The line grain first: an id that is a live order line is one, and no
-        // uuid is ever both. Its own line number is what it resolves to, so the
-        // recompute below never has to care which grain it arrived as.
-        const line = lineById.get(ref.srcDocId);
+        // The line grain first: an id that is an order line is one, and no uuid
+        // is ever both.
+        const held = heldAddresses.has(addressOf(ref));
+        const byDocId = lineById.get(ref.srcDocId);
+        const line = byDocId?.soiIsDeleted && !held ? undefined : byDocId;
         const soId = line ? line.soiOrderId : orderIds.has(ref.srcDocId) ? ref.srcDocId : null;
+        // The order itself is gone (only a draft can be deleted): nothing on it
+        // to give back to.
+        if (soId === null && held) {
+          continue;
+        }
         // A 400, not a 404, and for the same reason the unknown-line rejection
         // below is one: the document being saved is the BILL, and a reference on
         // its payload that addresses no order is a bad field on that payload,
@@ -1994,20 +2044,24 @@ export class SaleOrderService {
             },
           ]);
         }
-        const soLineNo = line ? line.soiLineNo : ref.soLineNo;
+        const own = line ?? (ref.soiId ? lineById.get(ref.soiId) : undefined);
+        const soiId = own && own.soiOrderId === soId ? own.soiId : null;
+        const lineNo = line ? line.soiLineNo : ref.soLineNo;
         const key = `${soId}|${srcAccYear}`;
         const entry = byOrder.get(key) ?? {
           soId,
           soAccYear: srcAccYear,
-          lineNos: new Set<number>(),
+          lines: [],
+          held: true,
           // Whichever reference reached this order first words a rejection about
           // the order itself; either one is true, and the first is the one the
           // caller listed first.
           fields: ref.fields,
           lineNoField: null,
         };
-        if (soLineNo !== null) {
-          entry.lineNos.add(soLineNo);
+        entry.held &&= held;
+        if (soiId !== null || lineNo !== null) {
+          entry.lines.push({ soiId, lineNo, held, draft: ref.draft === true });
           // Only a reference that named a line can produce an unknown-line
           // rejection, so that message is worded from a reference that has one.
           entry.lineNoField = entry.lineNoField ?? ref.fields.lineNo ?? null;
@@ -2024,8 +2078,8 @@ export class SaleOrderService {
     actor: string,
     now: Date,
     reopenRemark?: string,
-  ): Promise<SaleOrderFulfilmentResult> {
-    const { soId, soAccYear, lineNos, fields } = target;
+  ): Promise<SaleOrderFulfilmentResult | null> {
+    const { soId, soAccYear, fields } = target;
     // Serialises concurrent recomputes of ONE order, and is taken before
     // anything is read. Two bills posted against the same order line in
     // overlapping transactions would otherwise each re-sum sale_bill_item
@@ -2051,7 +2105,11 @@ export class SaleOrderService {
     // in the window between resolveOrderRefs and this lock, or the reference
     // arrived at a LINE whose parent order is already deleted — resolveOrderRefs
     // filters deleted lines but reads soi_order_id straight off a live one. Both
-    // are the payload naming an order that cannot be billed, same as above.
+    // are the payload naming an order that cannot be billed, same as above. A
+    // document that only gives back to it has nothing to give back to.
+    if (!order && target.held) {
+      return null;
+    }
     if (!order) {
       throwSalesBadRequest<SaleOrderErrorDetail, SaleOrderErrorResponse>('Order not found', [
         {
@@ -2062,25 +2120,41 @@ export class SaleOrderService {
       ]);
     }
     // Every line, not just the referenced ones: the header roll-up below needs
-    // the lines this call does NOT touch just as much as the ones it does.
-    const lines = await tx.saleOrderItem.findMany({
+    // the lines this call does NOT touch just as much as the ones it does. The
+    // deleted ones are read to tell a bill that stands on one of them from a
+    // bill of the line that has its number now; they are never in the roll-up.
+    const everyLine = await tx.saleOrderItem.findMany({
       where: {
         soiOrderId: soId,
         // sale_order_item is partitioned by soi_acc_year like its header, so the
         // year keeps the read on one partition.
         soiAccYear: soAccYear,
-        soiIsDeleted: false,
       },
-      orderBy: { soiLineNo: 'asc' },
+      orderBy: [{ soiLineNo: 'asc' }, { soiModifiedOn: 'asc' }],
     });
-    const lineByNo = new Map(lines.map((line) => [line.soiLineNo, line]));
-    // A reference to a line that is not on the order is the caller's mistake,
-    // not an empty recompute: answering 200 would leave the operator looking at
-    // a bill that says it delivered an order which never moved.
-    const unknownLineNos = [...lineNos]
-      .filter((lineNo) => !lineByNo.has(lineNo))
-      .sort((left, right) => left - right);
-    if (unknownLineNos.length > 0) {
+    const lines = everyLine.filter((line) => !line.soiIsDeleted);
+    // Which line each reference stands on. One that is not on the order is the
+    // caller's mistake, not an empty recompute: answering 200 would leave the
+    // operator looking at a bill that says it delivered an order which never
+    // moved. A HELD reference is not refused: its deleted line is settled on its
+    // own (droppedLines), and the order does not get the quantity back.
+    const named = new Set<string>();
+    const droppedLines = new Map<string, SaleOrderItem>();
+    const unknownLineNos = new Set<number>();
+    let passedOver = false;
+    for (const at of target.lines) {
+      const line = orderLineOf(everyLine, { soiId: at.soiId, lineNo: at.lineNo });
+      if (line && !line.soiIsDeleted) {
+        named.add(line.soiId);
+      } else if (line && at.draft && !at.held && line.soiId === at.soiId) {
+        passedOver = true;
+      } else if (!at.held) {
+        unknownLineNos.add(at.lineNo ?? line?.soiLineNo ?? 0);
+      } else if (line) {
+        droppedLines.set(line.soiId, line);
+      }
+    }
+    if (unknownLineNos.size > 0) {
       throwSalesBadRequest<SaleOrderErrorDetail, SaleOrderErrorResponse>('Unknown order line', [
         {
           // Non-null wherever this can fire: a line number only ever reached
@@ -2088,7 +2162,7 @@ export class SaleOrderService {
           field: target.lineNoField ?? fields.docId,
           message:
             `Order ${order.soOrderRefno || soId} has no active line numbered ` +
-            unknownLineNos.join(', '),
+            [...unknownLineNos].sort((left, right) => left - right).join(', '),
           code: SALES_ERROR_CODES.LINE_NOT_FOUND,
         },
       ]);
@@ -2104,7 +2178,7 @@ export class SaleOrderService {
     // line grain existed and one written after it therefore sum together, which
     // is what stops an order's delivered quantity depending on which client
     // keyed which delivery.
-    const lineIds = lines.map((line) => line.soiId);
+    const lineIds = everyLine.map((line) => line.soiId);
     const billedItems = await tx.saleBillItem.findMany({
       where: {
         sbiSrcDocType: SALE_ORDER_SRC_DOC_TYPE,
@@ -2114,45 +2188,26 @@ export class SaleOrderService {
         bill: { sbStatus: BILL_STATUS_POSTED, sbIsDeleted: false },
       },
       select: {
+        sbiSrcItemId: true,
         sbiSrcDocId: true,
         sbiSrcDocLineNo: true,
         sbiNetQty: true,
         sbiNetAmt: true,
       },
     });
-    const lineNoById = new Map(lines.map((line) => [line.soiId, line.soiLineNo]));
     // Summed per ORDER line, not per bill line: one order line routinely becomes
     // several bill lines — a batch split within one bill, or a part delivery
-    // spread across several.
-    const billedByLineNo = new Map<number, { qty: Prisma.Decimal; amt: Prisma.Decimal }>();
-    for (const item of billedItems) {
-      // The id first, exactly as the reference was resolved: a bill line holding
-      // a soi_id has already said which line it drew down, and its
-      // sbi_src_doc_line_no — sent or not — decides nothing.
-      const lineNo = lineNoById.get(item.sbiSrcDocId ?? '') ?? item.sbiSrcDocLineNo;
-      if (lineNo === null) {
-        // Names the order but not a line of it, so there is nothing to draw
-        // down. sale_bill also carries a header-level sb_src_doc_id, and a
-        // client that fills only that in lands here.
-        continue;
-      }
-      const total = billedByLineNo.get(lineNo) ?? { qty: ZERO, amt: ZERO };
-      // sbi_net_qty, not sbi_bill_qty: the quantity in the order line's own
-      // terms — what soi_delivered_qty and soi_net_qty are counted in — after the
-      // bill line has resolved its case / length / pack into them.
-      //
-      // Summed in Decimal across every bill line that drew on this order line:
-      // a twenty-bill order accumulating in float64 lands a fraction off the
-      // quantity its own bills say went out.
-      billedByLineNo.set(lineNo, {
-        qty: total.qty.plus(dec(item.sbiNetQty)),
-        amt: total.amt.plus(dec(item.sbiNetAmt)),
-      });
-    }
+    // spread across several. By the line's id where the bill line has one, else
+    // by its number (orderLineOf). sbi_net_qty, not sbi_bill_qty: the quantity in
+    // the order line's own terms — what soi_delivered_qty and soi_net_qty are
+    // counted in — after the bill line has resolved its case / length / pack.
+    // In Decimal: a twenty-bill order accumulating in float64 lands a fraction
+    // off the quantity its own bills say went out.
+    const billedByLine = billedByOrderLine(billedItems, everyLine);
     // User 2026-11-17 — the POSTED challans taken from these lines draw them
     // down too, less what their POSTED DC returns took back (order-challan-draws).
     const challanByLineNo = await challanDrawsOf(tx, soAccYear, lines);
-    const settledLines = lines.map((line) => {
+    const settle = (line: SaleOrderItem, wanted: boolean, viaChallans?: ChallanDraw) => {
       const stored = {
         line,
         netQty: roundQty(line.soiNetQty),
@@ -2168,18 +2223,17 @@ export class SaleOrderService {
       // elsewhere. Every other line keeps exactly what it holds — a quantity
       // cancelled by hand is not this method's to reinterpret.
       if (
-        !lineNos.has(line.soiLineNo) &&
-        !billedByLineNo.has(line.soiLineNo) &&
-        !challanByLineNo.has(line.soiLineNo)
+        !wanted &&
+        !billedByLine.has(line.soiId) &&
+        !viaChallans
       ) {
         return stored;
       }
-      const billed = billedByLineNo.get(line.soiLineNo) ?? { qty: ZERO, amt: ZERO };
+      const billed = billedByLine.get(line.soiId) ?? { qty: ZERO, amt: ZERO };
       // Delivered = what the line's own bills took + what its challans took,
       // net of their returns (user 11-17). Billed = the line's own bills'
       // money + the money of the bills of its challans (user 11-17; a
       // challan itself bills nothing, and each bill line is read once).
-      const viaChallans = challanByLineNo.get(line.soiLineNo);
       const delivered = roundQty(billed.qty.plus(viaChallans?.qty ?? ZERO));
       const billedAmt = roundAmount(billed.amt.plus(viaChallans?.billedAmt ?? ZERO));
       const cancelled = stored.cancelled;
@@ -2224,9 +2278,20 @@ export class SaleOrderService {
           !delivered.equals(stored.delivered) ||
           !billedAmt.equals(stored.billedAmt),
       };
-    });
+    };
+    const settledLines = lines.map((line) =>
+      settle(line, named.has(line.soiId), challanByLineNo.get(line.soiLineNo)),
+    );
+    // A deleted line whose bill is cancelled or amended: its own figures follow
+    // the bill (delivered back to 0), and it stays deleted. It is in no total of
+    // the order, so the order's quantity, amounts and status do not move.
+    const settledDropped: typeof settledLines = [];
+    for (const line of droppedLines.values()) {
+      const draws = await challanDrawsOf(tx, soAccYear, [line]);
+      settledDropped.push(settle(line, true, draws.get(line.soiLineNo)));
+    }
     const fulfilledLines: SaleOrderFulfilledLine[] = [];
-    for (const settled of settledLines) {
+    for (const settled of [...settledLines, ...settledDropped]) {
       if (!settled.changed) {
         continue;
       }
@@ -2256,10 +2321,15 @@ export class SaleOrderService {
           originalRecord: this.toItemPayload(line),
           modifiedRecord: this.toItemPayload(updated),
           userId: actor,
-          notes: 'Order line fulfilment recomputed from its bills and challans',
+          notes: line.soiIsDeleted
+            ? 'Deleted order line: its delivered quantity follows its bill, the order is unchanged'
+            : 'Order line fulfilment recomputed from its bills and challans',
         },
         tx,
       );
+      if (line.soiIsDeleted) {
+        continue;
+      }
       // The payload is JSON, so the Decimals become numbers HERE and nowhere
       // earlier: at each column's own scale that conversion is exact.
       fulfilledLines.push({
@@ -2274,6 +2344,16 @@ export class SaleOrderService {
         soiBilledAmt: settled.billedAmt.toNumber(),
         soiLineStatus: updated.soiLineStatus,
       });
+    }
+    // An order with no line left (all deleted) has nothing to say about itself.
+    if (lines.length === 0 && (droppedLines.size > 0 || passedOver)) {
+      return {
+        soId,
+        soAccYear,
+        soStatus: order.soStatus,
+        soFulfilStatus: order.soFulfilStatus,
+        lines: [],
+      };
     }
     const rollup = this.summariseOrderLines(settledLines);
     // A still-open order keeps whatever it was (DRAFT / CONFIRMED): only a
@@ -2703,6 +2783,9 @@ export class SaleOrderService {
     assertSaleOrderNotTerminal(existing);
     // A confirmed one (CONFIRMED / PARTIAL) only with the Amend right (403).
     await this.assertAmendRightToEdit(tx, existing);
+    // Sales Bill R3, fault 7: a line bills or challans have taken from stays on
+    // the order (409 SALES_ORDER_LINE_DELIVERED), and keeps its id.
+    await keepTakenOrderLines(tx, existing, saveOrderDto.items);
     // P6 — the order as /get answered it, under the lock and before anything
     // is touched: the revision's `before`. /amend reads its own.
     const writesRevision = options.revision !== false;

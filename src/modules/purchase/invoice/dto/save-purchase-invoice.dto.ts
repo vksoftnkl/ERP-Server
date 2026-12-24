@@ -18,6 +18,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { BillReadPostDto } from '../../bill-read/bill-read.learn';
 
 /** One stock-side row of a line (pur_item_alloc). Omit them all for the common case: one row, the header godown. */
 export class PurchaseAllocDto {
@@ -221,6 +222,8 @@ export class SavePurchaseInvoiceDto {
   @ApiPropertyOptional({ type: [PurchaseChargeDto] })
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => PurchaseChargeDto)
   charges?: PurchaseChargeDto[];
+  @ApiPropertyOptional({ type: BillReadPostDto, description: 'Read bill: this bill was filled from a file. Acted on only when the bill is POSTED by this call, after the post has committed: the printed names are learned for the items the posted lines carry, and one log row is written. It never changes, stops or rolls back the bill; without it the call behaves exactly as before. On a draft save (header.post false) it is checked and dropped: send it again with the post.' })
+  @IsOptional() @ValidateNested() @Type(() => BillReadPostDto) billRead?: BillReadPostDto;
 }
 
 export class GetPurchaseInvoiceQueryDto {
@@ -233,6 +236,8 @@ export class PostPurchaseInvoiceDto {
   @ApiProperty() @IsString() @MaxLength(9) accYear!: string;
   @ApiPropertyOptional({ description: 'Go past the WARN items that need a right (Override on menu 24); logged.' }) @IsOptional() @IsBoolean() overrideWarnings?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(250) overrideReason?: string;
+  @ApiPropertyOptional({ type: BillReadPostDto, description: 'Read bill: this bill was filled from a file. Acted on only when the bill is POSTED by this call, after the post has committed: the printed names are learned for the items the posted lines carry, and one log row is written. It never changes, stops or rolls back the bill; without it the call behaves exactly as before.' })
+  @IsOptional() @ValidateNested() @Type(() => BillReadPostDto) billRead?: BillReadPostDto;
 }
 
 export class CancelPurchaseInvoiceDto {

@@ -1,4 +1,4 @@
--- Seed: stock.stock_reason_master -- why stock moved outside a trade document (44 rows).
+-- Seed: stock.stock_reason_master -- why stock moved outside a trade document (47 rows).
 --
 -- This is not decoration. fn_svh_txn_map REFUSES to post an ADJUSTMENT that does
 -- not cite a reason, and refuses one whose reason is direction BOTH, because a
@@ -80,6 +80,12 @@ SELECT v.company, v.code, v.name, v.direction,
     (NULL, 'DAMAGE',      'Damaged',                   'OUT',
      ARRAY['DAMAGE']::text[],                             true,  60,
      'Broken, spoiled or unsaleable. Remarks required because this is a write-off somebody will ask about.'),
+    (NULL, 'DEAD',        'Dead birds',                'OUT',
+     ARRAY['DAMAGE']::text[],                             false, 62,
+     'Live birds that died in our care: on the road, in the godown or at the shop.'),
+    (NULL, 'SPOILED',     'Meat spoiled',              'OUT',
+     ARRAY['DAMAGE']::text[],                             true,  64,
+     'Cleaned meat thrown away. Remarks say why.'),
     (NULL, 'EXPIRY',      'Expired',                   'OUT',
      ARRAY['EXPIRY_WRITEOFF']::text[],                    false, 70,
      'Past its expiry date. Pairs with stp_block_expired_sale and the near-expiry report.'),
@@ -95,6 +101,9 @@ SELECT v.company, v.code, v.name, v.direction,
     (NULL, 'INTERNAL',    'Internal use',              'OUT',
      ARRAY['ADJUST_MINUS']::text[],                       false, 110,
      'Consumed by the shop itself -- cleaning stock, staff tea, display units.'),
+    (NULL, 'WEIGHT_LOSS', 'Weight loss',               'OUT',
+     ARRAY['ADJUST_MINUS']::text[],                       false, 112,
+     'Kg lost with no bird lost: road, holding or drying.'),
     (NULL, 'TRANSIT_LOSS', 'Lost in transit',          'OUT',
      ARRAY['TRANSFER_OUT']::text[],                       false, 115,
      'Despatched and never arrived. Cited by a transfer short-settlement (POST /stock/transfer/receive/settle-short); its GL ledger, or the STOCK_SHORTAGE role, takes short x cost.'),

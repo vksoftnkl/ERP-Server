@@ -408,6 +408,7 @@ describe('UserAdministrationService — review step 6', () => {
       umCanAmend: false,
       umCanOverride: false,
       umCanRetender: false,
+      umCanReadBill: false,
       umIsDeleted: true,
       umModifiedOn: DELETED_ON,
       umModifiedBy: DELETER,

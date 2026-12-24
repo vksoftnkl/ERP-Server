@@ -1,0 +1,133 @@
+{
+ "file": "07-pdf-einvoice-qr",
+ "made_up": true,
+ "supplier": "DEMO AGENCIES",
+ "gstin": "33AAAAA0007A1Z2",
+ "bill_no": "INV/26-27/97",
+ "date_printed": "18.12.26",
+ "taxable": "1,69,339.76",
+ "tax": "23,527.80",
+ "round_off": "0.44",
+ "total": "1,92,868.00",
+ "rate_includes_tax": false,
+ "columns": [
+  "sl",
+  "name",
+  "hsn",
+  "gst",
+  "qty",
+  "unit",
+  "rate",
+  "amount"
+ ],
+ "lines": [
+  {
+   "sl": "1",
+   "name": "Kitchen Gold Whole Wheat Instant Noodles 70 g",
+   "hsn": "190230",
+   "gst": "12",
+   "qty": "6",
+   "unit": "NOS",
+   "rate": "394.87",
+   "amount": "2,369.22",
+   "name_first_line": "Kitchen Gold Whole Wheat Instant Noodles 70",
+   "page": 1
+  },
+  {
+   "sl": "2",
+   "name": "Clean Mate Heavy Duty Scrub Pad 1 pc",
+   "hsn": "392410",
+   "gst": "18",
+   "qty": "100",
+   "unit": "NOS",
+   "rate": "568.73",
+   "amount": "56,873.00",
+   "name_first_line": "Clean Mate Heavy Duty Scrub Pad 1 pc",
+   "page": 1
+  },
+  {
+   "sl": "3",
+   "name": "Soft Touch Damage Repair Hair Cream 180 ml",
+   "hsn": "330510",
+   "gst": "18",
+   "qty": "60",
+   "unit": "PKT",
+   "rate": "308.70",
+   "amount": "18,522.00",
+   "name_first_line": "Soft Touch Damage Repair Hair Cream 180 ml",
+   "page": 1
+  },
+  {
+   "sl": "4",
+   "name": "Morning Brew Premium Green Tea 250 g",
+   "hsn": "090240",
+   "gst": "5",
+   "qty": "60",
+   "unit": "PKT",
+   "rate": "188.51",
+   "amount": "11,310.60",
+   "name_first_line": "Morning Brew Premium Green Tea 250 g",
+   "page": 1
+  },
+  {
+   "sl": "5",
+   "name": "Aroma King Extra Hot Sambar Powder 50 g",
+   "hsn": "091099",
+   "gst": "5",
+   "qty": "24",
+   "unit": "PKT",
+   "rate": "325.74",
+   "amount": "7,817.76",
+   "name_first_line": "Aroma King Extra Hot Sambar Powder 50 g",
+   "page": 1
+  },
+  {
+   "sl": "6",
+   "name": "Aroma King Aromatic Sambar Powder 100 g",
+   "hsn": "091099",
+   "gst": "5",
+   "qty": "60",
+   "unit": "PCS",
+   "rate": "541.67",
+   "amount": "32,500.20",
+   "name_first_line": "Aroma King Aromatic Sambar Powder 100 g",
+   "page": 1
+  },
+  {
+   "sl": "7",
+   "name": "Fresh Glow Coconut Hair Cream 180 ml",
+   "hsn": "330510",
+   "gst": "18",
+   "qty": "24",
+   "unit": "PKT",
+   "rate": "392.11",
+   "amount": "9,410.64",
+   "name_first_line": "Fresh Glow Coconut Hair Cream 180 ml",
+   "page": 1
+  },
+  {
+   "sl": "8",
+   "name": "Crispy Treat Family Pack Murukku 100 g",
+   "hsn": "210690",
+   "gst": "12",
+   "qty": "6",
+   "unit": "PCS",
+   "rate": "276.39",
+   "amount": "1,658.34",
+   "name_first_line": "Crispy Treat Family Pack Murukku 100 g",
+   "page": 1
+  },
+  {
+   "sl": "9",
+   "name": "Sweet Bite Nutty Toffee 100 g",
+   "hsn": "180690",
+   "gst": "18",
+   "qty": "100",
+   "unit": "NOS",
+   "rate": "288.78",
+   "amount": "28,878.00",
+   "name_first_line": "Sweet Bite Nutty Toffee 100 g",
+   "page": 1
+  }
+ ]
+}

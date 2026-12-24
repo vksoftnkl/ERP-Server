@@ -63,7 +63,9 @@ export class TenderMasterController {
   }
   @Get('list')
   @Version(API_VERSION)
-  @ApiOperation({ summary: 'List all active tenders' })
+  @ApiOperation({
+    summary: "List the working company's live tenders (branch tenders: that branch only)",
+  })
   @ApiQuery({
     name: 'moduleName',
     required: false,

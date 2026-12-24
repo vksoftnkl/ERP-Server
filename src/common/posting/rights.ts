@@ -146,3 +146,64 @@ export async function assertMenuRight(
   }
   return rights;
 }
+
+/**
+ * Feature rights: a `user_menus` flag that opens ONE feature of one screen, beside the eleven verbs above.
+ * Kept out of `MenuRight` on purpose: `loadRights` is returned whole in the `rights` block of the sales and voucher
+ * `/get` answers, and a purchase-only flag has no place there.
+ *
+ *   readBill  `um_can_read_bill`, menu_verbs READ_BILL (Purchase Entry, menu 24): fill the entry from a PDF or a picture.
+ *
+ * Ticked by the admin, never implied by another right (rule 11-20). No row, no user: not granted.
+ */
+export type MenuFeatureRight = 'readBill';
+
+/** The `user_menus` column and the menu_verbs word behind each feature right. */
+export const FEATURE_RIGHT: Record<MenuFeatureRight, { column: string; verb: string }> = {
+  readBill: { column: 'um_can_read_bill', verb: 'READ_BILL' },
+};
+
+export async function loadFeatureRight(
+  client: RightsClient,
+  userId: string | null,
+  menuId: number,
+  right: MenuFeatureRight,
+): Promise<boolean> {
+  if (!userId) {
+    return false;
+  }
+  // one branch per right: the column name is never built from the request
+  const rows =
+    right === 'readBill'
+      ? await client.$queryRaw<{ granted: boolean | null }[]>`
+          SELECT um_can_read_bill AS granted
+            FROM public.user_menus
+           WHERE um_user_id    = ${userId}::uuid
+             AND um_menu_id    = ${menuId}::int
+             AND um_is_deleted = false
+           LIMIT 1`
+      : [];
+  return rows[0]?.granted === true;
+}
+
+/** 403 `<codePrefix>_RIGHT_<VERB>` (PUR_RIGHT_READ_BILL) unless the caller holds the feature right on `menuId`. */
+export async function assertMenuFeatureRight(
+  client: RightsClient,
+  params: {
+    userId: string | null;
+    menuId: number;
+    right: MenuFeatureRight;
+    codePrefix: string;
+    /** "use Read bill": the words the refusal uses. */
+    action: string;
+  },
+): Promise<void> {
+  if (await loadFeatureRight(client, params.userId, params.menuId, params.right)) {
+    return;
+  }
+  const { column, verb } = FEATURE_RIGHT[params.right];
+  const message = `This user may not ${params.action} (menu ${params.menuId}: ${column} is not granted)`;
+  throwForbidden(message, [
+    { field: 'userId', message, code: `${params.codePrefix}_RIGHT_${verb}` },
+  ]);
+}

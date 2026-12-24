@@ -284,6 +284,29 @@ END
 $ics$;
 -- <<< item card section "sticker_expiry_scrap"
 
+-- ── Desktop "sticker_expiry_scrap" section: Count with weight (meat shop step 1) ──
+-- Same rows as migration 20261223130000_meat_shop_step1_setup: added by NAME where menu 29 has no Desktop
+-- row of that name yet, visible, ids from the sequence. Skipped where the section is absent. A row that
+-- exists (shown or hidden by the site) is left as it is.
+WITH sec AS (
+  SELECT section_id FROM fixed.form_section
+  WHERE section_menu_id = 29 AND section_name = 'sticker_expiry_scrap' AND section_platform = 'Desktop'
+  ORDER BY section_id LIMIT 1
+)
+INSERT INTO fixed.form_field (field_section_id, field_name, field_gui_name, field_secondary_text, field_position, field_visibility, field_created_by)
+SELECT sec.section_id, v.field_name, v.gui_name, '', v.pos, true, 'system'
+FROM sec CROSS JOIN (VALUES
+  ('item_count_with_weight', 'Count with weight',  9),
+  ('item_count_unit_id',     'Count unit',         10),
+  ('item_count_min_kg',      'Kg per bird from',   11),
+  ('item_count_max_kg',      'Kg per bird to',     12)
+) AS v(field_name, gui_name, pos)
+WHERE NOT EXISTS (
+  SELECT 1 FROM fixed.form_field f
+  JOIN fixed.form_section s ON s.section_id = f.field_section_id
+  WHERE s.section_menu_id = 29 AND s.section_platform = 'Desktop' AND f.field_name = v.field_name
+);
+
 -- ── Inventory & Notes fields ────────────────────────────────────────────────
 WITH sec AS (
   SELECT section_id FROM fixed.form_section

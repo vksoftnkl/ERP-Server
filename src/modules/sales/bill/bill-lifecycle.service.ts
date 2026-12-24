@@ -23,6 +23,7 @@ import {
 } from 'src/common/txn-status-log/txn-status-log.helper';
 import { appendTempCreditStatus } from 'src/common/txn-status-log/temp-credit-status';
 import { SaleOrderService } from '../sale-order/sale-order.service';
+import { orderLineStandings, type OrderLineStanding } from '../sale-order/order-line-source';
 import { ChargeCarryService } from '../posting/charge-carry.service';
 import { DcFulfilmentService } from '../posting/dc-fulfilment.service';
 import { DocRegisterService } from '../../../common/posting/doc-register.service';
@@ -1463,10 +1464,37 @@ export class BillLifecycleService {
       orderIds,
       orderLines.map((l) => l.srcItemId!),
     );
+    // An AMEND: the orders the bill was POSTED on, and its draws on them. An order line deleted
+    // and keyed again counts as the line it is now.
+    const was = priorItems ? await ordersOfBillItems(tx, priorItems) : new Set<string>();
+    const stands = await orderLineStandings(
+      tx,
+      (priorItems ?? []).filter((i) => i.sbiSrcDocType === 'SALES_ORDER').map((i) => i.sbiSrcItemId),
+    );
+    const nowId = (soiId: string | null) => (soiId ? (stands.get(soiId)?.soiId ?? soiId) : null);
+    const priorDraws = billItemDraws(priorItems ?? []).map((d) => ({ ...d, soiId: nowId(d.soiId) }));
     if (orderIds.length > 0) {
       const byId = new Map(sources.map((o) => [o.soId, o]));
+      // An order closed since (cancelled with the billed line already deleted, 23-12-2026) does
+      // not stop an amend that takes no more from it than the bill was posted with.
+      const closed = sources.filter(
+        (o) => was.has(o.soId) && !['CONFIRMED', 'PARTIAL'].includes(o.status),
+      );
+      const closedMore = new Set(
+        (
+          await heldOrdersDrawnMore(
+            tx,
+            closed.map((o) => ({ soId: o.soId, refno: o.refno, reason: null })),
+            snapshotDraws(snap),
+            priorDraws,
+          )
+        ).map((o) => o.soId),
+      );
       for (const id of orderIds) {
         const o = byId.get(id);
+        if (o && was.has(id) && !closedMore.has(id)) {
+          continue;
+        }
         if (!o || !['CONFIRMED', 'PARTIAL'].includes(o.status)) {
           refuse(
             g,
@@ -1490,7 +1518,7 @@ export class BillLifecycleService {
     refuseHeldOrders(
       g,
       priorItems
-        ? await heldOrdersDrawnMore(tx, held, snapshotDraws(snap), billItemDraws(priorItems))
+        ? await heldOrdersDrawnMore(tx, held, snapshotDraws(snap), priorDraws)
         : held,
     );
     if (orderLines.length > 0) {
@@ -1500,9 +1528,13 @@ export class BillLifecycleService {
           soi_pending_qty: Prisma.Decimal | null;
           so_status: string;
           soi_is_free: boolean | null;
+          soi_is_deleted?: boolean;
+          soi_line_no?: number;
+          so_order_refno?: string | null;
         }[]
       >`
-        SELECT d.soi_id, d.soi_pending_qty, h.so_status, d.soi_is_free
+        SELECT d.soi_id, d.soi_pending_qty, h.so_status, d.soi_is_free,
+               d.soi_is_deleted, d.soi_line_no, h.so_order_refno
           FROM sales.sale_order_item d JOIN sales.sale_order h ON h.so_id = d.soi_order_id AND h.so_acc_year = d.soi_acc_year
          WHERE d.soi_id = ANY(${orderLines.map((l) => l.srcItemId)}::uuid[])`;
       const by = new Map(rows.map((r) => [r.soi_id, r]));
@@ -1517,12 +1549,30 @@ export class BillLifecycleService {
       for (const l of orderLines) {
         taken.set(l.srcItemId!, (taken.get(l.srcItemId!) ?? 0) + l.qty);
       }
+      // What the bill, as POSTED, took of each line.
+      const own = new Map<string, number>();
+      for (const i of priorItems ?? []) {
+        const id = i.sbiSrcDocType === 'SALES_ORDER' ? nowId(i.sbiSrcItemId) : null;
+        if (id) {
+          own.set(id, (own.get(id) ?? 0) + num(i.sbiBillQty));
+        }
+      }
       for (const [soiId, qty] of taken) {
         const r = by.get(soiId);
-        if (!r) {
-          refuse(g, SALES_ERROR_CODES.ORDER_LINE_OVER, `Order line ${soiId} does not exist`, {
-            field: 'items',
-          });
+        const mine = own.get(soiId);
+        // An amend that takes no more of the line than the bill already had.
+        if (r && mine !== undefined && qty <= mine + 0.0005) {
+          continue;
+        }
+        if (!r || r.soi_is_deleted === true) {
+          refuse(
+            g,
+            SALES_ERROR_CODES.ORDER_LINE_OVER,
+            r
+              ? `Order ${r.so_order_refno ?? ''} no longer has line ${r.soi_line_no}: take the line off the bill`
+              : `Order line ${soiId} does not exist`,
+            { field: 'items' },
+          );
           continue;
         }
         if (qty > num(r.soi_pending_qty) + 0.0005) {
@@ -2655,15 +2705,25 @@ export class BillLifecycleService {
     // and a CONSUMED row is not handed over and re-taken on every amend.
     // A give-back runs through consume(), so the newer-hold hand-over and the
     // released-hold rule apply as on a cancel.
-    const sign = bill.sbStatus === BILL_STATUS_POSTED ? 1 : -1;
+    const posted = bill.sbStatus === BILL_STATUS_POSTED;
+    const sign = posted ? 1 : -1;
+    // Reservations key on the order and its line NUMBER, which an order save may have changed
+    // since: each line's number as it is now, and whether it is off the order (then what it
+    // gives back is recorded and never held again).
+    const stands = await orderLineStandings(
+      tx,
+      [...items, ...priorItems]
+        .filter((i) => i.sbiSrcDocType === 'SALES_ORDER')
+        .map((i) => i.sbiSrcItemId),
+    );
     const moves = netOrderLineMoves([
-      ...orderLineQtys(items, sign),
-      ...orderLineQtys(priorItems, -1),
+      ...orderLineQtys(items, sign, stands),
+      ...orderLineQtys(priorItems, -1, stands),
     ]);
     for (const m of moves) {
       await this.reservations.consume(
         tx,
-        { docId: m.docId, lineNo: m.lineNo },
+        { docId: m.docId, lineNo: m.lineNo, droppedItemId: m.droppedItemId },
         m.baseQty,
         actor,
         now,
@@ -2674,7 +2734,10 @@ export class BillLifecycleService {
     // short reservation or a challan left off the net. A bill line of a
     // CHALLAN consumes nothing (the challan did).
     const direct = new Map<string, number[]>();
-    for (const q of [...orderLineQtys(items, 1), ...orderLineQtys(priorItems, 1)]) {
+    for (const q of [
+      ...orderLineQtys(items, 1, stands),
+      ...orderLineQtys(priorItems, 1, stands),
+    ].filter((l) => !l.droppedItemId)) {
       direct.set(q.docId, [...(direct.get(q.docId) ?? []), q.lineNo]);
     }
     for (const [soId, lineNos] of direct) {
@@ -2694,8 +2757,10 @@ export class BillLifecycleService {
         // an order whose line the amend dropped is re-derived here too (the
         // draft save already did it once, with the bill out of the count).
         refs: [
-          ...this.bills.orderRefsOf(bill, items),
-          ...(priorItems.length > 0 ? this.bills.orderRefsOf(bill, priorItems) : []),
+          // Held: what a cancelled bill, or the bill before its amend, stood on. A line the
+          // order has deleted since takes its quantity back without coming back itself.
+          ...this.bills.orderRefsOf(bill, items, !posted),
+          ...(priorItems.length > 0 ? this.bills.orderRefsOf(bill, priorItems, true) : []),
           ...viaChallans,
         ],
         // A cancel can hand a COMPLETED order quantity back: it reopens, and its
@@ -3293,16 +3358,23 @@ void assertBandWritable;
  * (+ take, − give back). Lines without an order source are skipped, as is a
  * line whose source names no line number (the reservations key on it).
  */
-export function orderLineQtys(items: SaleBillItem[], sign: 1 | -1): OrderLineQty[] {
+export function orderLineQtys(
+  items: SaleBillItem[],
+  sign: 1 | -1,
+  /** Where each order line stands now (by soi_id); without it, as the bill line says. */
+  stands: ReadonlyMap<string, OrderLineStanding> = new Map(),
+): OrderLineQty[] {
   const out: OrderLineQty[] = [];
   for (const i of items) {
     if (i.sbiSrcDocType !== 'SALES_ORDER' || !i.sbiSrcDocId || i.sbiSrcDocLineNo === null) {
       continue;
     }
+    const at = i.sbiSrcItemId ? stands.get(i.sbiSrcItemId) : undefined;
     const factor = new Prisma.Decimal(i.sbiToBaseFactor ?? 0);
     out.push({
-      docId: i.sbiSrcDocId,
-      lineNo: i.sbiSrcDocLineNo,
+      docId: at?.soId ?? i.sbiSrcDocId,
+      lineNo: at?.lineNo ?? i.sbiSrcDocLineNo,
+      ...(at?.dropped ? { droppedItemId: at.itemId } : {}),
       baseQty: new Prisma.Decimal(i.sbiBillQty ?? 0)
         .times(factor.isZero() ? 1 : factor)
         .times(sign),
@@ -3334,6 +3406,23 @@ function billItemDraws(items: SaleBillItem[]): OrderDraw[] {
         baseQty: new Prisma.Decimal(i.sbiBillQty ?? 0).times(factor.isZero() ? 1 : factor),
       };
     });
+}
+
+/** The Sales Orders a bill's stored lines name, by order id or through an order LINE id. */
+async function ordersOfBillItems(
+  tx: Prisma.TransactionClient,
+  items: readonly SaleBillItem[],
+): Promise<Set<string>> {
+  const ofOrder = items.filter((i) => i.sbiSrcDocType === 'SALES_ORDER');
+  const ids = new Set(ofOrder.map((i) => i.sbiSrcDocId).filter((id): id is string => !!id));
+  const lineIds = ofOrder.map((i) => i.sbiSrcItemId).filter((id): id is string => !!id);
+  if (lineIds.length > 0) {
+    const rows = await tx.$queryRaw<{ soi_order_id: string }[]>`
+      SELECT DISTINCT i.soi_order_id FROM sales.sale_order_item i
+       WHERE i.soi_id = ANY(${lineIds}::uuid[])`;
+    rows.forEach((r) => ids.add(r.soi_order_id));
+  }
+  return ids;
 }
 
 /**
