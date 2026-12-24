@@ -15,6 +15,9 @@
 #                    release-local.sh splits them). Default: the one <zip>.runtime names, else the
 #                    newest vknex-backend-modules.<runtime.key>-b*-linux-x64.zip beside the zip.
 #                    A full zip of old needs none.
+#   --desktop FILE   the NexERP Ubuntu desktop zip of the SAME build (NexERP/scripts/release-linux.sh).
+#                    Default: vknex-desktop-*-b<build>-linux-x64.zip beside the server zip
+#   --no-desktop     a folder without it (install-desktop.sh then downloads it from the feed)
 #   --feed FILE      update-feed.json { feedUrl, feedUser, feedPassword } for config/updater.json
 #                    (default $VKNEX_FEED, else ~/inno installer/installer/update-feed.json, the
 #                    Windows setup's: the same backend feed, which names both platforms' zips)
@@ -24,7 +27,10 @@
 #   server/      the release zip unpacked: node, dist/, node_modules/, prisma/, assets/,
 #                build-info.json (with the build number), + the local-only cloud-sync migration
 #   bin/         erp-server-service.sh, setup-database.sh, create-first-admin.sh/.js,
-#                check-service.sh, uninstall.sh (install.sh copies them to /opt/vknex/bin)
+#                check-service.sh, vknex-update.sh, uninstall.sh (install.sh copies them to /opt/vknex/bin)
+#   VK-Nex-Setup, VK-Nex-Update, app/   the windows (double-click), run the scripts below
+#   install-desktop.sh, desktop/   NexERP for the server PC and the billing PCs: its zip and
+#                nexerp-desktop.py (install.sh and install-desktop.sh run it)
 #   updater/     vknex-update, vknex-update-terminal.sh, vknex-update.png
 # Scripts come from deploy/ubuntu (+ deploy/exe/create-first-admin.js) of the WORKING TREE.
 set -euo pipefail
@@ -39,6 +45,7 @@ out="$(dirname "$repo")/ubuntu ins"
 work="${RELEASE_WORK:-$(dirname "$repo")/release-local}"
 zip=""
 runtime_zip=""
+desktop_zip="" with_desktop=1
 updater="${VKNEX_UPDATER:-$HOME/inno installer/vknex-updater/dist/vknex-update}"
 feed="${VKNEX_FEED:-$HOME/inno installer/installer/update-feed.json}"
 make_tar=0
@@ -47,6 +54,8 @@ while (( $# )); do
     --zip) zip="${2:?--zip needs a file}"; shift 2 ;;
     --runtime) runtime_zip="${2:?--runtime needs a file}"; shift 2 ;;
     --out) out="${2:?--out needs a folder}"; shift 2 ;;
+    --desktop) desktop_zip="${2:?--desktop needs a file}"; shift 2 ;;
+    --no-desktop) with_desktop=0; shift ;;
     --updater) updater="${2:?--updater needs a file}"; shift 2 ;;
     --feed) feed="${2:?--feed needs a file}"; shift 2 ;;
     --tar) make_tar=1; shift ;;
@@ -57,14 +66,14 @@ done
 out="$(realpath -m "$out")"
 [[ "$out" != "$repo"* ]] || die "--out must be outside the repo"
 started=$SECONDS
-for tool in unzip sha256sum node file; do
+for tool in unzip sha256sum node file go; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 
 # ---------------------------------------------------------------- 1. inputs
 step "1/4 inputs"
 if [[ -z "$zip" ]]; then
-  zip="$(ls -1t "$work"/out/vknex-backend-*-linux-x64.zip 2>/dev/null | head -n 1 || true)"
+  zip="$(ls -1t "$work"/out/vknex-backend-[0-9]*-linux-x64.zip 2>/dev/null | head -n 1 || true)" # not vknex-backend-modules.*
   [[ -n "$zip" ]] || die "no linux-x64 zip in $work/out: run  bash ci/backend/release-local.sh  first (it makes both zips), or pass --zip"
 fi
 [[ -f "$zip" ]] || die "$zip does not exist"
@@ -80,7 +89,19 @@ else
 fi
 note "server $version build $build from $zip"
 
-scripts=(install.sh erp-server-service.sh setup-database.sh create-first-admin.sh check-service.sh uninstall.sh vknex-update-terminal.sh)
+if (( with_desktop )); then
+  [[ -n "$desktop_zip" ]] || desktop_zip="$(ls -1 "$(dirname "$zip")"/vknex-desktop-*-b"$build"-linux-x64.zip 2>/dev/null | head -n 1 || true)"
+  [[ -f "$desktop_zip" && -f "$desktop_zip.sha256" ]] ||
+    die "no Ubuntu desktop zip (with its .sha256) of build $build: run NexERP/scripts/release-linux.sh, or pass --desktop / --no-desktop"
+  [[ "$(basename "$desktop_zip")" =~ ^vknex-desktop-.+-b${build}-linux-x64\.zip$ ]] ||
+    die "$desktop_zip is not build $build: the server refuses a desktop app of another build"
+  [[ "$(sha256sum "$desktop_zip" | cut -d' ' -f1)" == "$(cut -d' ' -f1 "$desktop_zip.sha256")" ]] || die "$desktop_zip does not match its .sha256"
+  note "desktop $(basename "$desktop_zip")"
+fi
+
+scripts=(install.sh erp-server-service.sh setup-database.sh create-first-admin.sh check-service.sh uninstall.sh vknex-update-terminal.sh
+  vknex-update.sh install-desktop.sh nexerp-desktop.py
+  app/vknex_app.py app/xyz.vksoft.vknex.policy app/launcher.go)
 for f in "${scripts[@]}" README-ubuntu.txt; do
   [[ -f "$repo/deploy/ubuntu/$f" ]] || die "deploy/ubuntu/$f is missing"
 done
@@ -173,9 +194,18 @@ done
 
 # ---------------------------------------------------------------- 3. scripts + updater
 step "3/4 scripts and vknex-update"
-mkdir -p "$stage/bin" "$stage/updater"
+mkdir -p "$stage/bin" "$stage/updater" "$stage/desktop"
+mkdir -p "$stage/app"
+install -m 644 "$repo/deploy/ubuntu/app/vknex_app.py" "$repo/deploy/ubuntu/app/xyz.vksoft.vknex.policy" "$stage/app/"
+# Not PIE: the file manager starts such a program on a double-click.
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildmode=exe -ldflags '-s -w' \
+  -o "$stage/VK-Nex-Setup" "$repo/deploy/ubuntu/app/launcher.go" || die "the window launcher did not build"
+cp "$stage/VK-Nex-Setup" "$stage/VK-Nex-Update"
+install -m 755 "$repo/deploy/ubuntu/install-desktop.sh" "$stage/install-desktop.sh"
+install -m 755 "$repo/deploy/ubuntu/nexerp-desktop.py" "$stage/desktop/nexerp-desktop.py"
+if (( with_desktop )); then install -m 644 "$desktop_zip" "$desktop_zip.sha256" "$stage/desktop/"; fi
 install -m 755 "$repo/deploy/ubuntu/install.sh" "$stage/install.sh"
-for f in erp-server-service.sh setup-database.sh create-first-admin.sh check-service.sh uninstall.sh; do
+for f in erp-server-service.sh setup-database.sh create-first-admin.sh check-service.sh uninstall.sh vknex-update.sh; do
   install -m 755 "$repo/deploy/ubuntu/$f" "$stage/bin/$f"
 done
 install -m 644 "$repo/deploy/exe/create-first-admin.js" "$stage/bin/create-first-admin.js"

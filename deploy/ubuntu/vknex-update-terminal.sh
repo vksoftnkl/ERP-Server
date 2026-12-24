@@ -4,7 +4,7 @@
 echo "VK Nex Update"
 echo "Type your password when asked."
 echo
-sudo /opt/vknex/updater/vknex-update update
+sudo /opt/vknex/bin/vknex-update.sh update
 code=$?
 echo
 read -r -p "Press Enter to close this window..." _

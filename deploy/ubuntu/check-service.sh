@@ -41,12 +41,19 @@ report() {
 
   echo "===== Updates (vknex-update status)"
   "$ROOT/updater/vknex-update" status 2>&1
+  echo "Backups folder: $(readlink -f "$ROOT/data/backups")"
   echo
   echo "current -> $(readlink "$ROOT/current" 2>/dev/null || echo MISSING)"
   [ -f "$ROOT/current/build-info.json" ] && echo "Server build: $(tr -d '\n ' < "$ROOT/current/build-info.json")"
   ls -la "$ROOT/versions" 2>&1
   [ -f "$ROOT/data/updater/state.json" ] && { echo "--- data/updater/state.json"; cat "$ROOT/data/updater/state.json"; echo; }
   echo
+
+  if [ -x /opt/nexerp/bin/nexerp-desktop ]; then
+    echo "===== NexERP desktop app"
+    /opt/nexerp/bin/nexerp-desktop status 2>&1
+    echo
+  fi
 
   echo "===== Service $SERVICE"
   if [ -f "/etc/systemd/system/$SERVICE.service" ]; then

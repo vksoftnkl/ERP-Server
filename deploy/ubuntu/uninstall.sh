@@ -16,6 +16,7 @@ rm -f "/etc/systemd/system/$SERVICE.service" "/etc/systemd/system/$RECOVER.servi
 systemctl daemon-reload
 systemctl reset-failed "$SERVICE" "$RECOVER" >/dev/null 2>&1
 rm -f /usr/local/bin/vknex-update /usr/share/applications/vknex-update.desktop
+[ -e /opt/nexerp/current ] || rm -f /usr/share/polkit-1/actions/xyz.vksoft.vknex.policy
 # Desktop icons install.sh put on users' desktops (one path per line).
 if [ -f "$ROOT/data/desktop-icons.txt" ]; then
   while IFS= read -r icon; do
@@ -27,5 +28,6 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: 
   ufw delete allow "$PORT/tcp" >/dev/null 2>&1 && echo "Firewall (ufw): closed TCP port $PORT."
 fi
 echo "Removed the $SERVICE and $RECOVER services, the icon and the vknex-update command."
+[ -x /opt/nexerp/bin/nexerp-desktop ] && echo "The NexERP desktop app stays. Remove it with:  sudo nexerp-desktop uninstall"
 echo "Kept: $ROOT (settings, versions, backups, logs) and the database."
 echo "Delete them by hand only when you are sure:  sudo rm -rf $ROOT"
