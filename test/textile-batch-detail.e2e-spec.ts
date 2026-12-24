@@ -22,6 +22,7 @@ import { ItemSizeMasterService } from '../src/modules/Inventory/item-size-colour
 import { ItemColourMasterService } from '../src/modules/Inventory/item-size-colour-master/item-colour-master.service';
 import { SaleBillItemsProvider } from '../src/modules/settings/print-render/data/providers/sale-bill-items.provider';
 import { buildStockPosting } from './helpers/stock-posting.factory';
+import { txnDateNotAsked } from './helpers/service-stubs';
 
 /**
  * Textile auto batch, addendum 2 (2026-10-23), in ONE rolled-back transaction
@@ -141,6 +142,7 @@ describe('Textile batch detail, addendum 2 (e2e — one rolled-back transaction)
       } as unknown as AuditLogService,
       ctx,
       buildStockPosting(db, 'PERIODIC').stockPosting,
+      txnDateNotAsked(),
     );
     sizes = new ItemSizeMasterService(db, audit, ctx);
     colours = new ItemColourMasterService(db, audit, ctx);

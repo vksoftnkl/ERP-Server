@@ -6,6 +6,7 @@ import { AppThemeService } from '../src/modules/settings/appTheme/app-theme.serv
 import { CompanyMasterService } from '../src/modules/settings/companyMaster/company-master.service';
 import { BranchMasterService } from '../src/modules/settings/branchMaster/branch-master.service';
 import { GodownsMasterService } from '../src/modules/Inventory/godowns-master/godowns-master.service';
+import { accYearPartitionsNoop } from './helpers/service-stubs';
 
 /**
  * Company themes (theme/plan-app-theme.md §8 "Live") against the real
@@ -91,6 +92,7 @@ describe('App themes (e2e — one rolled-back transaction)', () => {
       audit,
       ctx,
       new BranchMasterService(db, audit, ctx, new GodownsMasterService(db, audit, ctx)),
+      accYearPartitionsNoop(),
     );
   });
 

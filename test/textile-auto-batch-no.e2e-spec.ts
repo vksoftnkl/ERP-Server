@@ -11,6 +11,7 @@ import type { SaveStockVoucherDto } from '../src/modules/stocks/stock-voucher/dt
 import type { StockVoucherTypeRules } from '../src/modules/stocks/stock-voucher/types/stock-voucher.types';
 import { LotByBatchService } from '../src/modules/stocks/lot-by-batch/lot-by-batch.service';
 import { buildStockPosting } from './helpers/stock-posting.factory';
+import { txnDateNotAsked } from './helpers/service-stubs';
 
 /**
  * Textile plan (2026-10-23) S1 + S2, in ONE rolled-back transaction against
@@ -125,6 +126,7 @@ describe('Textile auto batch no + batch scan (e2e — one rolled-back transactio
       // PERIODIC: the opening writes no accounts voucher, so the run needs no
       // ledger map — what is under test is the lot, not the books.
       buildStockPosting(db, 'PERIODIC').stockPosting,
+      txnDateNotAsked(),
     );
     scan = new LotByBatchService(db);
   });

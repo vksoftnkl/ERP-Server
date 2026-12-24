@@ -7,6 +7,7 @@ import { StockVoucherService } from '../src/modules/stocks/stock-voucher/stock-v
 import { StockVoucherSource } from '../src/modules/stocks/posting/stock-voucher.source';
 import { buildStockPosting } from './helpers/stock-posting.factory';
 import type { StockVoucherTypeRules } from '../src/modules/stocks/stock-voucher/types/stock-voucher.types';
+import { txnDateNotAsked } from './helpers/service-stubs';
 
 /**
  * THE TYPESCRIPT POSTING ENGINE, END TO END, against a real database.
@@ -246,6 +247,7 @@ describe('Stock engine in TypeScript (e2e — one rolled-back transaction)', () 
       // posting call still runs inside whatever transaction the test opened.
       // PERPETUAL: an opening's DR INVENTORY leg is written and asserted below.
       buildStockPosting(transactional(tx)).stockPosting,
+      txnDateNotAsked(),
     );
     fixture = await createFixture();
     // The four roles a stock document posts to need a ledger each; the boot
@@ -1337,6 +1339,7 @@ describe('Stock engine in TypeScript (e2e — one rolled-back transaction)', () 
       } as unknown as AuditLogService,
       { getUserId: () => fixture.userId } as unknown as RequestContextService,
       buildStockPosting(transactional(tx), 'PERIODIC').stockPosting,
+      txnDateNotAsked(),
     );
     const saved = await opening(fixture.godownA, [
       { itemId: fixture.teaId, iuc: fixture.teaPieceIuc, qty: 2, costRate: 9, batchNo: 'T-PER' },

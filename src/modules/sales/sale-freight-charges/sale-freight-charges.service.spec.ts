@@ -22,6 +22,8 @@ const freightRow = (overrides: Partial<SaleFreightCharge> = {}): SaleFreightChar
   frFromWeight: new Prisma.Decimal('0'),
   frToWeight: new Prisma.Decimal('1000.5'),
   frFreightChrg: new Prisma.Decimal('750.25'),
+  // R3: NULL = an old per-bag row, which is what this fixture is.
+  frRatePerKg: null,
   frIsActive: true,
   frIsDeleted: false,
   frSyncDate: null,

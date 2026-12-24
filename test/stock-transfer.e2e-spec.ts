@@ -10,6 +10,7 @@ import { buildStockPosting } from './helpers/stock-posting.factory';
 import { TRANSFER_OUT_RULES } from '../src/modules/stocks/stock-transfer/stock-transfer.controller';
 import { TRANSFER_IN_RULES } from '../src/modules/stocks/stock-transfer/stock-transfer-receive.controller';
 import type { StockVoucherTypeRules } from '../src/modules/stocks/stock-voucher/types/stock-voucher.types';
+import { txnDateNotAsked } from './helpers/service-stubs';
 
 /**
  * §11 of `plan/plan-nestjs-stock-transfer.md` — the acceptance test, run
@@ -142,6 +143,7 @@ describe('Stock transfer (e2e — needs the stock engine)', () => {
       { getUserId: () => fixture?.userId ?? null } as unknown as RequestContextService,
       // §3.1 — the one stock engine, injected.
       engineParts.stockPosting,
+      txnDateNotAsked(),
     );
     service = new StockTransferService(
       prisma as unknown as PrismaService,

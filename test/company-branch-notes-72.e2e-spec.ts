@@ -9,6 +9,7 @@ import { SaveCompanyMasterDto } from '../src/modules/settings/companyMaster/dto/
 import { BranchMasterService } from '../src/modules/settings/branchMaster/branch-master.service';
 import { SaveBranchMasterDto } from '../src/modules/settings/branchMaster/dto/save-branch-master.dto';
 import { GodownsMasterService } from '../src/modules/Inventory/godowns-master/godowns-master.service';
+import { accYearPartitionsNoop } from './helpers/service-stubs';
 
 /**
  * NOTES 72 — Company + Branch masters — against the real database, in one
@@ -99,7 +100,7 @@ describe('Company + Branch masters, notes 72 (e2e — one rolled-back transactio
     // A new company seeds its Main Branch and Main Godown (notes 78), so a
     // company made here already has one live, default branch.
     branches = new BranchMasterService(db, audit, ctx, new GodownsMasterService(db, audit, ctx));
-    companies = new CompanyMasterService(db, audit, ctx, branches);
+    companies = new CompanyMasterService(db, audit, ctx, branches, accYearPartitionsNoop());
   });
 
   afterAll(async () => {

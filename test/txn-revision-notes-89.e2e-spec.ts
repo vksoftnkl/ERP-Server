@@ -9,6 +9,7 @@ import type {
   StockVoucherPayload,
   StockVoucherTypeRules,
 } from '../src/modules/stocks/stock-voucher/types/stock-voucher.types';
+import { txnDateNotAsked } from './helpers/service-stubs';
 
 /**
  * NOTES 89 — one BEFORE/AFTER snapshot per save, and lines that keep their id —
@@ -160,7 +161,7 @@ describe('Transaction audit: one revision per save, stable line ids — notes 89
     } as unknown as RequestContextService;
     const db = transactional(tx);
     // The REAL audit service: the revision rows are what this suite checks.
-    service = new StockVoucherService(db, new AuditLogService(db, ctx), ctx, {} as never);
+    service = new StockVoucherService(db, new AuditLogService(db, ctx), ctx, {} as never, txnDateNotAsked());
   });
 
   afterAll(async () => {

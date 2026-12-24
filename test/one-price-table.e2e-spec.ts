@@ -24,6 +24,7 @@ import type { StockVoucherTypeRules } from '../src/modules/stocks/stock-voucher/
 import type { ItemPriceLookupPayload } from '../src/modules/master-lookup/types/master-lookup-api.types';
 import type { ItemPriceLookupQueryDto } from '../src/modules/master-lookup/dto/item-price-lookup-query.dto';
 import { grantPriceEdit, priceWriterFor } from './helpers/price-writer';
+import { txnDateNotAsked } from './helpers/service-stubs';
 
 /**
  * ONE PRICE TABLE (plan-nestjs-one-price-table.md §7) against the real
@@ -189,6 +190,7 @@ describe('One price table (e2e — one rolled-back transaction)', () => {
       audit,
       ctx,
       buildStockPosting(db, 'PERIODIC').stockPosting,
+      txnDateNotAsked(),
     );
     lookup = new ItemPriceLookup(db);
     gateway = new PriceBucketGateway(db);

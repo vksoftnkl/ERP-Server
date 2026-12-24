@@ -12,6 +12,7 @@ import { assertStockBalances } from '../src/modules/stocks/posting/stock-balance
 import type { StockVoucherTypeRules } from '../src/modules/stocks/stock-voucher/types/stock-voucher.types';
 import { STOCK_ADJUSTMENT_RULES, type StockAdjustmentSaveKind } from '../src/modules/stocks/stock-adjustment/stock-adjustment.rules';
 import { buildStockPosting } from './helpers/stock-posting.factory';
+import { txnDateNotAsked } from './helpers/service-stubs';
 
 /**
  * THE ADJUSTMENT FAMILY, END TO END (plan-nestjs-stock-adjustments §7), in
@@ -151,6 +152,7 @@ describe('Stock adjustments (e2e — one rolled-back transaction)', () => {
       } as unknown as AuditLogService,
       ctx,
       stockPosting,
+      txnDateNotAsked(),
     );
     // No grace on expiry write-offs: only lots that HAVE expired.
     const settings = { resolveEffective: async () => [] } as unknown as AppSettingValueService;

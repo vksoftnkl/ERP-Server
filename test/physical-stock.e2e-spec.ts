@@ -7,6 +7,7 @@ import { StockVoucherService } from '../src/modules/stocks/stock-voucher/stock-v
 import { buildStockPosting } from './helpers/stock-posting.factory';
 import { assertStockBalances } from '../src/modules/stocks/posting/stock-balance-assertion';
 import type { StockVoucherTypeRules } from '../src/modules/stocks/stock-voucher/types/stock-voucher.types';
+import { txnDateNotAsked } from './helpers/service-stubs';
 
 /**
  * §15 of `plan/plan-nestjs-physical-stock.md`, second half — the acceptance
@@ -210,6 +211,7 @@ describe('Physical stock count (e2e — needs the stock engine)', () => {
       // §3.1 — the one stock engine, injected. Handed the same client, so a
       // posting call still runs inside whatever transaction the test opened.
       buildStockPosting(prisma as unknown as PrismaService).stockPosting,
+      txnDateNotAsked(),
     );
     fixture = await createFixture();
   });

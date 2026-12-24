@@ -13,6 +13,7 @@ import {
 } from '../src/modules/stocks/stock-voucher/stock-voucher-posting.helper';
 import type { StockVoucherTypeRules } from '../src/modules/stocks/stock-voucher/types/stock-voucher.types';
 import { buildStockPosting } from './helpers/stock-posting.factory';
+import { txnDateNotAsked } from './helpers/service-stubs';
 
 /**
  * NOTES 92 — plain stock on the item average, EVERY tracked item at its own
@@ -189,6 +190,7 @@ describe('Notes 92 — lot-actual costing for tracked items (e2e — one rolled-
       } as unknown as AuditLogService,
       ctx,
       buildStockPosting(transactional(tx)).stockPosting,
+      txnDateNotAsked(),
     );
     adjustments = new StockAdjustmentService(transactional(tx), service, ctx, {
       resolveEffective: async () => [],

@@ -9,6 +9,7 @@ import { SaveCompanyMasterDto } from '../src/modules/settings/companyMaster/dto/
 import { BranchMasterService } from '../src/modules/settings/branchMaster/branch-master.service';
 import { SaveBranchMasterDto } from '../src/modules/settings/branchMaster/dto/save-branch-master.dto';
 import { GodownsMasterService } from '../src/modules/Inventory/godowns-master/godowns-master.service';
+import { accYearPartitionsNoop } from './helpers/service-stubs';
 
 /**
  * NOTES 78 — a new company gets its main branch — against the real database,
@@ -88,7 +89,7 @@ describe('A new company gets its main branch, notes 78 (e2e — one rolled-back 
     // The REAL audit service, the real godown service: the seed audits both rows.
     const audit = new AuditLogService(db, ctx);
     branches = new BranchMasterService(db, audit, ctx, new GodownsMasterService(db, audit, ctx));
-    companies = new CompanyMasterService(db, audit, ctx, branches);
+    companies = new CompanyMasterService(db, audit, ctx, branches, accYearPartitionsNoop());
   });
 
   afterAll(async () => {
