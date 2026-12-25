@@ -368,7 +368,7 @@ let BillReadService = class BillReadService {
          AND lmb_is_deleted = false AND lmb_status = 'ACTIVE'
        ORDER BY lmb_enrolled_on DESC LIMIT 1`;
         let loyalty = null;
-        if (member[0]) {
+        if (member[0] && settings.loyaltyEnabled) {
             const preview = await this.loyalty.preview({
                 docId: '00000000-0000-0000-0000-000000000000',
                 accYear: q.accYear,
@@ -393,7 +393,7 @@ let BillReadService = class BillReadService {
                 rate: preview.rate,
                 minPoints: preview.minPoints,
                 maxPoints: preview.maxPoints,
-                maxRedeemPerc: null,
+                maxRedeemPerc: preview.maxRedeemPerc,
                 maxRedeemAmount: preview.maxRedeemAmount,
                 multiple: preview.multiple,
                 schemeId: preview.schemeId,

@@ -19,13 +19,13 @@ const sales_doc_utils_1 = require("./sales-doc.utils");
 function netOrderLineMoves(entries) {
     const byLine = new Map();
     for (const e of entries) {
-        const key = `${e.docId}|${e.lineNo}`;
+        const key = `${e.docId}|${e.lineNo}|${e.droppedItemId ?? ''}`;
         const seen = byLine.get(key);
         if (seen) {
             seen.baseQty = seen.baseQty.plus(e.baseQty);
         }
         else {
-            byLine.set(key, { docId: e.docId, lineNo: e.lineNo, baseQty: e.baseQty });
+            byLine.set(key, { ...e });
         }
     }
     return [...byLine.values()].filter((m) => !m.baseQty.toDecimalPlaces(4).isZero());
@@ -124,18 +124,24 @@ let StockReservationService = class StockReservationService {
          SET srv_released_qty = srv_reserved_qty - srv_consumed_qty, srv_status = 'RELEASED',
              srv_closed_on = ${now}, srv_close_reason = ${reason}, srv_modified_on = ${now}, srv_modified_by = ${actor}
        WHERE srv_src_doc_type = ${doc.docType} AND srv_src_doc_id = ${doc.docId}::uuid
-         AND srv_status IN ('OPEN', 'PARTIAL') AND srv_is_deleted = false`;
+         AND srv_status IN ('OPEN', 'PARTIAL') AND srv_is_deleted = false
+         AND (${doc.lineNo ?? null}::int IS NULL OR srv_line_no = ${doc.lineNo ?? null}::int)`;
         if (released > 0) {
             await (0, stock_voucher_posting_helper_1.refreshReserved)(tx, (0, stock_voucher_posting_helper_1.reservationHoldingsOf)(doc.docType, doc.docId), actor, now);
         }
         return released;
     }
     async consume(tx, order, baseQty, actor, now) {
+        const unheld = [];
         let left = new client_1.Prisma.Decimal(baseQty).toDecimalPlaces(4);
         if (left.isZero()) {
-            return;
+            return unheld;
         }
         const giveBack = left.isNegative();
+        const dropped = order.droppedItemId ?? null;
+        if (dropped && !giveBack) {
+            return unheld;
+        }
         const found = await tx.$queryRaw `
       SELECT r.srv_id, r.srv_acc_year, r.srv_src_module, r.srv_lot_id, r.srv_godown_id, r.srv_bucket,
              r.srv_status, r.srv_reserved_qty, r.srv_consumed_qty, r.srv_released_qty
@@ -145,6 +151,8 @@ let StockReservationService = class StockReservationService {
          AND r.srv_is_deleted = false
          AND (r.srv_status IN ('OPEN', 'PARTIAL', 'CONSUMED')
               OR (${giveBack}::boolean AND r.srv_status = 'RELEASED' AND r.srv_consumed_qty > 0))
+         AND (${dropped}::uuid IS NULL
+              OR (r.srv_item_id = ${dropped}::uuid AND r.srv_status IN ('CONSUMED', 'RELEASED')))
        ORDER BY (r.srv_status = 'RELEASED'), l.slt_expiry_date NULLS LAST, r.srv_reserved_on
        FOR UPDATE OF r`;
         const rows = found.map((r) => ({
@@ -175,14 +183,23 @@ let StockReservationService = class StockReservationService {
                 continue;
             }
             const give = client_1.Prisma.Decimal.min(r.consumed, left.negated());
-            const live = LIVE.has(r.status) ? undefined : liveOn(r);
+            const live = dropped || LIVE.has(r.status) ? undefined : liveOn(r);
             if (live) {
                 left = left.plus(give);
                 await this.releaseGiveBack(tx, r, give, HANDED_OVER_REASON, actor, now);
                 await this.holdMore(tx, live, give, actor, now);
                 continue;
             }
-            if (r.status === 'RELEASED') {
+            if (dropped || r.status === 'RELEASED') {
+                if (!dropped) {
+                    unheld.push({
+                        docId: order.docId,
+                        lineNo: order.lineNo,
+                        srvId: r.id,
+                        accYear: r.accYear,
+                        qty: give,
+                    });
+                }
                 left = left.plus(give);
                 await this.releaseGiveBack(tx, r, give, RELEASED_GIVE_BACK_REASON, actor, now);
                 continue;
@@ -193,21 +210,93 @@ let StockReservationService = class StockReservationService {
         if (rows.length > 0) {
             await (0, stock_voucher_posting_helper_1.refreshReserved)(tx, (0, stock_voucher_posting_helper_1.reservationHoldingsOf)('SALES_ORDER', order.docId), actor, now);
         }
+        return unheld;
+    }
+    async rehold(tx, givenBack, actor, now) {
+        const touched = new Set();
+        for (const g of givenBack) {
+            const [line] = await tx.$queryRaw `
+        SELECT i.soi_pending_qty * u.iuc_to_base_factor
+               - COALESCE((SELECT SUM(s.srv_open_qty) FROM stock.stock_reservation s
+                            WHERE s.srv_src_doc_type = 'SALES_ORDER' AND s.srv_src_doc_id = i.soi_order_id
+                              AND s.srv_line_no = i.soi_line_no AND s.srv_is_deleted = false
+                              AND s.srv_status IN ('OPEN', 'PARTIAL')), 0) AS room
+          FROM sales.sale_order_item i
+          JOIN sales.sale_order o ON o.so_id = i.soi_order_id AND o.so_acc_year = i.soi_acc_year
+          JOIN inventory.item_unit_conversion u ON u.iuc_id = i.soi_item_unit_id
+         WHERE i.soi_order_id = ${g.docId}::uuid AND i.soi_line_no = ${g.lineNo}
+           AND i.soi_is_deleted = false AND COALESCE(i.soi_cancelled_qty, 0) = 0
+           AND o.so_is_deleted = false AND o.so_status IN ('CONFIRMED', 'PARTIAL')`;
+            const qty = client_1.Prisma.Decimal.min(g.qty, line?.room ?? 0).toDecimalPlaces(4);
+            if (qty.lte(0)) {
+                continue;
+            }
+            const [live] = await tx.$queryRaw `
+        SELECT l.srv_id, l.srv_acc_year
+          FROM stock.stock_reservation l
+          JOIN stock.stock_reservation r
+            ON r.srv_id = ${g.srvId}::uuid AND r.srv_acc_year = ${g.accYear}::char(9)
+           AND l.srv_acc_year = r.srv_acc_year AND l.srv_src_module = r.srv_src_module
+           AND l.srv_src_doc_type = r.srv_src_doc_type AND l.srv_src_doc_id = r.srv_src_doc_id
+           AND l.srv_line_no = r.srv_line_no AND l.srv_lot_id = r.srv_lot_id
+           AND l.srv_godown_id = r.srv_godown_id AND l.srv_bucket = r.srv_bucket
+         WHERE l.srv_status IN ('OPEN', 'PARTIAL') AND l.srv_is_deleted = false
+         FOR UPDATE OF l`;
+            if (live) {
+                await tx.$executeRaw `
+          UPDATE stock.stock_reservation
+             SET srv_reserved_qty = srv_reserved_qty + ${qty}::numeric,
+                 srv_modified_on = ${now}, srv_modified_by = ${actor}
+           WHERE srv_id = ${live.srv_id}::uuid AND srv_acc_year = ${live.srv_acc_year}::char(9)`;
+            }
+            else {
+                await tx.$executeRaw `
+          UPDATE stock.stock_reservation
+             SET srv_released_qty = srv_released_qty - ${qty}::numeric,
+                 srv_status = CASE WHEN srv_consumed_qty > 0 THEN 'PARTIAL' ELSE 'OPEN' END,
+                 srv_closed_on = NULL, srv_close_reason = NULL,
+                 srv_modified_on = ${now}, srv_modified_by = ${actor}
+           WHERE srv_id = ${g.srvId}::uuid AND srv_acc_year = ${g.accYear}::char(9)`;
+            }
+            touched.add(g.docId);
+        }
+        for (const docId of touched) {
+            await (0, stock_voucher_posting_helper_1.refreshReserved)(tx, (0, stock_voucher_posting_helper_1.reservationHoldingsOf)('SALES_ORDER', docId), actor, now);
+        }
+    }
+    async renumberLines(tx, soId, moves, actor, now) {
+        await tx.$executeRaw `
+      UPDATE stock.stock_reservation r
+         SET srv_line_no = m.to_no, srv_modified_on = ${now}, srv_modified_by = ${actor}
+        FROM unnest(${moves.map((m) => m.from)}::int[], ${moves.map((m) => m.to)}::int[],
+                    ${moves.map((m) => m.itemId)}::uuid[]) AS m(from_no, to_no, item_id)
+       WHERE r.srv_src_doc_type = 'SALES_ORDER' AND r.srv_src_doc_id = ${soId}::uuid
+         AND r.srv_line_no = m.from_no AND r.srv_item_id = m.item_id
+         AND r.srv_status IN ('CONSUMED', 'RELEASED') AND r.srv_is_deleted = false`;
     }
     async rederiveOrderLines(tx, soId, lineNos, actor, now) {
+        const unheld = [];
         const nos = [...new Set(lineNos.filter((n) => Number.isInteger(n)))];
         if (nos.length === 0) {
-            return;
+            return unheld;
         }
         const rows = await tx.$queryRaw `
       SELECT o.soi_line_no AS line_no,
              COALESCE((SELECT SUM(b.sbi_bill_qty * COALESCE(NULLIF(b.sbi_to_base_factor, 0), 1))
                          FROM sales.sale_bill_item b
                          JOIN sales.sale_bill bh ON bh.sb_id = b.sbi_bill_id AND bh.sb_acc_year = b.sbi_acc_year
+                         LEFT JOIN sales.sale_order_item x
+                                ON x.soi_id = b.sbi_src_item_id AND x.soi_order_id = o.soi_order_id
                         WHERE b.sbi_src_doc_type = 'SALES_ORDER' AND b.sbi_is_deleted = false
                           AND bh.sb_is_deleted = false AND bh.sb_status = 'POSTED'
-                          AND ((b.sbi_src_doc_id = o.soi_order_id AND b.sbi_src_doc_line_no = o.soi_line_no)
-                               OR b.sbi_src_doc_id = o.soi_id)), 0)
+                          AND b.sbi_src_doc_id IN (o.soi_order_id, o.soi_id)
+                          AND CASE
+                                WHEN x.soi_id = o.soi_id OR b.sbi_src_doc_id = o.soi_id THEN true
+                                WHEN x.soi_id IS NOT NULL
+                                  THEN x.soi_is_deleted AND x.soi_line_no = o.soi_line_no
+                                       AND x.soi_item_id = o.soi_item_id
+                                       AND x.soi_item_unit_id = o.soi_item_unit_id
+                                ELSE b.sbi_src_doc_line_no = o.soi_line_no END), 0)
            + COALESCE((SELECT SUM(d.sdi_dc_qty * COALESCE(NULLIF(d.sdi_to_base_factor, 0), 1))
                          FROM sales.sale_dc_item d
                          JOIN sales.sale_dc h ON h.sdc_id = d.sdi_dc_id AND h.sdc_acc_year = d.sdi_acc_year
@@ -236,9 +325,11 @@ let StockReservationService = class StockReservationService {
                 .toDecimalPlaces(4)
                 .minus(new client_1.Prisma.Decimal(r.consumed ?? 0).toDecimalPlaces(4));
             if (!delta.isZero()) {
-                await this.consume(tx, { docId: soId, lineNo: r.line_no }, delta, actor, now);
+                unheld.push(...((await this.consume(tx, { docId: soId, lineNo: r.line_no }, delta, actor, now)) ??
+                    []));
             }
         }
+        return unheld;
     }
     async writeConsumed(tx, r, next, actor, now) {
         const status = reservationStatus(r.reserved, next, r.released);

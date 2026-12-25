@@ -79,7 +79,7 @@ let TxnAdjacentService = class TxnAdjacentService {
         const isPrev = q.direction === 'prev';
         const comparison = client_1.Prisma.raw(isPrev ? '<' : '>');
         const order = client_1.Prisma.raw(isPrev ? 'DESC' : 'ASC');
-        const key = walkKey(spec, 'h');
+        const key = !q.docId && q.startBy === 'entry' ? [h(spec.createdOn), h(spec.id)] : walkKey(spec, 'h');
         const bound = q.docId
             ? client_1.Prisma.sql `AND (${client_1.Prisma.join(key)}) ${comparison}
                        (SELECT ${client_1.Prisma.join(walkKey(spec, 'c'))}

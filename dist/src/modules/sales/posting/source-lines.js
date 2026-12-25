@@ -28,15 +28,17 @@ async function sourceLinesOf(tx, kind, ids) {
     }
     const rows = kind === 'SALES_ORDER'
         ? await tx.$queryRaw `
-          SELECT soi_id AS id, soi_order_id AS doc_id, soi_line_no AS line_no, soi_acc_year AS acc_year
+          SELECT soi_id AS id, soi_order_id AS doc_id, soi_line_no AS line_no, soi_acc_year AS acc_year,
+                 soi_item_id AS item_id, soi_item_unit_id AS unit_id, soi_is_deleted AS gone
             FROM sales.sale_order_item
-           WHERE (soi_id = ANY(${ids}::uuid[]) OR soi_order_id = ANY(${ids}::uuid[]))
-             AND soi_is_deleted = false`
+           WHERE soi_id = ANY(${ids}::uuid[])
+              OR (soi_order_id = ANY(${ids}::uuid[]) AND soi_is_deleted = false)`
         : await tx.$queryRaw `
-          SELECT sdi_id AS id, sdi_dc_id AS doc_id, sdi_line_no AS line_no, sdi_acc_year AS acc_year
+          SELECT sdi_id AS id, sdi_dc_id AS doc_id, sdi_line_no AS line_no, sdi_acc_year AS acc_year,
+                 sdi_item_id AS item_id, sdi_item_unit_id AS unit_id, sdi_is_deleted AS gone
             FROM sales.sale_dc_item
-           WHERE (sdi_id = ANY(${ids}::uuid[]) OR sdi_dc_id = ANY(${ids}::uuid[]))
-             AND sdi_is_deleted = false`;
+           WHERE sdi_id = ANY(${ids}::uuid[])
+              OR (sdi_dc_id = ANY(${ids}::uuid[]) AND sdi_is_deleted = false)`;
     return (rows ?? []).filter((r) => typeof r?.id === 'string' && typeof r.doc_id === 'string');
 }
 async function resolveSourceLines(tx, lines, keys, kinds) {
@@ -53,7 +55,9 @@ async function resolveSourceLines(tx, lines, keys, kinds) {
         const ids = [
             ...new Set(mine.flatMap(({ l }) => [uuidOf(l[keys.itemId]), uuidOf(l[keys.docId])]).filter((v) => !!v)),
         ];
-        const found = await sourceLinesOf(tx, kind, ids);
+        const all = await sourceLinesOf(tx, kind, ids);
+        const found = all.filter((r) => r.gone !== true);
+        const gone = new Map(all.filter((r) => r.gone === true).map((r) => [r.id, r]));
         const byId = new Map(found.map((r) => [r.id, r]));
         const byDocLine = new Map();
         for (const r of found) {
@@ -64,9 +68,13 @@ async function resolveSourceLines(tx, lines, keys, kinds) {
             const itemId = uuidOf(l[keys.itemId]);
             const docId = uuidOf(l[keys.docId]);
             const lineNo = lineNoOf(l[keys.lineNo]);
+            const was = itemId ? gone.get(itemId) : undefined;
+            const numbered = docId !== null && lineNo !== null ? byDocLine.get(`${docId}|${lineNo}`) : undefined;
             const r = (itemId ? byId.get(itemId) : undefined) ??
                 (docId ? byId.get(docId) : undefined) ??
-                (docId !== null && lineNo !== null ? byDocLine.get(`${docId}|${lineNo}`) ?? undefined : undefined);
+                (was && (numbered?.item_id !== was.item_id || numbered?.unit_id !== was.unit_id)
+                    ? undefined
+                    : (numbered ?? undefined));
             if (!r) {
                 if (itemId || docId) {
                     unresolved.push(idx);

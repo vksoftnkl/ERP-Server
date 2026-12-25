@@ -1,3 +1,4 @@
+import { BillReadPostDto } from '../../bill-read/bill-read.learn';
 export declare class PurchaseAllocDto {
     godownId?: string;
     bucket?: string;
@@ -59,6 +60,9 @@ export declare class PurchaseInvoiceLineDto {
     receivedQty?: number;
     damagedQty?: number;
     freeQty?: number;
+    billedCount?: number | null;
+    receivedCount?: number | null;
+    damagedCount?: number | null;
     rate: number;
     discPct?: number;
     discPerQty?: number;
@@ -82,6 +86,8 @@ export declare class PurchaseInvoiceLineDto {
     markupDPct?: number;
     minPrice?: number | null;
     remarks?: string;
+    srcQty?: number | null;
+    srcRate?: number | null;
     allocs?: PurchaseAllocDto[];
     priceRows?: PurchasePriceRowDto[];
 }
@@ -136,11 +142,13 @@ export declare class PurchaseInvoiceHeaderDto {
     overrideReason?: string;
     post?: boolean;
     gstBill?: boolean;
+    receivedById?: string | null;
 }
 export declare class SavePurchaseInvoiceDto {
     header: PurchaseInvoiceHeaderDto;
     lines: PurchaseInvoiceLineDto[];
     charges?: PurchaseChargeDto[];
+    billRead?: BillReadPostDto;
 }
 export declare class GetPurchaseInvoiceQueryDto {
     piId: string;
@@ -151,6 +159,7 @@ export declare class PostPurchaseInvoiceDto {
     accYear: string;
     overrideWarnings?: boolean;
     overrideReason?: string;
+    billRead?: BillReadPostDto;
 }
 export declare class CancelPurchaseInvoiceDto {
     piId: string;

@@ -4027,6 +4027,142 @@
       "todo": "Log in again."
     },
     {
+      "code": "HSN_CODE_INVALID",
+      "variant": "",
+      "lang": "en",
+      "title": "Check the code",
+      "line": "An HSN / SAC code is 4, 6 or 8 digits.",
+      "todo": "Correct the code."
+    },
+    {
+      "code": "HSN_CODE_EXISTS",
+      "variant": "",
+      "lang": "en",
+      "title": "Code already there",
+      "line": "This HSN code is in the list already.",
+      "todo": "Open it with Alt+A, or tick Show inactive in HSN Codes."
+    },
+    {
+      "code": "HSN_CODE_LOCKED",
+      "variant": "",
+      "lang": "en",
+      "title": "Code cannot change",
+      "line": "A saved HSN code cannot be changed.",
+      "todo": "Add the other code as a new one."
+    },
+    {
+      "code": "HSN_NAME_REQUIRED",
+      "variant": "",
+      "lang": "en",
+      "title": "Description missing",
+      "line": "Give the code a description.",
+      "todo": "Type it and save again."
+    },
+    {
+      "code": "HSN_RIGHT_CREATE",
+      "variant": "",
+      "lang": "en",
+      "title": "Not allowed",
+      "line": "You have no right to make new ones.",
+      "todo": "Call manager."
+    },
+    {
+      "code": "HSN_RIGHT_EDIT",
+      "variant": "",
+      "lang": "en",
+      "title": "Not allowed",
+      "line": "You have no right to change this.",
+      "todo": "Call manager."
+    },
+    {
+      "code": "SALE_AGENT_NAME_REQUIRED",
+      "variant": "",
+      "lang": "en",
+      "title": "Name missing",
+      "line": "Give the agent a name.",
+      "todo": "Type the name and save again."
+    },
+    {
+      "code": "SALE_AGENT_NAME_EXISTS",
+      "variant": "",
+      "lang": "en",
+      "title": "Name already used",
+      "line": "A sales agent or a ledger with this name already exists.",
+      "todo": "Use another name, or open the old agent."
+    },
+    {
+      "code": "SALE_AGENT_CODE_EXISTS",
+      "variant": "",
+      "lang": "en",
+      "title": "Code already used",
+      "line": "Another sales agent has this code.",
+      "todo": "Use another code."
+    },
+    {
+      "code": "SALE_AGENT_NOT_FOUND",
+      "variant": "",
+      "lang": "en",
+      "title": "Agent not found",
+      "line": "This sales agent is not there any more.",
+      "todo": "Refresh the list."
+    },
+    {
+      "code": "SALE_AGENT_GSTIN_INVALID",
+      "variant": "",
+      "lang": "en",
+      "title": "Check the GSTIN",
+      "line": "GSTIN is 15 characters and starts with the 2-digit state code.",
+      "todo": "Correct it or leave it blank."
+    },
+    {
+      "code": "SALE_AGENT_PAN_INVALID",
+      "variant": "",
+      "lang": "en",
+      "title": "Check the PAN",
+      "line": "PAN is 5 letters, 4 digits and a letter.",
+      "todo": "Correct it or leave it blank."
+    },
+    {
+      "code": "SALE_AGENT_NO_ACCOUNT_GROUP",
+      "variant": "",
+      "lang": "en",
+      "title": "Account group missing",
+      "line": "The account group Sundry Creditors is missing.",
+      "todo": "Call manager."
+    },
+    {
+      "code": "SALE_AGENT_RIGHT_VIEW",
+      "variant": "",
+      "lang": "en",
+      "title": "Not allowed",
+      "line": "You have no right to open this.",
+      "todo": "Call manager."
+    },
+    {
+      "code": "SALE_AGENT_RIGHT_CREATE",
+      "variant": "",
+      "lang": "en",
+      "title": "Not allowed",
+      "line": "You have no right to make new ones.",
+      "todo": "Call manager."
+    },
+    {
+      "code": "SALE_AGENT_RIGHT_EDIT",
+      "variant": "",
+      "lang": "en",
+      "title": "Not allowed",
+      "line": "You have no right to change this.",
+      "todo": "Call manager."
+    },
+    {
+      "code": "SALE_AGENT_RIGHT_DELETE",
+      "variant": "",
+      "lang": "en",
+      "title": "Not allowed",
+      "line": "You have no right to delete this.",
+      "todo": "Call manager."
+    },
+    {
       "code": "PUR_AGENT_NAME_EXISTS",
       "variant": "",
       "lang": "en",

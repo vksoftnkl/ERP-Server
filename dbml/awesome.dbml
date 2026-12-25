@@ -3460,6 +3460,10 @@ policies from phase C; until then the item sells from stock (N3).']
   itemScrapRate Decimal [note: 'w/o GST per base unit (Q16, Q21); only on a Scrap item.']
   itemScrapOfItemId String [note: 'The input this scrap is the same material as; NULL = packing scrap.
 FK fk_item_scrap_of, SET NULL when that item row goes.']
+  itemCountWithWeight Boolean [not null, default: false, note: 'Count with weight tick: the item is entered by count AND by kg (live birds).']
+  itemCountUnitId String [note: 'The unit of the count (for example Birds). FK fk_item_count_unit, RESTRICT.']
+  itemCountMinKg Decimal [note: 'Kg per 1 count unit, lower limit; NULL = no check on that side.']
+  itemCountMaxKg Decimal [note: 'Kg per 1 count unit, upper limit; NULL = no check on that side.']
   itemCustGroup String
   itemBaseUnitId String
   itemIsService Boolean [not null, default: false]
@@ -3560,6 +3564,7 @@ changes nothing until this item is explicitly re-saved.']
   labelJobLines label_job_line [not null]
   scrapOf item_master
   scrapItems item_master [not null]
+  countUnit item_unit_master
   recipeInputs item_recipe_input [not null, note: 'This item\'s recipe lines (it is the made item).']
   recipeUsedIn item_recipe_input [not null, note: 'Recipe lines naming this item as an input ("Used in").']
   bulkGodowns item_bulk_godown [not null]
@@ -4096,6 +4101,7 @@ until the live "Box" / "BOX" pair is merged.']
   iucUnits item_unit_conversion [not null]
   iucBaseUnits item_unit_conversion [not null]
   itemMasters item_master [not null]
+  countItems item_master [not null, note: 'Items counted in this unit (item_count_unit_id, meat shop step 1).']
   unitUqc String [note: 'The three-letter GST Unit Quantity Code, for the e-invoice, the e-way
 bill and the GSTR-1 HSN summary. The table had a Tally name and no UQC.']
 }
@@ -7462,6 +7468,7 @@ Table pur_invoice {
   piVehicleNo String
   piDriverName String
   piIsGstBill Boolean [not null, default: true, note: 'GST Bill (3.0 purchases.real_purchase), ticked on a new bill: false = the supplier\'s bill carries no GST — every line 0 %, no input tax; posts and reports like any purchase (20261221140000).']
+  piReceivedBy String [note: 'Received by: employee_master.emp_id (fk_pi_received_by, DB-only FK); null = not given (20261222200000).']
   purAgent pur_agent
   purInvoiceItem pur_invoice_item [not null]
 
@@ -9258,7 +9265,7 @@ EXCLUDE row beats an INCLUDE row at equal priority.
 
 Read only when lsc_cust_scope = \'LIST\'.
 
-── WRITING THIS MODEL ──────────���───────────────────────────────────────
+── WRITING THIS MODEL ──────────────────────────────────────────────────
 NEVER set custId / custGroupId, and never use their nested `connect`s.
 Postgres computes those columns and rejects any write. Set lspKind +
 lspScopeId; read the relations back.
@@ -14445,6 +14452,8 @@ Ref: item_master.itemDefaultTaxId > tax_rate_master.taxId [delete: Restrict]
 Ref: item_master.itemCompanyId > companys.compId [delete: Restrict]
 
 Ref: item_master.itemScrapOfItemId - item_master.itemId [delete: Set Null]
+
+Ref: item_master.itemCountUnitId > item_unit_master.unit_id [delete: Restrict]
 
 Ref: item_price_master.ipmItemId > item_master.itemId [delete: Restrict]
 

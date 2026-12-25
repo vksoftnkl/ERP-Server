@@ -61,7 +61,7 @@ let PriceLevelMasterService = class PriceLevelMasterService {
         const ids = updateDto.priceLevels.map((item) => item.priceLvlId);
         const existing = await this.prisma.priceLevel.findMany({
             where: { priceLvlId: { in: ids } },
-            select: { priceLvlId: true },
+            select: { priceLvlId: true, priceLvlIsActive: true, priceLvlIsAdmin: true },
         });
         const foundIds = new Set(existing.map((record) => record.priceLvlId));
         const missing = ids.filter((id) => !foundIds.has(id));
@@ -70,7 +70,8 @@ let PriceLevelMasterService = class PriceLevelMasterService {
             (0, module_shared_utils_1.throwNotFound)(message, 'priceLevels', message, price_level_master_error_codes_1.PriceLevelMasterErrorCode.NOT_FOUND);
         }
         const actor = this.requestContextService.getUserId() ?? module_shared_utils_1.DEFAULT_ACTOR;
-        const records = await this.prisma.$transaction(updateDto.priceLevels.map((item) => {
+        const before = new Map(existing.map((record) => [record.priceLvlId, record]));
+        const updates = updateDto.priceLevels.map((item) => {
             const data = {};
             if (item.priceLvlName !== undefined) {
                 data.priceLvlName = item.priceLvlName;
@@ -103,8 +104,31 @@ let PriceLevelMasterService = class PriceLevelMasterService {
                     priceLvlModifiedBy: true,
                 },
             });
+        });
+        const mirrors = updateDto.priceLevels.map((item) => this.prisma.itemPriceLevel.updateMany({
+            where: { iplId: item.priceLvlId },
+            data: this.toItemPriceLevel(item, before.get(item.priceLvlId), actor),
         }));
+        const results = await this.prisma.$transaction([...updates, ...mirrors]);
+        const records = results.slice(0, updates.length);
         return records.map((record) => this.toPayload(record));
+    }
+    toItemPriceLevel(item, before, actor) {
+        const data = {
+            iplModifiedOn: new Date(),
+            iplModifiedBy: actor,
+        };
+        if (item.priceLvlName !== undefined)
+            data.iplName = item.priceLvlName;
+        if (item.priceLvlShort)
+            data.iplUname = item.priceLvlShort;
+        if (item.priceLvlIsActive !== undefined && item.priceLvlIsActive !== before.priceLvlIsActive) {
+            data.iplStatus = item.priceLvlIsActive;
+        }
+        if (item.priceLvlIsAdmin !== undefined && item.priceLvlIsAdmin !== before.priceLvlIsAdmin) {
+            data.iplAdmin = item.priceLvlIsAdmin;
+        }
+        return data;
     }
     toPayload(record) {
         return {

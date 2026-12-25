@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SaleAgentService = void 0;
+exports.SaleAgentService = exports.DEFAULT_SALE_AGENT_GROUP_ID = exports.SALE_AGENT_LEDGER_GROUP_ID = void 0;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
@@ -24,6 +24,8 @@ const SALE_AGENT_RELATIONS = {
 };
 const SALE_AGENT_TABLE_NAME = 'sale agents';
 const SALE_AGENT_AUDIT_SCREEN_NAME = 'Sale Agent Master';
+exports.SALE_AGENT_LEDGER_GROUP_ID = '019eee86-f34b-7d73-8a79-f5c6f036439a';
+exports.DEFAULT_SALE_AGENT_GROUP_ID = '01a2129c-6070-7000-8000-000000000001';
 const SALE_AGENT_OPTIONAL_FIELDS = [
     'saAlias',
     'saMobile1',
@@ -66,6 +68,7 @@ let SaleAgentService = class SaleAgentService {
         this.accountLedgerMastersService = accountLedgerMastersService;
     }
     async save(saveSaleAgentDto) {
+        this.checkTaxNumbers(saveSaleAgentDto);
         if (saveSaleAgentDto.saId) {
             return this.updateSaleAgent(saveSaleAgentDto);
         }
@@ -154,7 +157,7 @@ let SaleAgentService = class SaleAgentService {
         const normalizedCode = (0, module_service_utils_1.normalizeNullableString)(saveSaleAgentDto.saCode) ?? null;
         const companyId = saveSaleAgentDto.saCompanyId;
         const branchId = saveSaleAgentDto.saBranchId ?? null;
-        const groupId = saveSaleAgentDto.saGroupId;
+        const groupId = saveSaleAgentDto.saGroupId ?? exports.DEFAULT_SALE_AGENT_GROUP_ID;
         const data = {
             saCompanyId: companyId,
             saBranchId: branchId,
@@ -174,13 +177,14 @@ let SaleAgentService = class SaleAgentService {
                 await this.ensureGroupExists(tx, groupId);
                 await this.ensureNameIsUnique(tx, normalizedName, companyId);
                 await this.ensureCodeIsUnique(tx, normalizedCode, companyId);
-                const ledgerGroupId = await this.resolveAnyAccountGroupId(tx);
+                const ledgerGroupId = await this.ensureLedgerGroup(tx);
                 const ledgerDto = this.buildLinkedLedgerDto(saveSaleAgentDto, {
                     name: normalizedName,
                     groupId: ledgerGroupId,
                     companyId,
                     branchId,
                 });
+                ledgerDto.ledIsBillByBill = true;
                 const ledger = await this.accountLedgerMastersService.createLedgerWithinTx(ledgerDto, tx);
                 data.saId = ledger.ledId;
                 const created = await tx.saleAgent.create({ data });
@@ -220,7 +224,7 @@ let SaleAgentService = class SaleAgentService {
                 }
                 const normalizedName = (0, module_service_utils_1.normalizeRequiredText)(saveSaleAgentDto.saName, 'saName', undefined, sale_agent_error_codes_1.SaleAgentErrorCode.NAME_REQUIRED);
                 const nextCompanyId = saveSaleAgentDto.saCompanyId;
-                const nextGroupId = saveSaleAgentDto.saGroupId;
+                const nextGroupId = saveSaleAgentDto.saGroupId ?? existing.saGroupId;
                 const nextBranchId = (0, module_service_utils_1.isPresentField)(saveSaleAgentDto, 'saBranchId')
                     ? (saveSaleAgentDto.saBranchId ?? null)
                     : existing.saBranchId;
@@ -446,21 +450,37 @@ let SaleAgentService = class SaleAgentService {
     applyOptionalFields(data, saveSaleAgentDto) {
         (0, module_service_utils_1.applyPresentFields)(data, saveSaleAgentDto, SALE_AGENT_OPTIONAL_FIELDS);
     }
-    async resolveAnyAccountGroupId(tx) {
+    async ensureLedgerGroup(tx) {
         const group = await tx.accGroupMaster.findFirst({
-            where: { accGroupIsDeleted: false },
+            where: { accGroupId: exports.SALE_AGENT_LEDGER_GROUP_ID, accGroupIsDeleted: false },
             select: { accGroupId: true },
         });
         if (!group) {
             (0, module_service_utils_1.throwSalesBadRequest)('No account group available', [
                 {
                     field: 'request',
-                    message: 'At least one account group must exist to provision the sale agent ledger',
+                    message: 'The account group Sundry Creditors is missing, so the agent ledger cannot be made',
                     code: sale_agent_error_codes_1.SaleAgentErrorCode.NO_ACCOUNT_GROUP,
                 },
             ]);
         }
         return group.accGroupId;
+    }
+    checkTaxNumbers(dto) {
+        const gstin = (0, module_service_utils_1.normalizeNullableString)(dto.saGstin)?.toUpperCase();
+        if (gstin && !/^[0-9]{2}[A-Z0-9]{13}$/.test(gstin)) {
+            const message = 'GSTIN is 15 characters, starting with the 2-digit state code.';
+            (0, module_service_utils_1.throwSalesBadRequest)(message, [
+                { field: 'saGstin', message, code: sale_agent_error_codes_1.SaleAgentErrorCode.GSTIN_INVALID },
+            ]);
+        }
+        const pan = (0, module_service_utils_1.normalizeNullableString)(dto.saPanNo)?.toUpperCase();
+        if (pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+            const message = 'PAN is 10 characters: 5 letters, 4 digits, a letter.';
+            (0, module_service_utils_1.throwSalesBadRequest)(message, [
+                { field: 'saPanNo', message, code: sale_agent_error_codes_1.SaleAgentErrorCode.PAN_INVALID },
+            ]);
+        }
     }
     buildLinkedLedgerDto(saveSaleAgentDto, resolved) {
         const ledgerDto = {

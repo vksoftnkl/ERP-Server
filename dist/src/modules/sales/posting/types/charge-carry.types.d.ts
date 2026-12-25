@@ -4,6 +4,7 @@ export interface ChargeCarryProposal {
     srcAccYear: string;
     chargeId: string | null;
     chargeName: string | null;
+    role: string | null;
     amount: number;
     alreadyCarried: number;
     remaining: number;

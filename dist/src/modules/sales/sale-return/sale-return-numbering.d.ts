@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-export declare const SALE_RETURN_NUMBER_PREFIX = "SRT";
+export declare const SALE_RETURN_NUMBER_PREFIX = "SR";
 export declare function allocateSaleReturnNumber(tx: Prisma.TransactionClient, q: {
     companyId: string;
     branchId: string;

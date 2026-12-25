@@ -1,8 +1,10 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RIGHT_COLUMN = exports.NO_RIGHTS = void 0;
+exports.FEATURE_RIGHT = exports.RIGHT_COLUMN = exports.NO_RIGHTS = void 0;
 exports.loadRights = loadRights;
 exports.assertMenuRight = assertMenuRight;
+exports.loadFeatureRight = loadFeatureRight;
+exports.assertMenuFeatureRight = assertMenuFeatureRight;
 const module_shared_utils_1 = require("../utils/module-shared.utils");
 exports.NO_RIGHTS = Object.freeze({
     view: false,
@@ -70,5 +72,33 @@ async function assertMenuRight(client, params) {
         ]);
     }
     return rights;
+}
+exports.FEATURE_RIGHT = {
+    readBill: { column: 'um_can_read_bill', verb: 'READ_BILL' },
+};
+async function loadFeatureRight(client, userId, menuId, right) {
+    if (!userId) {
+        return false;
+    }
+    const rows = right === 'readBill'
+        ? await client.$queryRaw `
+          SELECT um_can_read_bill AS granted
+            FROM public.user_menus
+           WHERE um_user_id    = ${userId}::uuid
+             AND um_menu_id    = ${menuId}::int
+             AND um_is_deleted = false
+           LIMIT 1`
+        : [];
+    return rows[0]?.granted === true;
+}
+async function assertMenuFeatureRight(client, params) {
+    if (await loadFeatureRight(client, params.userId, params.menuId, params.right)) {
+        return;
+    }
+    const { column, verb } = exports.FEATURE_RIGHT[params.right];
+    const message = `This user may not ${params.action} (menu ${params.menuId}: ${column} is not granted)`;
+    (0, module_shared_utils_1.throwForbidden)(message, [
+        { field: 'userId', message, code: `${params.codePrefix}_RIGHT_${verb}` },
+    ]);
 }
 //# sourceMappingURL=rights.js.map

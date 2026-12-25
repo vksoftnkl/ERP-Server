@@ -49,6 +49,9 @@ export declare class ChargeDetailPayloadDto {
     cdCessAmt: number | null;
     cdNetAmt: number | null;
     cdRemarks: string | null;
+    cdSrcCdId: string | null;
+    cdSrcAccYear: string | null;
+    cdCarryBasis: string | null;
     cdIsActive: boolean;
     cdIsDeleted: boolean;
     cdSyncDate: string | null;

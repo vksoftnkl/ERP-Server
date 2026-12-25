@@ -2,7 +2,7 @@ export declare class SaveSaleAgentDto {
     saId?: string;
     saCompanyId: string;
     saBranchId?: string | null;
-    saGroupId: string;
+    saGroupId?: string;
     saCode?: string | null;
     saName: string;
     saAlias?: string | null;

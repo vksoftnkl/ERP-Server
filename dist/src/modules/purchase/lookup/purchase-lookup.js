@@ -214,7 +214,7 @@ let PurchaseLookupService = class PurchaseLookupService {
         let supplierItem = null;
         if (q.supplierId) {
             const pending = await this.orders.pendingLines({ companyId: q.companyId, branchId: q.branchId, supplierId: q.supplierId });
-            const p = pending.find((r) => r.itemId === q.itemId);
+            const p = pending.find((r) => r.itemId === q.itemId && (0, purchase_doc_helpers_1.D)(r.pendingQty).greaterThan(0));
             if (p) {
                 const net = (0, purchase_doc_helpers_1.D)(p.rate).times((0, purchase_doc_helpers_1.D)(1).minus((0, purchase_doc_helpers_1.D)(p.discPct).div(100))).times((0, purchase_doc_helpers_1.D)(1).minus((0, purchase_doc_helpers_1.D)(p.schPct).div(100)));
                 poRate = { poId: p.poId, poiId: p.poiId, accYear: p.accYear, discPct: p.discPct, schPct: p.schPct, refno: p.refno, rate: p.rate, netRate: net.toDecimalPlaces(4), unitName: p.unitName, pendingQty: p.pendingQty };

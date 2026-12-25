@@ -23,5 +23,7 @@ var SaleOrderErrorCode;
     SaleOrderErrorCode["TENDER_LEDGER_CLASH"] = "SALE_ORDER_TENDER_LEDGER_CLASH";
     SaleOrderErrorCode["ADVANCE_RECEIPT_CANCELLED"] = "SALE_ORDER_ADVANCE_RECEIPT_CANCELLED";
     SaleOrderErrorCode["ADVANCE_SETTLED"] = "SALE_ORDER_ADVANCE_SETTLED";
+    SaleOrderErrorCode["CHARGE_BILLED"] = "SALE_ORDER_CHARGE_BILLED";
+    SaleOrderErrorCode["PRICE_LEVEL_NOT_FOUND"] = "SALE_ORDER_PRICE_LEVEL_NOT_FOUND";
 })(SaleOrderErrorCode || (exports.SaleOrderErrorCode = SaleOrderErrorCode = {}));
 //# sourceMappingURL=sale-order-error-codes.js.map

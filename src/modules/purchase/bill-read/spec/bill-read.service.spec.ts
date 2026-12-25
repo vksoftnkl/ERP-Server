@@ -44,6 +44,7 @@ function build(world: World, learned: Partial<BillReadLearnRepository> = {}) {
     if (sql.includes('FROM purchase.suppliers WHERE sup_id')) return world.suppliers.filter((s) => s.sup_id === values[0]);
     if (sql.includes("'SUPPLIER' AS kind")) return world.suppliers.filter((s) => s.sup_gst_no === values[0] && (!s.sup_company_id || s.sup_company_id === values[values.length - 1])).map((s) => ({ id: s.sup_id, name: s.sup_name, kind: 'SUPPLIER', company_id: s.sup_company_id }));
     if (sql.includes('FROM accounts.acc_ship_addrs')) return world.addressGstin ?? [];
+    if (sql.includes('FROM purchase.suppliers s') && sql.includes('NOT EXISTS')) return world.suppliers.filter((s) => !s.sup_company_id || s.sup_company_id === values[0]).map((s) => ({ id: s.sup_id, name: s.sup_name }));
     if (sql.includes('upper(trim(pi.pi_supplier_inv_no))')) return world.dup ? [{ pi_id: 'pi-1', pi_acc_year: '2026-2027', pi_refno: 'PI/0042', br: 'Main' }] : [];
     if (sql.includes('im.item_default_barcode) AS code')) return (world.barcodeItems ?? [TEA]).map((item_id) => ({ code: '8901000000017', item_id }));
     if (sql.includes('psi.psi_supplier_item_code)) AS code')) return [{ code: 'BB4', item_id: BREAD }];
@@ -79,7 +80,7 @@ describe('supplier', () => {
   it('is found by the GSTIN the bill prints', async () => {
     const { service, grnLines } = build({ suppliers: [ours] });
     const r = await service.parse(dto());
-    expect(r.supplier).toEqual({ id: SUP_ID, name: 'Demo Agencies', how: 'GSTIN', gstinRead: SUP });
+    expect(r.supplier).toEqual({ id: SUP_ID, name: 'Demo Agencies', how: 'GSTIN', gstinRead: SUP, nameRead: 'DEMO AGENCIES' });
     expect(r.duplicate).toBeNull();
     expect(r.waitingGrns).toBe(2);                                                  // GRNs, not lines; the "supplier not known" GRN is not this supplier's
     expect(grnLines).toHaveBeenCalledWith({ companyId: CO, branchId: BRANCH, supplierId: SUP_ID });
@@ -93,8 +94,8 @@ describe('supplier', () => {
   it('none has the GSTIN: no supplier, said, and nothing of the books is read for one', async () => {
     const { service, grnLines } = build({ suppliers: [] });
     const r = await service.parse(dto());
-    expect(r.supplier).toEqual({ id: null, name: null, how: 'NONE', gstinRead: SUP });
-    expect(r.checks.map((c) => c.code)).toContain(BR_SVC.SUPPLIER_NOT_FOUND);
+    expect(r.supplier).toEqual({ id: null, name: null, how: 'NONE', gstinRead: SUP, nameRead: 'DEMO AGENCIES' });
+    expect(r.checks.find((c) => c.code === BR_SVC.SUPPLIER_NOT_FOUND)?.message).toBe(`DEMO AGENCIES: no supplier has GSTIN ${SUP}. Pick the supplier, or add this GSTIN to its master.`);
     expect([r.duplicate, r.waitingGrns]).toEqual([null, 0]);
     expect(grnLines).not.toHaveBeenCalled();
     expect(r.lines.map((l) => l.match.how)).toEqual(['BARCODE', 'NONE', 'NONE', 'NONE']);       // only our own barcode still matches
@@ -122,11 +123,30 @@ describe('supplier', () => {
     expect(JSON.stringify(r)).not.toContain('Demo Agencies"');
     expect(seen.find((q) => q.sql.includes("'SUPPLIER' AS kind"))?.values).toContain(CO);
   });
-  it('a GSTIN with a wrong check digit finds nobody (it is not looked up)', async () => {
+  it('a GSTIN with a wrong check digit is not looked up: the name on the bill finds the supplier, for a look', async () => {
     const { service, seen } = build({ suppliers: [{ ...ours, sup_gst_no: '33AAAAA0001A1Z9' }] });
     const r = await service.parse(dto({ pages: [bill('33AAAAA0001A1Z9')] }));
-    expect(r.supplier).toEqual({ id: null, name: null, how: 'NONE', gstinRead: '33AAAAA0001A1Z9' });
+    expect(r.supplier).toEqual({ id: SUP_ID, name: 'Demo Agencies', how: 'NAME', gstinRead: '33AAAAA0001A1Z9', nameRead: 'DEMO AGENCIES' });
     expect(seen.some((q) => q.sql.includes("'SUPPLIER' AS kind"))).toBe(false);
+    expect(r.checks.find((c) => c.code === BR_SVC.SUPPLIER_BY_NAME)).toMatchObject({ level: 'LOOK', cells: ['gstin'],
+      message: 'Demo Agencies is taken by the name on the bill (DEMO AGENCIES): its GSTIN could not be read. Check the supplier.' });
+  });
+  it('a GSTIN no supplier has, the name of one of ours: that one, for a look, and the GSTIN is to be added to it', async () => {
+    const { service } = build({ suppliers: [{ ...ours, sup_gst_no: '33AAAAA0002A1Z6' }] });
+    const r = await service.parse(dto());
+    expect(r.supplier).toMatchObject({ id: SUP_ID, how: 'NAME', gstinRead: SUP });
+    expect(r.checks.map((c) => c.code)).not.toContain(BR_SVC.SUPPLIER_NOT_FOUND);
+    expect(r.checks.find((c) => c.code === BR_SVC.SUPPLIER_BY_NAME)?.message).toBe(`Demo Agencies is taken by the name on the bill (DEMO AGENCIES): no supplier has its GSTIN ${SUP}. Check the supplier, and add this GSTIN to its master.`);
+  });
+  it('a name that fits two suppliers picks none; a name that fits none is said with the name', async () => {
+    const two = build({ suppliers: [{ ...ours, sup_gst_no: null }, { ...ours, sup_id: 'other', sup_name: 'Demo Agencies Pvt Ltd', sup_gst_no: null }] });
+    const r2 = await two.service.parse(dto({ pages: [bill('33AAAAA0001A1Z9')] }));
+    expect(r2.supplier.how).toBe('NONE');
+    expect(r2.checks.find((c) => c.code === BR_SVC.SUPPLIER_AMBIGUOUS)?.message).toMatch(/^The name on the bill \(DEMO AGENCIES\) fits 2 suppliers/);
+    const none = build({ suppliers: [{ ...ours, sup_name: 'Royal Traders', sup_gst_no: null }] });
+    const r0 = await none.service.parse(dto({ pages: [bill('33AAAAA0001A1Z9')] }));
+    expect(r0.supplier).toMatchObject({ id: null, how: 'NONE', nameRead: 'DEMO AGENCIES' });
+    expect(r0.checks.find((c) => c.code === BR_SVC.SUPPLIER_NOT_FOUND)?.message).toBe('The bill is from DEMO AGENCIES, which is not one of our suppliers (its GSTIN could not be read). Pick the supplier, or add it in the Supplier master.');
   });
   it('the one given is used as given; a different GSTIN on the bill is said', async () => {
     const { service } = build({ suppliers: [{ ...ours, sup_gst_no: '33AAAAA0002A1Z6' }] });
@@ -235,7 +255,7 @@ describe('the answer', () => {
   it('has every header and line cell of the contract; a column the bill does not print is an empty cell', async () => {
     const r = await build({ suppliers: [ours] }).service.parse(dto());
     expect(Object.keys(r)).toEqual(['supplier', 'duplicate', 'waitingGrns', 'header', 'lines', 'checks', 'layoutUsed', 'detectedLayout', 'einvoice']);
-    expect(Object.keys(r.header)).toEqual(['billNo', 'billDate', 'total', 'taxable', 'tax', 'roundOff', 'irn']);
+    expect(Object.keys(r.header)).toEqual(['billNo', 'billDate', 'total', 'taxable', 'tax', 'roundOff', 'irn', 'ackNo']);
     expect(Object.keys(r.lines[0])).toEqual(['lineNo', 'page', 'cells', 'match']);
     expect(Object.keys(r.lines[0].cells)).toEqual(['name', 'code', 'barcode', 'hsn', 'qty', 'free', 'unit', 'mrp', 'rate', 'disc', 'gst', 'batch', 'expiry', 'amount']);
     expect(Object.keys(r.lines[0].cells.qty)).toEqual(['value', 'raw', 'page', 'box', 'conf', 'state']);

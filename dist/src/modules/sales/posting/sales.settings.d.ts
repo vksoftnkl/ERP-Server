@@ -11,11 +11,13 @@ export interface SalesSettings {
     allowPostedAmend: boolean;
     allowDuplicateItem: boolean;
     allowBillOverOrderQty: boolean;
+    allowCustomerChangeOnImport: boolean;
     salesmanMandatory: boolean;
     maxBillDiscPerc: number;
     maxLineDiscPerc: number;
     postSchemeDiscSeparately: boolean;
     stockFromAnyGodown: boolean;
+    loyaltyEnabled: boolean;
     loyaltyAutoEnrol: boolean;
     loyaltyRedeemAsTender: boolean;
     defaultCustomerId: string | null;
@@ -36,11 +38,13 @@ export declare const SALES_SETTING_KEYS: {
     readonly ALLOW_POSTED_AMEND: "sales.allow_posted_amend";
     readonly ALLOW_DUPLICATE_ITEM: "sales.allow_duplicate_item";
     readonly ALLOW_BILL_OVER_ORDER_QTY: "sales.allow_bill_over_order_qty";
+    readonly ALLOW_CUSTOMER_CHANGE_ON_IMPORT: "sales.allow_customer_change_on_import";
     readonly SALESMAN_MANDATORY: "sales.salesman_mandatory";
     readonly MAX_BILL_DISC_PERC: "sales.max_bill_disc_perc";
     readonly MAX_LINE_DISC_PERC: "sales.max_line_disc_perc";
     readonly POST_SCHEME_DISC_SEPARATELY: "sales.post_scheme_disc_separately";
     readonly STOCK_FROM_ANY_GODOWN: "sales.stock_from_any_godown";
+    readonly LOYALTY_ENABLED: "loyalty.enabled";
     readonly LOYALTY_AUTO_ENROL: "sales.loyalty_auto_enrol";
     readonly LOYALTY_REDEEM_AS_TENDER: "sales.loyalty_redeem_as_tender";
     readonly DEFAULT_CUSTOMER_ID: "sales.default_customer_id";

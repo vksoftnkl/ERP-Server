@@ -19,6 +19,9 @@ export type SaleOrderLineRef = {
     srcDocId: string;
     srcAccYear: string;
     soLineNo: number | null;
+    soiId?: string | null;
+    held?: boolean;
+    draft?: boolean;
     fields: SaleOrderSrcDocFields;
 };
 export type SaleOrderSrcDocFields = {

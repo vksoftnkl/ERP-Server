@@ -186,6 +186,7 @@ export declare class OpeningStockItemLookupDto {
     cessPerc: number;
     cessUnit: number;
     trackSignature: string;
+    countWithWeight: boolean;
     mrp: number;
     salePrice: number;
     loadRate: number;

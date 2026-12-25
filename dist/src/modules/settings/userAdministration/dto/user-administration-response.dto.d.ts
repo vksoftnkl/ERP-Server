@@ -23,6 +23,7 @@ export declare class UserMenuPayloadDto {
     umCanAmend: boolean;
     umCanOverride: boolean;
     umCanRetender: boolean;
+    umCanReadBill: boolean;
     umVisibility: boolean;
     umIsFavourite: boolean;
     umIsPinned: boolean;

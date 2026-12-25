@@ -24,5 +24,9 @@ var SaleBillErrorCode;
     SaleBillErrorCode["CANCELLED_IN_ACCOUNTS"] = "SALE_BILL_CANCELLED_IN_ACCOUNTS";
     SaleBillErrorCode["SETTLED_IN_ACCOUNTS"] = "SALE_BILL_SETTLED_IN_ACCOUNTS";
     SaleBillErrorCode["AMOUNT_BELOW_SETTLED"] = "SALE_BILL_AMOUNT_BELOW_SETTLED";
+    SaleBillErrorCode["CHARGE_CHANGED"] = "SALE_BILL_CHARGE_CHANGED";
+    SaleBillErrorCode["CHARGE_TYPED_NOT_ALLOWED"] = "SALE_BILL_CHARGE_TYPED_NOT_ALLOWED";
+    SaleBillErrorCode["CHARGE_ROW_WRONG"] = "SALE_BILL_CHARGE_ROW_WRONG";
+    SaleBillErrorCode["CHARGE_ORDER_DROPPED"] = "SALE_BILL_CHARGE_ORDER_DROPPED";
 })(SaleBillErrorCode || (exports.SaleBillErrorCode = SaleBillErrorCode = {}));
 //# sourceMappingURL=sale-bill-error-codes.js.map

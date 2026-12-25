@@ -152,6 +152,7 @@ class BillItemPayloadDto {
     sbiLoadAmt;
     sbiUnloadQty;
     sbiUnloadAmt;
+    sbiKgPerUnit;
     sbiRoundOff;
     sbiNetAmt;
     sbiSoldPrice;
@@ -662,6 +663,13 @@ __decorate([
     __metadata("design:type", Number)
 ], BillItemPayloadDto.prototype, "sbiUnloadAmt", void 0);
 __decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        nullable: true,
+        description: 'R3: the kg a unit the line was worked out with; null = not worked out',
+    }),
+    __metadata("design:type", Object)
+], BillItemPayloadDto.prototype, "sbiKgPerUnit", void 0);
+__decorate([
     (0, swagger_1.ApiProperty)(),
     __metadata("design:type", Number)
 ], BillItemPayloadDto.prototype, "sbiRoundOff", void 0);
@@ -835,6 +843,9 @@ class BillPayloadDto {
     sbRemarks;
     sbFreightCalcType;
     sbLoadingCalcType;
+    sbChargesStamped;
+    sbFreightKm;
+    sbFreightRatePerKg;
     sbDiscAlterBase;
     sbRoundOffStep;
     sbStatus;
@@ -1262,19 +1273,33 @@ __decorate([
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         nullable: true,
-        example: 'fixed',
-        description: 'How the freight charge is computed, lower case',
+        example: 'auto',
+        description: 'How freight is worked out: auto / item_basis / manual (R3 bills)',
     }),
     __metadata("design:type", Object)
 ], BillPayloadDto.prototype, "sbFreightCalcType", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         nullable: true,
-        example: 'fixed',
-        description: 'How the loading charge is computed, lower case',
+        example: 'auto',
+        description: 'How loading is worked out: auto / item_basis / manual (R3 bills)',
     }),
     __metadata("design:type", Object)
 ], BillPayloadDto.prototype, "sbLoadingCalcType", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({
+        description: 'false = a bill from before R3: its freight / loading / unloading are not judged',
+    }),
+    __metadata("design:type", Boolean)
+], BillPayloadDto.prototype, "sbChargesStamped", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ nullable: true, description: 'R3: the km auto freight was worked out with' }),
+    __metadata("design:type", Object)
+], BillPayloadDto.prototype, "sbFreightKm", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ nullable: true, description: 'R3: the Rs a kg this bill keeps' }),
+    __metadata("design:type", Object)
+], BillPayloadDto.prototype, "sbFreightRatePerKg", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         nullable: true,

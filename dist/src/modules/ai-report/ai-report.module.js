@@ -13,6 +13,7 @@ const ai_ask_registry_1 = require("./ai-ask.registry");
 const ai_ask_service_1 = require("./ai-ask.service");
 const ai_claude_client_1 = require("./ai-claude.client");
 const ai_fake_client_1 = require("./ai-fake.client");
+const ai_ollama_client_1 = require("./ai-ollama.client");
 const ai_query_runner_1 = require("./ai-query.runner");
 const ai_report_exception_filter_1 = require("./ai-report-exception.filter");
 const ai_report_controller_1 = require("./ai-report.controller");
@@ -29,6 +30,7 @@ exports.AiReportModule = AiReportModule = __decorate([
         providers: [
             ai_claude_client_1.AiClaudeClient,
             ai_fake_client_1.AiFakeClient,
+            ai_ollama_client_1.AiOllamaClient,
             ai_sql_access_1.AiSqlAccess,
             ai_query_runner_1.AiQueryRunner,
             ai_ask_registry_1.AiAskRegistry,

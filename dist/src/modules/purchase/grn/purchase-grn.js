@@ -29,6 +29,7 @@ const stock_voucher_posting_helper_1 = require("../../stocks/stock-voucher/stock
 const selling_price_bulk_service_1 = require("../../stocks/selling-price-bulk/selling-price-bulk.service");
 const purchase_settings_1 = require("../common/purchase-settings");
 const purchase_calc_1 = require("../common/purchase-calc");
+const purchase_order_free_1 = require("../order/purchase-order-free");
 const purchase_errors_1 = require("../common/purchase.errors");
 const purchase_doc_helpers_1 = require("../common/purchase-doc.helpers");
 const save_purchase_invoice_dto_1 = require("../invoice/dto/save-purchase-invoice.dto");
@@ -606,6 +607,17 @@ let PurchaseGrnService = class PurchaseGrnService {
             problems.push((0, purchase_grn_unknown_supplier_1.realSupplierRequired)());
         const priceAtGrn = false;
         const excessOf = [];
+        const storedExtra = new Map(), typedFree = new Map();
+        if (h.grnId && dto.lines.some((l) => l.poItemId && l.excessAction === 'KEEP_FREE')) {
+            const rows = await db.$queryRaw `
+        SELECT gri_src_item_id AS id, SUM(gri_excess_qty) AS q, SUM(GREATEST(gri_free_qty - gri_excess_qty, 0)) AS typed FROM purchase.pur_grn_item
+         WHERE gri_grn_id = ${h.grnId}::uuid AND gri_acc_year = ${h.accYear}::bpchar AND gri_src_doc_type = 'PURCHASE_ORDER' AND gri_excess_action = 'KEEP_FREE' AND NOT gri_is_deleted
+         GROUP BY 1`;
+            for (const r of rows) {
+                storedExtra.set(r.id, (0, purchase_doc_helpers_1.D)(r.q));
+                typedFree.set(r.id, (0, purchase_doc_helpers_1.D)(r.typed));
+            }
+        }
         for (let i = 0; i < dto.lines.length; i++) {
             const l = dto.lines[i];
             let excess = purchase_doc_helpers_1.ZERO;
@@ -623,7 +635,10 @@ let PurchaseGrnService = class PurchaseGrnService {
                         message: `Line ${l.lineNo}: ${excess.toString()} over the PO is still in Received — what goes back at the gate is not received (key it as Excess).` });
                 excessOf.push((0, purchase_doc_helpers_1.D)(l.excessQty));
             }
-            else if (excess.greaterThan(0) && action === 'KEEP_FREE') {
+            else if (action === 'KEEP_FREE' && (excess.greaterThan(0) || (l.poItemId && storedExtra.get(l.poItemId)?.greaterThan(0)))) {
+                const freeSent = (0, purchase_doc_helpers_1.D)(l.freeQty), stored = (l.poItemId && storedExtra.get(l.poItemId)) || purchase_doc_helpers_1.ZERO;
+                if (l.poItemId)
+                    storedExtra.set(l.poItemId, client_1.Prisma.Decimal.max(stored.minus(freeSent), purchase_doc_helpers_1.ZERO));
                 const take = client_1.Prisma.Decimal.min(excess, (0, purchase_doc_helpers_1.D)(l.receivedQty));
                 l.receivedQty = Number((0, purchase_doc_helpers_1.D)(l.receivedQty).minus(take));
                 l.freeQty = Number((0, purchase_doc_helpers_1.D)(l.freeQty).plus(take));
@@ -636,8 +651,10 @@ let PurchaseGrnService = class PurchaseGrnService {
                     a.freeQty = Number((0, purchase_doc_helpers_1.D)(a.freeQty).plus(m));
                     left = left.minus(m);
                 }
-                warnings.push({ field: `lines.${i}.receivedQty`, code: 'PUR_EXCESS_KEPT_FREE', message: `Line ${l.lineNo}: ${take.toString()} over the PO taken as free goods (no value).` });
-                excessOf.push(take);
+                const kept = (0, purchase_order_free_1.keptFreeExcess)(take, freeSent, stored, l.poItemId ? typedFree.get(l.poItemId) : null);
+                if (kept.greaterThan(0))
+                    warnings.push({ field: `lines.${i}.receivedQty`, code: 'PUR_EXCESS_KEPT_FREE', message: `Line ${l.lineNo}: ${kept.toString()} over the PO taken as free goods (no value).` });
+                excessOf.push(kept);
             }
             else {
                 if (excess.greaterThan(0))

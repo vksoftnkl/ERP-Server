@@ -46,5 +46,7 @@ var ItemErrorCode;
     ItemErrorCode["RESTORE_CODE_TAKEN"] = "ITEM_RESTORE_CODE_TAKEN";
     ItemErrorCode["RESTORE_SKU_TAKEN"] = "ITEM_RESTORE_SKU_TAKEN";
     ItemErrorCode["STICKER_DESIGN_INVALID"] = "ITEM_STICKER_DESIGN_INVALID";
+    ItemErrorCode["COUNT_UNIT_REQUIRED"] = "ITEM_COUNT_UNIT_REQUIRED";
+    ItemErrorCode["COUNT_KG_INVALID"] = "ITEM_COUNT_KG_INVALID";
 })(ItemErrorCode || (exports.ItemErrorCode = ItemErrorCode = {}));
 //# sourceMappingURL=item-error-codes.js.map

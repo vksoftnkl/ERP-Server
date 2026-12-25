@@ -68,6 +68,7 @@ export declare class ItemsMasterService {
     private assertStickerDesign;
     private assertCompanyMove;
     private alignBaseUnit;
+    private applyCountFields;
     private applyOptionalFields;
     private decodePhoto;
     private toPayload;

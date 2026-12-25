@@ -27,6 +27,8 @@ const sales_errors_1 = require("../posting/sales.errors");
 const posting_types_1 = require("../posting/types/posting.types");
 const sales_doc_utils_1 = require("../posting/sales-doc.utils");
 const sale_order_service_1 = require("./sale-order.service");
+const order_line_taken_guard_1 = require("./order-line-taken.guard");
+const order_save_guards_1 = require("./order-save.guards");
 const sale_order_tx_options_1 = require("./sale-order-tx.options");
 const sale_order_api_types_1 = require("./types/sale-order-api.types");
 const ORDER_STATUS = { DRAFT: 'DRAFT', CONFIRMED: 'CONFIRMED', CANCELLED: 'CANCELLED' };
@@ -140,6 +142,8 @@ let SaleOrderLifecycleService = class SaleOrderLifecycleService {
         const lines = await tx.saleOrderItem.findMany({
             where: { soiOrderId: stored.soId, soiAccYear: stored.soAccYear, soiIsDeleted: false },
         });
+        (0, order_save_guards_1.assertOrderNotChanged)(stored, dto);
+        await (0, order_line_taken_guard_1.keepTakenOrderLines)(tx, stored, dto.items);
         capReservedQty(dto, lines);
         const before = await this.orders.getById(stored.soId, stored.soCompanyId, stored.soBranchId, stored.soAccYear, tx);
         const payload = await this.orders.updateOrderInTx(tx, dto, { revision: false });
@@ -151,11 +155,11 @@ let SaleOrderLifecycleService = class SaleOrderLifecycleService {
         };
         const fresh = await this.lock(tx, keys);
         const ctx = await this.salesContext.resolve({ companyId: fresh.soCompanyId, branchId: fresh.soBranchId }, sales_doc_utils_1.SALES_MENU_ID.SALES_ORDER, tx);
-        const { held, warnings } = await this.rereserveInTx(tx, fresh, ctx.actor, now);
+        const { held, warnings } = await this.rereserveInTx(tx, fresh, ctx.actor, now, lines);
         await this.orders.writeRevision(tx, fresh, before, ctx.actor, 'Order updated');
         return { ...withHeld(payload, held), warnings };
     }
-    async rereserveInTx(tx, order, actor, now) {
+    async rereserveInTx(tx, order, actor, now, before) {
         const held = new Map();
         if (!RESERVING_STATUSES.includes(order.soStatus)) {
             return { held, warnings: [] };
@@ -165,6 +169,16 @@ let SaleOrderLifecycleService = class SaleOrderLifecycleService {
             orderBy: { soiLineNo: 'asc' },
         });
         await this.reservations.release(tx, { docType: 'SALES_ORDER', docId: order.soId }, 'Re-reserved', actor, now);
+        const was = new Map(before.map((l) => [l.soiId, l]));
+        const moved = current.flatMap((l) => {
+            const prev = was.get(l.soiId);
+            return prev && prev.soiLineNo !== l.soiLineNo
+                ? [{ from: prev.soiLineNo, to: l.soiLineNo, itemId: prev.soiItemId }]
+                : [];
+        });
+        if (moved.length > 0) {
+            await this.reservations.renumberLines(tx, order.soId, moved, actor, now);
+        }
         const pendingOf = (l) => new client_1.Prisma.Decimal(l.soiPendingQty ?? 0);
         const { reserved, warnings } = await this.reserve(tx, order, current.filter((l) => pendingOf(l).greaterThan(0)), actor, now);
         for (const l of current) {
@@ -328,23 +342,7 @@ let SaleOrderLifecycleService = class SaleOrderLifecycleService {
             const lines = await tx.saleOrderItem.findMany({
                 where: { soiOrderId: order.soId, soiAccYear: order.soAccYear, soiIsDeleted: false },
             });
-            if (dto.items !== undefined) {
-                const byId = new Map((dto.items ?? []).filter((i) => i.soiId).map((i) => [i.soiId, i]));
-                for (const l of lines) {
-                    const delivered = (0, sales_doc_utils_1.num)(l.soiDeliveredQty);
-                    if (delivered <= 0) {
-                        continue;
-                    }
-                    const incoming = byId.get(l.soiId);
-                    const changed = !incoming ||
-                        (incoming.soiItemId !== undefined && incoming.soiItemId !== l.soiItemId) ||
-                        (incoming.soiItemUnitId !== undefined && incoming.soiItemUnitId !== l.soiItemUnitId) ||
-                        (incoming.soiOrderQty !== undefined && (0, sales_doc_utils_1.num)(incoming.soiOrderQty) < delivered - 0.0005);
-                    if (changed) {
-                        (0, sales_errors_1.throwSalesLocked)(`Line ${l.soiLineNo} has ${delivered} delivered and cannot be removed, re-itemed or reduced below that`, posting_types_1.SALES_ERROR_CODES.ORDER_LINE_DELIVERED, `items.${l.soiLineNo}`);
-                    }
-                }
-            }
+            await (0, order_line_taken_guard_1.keepTakenOrderLines)(tx, order, s.items);
             capReservedQty(s, lines);
             const before = await this.orders.getById(order.soId, order.soCompanyId, order.soBranchId, order.soAccYear, tx);
             this.orders.prepareSave(s);
@@ -362,7 +360,7 @@ let SaleOrderLifecycleService = class SaleOrderLifecycleService {
                 soBranchId: order.soBranchId,
                 soAccYear: order.soAccYear,
             });
-            const { held, warnings } = await this.rereserveInTx(tx, fresh, ctx.actor, now);
+            const { held, warnings } = await this.rereserveInTx(tx, fresh, ctx.actor, now, lines);
             await tx.saleOrder.update({
                 where: { soId_soAccYear: { soId: order.soId, soAccYear: order.soAccYear } },
                 data: {

@@ -113,6 +113,9 @@ exports.default = () => ({
         batchSize: parseNumber(process.env.CLOUD_SYNC_BATCH_SIZE, 500),
     },
     ai: {
+        engine: process.env.AI_ENGINE?.trim().toUpperCase() === 'OLLAMA' ? 'OLLAMA' : 'CLAUDE',
+        ollamaUrl: process.env.OLLAMA_URL?.trim() || 'http://127.0.0.1:11434',
+        ollamaModel: process.env.OLLAMA_MODEL?.trim() || 'qwen3.5:4b',
         apiKey: process.env.ANTHROPIC_API_KEY?.trim() ?? '',
         model: process.env.AI_MODEL?.trim() || 'claude-opus-5-5',
         timeoutMs: parseNumber(process.env.AI_TIMEOUT_MS, 60000),

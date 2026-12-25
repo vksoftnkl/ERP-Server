@@ -33,6 +33,12 @@ import { SaleAgentExceptionFilter } from './sale-agent-exception.filter';
 import { SaleAgentService } from './sale-agent.service';
 import { SaleAgentPayload, SaleAgentSuccessResponse } from './types/sale-agent-api.types';
 import { API_VERSION } from '../../../common/constants/api-version';
+import { assertMenuRight, type MenuRight } from '../../../common/posting/rights';
+import { RequestContextService } from '../../../common/request-context/request-context.service';
+import { PrismaService } from '../../../database/prisma/prisma.service';
+
+/** fixed.menu_master 325 "Sales Agents" (Sales Masters). */
+export const SALE_AGENT_MENU_ID = 325;
 
 @ApiTags('Sale Agents')
 @ApiBearerAuth('access-token')
@@ -41,7 +47,21 @@ import { API_VERSION } from '../../../common/constants/api-version';
 @Controller('sale-agents')
 @UseFilters(SaleAgentExceptionFilter)
 export class SaleAgentController {
-  constructor(private readonly saleAgentService: SaleAgentService) {}
+  constructor(
+    private readonly saleAgentService: SaleAgentService,
+    private readonly prisma: PrismaService,
+    private readonly ctx: RequestContextService,
+  ) {}
+
+  private async right(right: MenuRight, action: string): Promise<void> {
+    await assertMenuRight(this.prisma, {
+      userId: this.ctx.getUserId(),
+      menuId: SALE_AGENT_MENU_ID,
+      right,
+      codePrefix: 'SALE_AGENT',
+      action,
+    });
+  }
 
   @Post('create')
   @Version(API_VERSION)
@@ -53,6 +73,7 @@ export class SaleAgentController {
   async save(
     @Body() saveSaleAgentDto: SaveSaleAgentDto,
   ): Promise<SaleAgentSuccessResponse<SaleAgentPayload>> {
+    await this.right(saveSaleAgentDto.saId ? 'edit' : 'create', 'save a sales agent');
     const data = await this.saleAgentService.save(saveSaleAgentDto);
 
     return {
@@ -74,6 +95,7 @@ export class SaleAgentController {
   async getById(
     @Query('saId', new ParseUUIDPipe({ version: '7' })) saId: string,
   ): Promise<SaleAgentSuccessResponse<SaleAgentPayload>> {
+    await this.right('view', 'open a sales agent');
     const data = await this.saleAgentService.getById(saId);
 
     return {
@@ -93,6 +115,7 @@ export class SaleAgentController {
   async remove(
     @Query('saId', new ParseUUIDPipe({ version: '7' })) saId: string,
   ): Promise<SaleAgentSuccessResponse<{ saId: string; deleted: true }>> {
+    await this.right('delete', 'delete a sales agent');
     const data = await this.saleAgentService.softDelete(saId);
 
     return {

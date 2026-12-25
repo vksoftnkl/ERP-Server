@@ -398,3 +398,100 @@ describe('control characters', () => {
     expect([r.header.billNo.value, r.header.billNo.state, r.lines[0].cells.name?.value]).toEqual(['DA-77', 'OK', 'Green Tea 500 g']);
   });
 });
+
+// ── a Tally-style bill (25-12-2026, from the owner's first real bills): values UNDER their labels in boxes, the supplier's
+// GSTIN printed in two words, the buyer's block under a "Consignee" / "Buyer (Bill to)" heading, CGST / SGST / Round off inside the
+// item table, a "Total" row that also counts the quantity, the amount in words, and a tax summary with its own "Total"
+describe('a Tally-style bill', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { gstinCheckChar } = require('../bill-read.text') as typeof import('../bill-read.text');
+  const T_SUP = `33AAAAA0007A1Z${gstinCheckChar('33AAAAA0007A1Z')}`;
+  const OURS_MISREAD = `${US.slice(0, 14)}${US[14] === 'Q' ? 'R' : 'Q'}`;                  // our own GSTIN with its last letter misread
+  const IRN = 'a54c2025b2a04532113149f8e1c22b0234f3d5443db2e4807ec672835971c454';
+  const tallyRows = (totalFigure: string | null): [number, Cell[]][] => [
+    [10, [['IRN', 30], [':', 50], [`${IRN.slice(0, 40)}-`, 60]]],
+    [22, [[IRN.slice(40), 60]]],
+    [34, [['Ack', 30], ['No.', 50], [':', 68], ['112010036563310', 75]]],
+    [46, [['TAX', 250], ['INVOICE', 270]]],
+    [58, [['SHREE', 30], ['GANESH', 60], ['TRADERS', 95], ['Invoice', 330], ['No.', 370], ['Dated', 460]]],
+    [70, [['12,', 30], ['MAIN', 48], ['ROAD', 72], ['ST/1187', 330], ['17-Dec-26', 460]]],
+    [82, [['GSTIN/UIN:', 30], [T_SUP.slice(0, 7), 85], [T_SUP.slice(7), 123]]],
+    [94, [['Consignee', 30], ['(Ship', 80], ['to)', 110], ['Delivery', 330], ['Note', 375], ['Dated', 460]]],
+    [106, [['OUR', 30], ['SHOP', 50]]],
+    [118, [['GSTIN/UIN', 30], [':', 85], [US, 95]]],
+    [130, [['Buyer', 30], ['(Bill', 60], ['to)', 90], ["Buyer's", 330], ['Order', 370], ['No.', 400], ['Dated', 460]]],
+    [142, [['OUR', 30], ['SHOP', 50], ['PO-9', 330], ['01-Dec-26', 460]]],
+    [154, [['GSTIN/UIN', 30], [':', 85], [OURS_MISREAD, 95]]],
+    [180, [['Sl', 30], ['Description', 55], ['of', 115], ['Goods', 130], ['HSN', 250], ['GST%', 310], ['Qty', 365], ['Unit', 395], ['Rate', 450], ['Amount', 520]]],
+    item(200, '1', [['Green', 55], ['Tea', 85]], '090240', '5', '6', 'NOS', '100.00', '600.00'),
+    item(216, '2', [['Brown', 55], ['Bread', 85]], '190590', '5', '10', 'PKT', '40.50', '405.00'),
+    [236, [['CGST', 200], ['25.13', 525]]],
+    [250, [['SGST', 200], ['25.13', 525]]],
+    [264, [['Round', 200], ['Off', 230], ['(-)0.26', 515]]],
+    [290, [['Total', 250], ['16', 368], ['NOS', 385], ...(totalFigure ? [[totalFigure, 515] as Cell] : [])]],
+    [304, [['Amount', 30], ['Chargeable', 70], ['(in', 125], ['words)', 140], ['E.', 520], ['&', 530], ['O.E', 540]]],
+    [316, [['INR', 30], ['One', 50], ['Thousand', 70], ['Fifty', 115], ['Five', 145], ['Only', 170]]],
+    [340, [['HSN/SAC', 30], ['Taxable', 250], ['CGST', 330], ['SGST/UTGST', 400], ['Total', 480]]],
+    [352, [['Value', 250], ['Rate', 320], ['Amount', 345], ['Rate', 400], ['Amount', 425], ['Tax', 480], ['Amount', 500]]],
+    [364, [['090240', 30], ['1,005.00', 250], ['2.5%', 320], ['25.13', 345], ['2.5%', 400], ['25.13', 425], ['50.26', 500]]],
+    [376, [['Total:', 200], ['1,005.00', 250], ['25.13', 345], ['25.13', 425], ['50.26', 500]]],
+    [390, [['Tax', 30], ['Amount', 50], ['(in', 85], ['words)', 100], [':', 130], ['INR', 140], ['Fifty', 160], ['and', 190], ['Twenty', 210], ['Six', 245], ['paise', 265], ['Only', 295]]],
+  ];
+  const r = parseBill([page(tallyRows('1,055.00'))], { buyerGstin: US });
+  it('reads bill no and date from under their labels, not the order\'s "Dated"', () => {
+    expect(r.header.billNo).toMatchObject({ value: 'ST/1187', state: 'OK' });
+    expect(r.header.billDate).toMatchObject({ value: '2026-12-17', state: 'OK' });
+  });
+  it('takes the Total row\'s amount, not its count nor the tax summary\'s Total; the words prove it', () => {
+    expect(r.header.total).toMatchObject({ value: 1055, state: 'OK', raw: '1,055.00' });
+    expect(r.header.taxable.value).toBe(1005);
+    expect(r.header.tax.value).toBe(50.26);
+    expect(r.header.roundOff.value).toBe(-0.26);
+    expect(r.checks.filter((c) => c.lineNo === null).map((c) => c.code)).toEqual([]);
+  });
+  it('joins the supplier GSTIN printed in two words; the GSTINs under the buyer\'s headings are the buyer\'s, a misread one too', () => {
+    expect(r.gstins.map((g) => [g.value, g.role, g.valid])).toEqual([[T_SUP, 'SUPPLIER', true], [US, 'BUYER', true], [OURS_MISREAD, 'BUYER', false]]);
+    expect(parseBill([page(tallyRows('1,055.00'))]).gstins.map((g) => g.role)).toEqual(['SUPPLIER', 'BUYER', 'BUYER']);     // the headings alone say so
+  });
+  it('reads the IRN printed over two rows, the Ack No, and the supplier\'s name', () => {
+    expect(r.header.irn).toMatchObject({ value: IRN, state: 'OK' });
+    expect(r.header.ackNo).toMatchObject({ value: '112010036563310', state: 'OK' });
+    expect(r.supplierName?.name).toBe('SHREE GANESH TRADERS');
+    expect(r.supplierName?.rows[0]).toBe('SHREE GANESH TRADERS');
+  });
+  it('the total figure missing: the amount in words gives it, for a look (sure only when taxable + tax + round off prove it)', () => {
+    const w = parseBill([page(tallyRows(null))], { buyerGstin: US });
+    expect(w.header.total).toMatchObject({ value: 1055, state: 'OK' });
+    expect(w.checks.find((c) => c.code === BR.TOTAL_FROM_WORDS)?.message).toBe('The bill total is read from the amount in words: 1055.00. Check it.');
+    const bare = parseBill([page(tallyRows(null).filter(([y]) => ![236, 250, 264, 340, 352, 364, 376].includes(y)))], { buyerGstin: US });
+    expect(bare.header.total).toMatchObject({ value: 1055, state: 'LOOK' });
+  });
+  it('a figure that is not the words: the words are taken and said (here taxable + tax + round off prove them)', () => {
+    const w = parseBill([page(tallyRows('1,955.00'))], { buyerGstin: US });
+    expect(w.header.total).toMatchObject({ value: 1055, state: 'OK' });
+    expect(w.checks.find((c) => c.code === BR.TOTAL_FROM_WORDS)?.message).toBe('The amount in words says 1055.00, the total figure reads 1955: the words are taken. Check it.');
+  });
+  it('the same bill as a tilted photo: the same values, for a look', () => {
+    const o = parseBill([tilt(page(tallyRows('1,055.00')), 0.01)], { buyerGstin: US });
+    expect([o.header.billNo.value, o.header.billDate.value, o.header.total.value, o.supplierName?.name]).toEqual(['ST/1187', '2026-12-17', 1055, 'SHREE GANESH TRADERS']);
+    expect(o.gstins.find((g) => g.role === 'SUPPLIER')?.value).toBe(T_SUP);
+  });
+});
+
+describe('the amount in words', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { amountInWords } = require('../bill-read.header') as typeof import('../bill-read.header');
+  const of = (...lines: Cell[][]) => amountInWords(pageRows(page(lines.map((l, i) => [20 + i * 14, l] as [number, Cell[]])), 1).rows)?.value ?? null;
+  const say = (text: string) => text.split(' ').map((t, i) => [t, 30 + i * 60] as Cell);
+  it('reads Indian amounts, with paise', () => {
+    expect(of(say('Amount Chargeable (in words)'), say('Rupees Twenty One Thousand Eight Hundred Nineteen Only'))).toBe(21819);
+    expect(of(say('Indian Rupees One Lakh Five Thousand and Fifty paise Only'))).toBe(105000.5);
+    expect(of(say('Rs. Two Crore Thirty Lakhs Only'))).toBe(23000000);
+    expect(of(say('INR Seven Hundred Twenty Eight and Paise Thirty Only'))).toBe(728.3);
+  });
+  it('never the tax in words, nor words that are not all numbers', () => {
+    expect(of(say('Tax Amount (in words) : INR Seven Hundred Only'))).toBeNull();
+    expect(of(say('Rupees Five Hundred Thirty Bananas Only'))).toBeNull();
+    expect(of(say('Rupees Five Hundred'))).toBeNull();                                         // no "Only": not sure where it ends
+  });
+});

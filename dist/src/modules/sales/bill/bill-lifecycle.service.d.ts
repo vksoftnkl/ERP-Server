@@ -5,6 +5,7 @@ import { Prisma, SaleBill, SaleBillItem } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
 import { SaleOrderService } from '../sale-order/sale-order.service';
+import { type OrderLineStanding } from '../sale-order/order-line-source';
 import { ChargeCarryService } from '../posting/charge-carry.service';
 import { DcFulfilmentService } from '../posting/dc-fulfilment.service';
 import { DocRegisterService } from '../../../common/posting/doc-register.service';
@@ -18,7 +19,9 @@ import { SalesStockService } from '../posting/sales-stock.service';
 import { StockReservationService, type OrderLineQty } from '../posting/stock-reservation.service';
 import { StatutoryService } from '../../../common/posting/statutory.service';
 import { TransportBandService } from '../posting/transport-band.service';
+import { type HeldBefore } from './bill-carried-rows';
 import { type SalesGuardContext } from '../posting/types/posting.types';
+import { BillAutoChargesService } from './bill-auto-charges.service';
 import { BillService } from './bill.service';
 import { type BillSnapshot } from './bill-snapshot';
 import type { AmendBillDto, CancelBillDto, PostBillDto, ValidateBillDto } from './dto/bill-lifecycle.dto';
@@ -63,9 +66,11 @@ export declare class BillLifecycleService {
     private readonly config;
     private readonly deliveryStatus;
     private readonly deliveryPending;
+    private readonly autoCharges;
     private readonly logger;
-    constructor(prisma: PrismaService, bills: BillService, salesContext: SalesContextService, statutory: StatutoryService, legs: VoucherPostingService, register: DocRegisterService, stock: SalesStockService, reservations: StockReservationService, loyalty: LoyaltyLedgerService, promo: PromotionUsageService, chargeCarry: ChargeCarryService, dcFulfilment: DcFulfilmentService, saleOrders: SaleOrderService, transportBand: TransportBandService, docBlocks: SalesDocBlocksService, gst: GstGatewayService, audit: AuditLogService, till: TillSessionService, config: ConfigService, deliveryStatus: DeliveryStatusService, deliveryPending: DeliveryPendingService);
+    constructor(prisma: PrismaService, bills: BillService, salesContext: SalesContextService, statutory: StatutoryService, legs: VoucherPostingService, register: DocRegisterService, stock: SalesStockService, reservations: StockReservationService, loyalty: LoyaltyLedgerService, promo: PromotionUsageService, chargeCarry: ChargeCarryService, dcFulfilment: DcFulfilmentService, saleOrders: SaleOrderService, transportBand: TransportBandService, docBlocks: SalesDocBlocksService, gst: GstGatewayService, audit: AuditLogService, till: TillSessionService, config: ConfigService, deliveryStatus: DeliveryStatusService, deliveryPending: DeliveryPendingService, autoCharges: BillAutoChargesService);
     validate(dto: ValidateBillDto): Promise<Record<string, unknown>>;
+    private postedBillOf;
     post(dto: PostBillDto): Promise<BillPayload>;
     private withGodownSlips;
     private oldPendingDeliveryWarning;
@@ -91,6 +96,8 @@ export declare class BillLifecycleService {
     runGuards(tx: Prisma.TransactionClient, snap: BillSnapshot, ctx: SalesCallContext, g: SalesGuardContext, opts: {
         adjustments?: SaveBillAdjustmentDto[];
         priorItems?: SaleBillItem[];
+        priorCustId?: string | null;
+        stillPosted?: boolean;
     }): Promise<void>;
     private guardSources;
     private guardChallanSources;
@@ -102,6 +109,7 @@ export declare class BillLifecycleService {
         revisionNo?: number;
         restateVoucherId?: string | null;
         priorItems?: SaleBillItem[];
+        heldCarry?: HeldBefore;
     }): Promise<PostResult>;
     private assertUnwindable;
     private assertDeliveryUnwindable;
@@ -113,12 +121,16 @@ export declare class BillLifecycleService {
     private promoDoc;
     private promoApplied;
     private loyaltyLines;
+    private loyaltyParty;
+    private ownRedeemed;
     private loyaltySource;
+    private assertCarriedSources;
+    private takeOrderCharges;
     private prismaChargesOf;
     private tenderMasters;
     private company;
     private proposals;
 }
 export declare function refuseFreeMismatch(g: SalesGuardContext, lines: readonly Pick<BillSnapshot['items'][number], 'lineNo' | 'isFree' | 'srcItemId'>[], sourceFree: ReadonlyMap<string, boolean>, source: 'challan' | 'order'): void;
-export declare function orderLineQtys(items: SaleBillItem[], sign: 1 | -1): OrderLineQty[];
+export declare function orderLineQtys(items: SaleBillItem[], sign: 1 | -1, stands?: ReadonlyMap<string, OrderLineStanding>): OrderLineQty[];
 export {};

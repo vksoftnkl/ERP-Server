@@ -80,6 +80,7 @@ exports.AUDIT_SCREEN_MENUS = new Map([
     ['Temporary Credit', [257]],
     ['Delivery Note', [305]],
     ['purchase order', [23]],
+    ['purchase invoice', [24]],
     ['Purchase', [24]],
     ['Purchase Return', [25]],
     ['Shortage Receipt', [195]],

@@ -23,7 +23,7 @@ export const BR_LINE_KEYS = ['name', 'code', 'barcode', 'hsn', 'qty', 'free', 'u
 export type BrLineKey = (typeof BR_LINE_KEYS)[number];
 /** What a table column can mean: the line cells, the serial number, and columns we know but do not return. */
 export type BrMeaning = BrLineKey | 'sl' | 'other';
-export const BR_HEADER_KEYS = ['billNo', 'billDate', 'total', 'taxable', 'tax', 'roundOff', 'irn'] as const;
+export const BR_HEADER_KEYS = ['billNo', 'billDate', 'total', 'taxable', 'tax', 'roundOff', 'irn', 'ackNo'] as const;
 export type BrHeaderKey = (typeof BR_HEADER_KEYS)[number];
 
 export interface BrLayoutColumn { meaning: BrMeaning; x0: number; x1: number }
@@ -64,6 +64,8 @@ export interface BrParsed {
   lines: BrLine[];
   checks: BrCheck[];
   einvoice: BrEInvoiceQr | null;
+  /** The supplier's name as printed (upper case), and the header rows above the buyer's block that may hold it: to find the supplier by name. */
+  supplierName: { name: string; rows: string[] } | null;
   layoutUsed: 'GENERAL' | 'GIVEN';
   detectedLayout: BrLayout | null;
 }

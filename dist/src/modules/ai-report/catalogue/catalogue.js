@@ -11,7 +11,7 @@ const receipt_payment_view_1 = require("./receipt-payment.view");
 const sales_bill_view_1 = require("./sales-bill.view");
 const sales_line_view_1 = require("./sales-line.view");
 const stock_now_view_1 = require("./stock-now.view");
-exports.AI_CATALOGUE_VERSION = 'ai-cat-2';
+exports.AI_CATALOGUE_VERSION = 'ai-cat-3';
 exports.AI_VIEWS = Object.freeze([
     sales_bill_view_1.SALES_BILL_VIEW,
     sales_line_view_1.SALES_LINE_VIEW,

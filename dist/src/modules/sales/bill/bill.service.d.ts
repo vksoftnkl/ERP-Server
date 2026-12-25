@@ -13,8 +13,10 @@ import { TenderDetailService } from '../../accountsModule/tenderDetail/tender-de
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { SalesContextService } from '../posting/sales-context.service';
 import { SalesDocBlocksService } from '../posting/sales-doc-blocks.service';
-import { TransportBandService, type TransportBandInput } from '../posting/transport-band.service';
+import { TransportBandService } from '../posting/transport-band.service';
+import { BillAutoChargesService } from './bill-auto-charges.service';
 import { type SalesRefusal } from '../posting/types/posting.types';
+import { type ChargeCarryService } from '../posting/charge-carry.service';
 import { BillReadService } from './bill-read.service';
 export declare function lineLevelOf(level: number | null | undefined, billLevel: number): number;
 export declare class BillService {
@@ -30,7 +32,8 @@ export declare class BillService {
     private readonly docBlocks;
     private readonly billRead;
     private readonly config;
-    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, chargeDetailService: ChargeDetailService, tenderDetailService: TenderDetailService, saleOrderService: SaleOrderService, quotationService: QuotationService, transportBand: TransportBandService, salesContext: SalesContextService, docBlocks: SalesDocBlocksService, billRead: BillReadService, config: ConfigService);
+    private readonly autoCharges;
+    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, chargeDetailService: ChargeDetailService, tenderDetailService: TenderDetailService, saleOrderService: SaleOrderService, quotationService: QuotationService, transportBand: TransportBandService, salesContext: SalesContextService, docBlocks: SalesDocBlocksService, billRead: BillReadService, config: ConfigService, autoCharges: BillAutoChargesService);
     save(saveBillDto: SaveBillDto): Promise<BillPayload>;
     prepareSave(saveBillDto: SaveBillDto): void;
     throwIfDuplicate(error: unknown): Promise<void>;
@@ -58,13 +61,17 @@ export declare class BillService {
     updateBillInTx(tx: Prisma.TransactionClient, saveBillDto: SaveBillDto): Promise<SaleBill>;
     applySaveInTx(tx: Prisma.TransactionClient, existing: SaleBill, saveBillDto: SaveBillDto, modifiedBy: string, now: Date, opts?: {
         notes?: string;
+        amend?: boolean;
     }): Promise<{
         updated: SaleBill;
         items: SaleBillItem[];
     }>;
+    private checkCharges;
     private rateLockUserOf;
     private storedCharges;
     private assertRateDiscountLock;
+    private assertCarriedRows;
+    carriedRowsDryRun(tx: Prisma.TransactionClient, dto: SaveBillDto, chargeTypes?: ReadonlyMap<string, string>, overCarried?: ChargeCarryService['overCarried']): Promise<SalesRefusal[]>;
     rateDiscountDryRun(tx: Prisma.TransactionClient, dto: SaveBillDto, chargeTypes: ReadonlyMap<string, string>): Promise<SalesRefusal[]>;
     private lockOptions;
     private qtyPriceSetting;
@@ -81,7 +88,8 @@ export declare class BillService {
     private ensureBillValuesAreAllowed;
     private ensurePosStateExists;
     private ensureBillItemValuesAreAllowed;
-    orderRefsOf(bill: SaleBill, items: SaleBillItem[]): SaleOrderLineRef[];
+    orderRefsOf(bill: SaleBill, items: SaleBillItem[], held?: boolean): SaleOrderLineRef[];
+    private draftOrderRefsOf;
     private toOrderLineRefs;
     private toOrderHeaderRefs;
     private toQuotationRefs;
@@ -103,4 +111,3 @@ export declare class BillService {
     private toPayload;
     private toItemPayload;
 }
-export declare function flatTransportOf(dto: SaveBillDto): TransportBandInput;

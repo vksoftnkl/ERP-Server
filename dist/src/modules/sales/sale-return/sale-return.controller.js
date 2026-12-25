@@ -66,7 +66,7 @@ __decorate([
     (0, common_1.Version)(api_version_1.API_VERSION),
     (0, swagger_1.ApiOperation)({
         summary: 'Create (menu 13 CREATE) or update (EDIT) a DRAFT sale return. Money keys are ignored: the server works ' +
-            'every figure out from the bill line (D45). Numbered per device at the first save (SRT/<year>/<device>/00001).',
+            'every figure out from the bill line (D45). Numbered per device at the first save (SR2627<device>-00001).',
     }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),

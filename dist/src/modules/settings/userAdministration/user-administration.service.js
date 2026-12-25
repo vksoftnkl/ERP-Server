@@ -628,7 +628,12 @@ let UserAdministrationService = class UserAdministrationService {
             where: { umUserId: usrId, umIsDeleted: false },
             data: { umIsDeleted: true, umModifiedOn: now, umModifiedBy: actor },
         });
+        const clearKeptFlagsOfRemovedMenus = () => tx.userMenus.updateMany({
+            where: { umUserId: usrId, umIsDeleted: true, umCanReadBill: true },
+            data: { umCanReadBill: false },
+        });
         if (menus.length === 0) {
+            await clearKeptFlagsOfRemovedMenus();
             return [];
         }
         const menuIds = [...new Set(menus.map((m) => m.umMenuId))];
@@ -663,6 +668,7 @@ let UserAdministrationService = class UserAdministrationService {
                 umCanAmend: m.umCanAmend ?? false,
                 umCanOverride: m.umCanOverride ?? false,
                 umCanRetender: m.umCanRetender ?? false,
+                umCanReadBill: m.umCanReadBill ?? false,
                 umVisibility: m.umVisibility ?? true,
                 umIsFavourite: m.umIsFavourite ?? false,
                 umIsPinned: m.umIsPinned ?? false,
@@ -682,6 +688,7 @@ let UserAdministrationService = class UserAdministrationService {
                 umCanAmend: m.umCanAmend ?? false,
                 umCanOverride: m.umCanOverride ?? false,
                 umCanRetender: m.umCanRetender ?? false,
+                ...(m.umCanReadBill !== undefined ? { umCanReadBill: m.umCanReadBill } : {}),
                 umVisibility: m.umVisibility ?? true,
                 umIsFavourite: m.umIsFavourite ?? false,
                 umIsPinned: m.umIsPinned ?? false,
@@ -691,6 +698,7 @@ let UserAdministrationService = class UserAdministrationService {
                 umModifiedBy: actor,
             },
         })));
+        await clearKeptFlagsOfRemovedMenus();
         return created.sort((a, b) => a.umMenuId - b.umMenuId);
     }
     async ensureLoginNameUnique(loginName, excludeUsrId, tx) {
@@ -945,6 +953,7 @@ let UserAdministrationService = class UserAdministrationService {
             umCanAmend: m.umCanAmend,
             umCanOverride: m.umCanOverride,
             umCanRetender: m.umCanRetender,
+            umCanReadBill: m.umCanReadBill,
             umVisibility: m.umVisibility,
             umIsFavourite: m.umIsFavourite,
             umIsPinned: m.umIsPinned,
@@ -989,6 +998,7 @@ const MENU_RIGHT_FLAGS = [
     ['umCanAmend', 'Amend'],
     ['umCanOverride', 'Override'],
     ['umCanRetender', 'Retender'],
+    ['umCanReadBill', 'Read bill'],
 ];
 function grantedRights(menu) {
     return MENU_RIGHT_FLAGS.filter(([flag]) => menu[flag] === true).map(([, label]) => label);

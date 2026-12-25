@@ -63,6 +63,9 @@ declare const _default: () => {
         batchSize: number;
     };
     ai: {
+        engine: string;
+        ollamaUrl: string;
+        ollamaModel: string;
         apiKey: string;
         model: string;
         timeoutMs: number;

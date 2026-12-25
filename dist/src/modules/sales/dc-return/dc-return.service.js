@@ -188,7 +188,9 @@ function settleLastReturn(items, dcLines, posted) {
         }
         const tax = TAX_PARTS.reduce((a, t) => a.plus((0, dc_common_1.dec)(next[t])), ZERO);
         next.sdriTaxAmt = tax.toFixed(2);
-        next.sdriNetAmt = (0, dc_common_1.dec)(next.sdriTaxableAmt).plus(tax).toFixed(2);
+        next.sdriNetAmt = (0, dc_common_1.dec)(next.sdriTaxableAmt)
+            .plus(tax)
+            .toFixed(2);
         const it = items[last];
         if (Object.entries(next).some(([key, v]) => !(0, dc_common_1.dec)(it[key]).equals((0, dc_common_1.dec)(v)))) {
             Object.assign(it, next);
@@ -243,7 +245,10 @@ let DcReturnService = class DcReturnService {
             await this.saleOrders.syncOrderFulfilment(tx, { refs, reopenRemark }, actor, now);
         }
         for (const [soId, lineNos] of await (0, dc_common_1.orderLineKeysOf)(tx, soiIds)) {
-            await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+            const back = await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+            if (back?.length) {
+                await this.reservations.rehold(tx, back, actor, now);
+            }
         }
     }
     keys(dto) {
@@ -370,7 +375,8 @@ let DcReturnService = class DcReturnService {
                     sdrPosStcd: challan.sdcPosStcd,
                 }
                 : {}),
-            sdrTotItems: items.filter((i) => (0, dc_common_1.dec)(i.sdriReturnQty).greaterThan(0)).length,
+            sdrTotItems: items.filter((i) => (0, dc_common_1.dec)(i.sdriReturnQty).greaterThan(0))
+                .length,
             sdrTotWeight: sum('sdriWeightQty').toFixed(3),
             sdrGrossAmt: sum('sdriGrossAmt').toFixed(2),
             sdrTaxableAmt: sum('sdriTaxableAmt').toFixed(2),
@@ -462,7 +468,8 @@ let DcReturnService = class DcReturnService {
             const { body, challan, problems } = await this.buildBody(tx, dto);
             if (challan &&
                 challan.sdcStatus !== 'POSTED' &&
-                !problems.some((p) => p.code === posting_types_1.SALES_ERROR_CODES.DCR_DC_NOT_POSTED || p.code === posting_types_1.SALES_ERROR_CODES.NOT_FOUND)) {
+                !problems.some((p) => p.code === posting_types_1.SALES_ERROR_CODES.DCR_DC_NOT_POSTED ||
+                    p.code === posting_types_1.SALES_ERROR_CODES.NOT_FOUND)) {
                 problems.push({
                     code: posting_types_1.SALES_ERROR_CODES.DCR_DC_NOT_POSTED,
                     message: `Challan ${challan.sdcDcRefno} is ${challan.sdcStatus}: only a POSTED challan takes a return`,
@@ -508,7 +515,9 @@ let DcReturnService = class DcReturnService {
             dryRun: true,
         });
         if (Array.isArray(dto.charges) && dto.charges.length > 0) {
-            (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.DC_CHARGES_NOT_ALLOWED, 'A challan return carries no charges', { field: 'charges' });
+            (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.DC_CHARGES_NOT_ALLOWED, 'A challan return carries no charges', {
+                field: 'charges',
+            });
         }
         const { body, items, problems } = await this.buildBody(c, dto);
         for (const p of problems) {
@@ -545,7 +554,8 @@ let DcReturnService = class DcReturnService {
             warnings: g.warnings,
             rights: ctx.rights,
             totals: {
-                lines: items.filter((i) => (0, dc_common_1.dec)(i.sdriReturnQty).greaterThan(0)).length,
+                lines: items.filter((i) => (0, dc_common_1.dec)(i.sdriReturnQty).greaterThan(0))
+                    .length,
                 qty: qty.toFixed(3),
                 weightKg: kg.toFixed(3),
                 costBack: costBack.toFixed(2),
@@ -812,7 +822,9 @@ let DcReturnService = class DcReturnService {
         const now = new Date();
         for (const idx of changed) {
             const i = items[idx];
-            await this.store.updateItem(tx, i, Object.fromEntries([...SETTLED_FIGURES, 'sdriTaxAmt', 'sdriNetAmt'].filter((k) => i[k] !== undefined).map((k) => [k, i[k]])));
+            await this.store.updateItem(tx, i, Object.fromEntries([...SETTLED_FIGURES, 'sdriTaxAmt', 'sdriNetAmt']
+                .filter((k) => i[k] !== undefined)
+                .map((k) => [k, i[k]])));
         }
         const sum = (k) => items.reduce((a, i) => a.plus((0, dc_common_1.dec)(i[k])), ZERO);
         const totals = {
@@ -896,8 +908,14 @@ let DcReturnService = class DcReturnService {
             const d = byId.get(k);
             const lineNo = i.sdriLineNo;
             if (stored &&
-                (!d || d.sdi_dc_id !== row.sdrDcId || d.sdi_acc_year.trim() !== String(row.sdrDcAccYear).trim())) {
-                (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.DCR_LINE_NOT_ON_DC, `Line ${lineNo} is not a line of challan ${row.sdrDcRefno ?? ''}`, { field: 'items', line: lineNo, params: { n: lineNo, dc: row.sdrDcRefno ?? '' } });
+                (!d ||
+                    d.sdi_dc_id !== row.sdrDcId ||
+                    d.sdi_acc_year.trim() !== String(row.sdrDcAccYear).trim())) {
+                (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.DCR_LINE_NOT_ON_DC, `Line ${lineNo} is not a line of challan ${row.sdrDcRefno ?? ''}`, {
+                    field: 'items',
+                    line: lineNo,
+                    params: { n: lineNo, dc: row.sdrDcRefno ?? '' },
+                });
                 continue;
             }
             if (!d) {
@@ -963,7 +981,9 @@ let DcReturnService = class DcReturnService {
         const refno = row.sdrReturnRefno ?? keys.id;
         const docDate = (0, sales_doc_utils_1.isoDate)(row.sdrReturnDate) ?? ctx.businessToday;
         const moving = items.filter((i) => !i.sdriIsService &&
-            (0, dc_common_1.dec)(i.sdriReturnQty).plus((0, dc_common_1.dec)(i.sdriFreeQty)).greaterThan(0));
+            (0, dc_common_1.dec)(i.sdriReturnQty)
+                .plus((0, dc_common_1.dec)(i.sdriFreeQty))
+                .greaterThan(0));
         const stock = await this.stock.post(tx, {
             docType: 'DC_RETURN',
             docId: keys.id,
@@ -1149,7 +1169,11 @@ let DcReturnService = class DcReturnService {
         const out = await this.prisma.$transaction(async (tx) => {
             const row = await this.store.lock(tx, this.keys(dto));
             if (row.sdrStatus === 'CANCELLED') {
-                return { reversalVoucherRefno: null, cancelledOn: null, challan: null };
+                return {
+                    reversalVoucherRefno: null,
+                    cancelledOn: null,
+                    challan: null,
+                };
             }
             if (row.sdrStatus !== 'POSTED') {
                 (0, sales_errors_1.throwSalesLocked)('Only a POSTED DC return can be cancelled — a DRAFT is deleted', posting_types_1.SALES_ERROR_CODES.DOC_NOT_DRAFT, 'sdrId');

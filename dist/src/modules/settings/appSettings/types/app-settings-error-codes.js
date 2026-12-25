@@ -23,5 +23,7 @@ var AppSettingsErrorCode;
     AppSettingsErrorCode["UNKNOWN_SUPPLIER_INVALID"] = "APP_SETTING_UNKNOWN_SUPPLIER_INVALID";
     AppSettingsErrorCode["UNKNOWN_SUPPLIER_IN_USE"] = "APP_SETTING_UNKNOWN_SUPPLIER_IN_USE";
     AppSettingsErrorCode["UNKNOWN_SUPPLIER_HAS_HISTORY"] = "APP_SETTING_UNKNOWN_SUPPLIER_HAS_HISTORY";
+    AppSettingsErrorCode["TIME_INVALID"] = "APP_SETTING_TIME_INVALID";
+    AppSettingsErrorCode["SHIFT_ORDER"] = "APP_SETTING_SHIFT_ORDER";
 })(AppSettingsErrorCode || (exports.AppSettingsErrorCode = AppSettingsErrorCode = {}));
 //# sourceMappingURL=app-settings-error-codes.js.map

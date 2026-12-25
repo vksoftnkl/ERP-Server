@@ -58,6 +58,7 @@ class UserMenuPayloadDto {
     umCanAmend;
     umCanOverride;
     umCanRetender;
+    umCanReadBill;
     umVisibility;
     umIsFavourite;
     umIsPinned;
@@ -126,6 +127,10 @@ __decorate([
     (0, swagger_1.ApiProperty)({ description: 'May re-tender a posted bill. Sales Entry only.' }),
     __metadata("design:type", Boolean)
 ], UserMenuPayloadDto.prototype, "umCanRetender", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ description: 'May use Read bill. Purchase Entry only.' }),
+    __metadata("design:type", Boolean)
+], UserMenuPayloadDto.prototype, "umCanReadBill", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)(),
     __metadata("design:type", Boolean)

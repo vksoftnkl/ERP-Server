@@ -39,6 +39,7 @@ const toUuidArray = (value) => {
 const NullableUuidArray = () => (0, common_1.applyDecorators)((0, class_validator_1.IsOptional)(), (0, class_transformer_1.Transform)(({ value }) => toUuidArray(value)), (0, class_validator_1.IsArray)(), (0, class_validator_1.IsUUID)('all', { each: true }));
 class SaveSaleOrderDto {
     soId;
+    soBaseModifiedOn;
     soCompanyId;
     soBranchId;
     soTenantId;
@@ -183,6 +184,16 @@ __decorate([
     (0, dtoDecorators_1.OptionalUuid)(),
     __metadata("design:type", String)
 ], SaveSaleOrderDto.prototype, "soId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        nullable: true,
+        description: "The order's soModifiedOn as the screen loaded it (null = never modified). A save over an " +
+            'order changed since then is refused with 409 SALES_REVISION_STALE. Leave the key out to ' +
+            'save without this check (older clients). Ignored on a new order.',
+    }),
+    (0, dtoDecorators_1.NullableDateString)(),
+    __metadata("design:type", Object)
+], SaveSaleOrderDto.prototype, "soBaseModifiedOn", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ format: 'uuid' }),
     (0, dtoDecorators_1.RequiredUuid)(),

@@ -56,8 +56,11 @@ __decorate([
     __metadata("design:type", Object)
 ], SaveSaleAgentDto.prototype, "saBranchId", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({ format: 'uuid' }),
-    (0, dtoDecorators_1.RequiredUuid)(),
+    (0, swagger_1.ApiPropertyOptional)({
+        format: 'uuid',
+        description: 'Left out: a new agent gets the group General, an update keeps his own.',
+    }),
+    (0, dtoDecorators_1.OptionalUuid)(),
     __metadata("design:type", String)
 ], SaveSaleAgentDto.prototype, "saGroupId", void 0);
 __decorate([

@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SaleAgentController = void 0;
+exports.SaleAgentController = exports.SALE_AGENT_MENU_ID = void 0;
 const cache_manager_1 = require("@nestjs/cache-manager");
 const common_1 = require("@nestjs/common");
 const swagger_1 = require("@nestjs/swagger");
@@ -22,12 +22,30 @@ const sale_agent_response_dto_1 = require("./dto/sale-agent-response.dto");
 const sale_agent_exception_filter_1 = require("./sale-agent-exception.filter");
 const sale_agent_service_1 = require("./sale-agent.service");
 const api_version_1 = require("../../../common/constants/api-version");
+const rights_1 = require("../../../common/posting/rights");
+const request_context_service_1 = require("../../../common/request-context/request-context.service");
+const prisma_service_1 = require("../../../database/prisma/prisma.service");
+exports.SALE_AGENT_MENU_ID = 325;
 let SaleAgentController = class SaleAgentController {
     saleAgentService;
-    constructor(saleAgentService) {
+    prisma;
+    ctx;
+    constructor(saleAgentService, prisma, ctx) {
         this.saleAgentService = saleAgentService;
+        this.prisma = prisma;
+        this.ctx = ctx;
+    }
+    async right(right, action) {
+        await (0, rights_1.assertMenuRight)(this.prisma, {
+            userId: this.ctx.getUserId(),
+            menuId: exports.SALE_AGENT_MENU_ID,
+            right,
+            codePrefix: 'SALE_AGENT',
+            action,
+        });
     }
     async save(saveSaleAgentDto) {
+        await this.right(saveSaleAgentDto.saId ? 'edit' : 'create', 'save a sales agent');
         const data = await this.saleAgentService.save(saveSaleAgentDto);
         return {
             success: true,
@@ -38,6 +56,7 @@ let SaleAgentController = class SaleAgentController {
         };
     }
     async getById(saId) {
+        await this.right('view', 'open a sales agent');
         const data = await this.saleAgentService.getById(saId);
         return {
             success: true,
@@ -46,6 +65,7 @@ let SaleAgentController = class SaleAgentController {
         };
     }
     async remove(saId) {
+        await this.right('delete', 'delete a sales agent');
         const data = await this.saleAgentService.softDelete(saId);
         return {
             success: true,
@@ -101,6 +121,8 @@ exports.SaleAgentController = SaleAgentController = __decorate([
     (0, cache_manager_1.CacheTTL)(1),
     (0, common_1.Controller)('sale-agents'),
     (0, common_1.UseFilters)(sale_agent_exception_filter_1.SaleAgentExceptionFilter),
-    __metadata("design:paramtypes", [sale_agent_service_1.SaleAgentService])
+    __metadata("design:paramtypes", [sale_agent_service_1.SaleAgentService,
+        prisma_service_1.PrismaService,
+        request_context_service_1.RequestContextService])
 ], SaleAgentController);
 //# sourceMappingURL=sale-agent.controller.js.map

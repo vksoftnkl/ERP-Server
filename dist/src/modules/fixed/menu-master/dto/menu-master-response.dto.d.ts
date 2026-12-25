@@ -18,6 +18,7 @@ export declare class MenuMasterUserPermissionsDto {
     canAmend: boolean;
     canOverride: boolean;
     canRetender: boolean;
+    canReadBill: boolean;
     isVisible: boolean;
     isFavourite: boolean;
     isPinned: boolean;

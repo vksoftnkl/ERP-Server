@@ -7,6 +7,7 @@ export declare const r2: (v: Dec) => Dec;
 export declare const r3: (v: Dec) => Dec;
 export declare const r4: (v: Dec) => Dec;
 export declare const r6: (v: Dec) => Dec;
+export declare function returnCostRate(billRate: Dec, cogsAmt: Dec, qtyBase: Dec): Dec;
 export declare function resolveFactor(lineFactor: Prisma.Decimal.Value | null | undefined, unitFactor: Prisma.Decimal.Value | null | undefined): Dec;
 export declare const MONEY_PARTS: readonly ["grossAmt", "itemDiscAmt", "splDiscAmt", "schDiscAmt", "billSchAmt", "addlDisc1Amt", "addlDisc2Amt", "cashDiscAmt", "taxableAmt", "cgstAmt", "sgstAmt", "igstAmt", "cessAmt", "acessAmt", "cogsAmt"];
 export declare const FINE_PARTS: readonly ["netGross", "chrgBeforeTax", "loyaltyPv", "loyaltyPoints"];

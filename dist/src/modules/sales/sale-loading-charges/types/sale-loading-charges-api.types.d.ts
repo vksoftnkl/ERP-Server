@@ -2,6 +2,7 @@ import type { SalesErrorDetail, SalesErrorResponse } from "../../../../common/ty
 import type { SaleLoadingChargeErrorCode } from './sale-loading-charges-error-codes';
 export interface SaleLoadingChargeErrorDetail extends SalesErrorDetail {
     code: SaleLoadingChargeErrorCode;
+    params?: Record<string, number>;
 }
 export type SaleLoadingChargeErrorResponse = SalesErrorResponse<SaleLoadingChargeErrorDetail>;
 export type { SalesSuccessResponse as SaleLoadingChargeSuccessResponse } from "../../../../common/types/module-api.types";

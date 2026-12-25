@@ -23,6 +23,7 @@ export interface CalcLineIn {
     weight?: Prisma.Decimal.Value | null;
     itcClass?: ItcClass | null;
     shortagePct?: Prisma.Decimal.Value | null;
+    countItem?: boolean | null;
 }
 export interface CalcChargeIn {
     key: string;

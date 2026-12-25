@@ -13,5 +13,7 @@ var SaleAgentErrorCode;
     SaleAgentErrorCode["GROUP_NOT_FOUND"] = "SALE_AGENT_GROUP_NOT_FOUND";
     SaleAgentErrorCode["REFERENCE_NOT_FOUND"] = "SALE_AGENT_REFERENCE_NOT_FOUND";
     SaleAgentErrorCode["NO_ACCOUNT_GROUP"] = "SALE_AGENT_NO_ACCOUNT_GROUP";
+    SaleAgentErrorCode["GSTIN_INVALID"] = "SALE_AGENT_GSTIN_INVALID";
+    SaleAgentErrorCode["PAN_INVALID"] = "SALE_AGENT_PAN_INVALID";
 })(SaleAgentErrorCode || (exports.SaleAgentErrorCode = SaleAgentErrorCode = {}));
 //# sourceMappingURL=sale-agent-error-codes.js.map

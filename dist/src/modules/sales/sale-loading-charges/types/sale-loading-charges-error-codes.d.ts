@@ -4,3 +4,5 @@ export declare enum SaleLoadingChargeErrorCode {
     RANGE_OVERLAPS = "LOADING_RANGE_OVERLAPS",
     REFERENCE_NOT_FOUND = "LOADING_REFERENCE_NOT_FOUND"
 }
+export declare const LOADING_MENU_ID = 177;
+export declare const LOADING_RIGHT_PREFIX = "LOADING";

@@ -14,6 +14,7 @@ export interface BillSnapshotItem {
     priceLevel?: number | null;
     bucket: string;
     qty: number;
+    netQty?: number;
     isFree: boolean;
     freeType: string | null;
     isService: boolean;
@@ -111,6 +112,7 @@ export interface BillSnapshot {
     custPan: string | null;
     form60Ref: string | null;
     loyaltyMemberId: string | null;
+    hasLoyalty: boolean;
     salesmanId: string[];
     deviceId: string | null;
     deviceType: string | null;

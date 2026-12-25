@@ -48,6 +48,10 @@ export declare class SaveItemDto {
     item_is_scrap?: boolean;
     item_scrap_rate?: number | null;
     item_scrap_of_item_id?: string | null;
+    item_count_with_weight?: boolean;
+    item_count_unit_id?: string | null;
+    item_count_min_kg?: number | null;
+    item_count_max_kg?: number | null;
     item_allow_loyalty?: boolean;
     item_allow_promo?: boolean;
     item_has_offer?: boolean;

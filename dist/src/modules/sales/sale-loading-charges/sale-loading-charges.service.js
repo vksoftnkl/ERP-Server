@@ -14,6 +14,7 @@ const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../../../database/prisma/prisma.service");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const sale_loading_charges_error_codes_1 = require("./types/sale-loading-charges-error-codes");
+const rights_1 = require("../../../common/posting/rights");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
 const request_context_service_1 = require("../../../common/request-context/request-context.service");
 const SALE_LOADING_CHARGE_RELATIONS = {
@@ -53,6 +54,7 @@ let SaleLoadingChargeService = class SaleLoadingChargeService {
         const isDeleted = dto.ilcIsActive === false;
         try {
             return await this.prisma.$transaction(async (tx) => {
+                await this.assertRight(tx, 'create', 'make loading charges');
                 const data = {
                     ilcCompId: dto.ilcCompId ?? null,
                     ilcBranchId: dto.ilcBranchId ?? null,
@@ -85,11 +87,12 @@ let SaleLoadingChargeService = class SaleLoadingChargeService {
             });
         }
         catch (error) {
-            this.handleWriteError(error);
+            this.handleWriteError(error, { from: dto.ilcFromWeight ?? 0, to: dto.ilcToWeight ?? 0 });
             throw error;
         }
     }
     async getById(ilcId) {
+        await this.assertRight(this.prisma, 'view', 'open loading charges');
         const record = await this.prisma.saleLoadingCharge.findFirst({
             where: {
                 ilcId,
@@ -104,6 +107,7 @@ let SaleLoadingChargeService = class SaleLoadingChargeService {
     }
     async softDelete(ilcId) {
         return this.prisma.$transaction(async (tx) => {
+            await this.assertRight(tx, 'delete', 'delete loading charges');
             const existing = await tx.saleLoadingCharge.findFirst({
                 where: {
                     ilcId,
@@ -157,8 +161,10 @@ let SaleLoadingChargeService = class SaleLoadingChargeService {
     }
     async updateSaleLoadingCharge(dto) {
         const ilcId = dto.ilcId;
+        let range = { from: dto.ilcFromWeight ?? 0, to: dto.ilcToWeight ?? 0 };
         try {
             return await this.prisma.$transaction(async (tx) => {
+                await this.assertRight(tx, 'edit', 'change loading charges');
                 const existing = await tx.saleLoadingCharge.findFirst({
                     where: {
                         ilcId,
@@ -173,6 +179,10 @@ let SaleLoadingChargeService = class SaleLoadingChargeService {
                     ilcModifiedBy: (0, module_service_utils_1.resolveActor)(dto.ilcModifiedBy, this.requestContextService.getUserId()),
                 };
                 this.applyOptionalFields(data, dto);
+                range = {
+                    from: Number(dto.ilcFromWeight !== undefined ? dto.ilcFromWeight : existing.ilcFromWeight),
+                    to: Number(dto.ilcToWeight !== undefined ? dto.ilcToWeight : existing.ilcToWeight),
+                };
                 const updated = await tx.saleLoadingCharge.update({
                     where: { ilcId },
                     data,
@@ -194,11 +204,20 @@ let SaleLoadingChargeService = class SaleLoadingChargeService {
             });
         }
         catch (error) {
-            this.handleWriteError(error);
+            this.handleWriteError(error, range);
             throw error;
         }
     }
-    handleWriteError(error) {
+    assertRight(client, right, action) {
+        return (0, rights_1.assertMenuRight)(client, {
+            userId: this.requestContextService.getUserId() ?? null,
+            menuId: sale_loading_charges_error_codes_1.LOADING_MENU_ID,
+            right,
+            codePrefix: sale_loading_charges_error_codes_1.LOADING_RIGHT_PREFIX,
+            action,
+        });
+    }
+    handleWriteError(error, range) {
         (0, module_service_utils_1.throwOnUniqueConstraintError)(error, 'Sale loading charge already exists', [
             {
                 field: 'ilcFromWeight',
@@ -212,6 +231,7 @@ let SaleLoadingChargeService = class SaleLoadingChargeService {
                     field: 'ilcFromWeight',
                     message: 'Weight range overlaps an existing slab for this company/branch. Slabs may touch at a boundary (0-100, 100-200) but not overlap.',
                     code: sale_loading_charges_error_codes_1.SaleLoadingChargeErrorCode.RANGE_OVERLAPS,
+                    params: range,
                 },
             ]);
         }

@@ -73,6 +73,7 @@ SELECT br.br_name::text AS branch_name,
        d.last_out_date,
        s.nearest_expiry,
        CASE WHEN s.bucket = 'SALEABLE' THEN COALESCE(rg.level_base, ra.level_base) END AS reorder_level,
+       CASE WHEN s.bucket = 'SALEABLE' AND rg.level_base IS NOT NULL THEN gd.gdl_name END::text AS reorder_godown,
        s.lots
   FROM srow s
   JOIN public.branch_master br ON br.br_id = s.branch_id
@@ -94,7 +95,7 @@ exports.STOCK_NOW_VIEW = {
     grain: 'one row per branch, godown, item and bucket as it stands now (lots added up)',
     description: 'Now only: stock on another date is on the Stock Summary screen. Quantities are in the base unit. ' +
         "Sellable stock is bucket = 'SALEABLE'. For reorder questions compare SUM(qty_on_hand) of the " +
-        "item's SALEABLE rows at the branch with reorder_level.",
+        "item's SALEABLE rows at the branch, grouped by reorder_godown too, with reorder_level.",
     columns: [
         { name: 'branch_name', type: 'text', meaning: 'branch' },
         {
@@ -123,6 +124,11 @@ exports.STOCK_NOW_VIEW = {
             name: 'reorder_level',
             type: 'numeric',
             meaning: 'reorder level in the base unit (SALEABLE rows only; NULL = none); for the branch total unless set for one godown',
+        },
+        {
+            name: 'reorder_godown',
+            type: 'text',
+            meaning: "godown the reorder level is set for: compare it with that godown's own stock; NULL = the level is for the branch total",
         },
         { name: 'lots', type: 'integer', meaning: 'lots (batches) in stock' },
     ],

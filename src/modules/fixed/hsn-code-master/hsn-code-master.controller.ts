@@ -1,5 +1,5 @@
 import { CacheTTL } from '@nestjs/cache-manager';
-import { Controller, Get, Query, Version } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, Version } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -23,13 +23,43 @@ import {
 } from './types/hsn-code-master-api.types';
 import { API_VERSION } from '../../../common/constants/api-version';
 
+import { assertMenuRight } from 'src/common/posting/rights';
+import { RequestContextService } from 'src/common/request-context/request-context.service';
+import { PrismaService } from 'src/database/prisma/prisma.service';
+import { SaveHsnCodeMasterDto } from './dto/save-hsn-code-master.dto';
+
+/** fixed.menu_master 326 "HSN Codes" (Stock Masters). */
+export const HSN_CODE_MENU_ID = 326;
+
 @ApiTags('HSN Code Master')
 @ApiBearerAuth('access-token')
 @ApiUnauthorizedResponse({ type: HttpErrorResponseDto })
 @CacheTTL(1)
 @Controller('hsn-code-masters')
 export class HsnCodeMasterController {
-  constructor(private readonly hsnCodeMasterService: HsnCodeMasterService) {}
+  constructor(
+    private readonly hsnCodeMasterService: HsnCodeMasterService,
+    private readonly prisma: PrismaService,
+    private readonly ctx: RequestContextService,
+  ) {}
+
+  @Post('save')
+  @Version(API_VERSION)
+  @ApiOperation({
+    summary:
+      'Add an HSN / SAC code, or change the description of one (the code itself never changes).',
+  })
+  async save(@Body() dto: SaveHsnCodeMasterDto) {
+    await assertMenuRight(this.prisma, {
+      userId: this.ctx.getUserId(),
+      menuId: HSN_CODE_MENU_ID,
+      right: dto.hsnId ? 'edit' : 'create',
+      codePrefix: 'HSN',
+      action: 'save an HSN code',
+    });
+    const data = await this.hsnCodeMasterService.save(dto);
+    return { success: true, message: `HSN ${data.hsnCode} saved`, data };
+  }
 
   @Get('get')
   @Version(API_VERSION)

@@ -170,8 +170,8 @@ export declare const textElementSchema: z.ZodObject<{
         justify: "justify";
     }>>;
     vAlign: z.ZodDefault<z.ZodEnum<{
-        middle: "middle";
         top: "top";
+        middle: "middle";
         bottom: "bottom";
     }>>;
     wrap: z.ZodDefault<z.ZodBoolean>;
@@ -255,8 +255,8 @@ export declare const fieldElementSchema: z.ZodObject<{
         justify: "justify";
     }>>;
     vAlign: z.ZodDefault<z.ZodEnum<{
-        middle: "middle";
         top: "top";
+        middle: "middle";
         bottom: "bottom";
     }>>;
     wrap: z.ZodDefault<z.ZodBoolean>;
@@ -986,8 +986,8 @@ export declare const elementSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
         justify: "justify";
     }>>;
     vAlign: z.ZodDefault<z.ZodEnum<{
-        middle: "middle";
         top: "top";
+        middle: "middle";
         bottom: "bottom";
     }>>;
     wrap: z.ZodDefault<z.ZodBoolean>;
@@ -1070,8 +1070,8 @@ export declare const elementSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
         justify: "justify";
     }>>;
     vAlign: z.ZodDefault<z.ZodEnum<{
-        middle: "middle";
         top: "top";
+        middle: "middle";
         bottom: "bottom";
     }>>;
     wrap: z.ZodDefault<z.ZodBoolean>;
@@ -1828,8 +1828,8 @@ export declare const bandSchema: z.ZodObject<{
             justify: "justify";
         }>>;
         vAlign: z.ZodDefault<z.ZodEnum<{
-            middle: "middle";
             top: "top";
+            middle: "middle";
             bottom: "bottom";
         }>>;
         wrap: z.ZodDefault<z.ZodBoolean>;
@@ -1912,8 +1912,8 @@ export declare const bandSchema: z.ZodObject<{
             justify: "justify";
         }>>;
         vAlign: z.ZodDefault<z.ZodEnum<{
-            middle: "middle";
             top: "top";
+            middle: "middle";
             bottom: "bottom";
         }>>;
         wrap: z.ZodDefault<z.ZodBoolean>;
@@ -2704,8 +2704,8 @@ export declare const templateDefinitionSchema: z.ZodObject<{
                 justify: "justify";
             }>>;
             vAlign: z.ZodDefault<z.ZodEnum<{
-                middle: "middle";
                 top: "top";
+                middle: "middle";
                 bottom: "bottom";
             }>>;
             wrap: z.ZodDefault<z.ZodBoolean>;
@@ -2788,8 +2788,8 @@ export declare const templateDefinitionSchema: z.ZodObject<{
                 justify: "justify";
             }>>;
             vAlign: z.ZodDefault<z.ZodEnum<{
-                middle: "middle";
                 top: "top";
+                middle: "middle";
                 bottom: "bottom";
             }>>;
             wrap: z.ZodDefault<z.ZodBoolean>;

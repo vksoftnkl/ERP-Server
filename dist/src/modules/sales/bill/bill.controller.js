@@ -29,6 +29,8 @@ const bill_band_service_1 = require("./bill-band.service");
 const bill_retender_service_1 = require("./bill-retender.service");
 const bill_void_service_1 = require("./bill-void.service");
 const bill_voucher_type_service_1 = require("./bill-voucher-type.service");
+const bill_auto_charges_service_1 = require("./bill-auto-charges.service");
+const bill_auto_charges_dto_1 = require("./dto/bill-auto-charges.dto");
 const bill_voucher_type_choices_dto_1 = require("./dto/bill-voucher-type-choices.dto");
 const save_bill_dto_1 = require("./dto/save-bill.dto");
 const bill_lifecycle_dto_1 = require("./dto/bill-lifecycle.dto");
@@ -44,7 +46,8 @@ let BillController = class BillController {
     band;
     retenderService;
     voucherTypes;
-    constructor(billService, lifecycle, voids, read, band, retenderService, voucherTypes) {
+    autoCharges;
+    constructor(billService, lifecycle, voids, read, band, retenderService, voucherTypes, autoCharges) {
         this.billService = billService;
         this.lifecycle = lifecycle;
         this.voids = voids;
@@ -52,6 +55,7 @@ let BillController = class BillController {
         this.band = band;
         this.retenderService = retenderService;
         this.voucherTypes = voucherTypes;
+        this.autoCharges = autoCharges;
     }
     ok(message, data) {
         return { success: true, message, data };
@@ -65,6 +69,9 @@ let BillController = class BillController {
     }
     async validate(dto) {
         return this.ok('Bill validated', await this.lifecycle.validate(dto));
+    }
+    async workOutCharges(dto) {
+        return this.ok('Charges worked out', await this.autoCharges.answer(dto));
     }
     async post(dto) {
         return this.ok('Bill posted successfully', await this.lifecycle.post(dto));
@@ -166,6 +173,28 @@ __decorate([
     __metadata("design:paramtypes", [bill_lifecycle_dto_1.ValidateBillDto]),
     __metadata("design:returntype", Promise)
 ], BillController.prototype, "validate", null);
+__decorate([
+    (0, common_2.Post)('auto-charges'),
+    (0, common_2.Version)(api_version_1.API_VERSION),
+    (0, swagger_1.ApiOperation)({
+        summary: 'Work out freight, loading and unloading for the lines on screen. Writes nothing.',
+        description: 'The calc types come from the stored bill (sbId) or the company settings. With sbId the ' +
+            "bill's kept rates apply: a line's sbiId names its stored line. A line that names a Sales " +
+            'Order line (or a challan line made from one) is charged billed qty x the rate saved on that ' +
+            'order line (fromOrder true; orderAmount = that part of a charge). Decimals are strings. /bills/create, /validate, ' +
+            '/post and /amend check the bill against this same work-out. Right: View on Sales Bill, ' +
+            'else 403 SALES_RIGHT_VIEW.',
+    }),
+    (0, swagger_1.ApiCreatedResponse)({
+        description: '{ chargesStamped, freight, loading, unloading, items[] }',
+    }),
+    (0, swagger_1.ApiBadRequestResponse)({ type: bill_response_dto_1.BillErrorResponseDto }),
+    (0, swagger_1.ApiNotFoundResponse)({ type: bill_response_dto_1.BillErrorResponseDto }),
+    __param(0, (0, common_2.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [bill_auto_charges_dto_1.BillAutoChargesDto]),
+    __metadata("design:returntype", Promise)
+], BillController.prototype, "workOutCharges", null);
 __decorate([
     (0, common_2.Post)('post'),
     (0, common_2.Version)(api_version_1.API_VERSION),
@@ -419,6 +448,7 @@ exports.BillController = BillController = __decorate([
         bill_read_service_1.BillReadService,
         bill_band_service_1.BillBandService,
         bill_retender_service_1.BillRetenderService,
-        bill_voucher_type_service_1.BillVoucherTypeService])
+        bill_voucher_type_service_1.BillVoucherTypeService,
+        bill_auto_charges_service_1.BillAutoChargesService])
 ], BillController);
 //# sourceMappingURL=bill.controller.js.map

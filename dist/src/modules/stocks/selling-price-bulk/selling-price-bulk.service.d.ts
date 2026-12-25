@@ -110,6 +110,11 @@ export declare class SellingPriceBulkService {
         uomId: string;
         mrp: number | null;
     }>): Promise<(Prisma.Decimal | null)[]>;
+    currentSellA(tx: Prisma.TransactionClient, companyId: string, branchId: string, rows: ReadonlyArray<{
+        itemId: string;
+        uomId: string;
+        mrp: number | null;
+    }>): Promise<(Prisma.Decimal | null)[]>;
     buildSaveMessage(result: SellingPriceSaveResult): string;
     applyBucketPrice(tx: Prisma.TransactionClient, candidate: BucketPriceCandidate, scope: ScopeResolution, scheduledFrom?: string, origin?: PriceWriteOrigin): Promise<AppliedBucketPrice>;
     listSchedule(queryDto: PriceScheduleQueryDto): Promise<SellingPriceScheduleRow[]>;

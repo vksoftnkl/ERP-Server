@@ -20,10 +20,14 @@ const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const sale_line_godown_utils_1 = require("../../../common/utils/sale-line-godown.utils");
 const sale_order_api_types_1 = require("./types/sale-order-api.types");
 const order_challan_draws_1 = require("./order-challan-draws");
+const order_line_source_1 = require("./order-line-source");
+const order_line_taken_guard_1 = require("./order-line-taken.guard");
+const order_save_guards_1 = require("./order-save.guards");
 const sale_order_error_codes_1 = require("./types/sale-order-error-codes");
 const posting_types_1 = require("../posting/types/posting.types");
 const sales_errors_1 = require("../posting/sales.errors");
 const sales_context_service_1 = require("../posting/sales-context.service");
+const stock_reservation_service_1 = require("../posting/stock-reservation.service");
 const sales_doc_utils_1 = require("../posting/sales-doc.utils");
 const bill_api_types_1 = require("../bill/types/bill-api.types");
 const txn_status_log_helper_1 = require("../../../common/txn-status-log/txn-status-log.helper");
@@ -441,13 +445,15 @@ let SaleOrderService = class SaleOrderService {
     chargeDetailService;
     tenderDetailService;
     salesContext;
-    constructor(prisma, auditLogService, requestContextService, chargeDetailService, tenderDetailService, salesContext) {
+    reservations;
+    constructor(prisma, auditLogService, requestContextService, chargeDetailService, tenderDetailService, salesContext, reservations) {
         this.prisma = prisma;
         this.auditLogService = auditLogService;
         this.requestContextService = requestContextService;
         this.chargeDetailService = chargeDetailService;
         this.tenderDetailService = tenderDetailService;
         this.salesContext = salesContext;
+        this.reservations = reservations;
     }
     async save(saveOrderDto) {
         this.prepareSave(saveOrderDto);
@@ -661,6 +667,13 @@ let SaleOrderService = class SaleOrderService {
             ]);
         }
         return this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw `
+        SELECT so_id FROM sales.sale_order
+         WHERE so_acc_year = ${srcAccYear}::bpchar
+           AND (so_id = ${srcDocId}::uuid
+                OR so_id = (SELECT soi_order_id FROM sales.sale_order_item
+                             WHERE soi_id = ${srcDocId}::uuid AND soi_acc_year = ${srcAccYear}::bpchar))
+           FOR UPDATE`;
             let existing = await tx.saleOrder.findFirst({
                 where: {
                     soId: srcDocId,
@@ -669,13 +682,15 @@ let SaleOrderService = class SaleOrderService {
                 },
             });
             let targetLineId = null;
+            let targetLineNo;
             if (!existing) {
                 const line = await tx.saleOrderItem.findFirst({
                     where: { soiId: srcDocId, soiAccYear: srcAccYear, soiIsDeleted: false },
-                    select: { soiId: true, soiOrderId: true },
+                    select: { soiId: true, soiOrderId: true, soiLineNo: true },
                 });
                 if (line) {
                     targetLineId = line.soiId;
+                    targetLineNo = line.soiLineNo;
                     existing = await tx.saleOrder.findFirst({
                         where: {
                             soId: line.soiOrderId,
@@ -691,13 +706,16 @@ let SaleOrderService = class SaleOrderService {
             if (SALE_ORDER_CANCEL_LINES_REFUSED_STATUSES.includes(existing.soStatus)) {
                 (0, sales_errors_1.throwSalesLocked)(`This order is ${existing.soStatus}: nothing is left open on it`, posting_types_1.SALES_ERROR_CODES.ORDER_CLOSED, 'srcDocId', { status: existing.soStatus });
             }
+            const actor = this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR;
+            const now = new Date();
+            await this.reservations.release(tx, { docType: sale_order_api_types_1.SALE_ORDER_STATUS_SRC_DOC_TYPE, docId: existing.soId, lineNo: targetLineNo }, cancelDto?.soiCancelReason || 'Open lines cancelled', actor, now);
             return this.cancelOrderOpenLines(tx, {
                 order: existing,
                 srcAccYear,
                 targetLineId,
                 cancelReason: cancelDto?.soiCancelReason,
-                actor: this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR,
-                now: new Date(),
+                actor,
+                now,
             });
         });
     }
@@ -991,7 +1009,10 @@ let SaleOrderService = class SaleOrderService {
         const targets = await this.resolveOrderRefs(tx, request.refs);
         const results = [];
         for (const order of targets) {
-            results.push(await this.syncOneOrderFulfilment(tx, order, actor, now, request.reopenRemark));
+            const result = await this.syncOneOrderFulfilment(tx, order, actor, now, request.reopenRemark);
+            if (result) {
+                results.push(result);
+            }
         }
         return results;
     }
@@ -1003,23 +1024,33 @@ let SaleOrderService = class SaleOrderService {
             byYear.set(ref.srcAccYear, forYear);
         }
         const byOrder = new Map();
+        const addressOf = (ref) => [ref.srcAccYear, ref.srcDocId, ref.soiId ?? '', ref.soLineNo ?? ''].join('|');
+        const heldAddresses = new Set(refs.filter((ref) => ref.held).map(addressOf));
         for (const [srcAccYear, yearRefs] of byYear) {
             const srcDocIds = [...new Set(yearRefs.map((ref) => ref.srcDocId))];
+            const lineIds = [
+                ...new Set([...srcDocIds, ...yearRefs.flatMap((ref) => (ref.soiId ? [ref.soiId] : []))]),
+            ];
             const [orders, orderLines] = await Promise.all([
                 tx.saleOrder.findMany({
                     where: { soId: { in: srcDocIds }, soAccYear: srcAccYear, soIsDeleted: false },
                     select: { soId: true },
                 }),
                 tx.saleOrderItem.findMany({
-                    where: { soiId: { in: srcDocIds }, soiAccYear: srcAccYear, soiIsDeleted: false },
-                    select: { soiId: true, soiOrderId: true, soiLineNo: true },
+                    where: { soiId: { in: lineIds }, soiAccYear: srcAccYear },
+                    select: { soiId: true, soiOrderId: true, soiLineNo: true, soiIsDeleted: true },
                 }),
             ]);
             const orderIds = new Set(orders.map((order) => order.soId));
             const lineById = new Map(orderLines.map((line) => [line.soiId, line]));
             for (const ref of yearRefs) {
-                const line = lineById.get(ref.srcDocId);
+                const held = heldAddresses.has(addressOf(ref));
+                const byDocId = lineById.get(ref.srcDocId);
+                const line = byDocId?.soiIsDeleted && !held ? undefined : byDocId;
                 const soId = line ? line.soiOrderId : orderIds.has(ref.srcDocId) ? ref.srcDocId : null;
+                if (soId === null && held) {
+                    continue;
+                }
                 if (soId === null) {
                     (0, module_service_utils_1.throwSalesBadRequest)('Order not found', [
                         {
@@ -1032,26 +1063,30 @@ let SaleOrderService = class SaleOrderService {
                         },
                     ]);
                 }
-                const soLineNo = line ? line.soiLineNo : ref.soLineNo;
+                const own = line ?? (ref.soiId ? lineById.get(ref.soiId) : undefined);
+                const soiId = own && own.soiOrderId === soId ? own.soiId : null;
+                const lineNo = line ? line.soiLineNo : ref.soLineNo;
                 const key = `${soId}|${srcAccYear}`;
                 const entry = byOrder.get(key) ?? {
                     soId,
                     soAccYear: srcAccYear,
-                    lineNos: new Set(),
+                    lines: [],
+                    held: true,
                     fields: ref.fields,
                     lineNoField: null,
                 };
-                if (soLineNo !== null) {
-                    entry.lineNos.add(soLineNo);
+                entry.held &&= held;
+                if (soiId !== null || lineNo !== null) {
+                    entry.lines.push({ soiId, lineNo, held, draft: ref.draft === true });
                     entry.lineNoField = entry.lineNoField ?? ref.fields.lineNo ?? null;
                 }
                 byOrder.set(key, entry);
             }
         }
-        return [...byOrder.values()];
+        return [...byOrder.values()].sort((a, b) => (a.soId < b.soId ? -1 : a.soId > b.soId ? 1 : 0));
     }
     async syncOneOrderFulfilment(tx, target, actor, now, reopenRemark) {
-        const { soId, soAccYear, lineNos, fields } = target;
+        const { soId, soAccYear, fields } = target;
         await tx.$queryRaw `
       SELECT so_id
         FROM sales.sale_order
@@ -1061,6 +1096,9 @@ let SaleOrderService = class SaleOrderService {
         const order = await tx.saleOrder.findFirst({
             where: { soId, soAccYear, soIsDeleted: false },
         });
+        if (!order && target.held) {
+            return null;
+        }
         if (!order) {
             (0, module_service_utils_1.throwSalesBadRequest)('Order not found', [
                 {
@@ -1070,29 +1108,44 @@ let SaleOrderService = class SaleOrderService {
                 },
             ]);
         }
-        const lines = await tx.saleOrderItem.findMany({
+        const everyLine = await tx.saleOrderItem.findMany({
             where: {
                 soiOrderId: soId,
                 soiAccYear: soAccYear,
-                soiIsDeleted: false,
             },
-            orderBy: { soiLineNo: 'asc' },
+            orderBy: [{ soiLineNo: 'asc' }, { soiModifiedOn: 'asc' }],
         });
-        const lineByNo = new Map(lines.map((line) => [line.soiLineNo, line]));
-        const unknownLineNos = [...lineNos]
-            .filter((lineNo) => !lineByNo.has(lineNo))
-            .sort((left, right) => left - right);
-        if (unknownLineNos.length > 0) {
+        const lines = everyLine.filter((line) => !line.soiIsDeleted);
+        const named = new Set();
+        const droppedLines = new Map();
+        const unknownLineNos = new Set();
+        let passedOver = false;
+        for (const at of target.lines) {
+            const line = (0, order_line_source_1.orderLineOf)(everyLine, { soiId: at.soiId, lineNo: at.lineNo });
+            if (line && !line.soiIsDeleted) {
+                named.add(line.soiId);
+            }
+            else if (line && at.draft && !at.held && line.soiId === at.soiId) {
+                passedOver = true;
+            }
+            else if (!at.held) {
+                unknownLineNos.add(at.lineNo ?? line?.soiLineNo ?? 0);
+            }
+            else if (line) {
+                droppedLines.set(line.soiId, line);
+            }
+        }
+        if (unknownLineNos.size > 0) {
             (0, module_service_utils_1.throwSalesBadRequest)('Unknown order line', [
                 {
                     field: target.lineNoField ?? fields.docId,
                     message: `Order ${order.soOrderRefno || soId} has no active line numbered ` +
-                        unknownLineNos.join(', '),
+                        [...unknownLineNos].sort((left, right) => left - right).join(', '),
                     code: posting_types_1.SALES_ERROR_CODES.LINE_NOT_FOUND,
                 },
             ]);
         }
-        const lineIds = lines.map((line) => line.soiId);
+        const lineIds = everyLine.map((line) => line.soiId);
         const billedItems = await tx.saleBillItem.findMany({
             where: {
                 sbiSrcDocType: sale_order_api_types_1.SALE_ORDER_SRC_DOC_TYPE,
@@ -1102,27 +1155,16 @@ let SaleOrderService = class SaleOrderService {
                 bill: { sbStatus: bill_api_types_1.BILL_STATUS_POSTED, sbIsDeleted: false },
             },
             select: {
+                sbiSrcItemId: true,
                 sbiSrcDocId: true,
                 sbiSrcDocLineNo: true,
                 sbiNetQty: true,
                 sbiNetAmt: true,
             },
         });
-        const lineNoById = new Map(lines.map((line) => [line.soiId, line.soiLineNo]));
-        const billedByLineNo = new Map();
-        for (const item of billedItems) {
-            const lineNo = lineNoById.get(item.sbiSrcDocId ?? '') ?? item.sbiSrcDocLineNo;
-            if (lineNo === null) {
-                continue;
-            }
-            const total = billedByLineNo.get(lineNo) ?? { qty: ZERO, amt: ZERO };
-            billedByLineNo.set(lineNo, {
-                qty: total.qty.plus(dec(item.sbiNetQty)),
-                amt: total.amt.plus(dec(item.sbiNetAmt)),
-            });
-        }
+        const billedByLine = (0, order_line_source_1.billedByOrderLine)(billedItems, everyLine);
         const challanByLineNo = await (0, order_challan_draws_1.challanDrawsOf)(tx, soAccYear, lines);
-        const settledLines = lines.map((line) => {
+        const settle = (line, wanted, viaChallans) => {
             const stored = {
                 line,
                 netQty: roundQty(line.soiNetQty),
@@ -1132,13 +1174,12 @@ let SaleOrderService = class SaleOrderService {
                 billedAmt: roundAmount(line.soiBilledAmt),
                 changed: false,
             };
-            if (!lineNos.has(line.soiLineNo) &&
-                !billedByLineNo.has(line.soiLineNo) &&
-                !challanByLineNo.has(line.soiLineNo)) {
+            if (!wanted &&
+                !billedByLine.has(line.soiId) &&
+                !viaChallans) {
                 return stored;
             }
-            const billed = billedByLineNo.get(line.soiLineNo) ?? { qty: ZERO, amt: ZERO };
-            const viaChallans = challanByLineNo.get(line.soiLineNo);
+            const billed = billedByLine.get(line.soiId) ?? { qty: ZERO, amt: ZERO };
             const delivered = roundQty(billed.qty.plus(viaChallans?.qty ?? ZERO));
             const billedAmt = roundAmount(billed.amt.plus(viaChallans?.billedAmt ?? ZERO));
             const cancelled = stored.cancelled;
@@ -1159,9 +1200,15 @@ let SaleOrderService = class SaleOrderService {
                     !delivered.equals(stored.delivered) ||
                     !billedAmt.equals(stored.billedAmt),
             };
-        });
+        };
+        const settledLines = lines.map((line) => settle(line, named.has(line.soiId), challanByLineNo.get(line.soiLineNo)));
+        const settledDropped = [];
+        for (const line of droppedLines.values()) {
+            const draws = await (0, order_challan_draws_1.challanDrawsOf)(tx, soAccYear, [line]);
+            settledDropped.push(settle(line, true, draws.get(line.soiLineNo)));
+        }
         const fulfilledLines = [];
-        for (const settled of settledLines) {
+        for (const settled of [...settledLines, ...settledDropped]) {
             if (!settled.changed) {
                 continue;
             }
@@ -1186,8 +1233,13 @@ let SaleOrderService = class SaleOrderService {
                 originalRecord: this.toItemPayload(line),
                 modifiedRecord: this.toItemPayload(updated),
                 userId: actor,
-                notes: 'Order line fulfilment recomputed from its bills and challans',
+                notes: line.soiIsDeleted
+                    ? 'Deleted order line: its delivered quantity follows its bill, the order is unchanged'
+                    : 'Order line fulfilment recomputed from its bills and challans',
             }, tx);
+            if (line.soiIsDeleted) {
+                continue;
+            }
             fulfilledLines.push({
                 soiId: line.soiId,
                 soiLineNo: line.soiLineNo,
@@ -1198,6 +1250,15 @@ let SaleOrderService = class SaleOrderService {
                 soiBilledAmt: settled.billedAmt.toNumber(),
                 soiLineStatus: updated.soiLineStatus,
             });
+        }
+        if (lines.length === 0 && (droppedLines.size > 0 || passedOver)) {
+            return {
+                soId,
+                soAccYear,
+                soStatus: order.soStatus,
+                soFulfilStatus: order.soFulfilStatus,
+                lines: [],
+            };
         }
         const rollup = this.summariseOrderLines(settledLines);
         const reopenStatus = rollup.headerStatus === null && order.soStatus === SALE_ORDER_FULFIL_COMPLETED
@@ -1333,6 +1394,7 @@ let SaleOrderService = class SaleOrderService {
         saveOrderDto.soSessionId = await (0, till_session_id_1.tillSessionIdOrNull)(tx, saveOrderDto.soSessionId);
         const normalizedCustName = (0, module_service_utils_1.normalizeRequiredText)(saveOrderDto.soCustName ?? '', 'soCustName');
         this.ensureAdvanceRollupsAreConsistent(saveOrderDto, undefined);
+        await (0, order_save_guards_1.assertPriceLevelsExist)(tx, saveOrderDto);
         const now = new Date();
         const createdBy = this.signedInActor();
         const orderDate = saveOrderDto.soOrderDate ? new Date(saveOrderDto.soOrderDate) : now;
@@ -1443,6 +1505,9 @@ let SaleOrderService = class SaleOrderService {
         }
         assertSaleOrderNotTerminal(existing);
         await this.assertAmendRightToEdit(tx, existing);
+        (0, order_save_guards_1.assertOrderNotChanged)(existing, saveOrderDto);
+        await (0, order_save_guards_1.assertPriceLevelsExist)(tx, saveOrderDto);
+        await (0, order_line_taken_guard_1.keepTakenOrderLines)(tx, existing, saveOrderDto.items);
         const writesRevision = options.revision !== false;
         const before = writesRevision
             ? await this.getById(existing.soId, existing.soCompanyId, existing.soBranchId, existing.soAccYear, tx)
@@ -2150,6 +2215,7 @@ exports.SaleOrderService = SaleOrderService = __decorate([
         request_context_service_1.RequestContextService,
         charge_detail_service_1.ChargeDetailService,
         tender_detail_service_1.TenderDetailService,
-        sales_context_service_1.SalesContextService])
+        sales_context_service_1.SalesContextService,
+        stock_reservation_service_1.StockReservationService])
 ], SaleOrderService);
 //# sourceMappingURL=sale-order.service.js.map

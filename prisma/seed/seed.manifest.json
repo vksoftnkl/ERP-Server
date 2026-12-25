@@ -172,6 +172,10 @@
       "description": "fixed.grid_details + fixed.grid_columns for the Sales Bill (menu 12) R2 popups: grid 247 (POPUP - ITEM SALE HISTORY, Last rates) and 248 (POPUP - ITEM LOTS IN STOCK, the lot picker and the lot sticker scan); the same rows as migration 20261218200000_sales_bill_r2_lines, pinned column ids; after Grid_Details.sql / Grid_Columns.sql, which do not carry them"
     },
     {
+      "file": "Sales_Agents_Grid_260.sql",
+      "description": "fixed.grid_details + fixed.grid_columns for grid 260 (MAIN LIST - SALES AGENTS, menu 325) and the default agent group General; the same rows as migration 20261225130000_sales_agents_master; after Grid_Details.sql / Grid_Columns.sql, which do not carry it"
+    },
+    {
       "file": "Purchase_Bill_Read_Grid_249.sql",
       "description": "fixed.grid_details + fixed.grid_columns for grid 249 (MAIN LIST - SUPPLIER BILL LAYOUTS), the list of Supplier Bill Layouts (menu 318, Read bill of Purchase Entry); the same rows as migration 20261223130000_purchase_bill_read, pinned column ids; after Grid_Details.sql / Grid_Columns.sql, which do not carry it"
     },

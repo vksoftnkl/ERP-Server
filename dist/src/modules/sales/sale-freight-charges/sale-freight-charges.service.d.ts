@@ -16,6 +16,9 @@ export declare class SaleFreightChargeService {
         deleted: true;
     }>;
     private updateSaleFreightCharge;
+    private assertRight;
+    private lockBands;
+    private assertBand;
     private handleWriteError;
     private applyOptionalFields;
     private toPayload;

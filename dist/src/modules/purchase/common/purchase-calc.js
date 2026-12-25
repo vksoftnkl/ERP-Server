@@ -142,7 +142,7 @@ function calcPurchase(input) {
         const total = taxable.plus(tax);
         const short = max0(b.billed.minus(b.received).minus(b.damaged));
         const allowance = b.received.times(D(b.l.shortagePct)).dividedBy(HUNDRED);
-        const absorbed = short.isZero() || short.greaterThan(allowance) ? ZERO : short;
+        const absorbed = b.l.countItem || !short.greaterThan(allowance) ? short : ZERO;
         const pending = short.minus(absorbed);
         let eligible = ZERO, pendingTax = ZERO, ineligible = ZERO;
         if (!b.billed.isZero() && !tax.isZero()) {

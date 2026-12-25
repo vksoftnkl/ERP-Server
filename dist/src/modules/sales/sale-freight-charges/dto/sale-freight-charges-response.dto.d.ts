@@ -12,6 +12,7 @@ export declare class SaleFreightChargePayloadDto {
     frFromWeight: number | null;
     frToWeight: number | null;
     frFreightChrg: number | null;
+    frRatePerKg: number | null;
     frIsActive: boolean;
     frIsDeleted: boolean;
     frSyncDate: string | null;

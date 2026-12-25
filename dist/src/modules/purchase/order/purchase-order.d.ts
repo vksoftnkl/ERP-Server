@@ -81,8 +81,13 @@ export declare class PendingPoLinesQueryDto {
     supplierId: string;
 }
 type Db = Prisma.TransactionClient | PrismaService;
-export declare function poLineStatus(qty: Prisma.Decimal, received: Prisma.Decimal, shortClosed: Prisma.Decimal): "OPEN" | "DONE" | "SHORT_CLOSED" | "PART";
-export declare function poDocStatus(status: string, approval: string, lineStatuses: string[]): "CLOSED" | "CONFIRMED" | "RECEIVED" | "CANCELLED" | "DRAFT" | "AWAITING_APPROVAL" | "NOT_APPROVED" | "PART_RECEIVED";
+export declare function poLineStatus(qty: Prisma.Decimal, received: Prisma.Decimal, shortClosed: Prisma.Decimal, free?: {
+    ordered: Prisma.Decimal;
+    received: Prisma.Decimal;
+    pending: Prisma.Decimal;
+    closedByReason: boolean;
+}): "PART" | "DONE" | "SHORT_CLOSED" | "OPEN";
+export declare function poDocStatus(status: string, approval: string, lineStatuses: string[]): "DRAFT" | "CANCELLED" | "AWAITING_APPROVAL" | "NOT_APPROVED" | "RECEIVED" | "CLOSED" | "PART_RECEIVED" | "CONFIRMED";
 export declare function poApprovalStatus(a: {
     limit: Prisma.Decimal;
     goods: {
@@ -103,7 +108,6 @@ export declare function poApprovalStatus(a: {
 };
 export declare const PO_CREDIT_DAYS_MAX = 3650;
 export declare function poSaveProblems(dto: Pick<SavePurchaseOrderDto, 'header' | 'lines'>): PurErrorDetail[];
-export declare function poUsedQty(tx: Db, poId: string): Promise<Map<string, Prisma.Decimal>>;
 export declare function poConversions(tx: Db, poId: string): Promise<string[]>;
 export declare function conversionList(refnos: string[], max?: number): string;
 export declare function assertPoApproved(tx: Db, poId: string): Promise<void>;
@@ -119,6 +123,7 @@ export declare function closePosOnFirstBill(tx: Prisma.TransactionClient, a: {
     message: string;
     field: string;
 }[]>;
+export declare function pendingLineOf(row: Record<string, unknown>): Record<string, unknown> | null;
 export declare class PurchaseOrderService {
     private readonly prisma;
     private readonly ctx;

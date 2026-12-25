@@ -45,6 +45,9 @@ export interface SourceOrder {
     status: string;
     hold: boolean;
     holdReason: string | null;
+    companyId: string | null;
+    custId?: string | null;
+    custName?: string | null;
 }
 export declare function lockSourceOrders(client: SalesWriteClient, orderIds: readonly string[], orderLineIds: readonly string[]): Promise<SourceOrder[]>;
 export declare function heldAmong(orders: readonly SourceOrder[]): HeldOrder[];

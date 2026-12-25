@@ -17,6 +17,7 @@ const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const charge_detail_api_types_1 = require("./types/charge-detail-api.types");
 const charge_detail_error_codes_1 = require("./types/charge-detail-error-codes");
 const module_service_utils_1 = require("../../../common/utils/module-service.utils");
+const order_charge_billed_guard_1 = require("../../sales/sale-order/order-charge-billed.guard");
 const tax_rate_reference_helper_1 = require("../../Inventory/tax-rate-master/utils/tax-rate-reference.helper");
 const CHARGE_DETAIL_TABLE_NAME = 'sale charge detail';
 const CHARGE_DETAIL_AUDIT_SCREEN_NAME = 'Charge Detail';
@@ -131,6 +132,9 @@ let ChargeDetailService = class ChargeDetailService {
             if (!existing) {
                 this.throwNotFound(cdId);
             }
+            if (existing.cdDocType === charge_detail_api_types_1.ChargeDocType.ORDER) {
+                await (0, order_charge_billed_guard_1.assertOrderChargesNotBilled)(tx, existing.cdDocId, [], cdId);
+            }
             const actor = this.requestContextService.getUserId() ?? module_service_utils_1.DEFAULT_ACTOR;
             const modifiedOn = new Date();
             const result = await tx.transactionChargeDetail.updateMany({
@@ -171,6 +175,9 @@ let ChargeDetailService = class ChargeDetailService {
         const existing = await this.findDocumentCharges(tx, scope.cdDocType, scope.cdDocId);
         if (inputCharges === undefined) {
             return existing.map((record) => this.toPayload(record));
+        }
+        if (existing.length > 0 && scope.cdDocType === charge_detail_api_types_1.ChargeDocType.ORDER) {
+            await (0, order_charge_billed_guard_1.assertOrderChargesNotBilled)(tx, scope.cdDocId, inputCharges);
         }
         const existingMap = new Map(existing.map((charge) => [charge.cdId, charge]));
         const keptIds = new Set();
@@ -217,6 +224,9 @@ let ChargeDetailService = class ChargeDetailService {
         });
     }
     async softDeleteDocumentCharges(tx, cdDocType, cdDocId, actorId, modifiedOn = new Date()) {
+        if (cdDocType === charge_detail_api_types_1.ChargeDocType.ORDER) {
+            await (0, order_charge_billed_guard_1.assertOrderChargesNotBilled)(tx, cdDocId, []);
+        }
         await tx.transactionChargeDetail.updateMany({
             where: { cdDocType, cdDocId, cdIsDeleted: false },
             data: {
@@ -267,6 +277,9 @@ let ChargeDetailService = class ChargeDetailService {
                 }
                 this.ensureDocumentIsUnchanged(saveChargeDetailDto, existing);
                 this.ensureValuesAreAllowed(saveChargeDetailDto, existing, existing.cdDocType);
+                if (existing.cdDocType === charge_detail_api_types_1.ChargeDocType.ORDER) {
+                    await (0, order_charge_billed_guard_1.assertOrderChargesNotBilled)(tx, existing.cdDocId, [saveChargeDetailDto], cdId);
+                }
                 const slno = saveChargeDetailDto.cdSlno === undefined
                     ? existing.cdSlno
                     : await this.resolveSlno(tx, existing.cdDocType, existing.cdDocId, saveChargeDetailDto.cdSlno, cdId);
@@ -630,6 +643,9 @@ let ChargeDetailService = class ChargeDetailService {
             cdCessAmt: (0, module_service_utils_1.toNullableNumber)(record.cdCessAmt),
             cdNetAmt: (0, module_service_utils_1.toNullableNumber)(record.cdNetAmt),
             cdRemarks: record.cdRemarks,
+            cdSrcCdId: record.cdSrcCdId ?? null,
+            cdSrcAccYear: record.cdSrcAccYear?.trim() ?? null,
+            cdCarryBasis: record.cdCarryBasis ?? null,
             cdIsActive: record.cdIsActive,
             cdIsDeleted: record.cdIsDeleted,
             cdSyncDate: record.cdSyncDate ? record.cdSyncDate.toISOString() : null,

@@ -4,7 +4,11 @@ import { PrismaService } from '../../../database/prisma/prisma.service';
 import { DEFAULT_ACTOR } from '../../../common/utils/module-shared.utils';
 import { SaveSaleAgentDto } from './dto/save-sale-agent.dto';
 import { createHouseValidationPipe } from '../../../common/validation/house-validation';
-import { SaleAgentService } from './sale-agent.service';
+import {
+  DEFAULT_SALE_AGENT_GROUP_ID,
+  SALE_AGENT_LEDGER_GROUP_ID,
+  SaleAgentService,
+} from './sale-agent.service';
 import { SaleAgentErrorCode } from './types/sale-agent-error-codes';
 
 const SA_ID = '019c6f6c-be87-7a11-8905-36092c46e201';
@@ -12,7 +16,7 @@ const LEDGER_ID = '019c6f6c-be87-7a11-8905-36092c46e202';
 const COMPANY_ID = '019c6f6c-be87-7a11-8905-36092c46e203';
 const BRANCH_ID = '019c6f6c-be87-7a11-8905-36092c46e204';
 const GROUP_ID = '019c6f6c-be87-7a11-8905-36092c46e205';
-const ACC_GROUP_ID = '019c6f6c-be87-7a11-8905-36092c46e206';
+const ACC_GROUP_ID = SALE_AGENT_LEDGER_GROUP_ID;
 const LEDGER_GROUP_ID = '019c6f6c-be87-7a11-8905-36092c46e207';
 const USER_ID = '019c6f6c-be87-7a11-8905-36092c46e208';
 const STAMP = new Date('2026-10-01T04:30:00.000Z');
@@ -144,7 +148,7 @@ describe('SaleAgentService', () => {
   const auditEntry = () => audit.logEntityChange.mock.calls[0][0] as Record<string, unknown>;
 
   describe('save — create', () => {
-    it('provisions a ledger under an account group and takes its id as the agent id', async () => {
+    it('provisions a ledger under Sundry Creditors and takes its id as the agent id', async () => {
       const payload = await service.save(
         saveDto({ saCode: ' SA01 ', saMobile1: '9840000003', saState: 'Kerala' }),
       );
@@ -157,8 +161,14 @@ describe('SaleAgentService', () => {
           ledBranchId: null,
           ledPhone1: '9840000003',
           ledStateName: 'Kerala',
+          ledIsBillByBill: true,
         },
         prisma,
+      );
+      expect(prisma.accGroupMaster.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { accGroupId: SALE_AGENT_LEDGER_GROUP_ID, accGroupIsDeleted: false },
+        }),
       );
       expect(createdData()).toEqual({
         saId: LEDGER_ID,
@@ -262,6 +272,22 @@ describe('SaleAgentService', () => {
       });
     });
 
+    it('gives an agent saved without a group the group General', async () => {
+      await service.save(saveDto({ saGroupId: undefined }));
+
+      expect(createdData()).toMatchObject({ saGroupId: DEFAULT_SALE_AGENT_GROUP_ID });
+    });
+
+    it.each([
+      ['GSTIN', { saGstin: '33ABC' }, 'saGstin', SaleAgentErrorCode.GSTIN_INVALID],
+      ['PAN', { saPanNo: 'ABC12' }, 'saPanNo', SaleAgentErrorCode.PAN_INVALID],
+    ])('refuses a wrong %s before writing anything', async (_what, given, field, code) => {
+      const refusal = await refusalOf(service.save(saveDto(given)));
+
+      expect(refusal).toMatchObject({ status: 400, body: { errors: [{ field, code }] } });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
     it('refuses when there is no account group to file the ledger under', async () => {
       prisma.accGroupMaster.findFirst.mockResolvedValue(null);
 
@@ -346,6 +372,7 @@ describe('SaleAgentService', () => {
           ledGstinNo: '33ABCDE1234F1Z5',
           ledRemarks: 'North beat',
           ledIsActive: false,
+          ledIsBillByBill: true,
         },
         prisma,
       );
@@ -444,7 +471,9 @@ describe('SaleAgentService', () => {
       await service.save(dto);
 
       expect(updatedData()).toMatchObject({ saBranchId: BRANCH_ID, saCode: 'SA01' });
-      expect(findWhere('saCode')).toMatchObject({ saCode: { equals: 'SA01', mode: 'insensitive' } });
+      expect(findWhere('saCode')).toMatchObject({
+        saCode: { equals: 'SA01', mode: 'insensitive' },
+      });
       expect(ledgers.updateLedgerWithinTx.mock.calls[0][0]).toMatchObject({
         ledBranchId: BRANCH_ID,
       });

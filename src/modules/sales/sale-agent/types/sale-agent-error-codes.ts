@@ -23,6 +23,10 @@ export enum SaleAgentErrorCode {
   GROUP_NOT_FOUND = 'SALE_AGENT_GROUP_NOT_FOUND',
   /** A foreign key refused the write: the company, branch or group it names is gone. */
   REFERENCE_NOT_FOUND = 'SALE_AGENT_REFERENCE_NOT_FOUND',
-  /** No account group exists at all, so the agent's linked ledger cannot be created. */
+  /** The agent's account group (Sundry Creditors) is missing, so his linked ledger cannot be created. */
   NO_ACCOUNT_GROUP = 'SALE_AGENT_NO_ACCOUNT_GROUP',
+  /** saGstin is not 15 characters starting with a 2-digit state code. */
+  GSTIN_INVALID = 'SALE_AGENT_GSTIN_INVALID',
+  /** saPanNo is not 5 letters, 4 digits, a letter. */
+  PAN_INVALID = 'SALE_AGENT_PAN_INVALID',
 }

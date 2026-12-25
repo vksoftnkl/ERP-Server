@@ -6,6 +6,7 @@ export declare class TxnAdjacentQueryDto {
     accYear: string;
     docId?: string;
     direction: 'prev' | 'next';
+    startBy?: 'date' | 'entry';
     typeCode?: string;
     status?: string;
     fromDate?: string;

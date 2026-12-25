@@ -16,6 +16,7 @@ export declare class SaleLoadingChargeService {
         deleted: true;
     }>;
     private updateSaleLoadingCharge;
+    private assertRight;
     private handleWriteError;
     private applyOptionalFields;
     private toPayload;

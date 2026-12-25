@@ -139,7 +139,10 @@ let DeliveryChallanService = class DeliveryChallanService {
     async rederiveReservations(tx, items, actor, now) {
         const keys = await (0, dc_common_1.orderLineKeysOf)(tx, items.map((i) => (0, dc_common_1.dcOrderLineOf)(i)));
         for (const [soId, lineNos] of keys) {
-            await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+            const back = await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+            if (back?.length) {
+                await this.reservations.rehold(tx, back, actor, now);
+            }
         }
     }
     async lockOrdersFirst(tx, keys, extra = {}) {

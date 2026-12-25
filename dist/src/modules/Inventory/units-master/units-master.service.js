@@ -46,6 +46,12 @@ const UNIT_REFERENCES = [
         label: 'items (as their base unit)',
     },
     {
+        table: 'inventory.item_master',
+        column: 'item_count_unit_id',
+        live: 'item_is_deleted = false',
+        label: 'items (as their count unit)',
+    },
+    {
         table: 'inventory.item_group_master',
         column: 'itg_default_uom_id',
         live: 'itg_is_deleted = false',

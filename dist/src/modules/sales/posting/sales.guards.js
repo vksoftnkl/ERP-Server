@@ -191,7 +191,8 @@ async function lockSourceOrders(client, orderIds, orderLineIds) {
         return [];
     }
     const rows = await client.$queryRaw `
-    SELECT h.so_id, h.so_order_refno, h.so_status, h.so_delivery_hold, h.so_delivery_hold_reason
+    SELECT h.so_id, h.so_order_refno, h.so_status, h.so_delivery_hold, h.so_delivery_hold_reason,
+           h.so_company_id, h.so_cust_id, h.so_cust_name
       FROM sales.sale_order h
      WHERE h.so_is_deleted = false
        AND h.so_id IN (SELECT unnest(${[...orderIds]}::uuid[])
@@ -206,6 +207,9 @@ async function lockSourceOrders(client, orderIds, orderLineIds) {
         status: r.so_status,
         hold: r.so_delivery_hold === true,
         holdReason: r.so_delivery_hold_reason,
+        companyId: r.so_company_id ?? null,
+        custId: r.so_cust_id,
+        custName: r.so_cust_name ?? null,
     }));
 }
 function heldAmong(orders) {

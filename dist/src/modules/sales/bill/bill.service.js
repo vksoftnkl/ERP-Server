@@ -11,7 +11,6 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.BillService = void 0;
 exports.lineLevelOf = lineLevelOf;
-exports.flatTransportOf = flatTransportOf;
 const common_1 = require("@nestjs/common");
 const business_day_1 = require("../../txn-date/business-day");
 const bill_delivery_helper_1 = require("./bill-delivery.helper");
@@ -38,11 +37,16 @@ const bill_voucher_type_helper_1 = require("./bill-voucher-type.helper");
 const sales_context_service_1 = require("../posting/sales-context.service");
 const sales_doc_blocks_service_1 = require("../posting/sales-doc-blocks.service");
 const transport_band_service_1 = require("../posting/transport-band.service");
+const bill_auto_charges_service_1 = require("./bill-auto-charges.service");
+const bill_transport_input_1 = require("./bill-transport-input");
 const sales_errors_1 = require("../posting/sales.errors");
 const bill_line_godown_rule_1 = require("./bill-line-godown.rule");
 const bill_line_sale_item_rule_1 = require("./bill-line-sale-item.rule");
 const posting_types_1 = require("../posting/types/posting.types");
 const sale_bill_error_codes_1 = require("./types/sale-bill-error-codes");
+const bill_carried_rows_1 = require("./bill-carried-rows");
+const bill_auto_charges_reader_1 = require("./bill-auto-charges.reader");
+const charge_carry_service_1 = require("../posting/charge-carry.service");
 const bill_duplicate_helper_1 = require("./bill-duplicate.helper");
 const sales_doc_utils_1 = require("../posting/sales-doc.utils");
 const bill_read_service_1 = require("./bill-read.service");
@@ -169,8 +173,6 @@ const BILL_OPTIONAL_FIELDS = [
     'sbDeliveryTerms',
     'sbTermsConditions',
     'sbRemarks',
-    'sbFreightCalcType',
-    'sbLoadingCalcType',
     'sbDiscAlterBase',
     'sbRoundOffStep',
     'sbBillMode',
@@ -337,7 +339,8 @@ let BillService = class BillService {
     docBlocks;
     billRead;
     config;
-    constructor(prisma, auditLogService, requestContextService, chargeDetailService, tenderDetailService, saleOrderService, quotationService, transportBand, salesContext, docBlocks, billRead, config) {
+    autoCharges;
+    constructor(prisma, auditLogService, requestContextService, chargeDetailService, tenderDetailService, saleOrderService, quotationService, transportBand, salesContext, docBlocks, billRead, config, autoCharges) {
         this.prisma = prisma;
         this.auditLogService = auditLogService;
         this.requestContextService = requestContextService;
@@ -350,6 +353,7 @@ let BillService = class BillService {
         this.docBlocks = docBlocks;
         this.billRead = billRead;
         this.config = config;
+        this.autoCharges = autoCharges;
     }
     async save(saveBillDto) {
         this.prepareSave(saveBillDto);
@@ -469,7 +473,7 @@ let BillService = class BillService {
                     sbModifiedBy: await this.salesContext.actorName(tx),
                 },
             });
-            await this.saleOrderService.syncOrderFulfilment(tx, { refs: [...this.toOrderHeaderRefs(existing), ...this.toOrderLineRefs(items)] }, actor, now);
+            await this.saleOrderService.syncOrderFulfilment(tx, { refs: this.orderRefsOf(existing, items, true) }, actor, now);
             await (0, txn_status_log_helper_1.appendTxnStatusLog)(tx, {
                 companyId: existing.sbCompanyId,
                 branchId: existing.sbBranchId,
@@ -586,6 +590,8 @@ let BillService = class BillService {
         };
         await this.resolveLineSources(tx, saveBillDto);
         this.applyOptionalFields(data, saveBillDto);
+        Object.assign(data, await this.autoCharges.stampFor(saveBillDto.sbCompanyId, saveBillDto.sbBranchId));
+        saveBillDto.charges = (0, bill_auto_charges_service_1.dropZeroCharges)(saveBillDto.charges);
         data.sbCustName = normalizedCustName;
         data.sbBillDate = billDate;
         data.sbDeliveryMode = await (0, bill_delivery_helper_1.resolveBillDeliveryMode)(tx, {
@@ -612,18 +618,20 @@ let BillService = class BillService {
         await this.assertLineItemsForSale(tx, items, []);
         await this.fillChargeTypes(tx, saveBillDto.charges);
         const charges = await this.chargeDetailService.syncDocumentCharges(tx, this.toChargeScope(scope), saveBillDto.charges, createdBy, bill_api_types_1.BILL_CHARGE_AUDIT);
+        await this.assertCarriedRows(tx, created, items, bill_carried_rows_1.NOTHING_HELD);
         await this.assertRateDiscountLock(tx, await this.rateLockUserOf(tx), created, items, null);
         const tenders = await this.tenderDetailService.syncDocumentTenders(tx, this.toTenderScope(scope, saveBillDto.tenders), (0, bill_temp_credit_1.encodeTempCreditTenders)(saveBillDto.tenders), createdBy, bill_api_types_1.BILL_TENDER_AUDIT);
         const draftCheques = await this.saveDraftCheques(tx, created, saveBillDto.tenders, tenders);
         await this.validateDraftAdjustments(tx, created, saveBillDto.adjustments);
         await this.writeTransportBand(tx, created, saveBillDto, createdBy, now);
-        await this.saleOrderService.syncOrderFulfilment(tx, { refs: [...this.toOrderHeaderRefs(created), ...this.toOrderLineRefs(items)] }, createdBy, now);
+        const stood = await this.checkCharges(tx, created, items, null, saveBillDto.sbShipAddrId);
+        await this.saleOrderService.syncOrderFulfilment(tx, { refs: this.draftOrderRefsOf(created, items) }, createdBy, now);
         await this.quotationService.syncQuotationConversion(tx, { refs: this.toQuotationRefs(created) }, createdBy, now);
         await this.logStatusChange(tx, created, null, createdBy, now, null);
         const payload = this.toPayload({
-            ...created,
+            ...stood.bill,
             sbDraftCheques: draftCheques,
-            items,
+            items: stood.items,
             charges,
             tenders,
         });
@@ -639,7 +647,7 @@ let BillService = class BillService {
             userId: createdBy,
             notes: 'Bill created',
         }, tx);
-        return created;
+        return stood.bill;
     }
     async updateBill(saveBillDto) {
         try {
@@ -674,6 +682,15 @@ let BillService = class BillService {
         (0, bill_voucher_type_helper_1.assertBillTypeAtSite)(existing, { offlineSite: (0, offline_site_1.isOfflineSite)(this.config) });
         (0, bill_voucher_type_helper_1.assertBillTypeUnchanged)(existing, saveBillDto.sbVchrTypeId);
         const settings = await this.salesContext.settings(existing.sbCompanyId, existing.sbBranchId);
+        const chargesBefore = existing.sbChargesStamped
+            ? await this.autoCharges.readBefore(tx, {
+                sbId: existing.sbId,
+                sbAccYear: existing.sbAccYear,
+            })
+            : null;
+        if (existing.sbChargesStamped) {
+            saveBillDto.charges = (0, bill_auto_charges_service_1.dropZeroCharges)(saveBillDto.charges);
+        }
         const data = {
             sbModifiedOn: now,
             sbModifiedBy: modifiedBy,
@@ -701,11 +718,13 @@ let BillService = class BillService {
         });
         const lockUser = await this.rateLockUserOf(tx);
         const priorCharges = lockUser ? await this.storedCharges(tx, existing.sbId) : [];
+        const heldCarry = (0, bill_carried_rows_1.heldBeforeOf)(await (0, bill_carried_rows_1.readBillCarriedRows)(tx, existing.sbId));
         const items = await this.syncItems(tx, scope, saveBillDto.items, modifiedBy);
         await this.assertLineGodownsInBranch(tx, updated.sbBranchId, items);
         await this.assertLineItemsForSale(tx, items, priorItems);
         await this.fillChargeTypes(tx, saveBillDto.charges);
         const charges = await this.chargeDetailService.syncDocumentCharges(tx, this.toChargeScope(scope), saveBillDto.charges, modifiedBy, bill_api_types_1.BILL_CHARGE_AUDIT);
+        await this.assertCarriedRows(tx, updated, items, heldCarry);
         await this.assertRateDiscountLock(tx, lockUser, updated, items, {
             items: priorItems,
             charges: priorCharges,
@@ -715,19 +734,18 @@ let BillService = class BillService {
         const draftCheques = await this.saveDraftCheques(tx, updated, saveBillDto.tenders, tenders);
         await this.validateDraftAdjustments(tx, updated, saveBillDto.adjustments);
         await this.writeTransportBand(tx, updated, saveBillDto, modifiedBy, now);
+        const stood = await this.checkCharges(tx, updated, items, chargesBefore, saveBillDto.sbShipAddrId, opts.amend);
         await this.saleOrderService.syncOrderFulfilment(tx, {
             refs: [
-                ...this.toOrderHeaderRefs(existing),
-                ...this.toOrderHeaderRefs(updated),
-                ...this.toOrderLineRefs(priorItems),
-                ...this.toOrderLineRefs(items),
+                ...this.orderRefsOf(existing, priorItems, true),
+                ...this.draftOrderRefsOf(updated, items),
             ],
         }, modifiedBy, now);
         await this.quotationService.syncQuotationConversion(tx, { refs: [...this.toQuotationRefs(existing), ...this.toQuotationRefs(updated)] }, modifiedBy, now);
         const payload = this.toPayload({
-            ...updated,
+            ...stood.bill,
             sbDraftCheques: draftCheques,
-            items,
+            items: stood.items,
             charges,
             tenders,
         });
@@ -743,7 +761,24 @@ let BillService = class BillService {
             userId: modifiedBy,
             notes: opts.notes ?? 'Bill updated',
         }, tx);
-        return { updated: { ...updated, sbDraftCheques: draftCheques }, items };
+        return {
+            updated: { ...stood.bill, sbDraftCheques: draftCheques },
+            items: stood.items,
+        };
+    }
+    async checkCharges(tx, bill, items, before, sentShipAddrId, amend = false) {
+        if (!bill.sbChargesStamped) {
+            return { bill, items };
+        }
+        const kept = await this.autoCharges.checkAndKeep(tx, { sbId: bill.sbId, sbAccYear: bill.sbAccYear }, before, sentShipAddrId, amend);
+        if (!kept) {
+            return { bill, items };
+        }
+        const { sbFreightKm, sbFreightRatePerKg, kgByLine } = kept;
+        return {
+            bill: { ...bill, sbFreightKm, sbFreightRatePerKg },
+            items: items.map((i) => ({ ...i, sbiKgPerUnit: kgByLine.get(i.sbiId) ?? null })),
+        };
     }
     async rateLockUserOf(tx) {
         const user = await (0, bill_rate_discount_lock_1.readRateLockUser)(tx, this.requestContextService.getUserId());
@@ -775,6 +810,105 @@ let BillService = class BillService {
             priorHeaderLevel: prior ? prior.header.sbPriceLevel : null,
         }, this.lockOptions());
         (0, bill_rate_discount_lock_1.throwRateDiscountRefusals)(refusals);
+    }
+    async assertCarriedRows(tx, bill, items, held) {
+        const refusals = await (0, bill_carried_rows_1.billCarriedRowRefusals)(tx, bill.sbId, {
+            srcDocType: bill.sbSrcDocType,
+            srcDocId: bill.sbSrcDocId,
+            lines: items.map((i) => ({
+                srcDocType: i.sbiSrcDocType,
+                srcDocId: i.sbiSrcDocId,
+                srcItemId: i.sbiSrcItemId,
+            })),
+        }, { held: held.amounts, stood: held.amounts, heldTypes: held.types });
+        if (refusals.length > 0) {
+            (0, sales_errors_1.throwSalesRefusals)('Bill cannot be saved', refusals);
+        }
+    }
+    async carriedRowsDryRun(tx, dto, chargeTypes = new Map(), overCarried) {
+        const existing = dto.sbId
+            ? await tx.saleBill.findFirst({ where: { sbId: dto.sbId, sbIsDeleted: false } })
+            : null;
+        const stored = existing ? await this.storedCharges(tx, existing.sbId) : [];
+        const was = new Map(stored.map((c) => [c.cdId, c]));
+        const sent = dto.charges === undefined
+            ? stored.map((c) => ({
+                type: c.cdType,
+                role: c.cdRole,
+                srcCdId: c.cdSrcCdId,
+                chgId: c.cdChgId,
+                name: c.cdChgName,
+                amount: c.cdAmount,
+            }))
+            : dto.charges
+                .filter((c) => c.cdIsActive !== false)
+                .map((c) => {
+                const prior = c.cdId ? was.get(c.cdId) : undefined;
+                return {
+                    type: c.cdType ||
+                        (c.cdChgId ? chargeTypes.get(c.cdChgId) : undefined) ||
+                        prior?.cdType ||
+                        null,
+                    role: c.cdRole !== undefined ? c.cdRole : (prior?.cdRole ?? null),
+                    srcCdId: c.cdSrcCdId !== undefined ? c.cdSrcCdId : (prior?.cdSrcCdId ?? null),
+                    chgId: c.cdChgId ?? prior?.cdChgId ?? null,
+                    name: c.cdChgName ?? prior?.cdChgName ?? null,
+                    amount: c.cdAmount !== undefined ? c.cdAmount : (prior?.cdAmount ?? 0),
+                };
+            });
+        const rows = sent
+            .map((c) => ({ ...c, amount: new client_1.Prisma.Decimal(c.amount ?? 0).abs() }))
+            .filter((c) => !!c.srcCdId && !c.amount.isZero());
+        if (rows.length === 0) {
+            return [];
+        }
+        const masterRoles = await (0, bill_auto_charges_reader_1.readChargeRoles)(tx, rows.map((r) => r.chgId).filter((id) => !!id));
+        const before = (0, bill_carried_rows_1.heldBeforeOf)(stored.map((c) => ({ srcCdId: c.cdSrcCdId, amount: c.cdAmount, type: c.cdType })));
+        const stood = before.amounts;
+        const posted = existing?.sbStatus === bill_api_types_1.BILL_STATUS_POSTED;
+        const lines = dto.items !== undefined
+            ? dto.items.map((i) => ({
+                srcDocType: i.sbiSrcDocType ?? null,
+                srcDocId: i.sbiSrcDocId ?? null,
+                srcItemId: i.sbiSrcItemId ?? null,
+            }))
+            : existing
+                ? (await tx.saleBillItem.findMany({
+                    where: { sbiBillId: existing.sbId, sbiIsDeleted: false },
+                })).map((i) => ({
+                    srcDocType: i.sbiSrcDocType,
+                    srcDocId: i.sbiSrcDocId,
+                    srcItemId: i.sbiSrcItemId,
+                }))
+                : [];
+        const refusals = (0, bill_carried_rows_1.carriedRowRefusals)({
+            rows: rows.map((r) => ({
+                ...r,
+                role: (0, charge_carry_service_1.chargeRoleText)(r.chgId ? masterRoles.get(r.chgId) : null, r.role),
+            })),
+            sources: await (0, bill_carried_rows_1.readCarriedSources)(tx, rows.map((r) => r.srcCdId)),
+            orderIds: await (0, bill_carried_rows_1.readBillOrderIds)(tx, {
+                srcDocType: dto.sbSrcDocType !== undefined ? dto.sbSrcDocType : existing?.sbSrcDocType,
+                srcDocId: dto.sbSrcDocId !== undefined ? dto.sbSrcDocId : existing?.sbSrcDocId,
+                lines,
+            }),
+            held: posted ? stood : undefined,
+            stood,
+            heldTypes: posted ? before.types : undefined,
+        });
+        if (refusals.length > 0 || !overCarried) {
+            return refusals;
+        }
+        const over = await overCarried(tx, rows.map((r) => ({ srcChargeId: r.srcCdId, srcAccYear: null, amount: r.amount.toNumber() })), { held: posted ? stood : undefined, postedBillId: posted ? existing?.sbId : undefined });
+        return over.map((o) => {
+            const charge = rows.find((r) => r.srcCdId === o.srcChargeId)?.name?.trim() || 'charge';
+            return {
+                code: posting_types_1.SALES_ERROR_CODES.CHARGE_OVER_CARRY,
+                message: `${charge} ${(0, charge_carry_service_1.overCarriedText)(o)}`,
+                field: 'charges',
+                params: { charge },
+            };
+        });
     }
     async rateDiscountDryRun(tx, dto, chargeTypes) {
         const user = await this.rateLockUserOf(tx);
@@ -892,7 +1026,7 @@ let BillService = class BillService {
         }
     }
     async writeTransportBand(tx, bill, dto, actor, now) {
-        const input = flatTransportOf(dto);
+        const input = (0, bill_transport_input_1.flatTransportOf)(dto);
         if (!transport_band_service_1.TransportBandService.hasContent(input)) {
             return;
         }
@@ -985,6 +1119,15 @@ let BillService = class BillService {
             if (inputItem.sbiId) {
                 if (!existingMap.has(inputItem.sbiId)) {
                     (0, module_service_utils_1.throwSalesNotFound)('Bill item not found', 'sbiId', `No active bill line found with id ${inputItem.sbiId} on this bill`, posting_types_1.SALES_ERROR_CODES.LINE_NOT_FOUND);
+                }
+                if (keptIds.has(inputItem.sbiId)) {
+                    (0, module_service_utils_1.throwSalesConflict)('The same bill line is sent twice', [
+                        {
+                            field: 'sbiId',
+                            message: `Two rows of this save name the same bill line ${inputItem.sbiId}`,
+                            code: posting_types_1.SALES_ERROR_CODES.LINE_NO_DUPLICATE,
+                        },
+                    ]);
                 }
                 keptIds.add(inputItem.sbiId);
             }
@@ -1255,8 +1398,12 @@ let BillService = class BillService {
             (0, module_service_utils_1.throwSalesBadRequest)('Invalid bill item value', details);
         }
     }
-    orderRefsOf(bill, items) {
-        return [...this.toOrderHeaderRefs(bill), ...this.toOrderLineRefs(items)];
+    orderRefsOf(bill, items, held = false) {
+        const refs = [...this.toOrderHeaderRefs(bill), ...this.toOrderLineRefs(items)];
+        return held ? refs.map((ref) => ({ ...ref, held })) : refs;
+    }
+    draftOrderRefsOf(bill, items) {
+        return this.orderRefsOf(bill, items).map((ref) => ({ ...ref, draft: true }));
     }
     toOrderLineRefs(items) {
         const refs = [];
@@ -1270,6 +1417,7 @@ let BillService = class BillService {
                 srcDocId: item.sbiSrcDocId,
                 srcAccYear: item.sbiSrcDocYear.trim(),
                 soLineNo: item.sbiSrcDocLineNo,
+                soiId: item.sbiSrcItemId,
                 fields: BILL_ITEM_SRC_DOC_FIELDS,
             });
         }
@@ -1513,7 +1661,8 @@ exports.BillService = BillService = __decorate([
         sales_context_service_1.SalesContextService,
         sales_doc_blocks_service_1.SalesDocBlocksService,
         bill_read_service_1.BillReadService,
-        config_1.ConfigService])
+        config_1.ConfigService,
+        bill_auto_charges_service_1.BillAutoChargesService])
 ], BillService);
 function stripServerOwned(dto) {
     const d = dto;
@@ -1536,31 +1685,5 @@ function stripServerOwned(dto) {
     for (const item of dto.items ?? []) {
         delete item.sbiCogsAmt;
     }
-}
-function flatTransportOf(dto) {
-    return {
-        direction: 'OUTWARD',
-        from: {
-            godownId: dto.sbDispatchGodownId ?? null,
-            branchId: dto.sbDispatchBranchId ?? null,
-        },
-        to: {
-            addrId: dto.sbShipAddrId ?? null,
-            name: dto.sbShipName ?? null,
-            addr: dto.sbShipAddr ?? null,
-            place: dto.sbShipPlace ?? null,
-            pin: dto.sbShipPin ?? null,
-            phone: dto.sbShipPhone ?? null,
-            stcd: dto.sbShipStcd ?? null,
-            gstin: dto.sbShipGstin ?? null,
-        },
-        mode: dto.sbTransportMode ?? null,
-        transporterId: dto.sbTransporterId ?? null,
-        transporterName: dto.sbTransporterName ?? null,
-        transporterGstin: dto.sbTransporterGstin ?? null,
-        lrNo: dto.sbLrNo ?? null,
-        lrDate: dto.sbLrDate ?? null,
-        distanceKm: dto.sbDistanceKm ?? null,
-    };
 }
 //# sourceMappingURL=bill.service.js.map

@@ -84,6 +84,9 @@ class ChargeDetailPayloadDto {
     cdCessAmt;
     cdNetAmt;
     cdRemarks;
+    cdSrcCdId;
+    cdSrcAccYear;
+    cdCarryBasis;
     cdIsActive;
     cdIsDeleted;
     cdSyncDate;
@@ -257,6 +260,22 @@ __decorate([
     (0, swagger_1.ApiPropertyOptional)({ maxLength: 255, nullable: true }),
     __metadata("design:type", Object)
 ], ChargeDetailPayloadDto.prototype, "cdRemarks", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        format: 'uuid',
+        nullable: true,
+        description: "The charge row this one was carried from (a bill: its order's), else null",
+    }),
+    __metadata("design:type", Object)
+], ChargeDetailPayloadDto.prototype, "cdSrcCdId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ minLength: 9, maxLength: 9, nullable: true }),
+    __metadata("design:type", Object)
+], ChargeDetailPayloadDto.prototype, "cdSrcAccYear", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ nullable: true, enum: ['PRORATA', 'FULL', 'MANUAL', 'NONE'] }),
+    __metadata("design:type", Object)
+], ChargeDetailPayloadDto.prototype, "cdCarryBasis", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)(),
     __metadata("design:type", Boolean)

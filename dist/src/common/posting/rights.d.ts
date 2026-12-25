@@ -12,4 +12,17 @@ export declare function assertMenuRight(client: RightsClient, params: {
     codePrefix: string;
     action: string;
 }): Promise<MenuRights>;
+export type MenuFeatureRight = 'readBill';
+export declare const FEATURE_RIGHT: Record<MenuFeatureRight, {
+    column: string;
+    verb: string;
+}>;
+export declare function loadFeatureRight(client: RightsClient, userId: string | null, menuId: number, right: MenuFeatureRight): Promise<boolean>;
+export declare function assertMenuFeatureRight(client: RightsClient, params: {
+    userId: string | null;
+    menuId: number;
+    right: MenuFeatureRight;
+    codePrefix: string;
+    action: string;
+}): Promise<void>;
 export {};

@@ -25,6 +25,7 @@ class SaleFreightChargePayloadDto {
     frFromWeight;
     frToWeight;
     frFreightChrg;
+    frRatePerKg;
     frIsActive;
     frIsDeleted;
     frSyncDate;
@@ -82,6 +83,14 @@ __decorate([
     (0, swagger_1.ApiPropertyOptional)({ nullable: true, example: 250 }),
     __metadata("design:type", Object)
 ], SaleFreightChargePayloadDto.prototype, "frFreightChrg", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        nullable: true,
+        example: 0.5,
+        description: 'Rs a kg of a Sales Bill band; null = an old per-bag weight slab',
+    }),
+    __metadata("design:type", Object)
+], SaleFreightChargePayloadDto.prototype, "frRatePerKg", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ example: true }),
     __metadata("design:type", Boolean)

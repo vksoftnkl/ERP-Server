@@ -655,7 +655,7 @@ let PurchaseReturnService = class PurchaseReturnService {
             for (const l of ls)
                 out.set(l.piiId, {
                     srcItemId: l.piiId, lineNo: l.piiLineNo, itemId: l.piiItemId, uomId: l.piiUomId, baseUomId: l.piiBaseUomId, factor: l.piiToBaseFactor, hsn: l.piiHsnCode,
-                    inQty: l.piiReceivedQty.plus(l.piiDamagedQty).plus(l.piiFreeQty), basisQty: l.piiBilledQty,
+                    inQty: l.piiReceivedQty.plus(l.piiDamagedCount ? purchase_doc_helpers_1.ZERO : l.piiDamagedQty).plus(l.piiFreeQty), basisQty: l.piiBilledQty,
                     taxable: l.piiTaxableAmt, cgst: l.piiCgstAmt, sgst: l.piiSgstAmt, igst: l.piiIgstAmt, cess: l.piiCessAmt,
                     taxId: l.piiTaxId, gstPct: l.piiGstPct, rate: l.piiRate, weight: l.piiWeight,
                 });
@@ -688,6 +688,9 @@ let PurchaseReturnService = class PurchaseReturnService {
           FROM purchase.pur_item_alloc
          WHERE pia_doc_type = ${src.docType} AND pia_doc_id = ${src.id}::uuid AND pia_acc_year = ${src.accYear}::bpchar
            AND NOT pia_is_deleted AND pia_lot_id IS NOT NULL
+           AND NOT (pia_bucket = 'DAMAGED' AND pia_doc_type = 'PURCHASE_BILL' AND EXISTS (
+                 SELECT 1 FROM purchase.pur_invoice_item d
+                  WHERE d.pii_id = pia_line_id AND d.pii_acc_year = pia_acc_year AND d.pii_damaged_count > 0))
         UNION ALL
         SELECT pii.pii_id, a.pia_lot_id, a.pia_bucket, a.pia_godown_id, a.pia_batch_no, a.pia_expiry_date, a.pia_mrp, a.pia_qty + a.pia_free_qty,
                NULLIF(btrim(a.pia_barcode), ''), pii.pii_line_no, a.pia_row_no

@@ -12,6 +12,7 @@ export interface MenuMasterUserPermissions {
     canAmend: boolean;
     canOverride: boolean;
     canRetender: boolean;
+    canReadBill: boolean;
     isVisible: boolean;
     isFavourite: boolean;
     isPinned: boolean;

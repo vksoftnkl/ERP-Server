@@ -36,6 +36,10 @@ type SaleAgentWithRelations = Prisma.SaleAgentGetPayload<{
 }>;
 const SALE_AGENT_TABLE_NAME = 'sale agents';
 const SALE_AGENT_AUDIT_SCREEN_NAME = 'Sale Agent Master';
+/** accounts.acc_group_master "Sundry Creditors" (shared), the purchase agents' group too. */
+export const SALE_AGENT_LEDGER_GROUP_ID = '019eee86-f34b-7d73-8a79-f5c6f036439a';
+/** sales.sale_agent_groups "General": the group of an agent saved without one (the screen has no group field). */
+export const DEFAULT_SALE_AGENT_GROUP_ID = '01a2129c-6070-7000-8000-000000000001';
 const SALE_AGENT_OPTIONAL_FIELDS = [
   'saAlias',
   'saMobile1',
@@ -79,6 +83,7 @@ export class SaleAgentService {
     private readonly accountLedgerMastersService: AccountLedgerMastersService,
   ) {}
   async save(saveSaleAgentDto: SaveSaleAgentDto): Promise<SaleAgentPayload> {
+    this.checkTaxNumbers(saveSaleAgentDto);
     if (saveSaleAgentDto.saId) {
       return this.updateSaleAgent(saveSaleAgentDto);
     }
@@ -195,7 +200,7 @@ export class SaleAgentService {
     const normalizedCode = normalizeNullableString(saveSaleAgentDto.saCode) ?? null;
     const companyId = saveSaleAgentDto.saCompanyId;
     const branchId = saveSaleAgentDto.saBranchId ?? null;
-    const groupId = saveSaleAgentDto.saGroupId;
+    const groupId = saveSaleAgentDto.saGroupId ?? DEFAULT_SALE_AGENT_GROUP_ID;
     const data: Prisma.SaleAgentUncheckedCreateInput = {
       saCompanyId: companyId,
       saBranchId: branchId,
@@ -217,15 +222,15 @@ export class SaleAgentService {
         await this.ensureCodeIsUnique(tx, normalizedCode, companyId);
         // Provision the linked account ledger first, then reuse its led_id as the sale
         // agent's sa_id so the two masters share one identity (1:1 link), mirroring how
-        // customer/supplier provision their ledger. The ledger requires an account group;
-        // any active one satisfies the FK for a sale-agent ledger.
-        const ledgerGroupId = await this.resolveAnyAccountGroupId(tx);
+        // customer/supplier provision their ledger.
+        const ledgerGroupId = await this.ensureLedgerGroup(tx);
         const ledgerDto = this.buildLinkedLedgerDto(saveSaleAgentDto, {
           name: normalizedName,
           groupId: ledgerGroupId,
           companyId,
           branchId,
         });
+        ledgerDto.ledIsBillByBill = true;
         const ledger = await this.accountLedgerMastersService.createLedgerWithinTx(ledgerDto, tx);
         data.saId = ledger.ledId;
         const created = await tx.saleAgent.create({ data });
@@ -277,7 +282,7 @@ export class SaleAgentService {
           SaleAgentErrorCode.NAME_REQUIRED,
         );
         const nextCompanyId = saveSaleAgentDto.saCompanyId;
-        const nextGroupId = saveSaleAgentDto.saGroupId;
+        const nextGroupId = saveSaleAgentDto.saGroupId ?? existing.saGroupId;
         const nextBranchId = isPresentField(saveSaleAgentDto, 'saBranchId')
           ? (saveSaleAgentDto.saBranchId ?? null)
           : existing.saBranchId;
@@ -547,11 +552,10 @@ export class SaleAgentService {
   ): void {
     applyPresentFields(data, saveSaleAgentDto, SALE_AGENT_OPTIONAL_FIELDS);
   }
-  // Pick any active account group. The linked ledger requires a non-nullable ledGroupId FK,
-  // but a sale agent has no account-group of its own, so any existing group satisfies it.
-  private async resolveAnyAccountGroupId(tx: SaleAgentWriteClient): Promise<string> {
+  // The agent's ledger sits under Sundry Creditors, as a purchase agent's does: his commission is owed to him.
+  private async ensureLedgerGroup(tx: SaleAgentWriteClient): Promise<string> {
     const group = await tx.accGroupMaster.findFirst({
-      where: { accGroupIsDeleted: false },
+      where: { accGroupId: SALE_AGENT_LEDGER_GROUP_ID, accGroupIsDeleted: false },
       select: { accGroupId: true },
     });
     if (!group) {
@@ -560,13 +564,31 @@ export class SaleAgentService {
         [
           {
             field: 'request',
-            message: 'At least one account group must exist to provision the sale agent ledger',
+            message:
+              'The account group Sundry Creditors is missing, so the agent ledger cannot be made',
             code: SaleAgentErrorCode.NO_ACCOUNT_GROUP,
           },
         ],
       );
     }
     return group.accGroupId;
+  }
+  // The same two checks as the purchase agent's.
+  private checkTaxNumbers(dto: SaveSaleAgentDto): void {
+    const gstin = normalizeNullableString(dto.saGstin)?.toUpperCase();
+    if (gstin && !/^[0-9]{2}[A-Z0-9]{13}$/.test(gstin)) {
+      const message = 'GSTIN is 15 characters, starting with the 2-digit state code.';
+      throwSalesBadRequest<SaleAgentErrorDetail, SaleAgentErrorResponse>(message, [
+        { field: 'saGstin', message, code: SaleAgentErrorCode.GSTIN_INVALID },
+      ]);
+    }
+    const pan = normalizeNullableString(dto.saPanNo)?.toUpperCase();
+    if (pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+      const message = 'PAN is 10 characters: 5 letters, 4 digits, a letter.';
+      throwSalesBadRequest<SaleAgentErrorDetail, SaleAgentErrorResponse>(message, [
+        { field: 'saPanNo', message, code: SaleAgentErrorCode.PAN_INVALID },
+      ]);
+    }
   }
   // Build the linked-ledger DTO from the sale-agent payload: the required identity fields
   // (group, name, company, branch) plus any mirrored optional fields present on the request.

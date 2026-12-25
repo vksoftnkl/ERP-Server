@@ -13,6 +13,7 @@ exports.PurchaseSettingsQueryDto = exports.PurchaseItemPriceRowsQueryDto = expor
 const swagger_1 = require("@nestjs/swagger");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const bill_read_learn_1 = require("../../bill-read/bill-read.learn");
 class PurchaseAllocDto {
     godownId;
     bucket;
@@ -327,6 +328,9 @@ class PurchaseInvoiceLineDto {
     receivedQty;
     damagedQty;
     freeQty;
+    billedCount;
+    receivedCount;
+    damagedCount;
     rate;
     discPct;
     discPerQty;
@@ -350,6 +354,8 @@ class PurchaseInvoiceLineDto {
     markupDPct;
     minPrice;
     remarks;
+    srcQty;
+    srcRate;
     allocs;
     priceRows;
 }
@@ -443,6 +449,27 @@ __decorate([
     (0, class_validator_1.Min)(0),
     __metadata("design:type", Number)
 ], PurchaseInvoiceLineDto.prototype, "freeQty", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'Meat shop step 2: birds on the supplier\'s bill. Read only for an item ticked Count with weight on a direct line (needed to Post).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Object)
+], PurchaseInvoiceLineDto.prototype, "billedCount", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'Birds that arrived alive. Defaults to billedCount − damagedCount.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Object)
+], PurchaseInvoiceLineDto.prototype, "receivedCount", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'Birds that arrived dead (their kg = damagedQty); Post writes them off.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Object)
+], PurchaseInvoiceLineDto.prototype, "damagedCount", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)(),
     (0, class_validator_1.IsNumber)(),
@@ -583,6 +610,18 @@ __decorate([
     (0, class_validator_1.MaxLength)(250),
     __metadata("design:type", String)
 ], PurchaseInvoiceLineDto.prototype, "remarks", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'The PO / GRN qty the line was brought in with. Accepted so a screen can send back what it holds; the server works its own for a GRN / PO line (pii_src_qty) and keeps none for a direct line.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    __metadata("design:type", Object)
+], PurchaseInvoiceLineDto.prototype, "srcQty", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'The PO / GRN rate — as srcQty (pii_src_rate).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNumber)(),
+    __metadata("design:type", Object)
+], PurchaseInvoiceLineDto.prototype, "srcRate", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({ type: [PurchaseAllocDto] }),
     (0, class_validator_1.IsOptional)(),
@@ -757,6 +796,7 @@ class PurchaseInvoiceHeaderDto {
     overrideReason;
     post;
     gstBill;
+    receivedById;
 }
 exports.PurchaseInvoiceHeaderDto = PurchaseInvoiceHeaderDto;
 __decorate([
@@ -928,10 +968,17 @@ __decorate([
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], PurchaseInvoiceHeaderDto.prototype, "gstBill", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: String, nullable: true, description: 'Received by — an employee (public.employee_master.emp_id), else 422 PUR_RECEIVED_BY_NOT_FOUND. Omitted on a re-save = the saved one is kept; null = cleared.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", Object)
+], PurchaseInvoiceHeaderDto.prototype, "receivedById", void 0);
 class SavePurchaseInvoiceDto {
     header;
     lines;
     charges;
+    billRead;
 }
 exports.SavePurchaseInvoiceDto = SavePurchaseInvoiceDto;
 __decorate([
@@ -956,6 +1003,13 @@ __decorate([
     (0, class_transformer_1.Type)(() => PurchaseChargeDto),
     __metadata("design:type", Array)
 ], SavePurchaseInvoiceDto.prototype, "charges", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: bill_read_learn_1.BillReadPostDto, description: 'Read bill: this bill was filled from a file. Acted on only when the bill is POSTED by this call, after the post has committed: the printed names are learned for the items the posted lines carry, and one log row is written. It never changes, stops or rolls back the bill; without it the call behaves exactly as before. On a draft save (header.post false) it is checked and dropped: send it again with the post.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.ValidateNested)(),
+    (0, class_transformer_1.Type)(() => bill_read_learn_1.BillReadPostDto),
+    __metadata("design:type", bill_read_learn_1.BillReadPostDto)
+], SavePurchaseInvoiceDto.prototype, "billRead", void 0);
 class GetPurchaseInvoiceQueryDto {
     piId;
     accYear;
@@ -977,6 +1031,7 @@ class PostPurchaseInvoiceDto {
     accYear;
     overrideWarnings;
     overrideReason;
+    billRead;
 }
 exports.PostPurchaseInvoiceDto = PostPurchaseInvoiceDto;
 __decorate([
@@ -1003,6 +1058,13 @@ __decorate([
     (0, class_validator_1.MaxLength)(250),
     __metadata("design:type", String)
 ], PostPurchaseInvoiceDto.prototype, "overrideReason", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: bill_read_learn_1.BillReadPostDto, description: 'Read bill: this bill was filled from a file. Acted on only when the bill is POSTED by this call, after the post has committed: the printed names are learned for the items the posted lines carry, and one log row is written. It never changes, stops or rolls back the bill; without it the call behaves exactly as before.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.ValidateNested)(),
+    (0, class_transformer_1.Type)(() => bill_read_learn_1.BillReadPostDto),
+    __metadata("design:type", bill_read_learn_1.BillReadPostDto)
+], PostPurchaseInvoiceDto.prototype, "billRead", void 0);
 class CancelPurchaseInvoiceDto {
     piId;
     accYear;

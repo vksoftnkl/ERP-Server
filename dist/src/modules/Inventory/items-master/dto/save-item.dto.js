@@ -15,6 +15,7 @@ const class_validator_1 = require("class-validator");
 const swagger_1 = require("@nestjs/swagger");
 const dtoDecorators_1 = require("../../../../common/dto/dtoDecorators");
 const item_recipe_error_codes_1 = require("../../item-recipe/item-recipe-error-codes");
+const ITEM_COUNT_KG_MAX = 999999.999;
 const toUuidArray = (value) => {
     if (value === undefined) {
         return undefined;
@@ -102,6 +103,10 @@ class SaveItemDto {
     item_is_scrap;
     item_scrap_rate;
     item_scrap_of_item_id;
+    item_count_with_weight;
+    item_count_unit_id;
+    item_count_min_kg;
+    item_count_max_kg;
     item_allow_loyalty;
     item_allow_promo;
     item_has_offer;
@@ -448,6 +453,47 @@ __decorate([
     (0, dtoDecorators_1.NullableUuid)(),
     __metadata("design:type", Object)
 ], SaveItemDto.prototype, "item_scrap_of_item_id", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        default: false,
+        description: 'Count with weight: the item is entered by count AND by kg (live birds). Not sent on an ' +
+            'edit = kept. Sent false: item_count_unit_id and both kg limits are stored null, whatever was sent.',
+    }),
+    (0, dtoDecorators_1.OptionalNotNullBoolean)(),
+    __metadata("design:type", Boolean)
+], SaveItemDto.prototype, "item_count_with_weight", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        format: 'uuid',
+        nullable: true,
+        description: 'The unit of the count (a unit of the Units master, for example Birds). Needed while ' +
+            'item_count_with_weight is true (422 ITEM_COUNT_UNIT_REQUIRED).',
+    }),
+    (0, dtoDecorators_1.NullableUuid)(),
+    __metadata("design:type", Object)
+], SaveItemDto.prototype, "item_count_unit_id", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        nullable: true,
+        maximum: ITEM_COUNT_KG_MAX,
+        description: 'Kg per 1 count unit, "from" (3 decimals). null = no check on that side. Above 0 ' +
+            '(422 ITEM_COUNT_KG_INVALID).',
+    }),
+    (0, dtoDecorators_1.NullableNumber)(),
+    (0, class_validator_1.Max)(ITEM_COUNT_KG_MAX),
+    __metadata("design:type", Object)
+], SaveItemDto.prototype, "item_count_min_kg", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        nullable: true,
+        maximum: ITEM_COUNT_KG_MAX,
+        description: 'Kg per 1 count unit, "to" (3 decimals). null = no check on that side. Above 0 and more ' +
+            'than item_count_min_kg when both are given (422 ITEM_COUNT_KG_INVALID).',
+    }),
+    (0, dtoDecorators_1.NullableNumber)(),
+    (0, class_validator_1.Max)(ITEM_COUNT_KG_MAX),
+    __metadata("design:type", Object)
+], SaveItemDto.prototype, "item_count_max_kg", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({ default: false }),
     (0, dtoDecorators_1.OptionalNotNullBoolean)(),

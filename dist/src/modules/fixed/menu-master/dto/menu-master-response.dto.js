@@ -53,6 +53,7 @@ class MenuMasterUserPermissionsDto {
     canAmend;
     canOverride;
     canRetender;
+    canReadBill;
     isVisible;
     isFavourite;
     isPinned;
@@ -103,6 +104,10 @@ __decorate([
     (0, swagger_1.ApiProperty)({ example: false }),
     __metadata("design:type", Boolean)
 ], MenuMasterUserPermissionsDto.prototype, "canRetender", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: false, description: 'May use Read bill on Purchase Entry (menu_verbs READ_BILL).' }),
+    __metadata("design:type", Boolean)
+], MenuMasterUserPermissionsDto.prototype, "canReadBill", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ example: true }),
     __metadata("design:type", Boolean)

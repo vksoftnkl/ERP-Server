@@ -4,7 +4,7 @@ export type BillPdcSource = Pick<SaleBill, 'sbId' | 'sbCompanyId' | 'sbBranchId'
 export declare function syncBillPdcRegister(tx: Prisma.TransactionClient, bill: BillPdcSource, voucher: {
     voucherId: string;
     accYear: string;
-}, actor: string, now: Date, opts?: {
+} | null, actor: string, now: Date, opts?: {
     keepStoredVoucher?: boolean;
     details?: Record<string, PdcChequeDetail | null>;
 }): Promise<string[]>;

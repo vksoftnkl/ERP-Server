@@ -119,6 +119,14 @@ let VoucherPostingService = class VoucherPostingService {
          AND av_is_deleted = false`;
         return true;
     }
+    async dropRetired(tx, voucherId, accYear, actor = 'SYSTEM') {
+        await tx.$executeRaw `
+      UPDATE accounts.acc_voucher_header
+         SET avh_is_deleted = true, avh_modified_on = now(), avh_modified_by = ${actor}
+       WHERE avh_voucher_id = ${voucherId}::uuid
+         AND avh_acc_year   = ${accYear}::char(9)
+         AND avh_voucher_status = 'DRAFT'`;
+    }
     async restateLegs(tx, doc, legs, ledgerByLeg, voucherId) {
         const accYear = doc.header.accYear;
         const [kept] = await tx.$queryRaw `
@@ -289,7 +297,11 @@ let VoucherPostingService = class VoucherPostingService {
             createdBy: doc.header.createdBy ?? 'SYSTEM',
             bankTender: doc.money?.bankTender ?? null,
             docLabel: describe(doc.header),
-        }, legs.map((leg, i) => ({ ledgerId: ledgerByLeg[i] ?? '', drCr: leg.drCr, amount: Math.abs(leg.amount) })));
+        }, legs.map((leg, i) => ({
+            ledgerId: ledgerByLeg[i] ?? '',
+            drCr: leg.drCr,
+            amount: Math.abs(leg.amount),
+        })));
     }
     async reverseLegs(tx, voucherId, accYear, reason, actor = 'SYSTEM') {
         const [original] = await tx.$queryRaw `

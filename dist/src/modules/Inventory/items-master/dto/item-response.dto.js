@@ -62,6 +62,10 @@ class ItemPayloadDto {
     item_is_scrap;
     item_scrap_rate;
     item_scrap_of_item_id;
+    item_count_with_weight;
+    item_count_unit_id;
+    item_count_min_kg;
+    item_count_max_kg;
     item_allow_loyalty;
     item_allow_promo;
     item_has_offer;
@@ -102,6 +106,7 @@ class ItemPayloadDto {
     item_default_tax_name;
     item_barcode_sticker_name;
     item_scrap_of_item_name;
+    item_count_unit_name;
     item_units_in_use;
 }
 exports.ItemPayloadDto = ItemPayloadDto;
@@ -296,6 +301,22 @@ __decorate([
     (0, swagger_1.ApiProperty)({ nullable: true, type: String, format: 'uuid' }),
     __metadata("design:type", Object)
 ], ItemPayloadDto.prototype, "item_scrap_of_item_id", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'Count with weight: entered by count AND by kg (live birds).' }),
+    __metadata("design:type", Boolean)
+], ItemPayloadDto.prototype, "item_count_with_weight", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ nullable: true, type: String, format: 'uuid', description: 'The unit of the count; null while not ticked.' }),
+    __metadata("design:type", Object)
+], ItemPayloadDto.prototype, "item_count_unit_id", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ nullable: true, type: Number, description: 'Kg per 1 count unit, "from"; null = no limit.' }),
+    __metadata("design:type", Object)
+], ItemPayloadDto.prototype, "item_count_min_kg", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ nullable: true, type: Number, description: 'Kg per 1 count unit, "to"; null = no limit.' }),
+    __metadata("design:type", Object)
+], ItemPayloadDto.prototype, "item_count_max_kg", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)(),
     __metadata("design:type", Boolean)
@@ -514,6 +535,14 @@ __decorate([
     }),
     __metadata("design:type", Object)
 ], ItemPayloadDto.prototype, "item_scrap_of_item_name", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        type: String,
+        nullable: true,
+        description: 'Meat shop step 1: the unit name of item_count_unit_id (GET /items/get; the save answer does not resolve names).',
+    }),
+    __metadata("design:type", Object)
+], ItemPayloadDto.prototype, "item_count_unit_name", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         type: Boolean,

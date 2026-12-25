@@ -2,7 +2,7 @@
 -- Real Indian GST HSN codes (goods) and SAC codes (services).
 -- Rates follow the GST 2.0 structure effective 22-Sep-2025 (56th GST Council):
 --   slabs 0% / 5% / 18% / 40%, 3% on precious-metal jewellery.
--- Idempotent: rows already present (same hsn_code + hsn_name) are skipped.
+-- Idempotent: a code already present is skipped, whatever its description (the shop may word one its own way in HSN Codes).
 -- Run: psql "$DATABASE_URL" -f prisma/seed/Hsn_Master.sql
 
 INSERT INTO fixed.hsn_master
@@ -129,5 +129,5 @@ FROM (VALUES
 ) AS v(hsn_code, hsn_name, hsn_description, hsn_is_service, hsn_uqc, hsn_is_active, hsn_rate_of_tax)
 WHERE NOT EXISTS (
     SELECT 1 FROM fixed.hsn_master m
-    WHERE m.hsn_code = v.hsn_code AND m.hsn_name = v.hsn_name
+    WHERE m.hsn_code = v.hsn_code
 );

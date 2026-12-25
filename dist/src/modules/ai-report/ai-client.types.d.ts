@@ -4,6 +4,8 @@ import type { FollowUpStep } from './ai-prompt';
 import type { AiEffort } from './ai-report.constants';
 export interface AiAskRequest {
     question: string;
+    todayIso: string;
+    branchNames: readonly string[];
     turn: string;
     attempt: 1 | 2;
     followUps: readonly FollowUpStep[];
@@ -21,7 +23,7 @@ export interface AiAskResult {
     stopReason: string;
 }
 export interface AiClient {
-    readonly kind: 'CLAUDE' | 'FAKE';
+    readonly kind: 'CLAUDE' | 'OLLAMA' | 'FAKE';
     isConfigured(): boolean;
     ask(req: AiAskRequest): Promise<AiAskResult>;
     probe(model: string, signal?: AbortSignal): Promise<void>;

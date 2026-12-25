@@ -43,6 +43,23 @@ let AppSettingValueService = class AppSettingValueService {
             for (const [index, saveDto] of saveDtos.entries()) {
                 payloads.push(await this.saveOne(tx, saveDto, index));
             }
+            const shiftTargets = new Map();
+            for (const [index, payload] of payloads.entries()) {
+                if ((0, app_settings_validation_1.isShiftStartKey)(payload.asvSettingKey)) {
+                    const target = {
+                        scope: payload.asvScope,
+                        companyId: payload.asvCompanyId,
+                        branchId: payload.asvBranchId,
+                    };
+                    shiftTargets.set(`${target.scope}:${target.companyId ?? target.branchId ?? ''}`, {
+                        target,
+                        index,
+                    });
+                }
+            }
+            for (const { target, index } of shiftTargets.values()) {
+                await this.ensureShiftOrder(tx, target, this.fieldPath(index, 'asvValue'));
+            }
             return payloads;
         }, APP_SETTING_VALUE_TRANSACTION_OPTIONS);
     }
@@ -87,6 +104,13 @@ let AppSettingValueService = class AppSettingValueService {
                 actor,
                 notes: `Override reset to the ${existing.asvScope} layer above`,
             });
+            if ((0, app_settings_validation_1.isShiftStartKey)(existing.asvSettingKey)) {
+                await this.ensureShiftOrder(tx, {
+                    scope: existing.asvScope,
+                    companyId: existing.asvCompanyId,
+                    branchId: existing.asvBranchId,
+                }, 'asvId');
+            }
             return { asvId, asvSettingKey: existing.asvSettingKey, deleted: true };
         });
     }
@@ -344,6 +368,90 @@ let AppSettingValueService = class AppSettingValueService {
         if (keyed.length > 0) {
             (0, module_service_utils_1.throwUnprocessable)('Invalid setting value', keyed);
         }
+        const time = (0, app_settings_validation_1.shiftTimeErrors)(def.asdKey, value, def.asdLabel, this.fieldPath(index, 'asvValue'));
+        if (time.length > 0) {
+            (0, module_service_utils_1.throwUnprocessable)('Invalid setting value', time);
+        }
+    }
+    async ensureShiftOrder(tx, target, field) {
+        for (const place of await this.shiftPlaces(tx, target)) {
+            const rows = await tx.$queryRaw `
+        SELECT e.out_asd_key AS "key", e.out_effective_value AS "value"
+          FROM public.fn_app_settings_effective(
+                 ${place.companyId}::uuid, ${place.branchId}::uuid, NULL::uuid, NULL::uuid) e
+         WHERE e.out_asd_key IN (${app_settings_validation_1.SHIFT1_START_KEY}, ${app_settings_validation_1.SHIFT2_START_KEY})`;
+            const shift1 = rows.find((row) => row.key === app_settings_validation_1.SHIFT1_START_KEY)?.value ?? null;
+            const shift2 = rows.find((row) => row.key === app_settings_validation_1.SHIFT2_START_KEY)?.value ?? null;
+            if ((0, app_settings_validation_1.shiftOrderOk)(shift1, shift2)) {
+                continue;
+            }
+            const where = place.name ? `${place.scope} ${place.name}` : 'every company';
+            (0, module_service_utils_1.throwUnprocessable)('Invalid setting value', [
+                {
+                    field,
+                    code: app_settings_error_codes_1.AppSettingsErrorCode.SHIFT_ORDER,
+                    message: `Shift 2 (${shift2}) must start after shift 1 (${shift1}) at ${where}: ` +
+                        `${app_settings_validation_1.SHIFT2_START_KEY} must be later than ${app_settings_validation_1.SHIFT1_START_KEY}.`,
+                    params: {
+                        shift1: shift1 ?? '',
+                        shift2: shift2 ?? '',
+                        scope: place.scope,
+                        name: place.name ?? '',
+                    },
+                },
+            ]);
+        }
+    }
+    async shiftPlaces(tx, target) {
+        if (target.scope === app_settings_api_types_1.AppSettingScope.BRANCH && target.branchId) {
+            return tx.$queryRaw `
+        SELECT 'BRANCH' AS "scope", b.br_comp_id AS "companyId", b.br_id AS "branchId",
+               b.br_name AS "name"
+          FROM public.branch_master b
+         WHERE b.br_id = ${target.branchId}::uuid`;
+        }
+        if (target.scope === app_settings_api_types_1.AppSettingScope.COMPANY && target.companyId) {
+            return tx.$queryRaw `
+        SELECT 'COMPANY' AS "scope", c.comp_id AS "companyId", NULL::uuid AS "branchId",
+               c.comp_name AS "name", 0 AS "seq"
+          FROM public.companys c
+         WHERE c.comp_id = ${target.companyId}::uuid
+        UNION ALL
+        SELECT 'BRANCH', b.br_comp_id, b.br_id, b.br_name, 1
+          FROM public.branch_master b
+         WHERE b.br_comp_id = ${target.companyId}::uuid
+           AND b.br_is_deleted = false
+           AND EXISTS (SELECT 1 FROM public.app_setting_value v
+                        WHERE v.asv_is_deleted = false
+                          AND v.asv_scope = 'BRANCH'
+                          AND v.asv_branch_id = b.br_id
+                          AND v.asv_setting_key IN (${app_settings_validation_1.SHIFT1_START_KEY}, ${app_settings_validation_1.SHIFT2_START_KEY}))
+         ORDER BY 5, 4`;
+        }
+        if (target.scope === app_settings_api_types_1.AppSettingScope.GLOBAL) {
+            return tx.$queryRaw `
+        SELECT 'GLOBAL' AS "scope", NULL::uuid AS "companyId", NULL::uuid AS "branchId",
+               NULL::text AS "name", 0 AS "seq"
+        UNION ALL
+        SELECT 'COMPANY', c.comp_id, NULL::uuid, c.comp_name::text, 1
+          FROM public.companys c
+         WHERE EXISTS (SELECT 1 FROM public.app_setting_value v
+                        WHERE v.asv_is_deleted = false
+                          AND v.asv_scope = 'COMPANY'
+                          AND v.asv_company_id = c.comp_id
+                          AND v.asv_setting_key IN (${app_settings_validation_1.SHIFT1_START_KEY}, ${app_settings_validation_1.SHIFT2_START_KEY}))
+        UNION ALL
+        SELECT 'BRANCH', b.br_comp_id, b.br_id, b.br_name::text, 2
+          FROM public.branch_master b
+         WHERE b.br_is_deleted = false
+           AND EXISTS (SELECT 1 FROM public.app_setting_value v
+                        WHERE v.asv_is_deleted = false
+                          AND v.asv_scope = 'BRANCH'
+                          AND v.asv_branch_id = b.br_id
+                          AND v.asv_setting_key IN (${app_settings_validation_1.SHIFT1_START_KEY}, ${app_settings_validation_1.SHIFT2_START_KEY}))
+         ORDER BY 5, 4`;
+        }
+        return [];
     }
     async ensureBulkGodown(tx, key, value, scope, branchId, index) {
         if (key !== app_settings_validation_1.BULK_GODOWN_SETTING_KEY || value === null || value.trim() === '') {

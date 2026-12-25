@@ -25,9 +25,12 @@ export class SaveSaleAgentDto {
   @NullableUuid()
   saBranchId?: string | null;
 
-  @ApiProperty({ format: 'uuid' })
-  @RequiredUuid()
-  saGroupId!: string;
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Left out: a new agent gets the group General, an update keeps his own.',
+  })
+  @OptionalUuid()
+  saGroupId?: string;
 
   @ApiPropertyOptional({ maxLength: 60, nullable: true })
   @NullableStringStrict(60)

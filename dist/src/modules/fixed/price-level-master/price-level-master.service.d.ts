@@ -12,5 +12,6 @@ export declare class PriceLevelMasterService {
         meta: PriceLevelMasterGetMeta;
     }>;
     update(updateDto: UpdatePriceLevelMasterDto): Promise<PriceLevelMasterPayload[]>;
+    private toItemPriceLevel;
     private toPayload;
 }

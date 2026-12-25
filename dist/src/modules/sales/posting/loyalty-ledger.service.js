@@ -902,7 +902,7 @@ let LoyaltyLedgerService = LoyaltyLedgerService_1 = class LoyaltyLedgerService {
             points > scheme.maxRedeemPoints) {
             (0, sales_errors_1.throwSalesRefused)(`At most ${scheme.maxRedeemPoints} points may be redeemed on one bill; ${points} were offered`, posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, 'loyaltyPoints');
         }
-        if (scheme.maxRedeemPerc !== null && scheme.maxRedeemPerc > 0) {
+        if (scheme.maxRedeemPerc !== null && scheme.maxRedeemPerc > 0 && scheme.maxRedeemPerc < 100) {
             const cap = round((billAmount * scheme.maxRedeemPerc) / 100, 2);
             if (expected > cap) {
                 (0, sales_errors_1.throwSalesRefused)(`Points may settle at most ${scheme.maxRedeemPerc}% of this bill (${cap}); ${expected} was offered`, posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, 'tenderAmount');
@@ -1197,6 +1197,8 @@ let LoyaltyLedgerService = LoyaltyLedgerService_1 = class LoyaltyLedgerService {
         const client = tx ?? this.prisma;
         const memberId = bill.memberId;
         const scheme = await this.resolveScheme(client, bill);
+        const spend = await this.resolveScheme(client, bill, { forRedeem: true });
+        const maxPerc = positiveOrNull(spend?.maxRedeemPerc);
         const earn = memberId
             ? await this.earn(client, bill, { memberId, scheme, dryRun: true })
             : null;
@@ -1204,18 +1206,18 @@ let LoyaltyLedgerService = LoyaltyLedgerService_1 = class LoyaltyLedgerService {
             memberId,
             balance: memberId ? await this.balance(memberId, client) : 0,
             redeemable: memberId ? await this.redeemable(memberId, bill.docDate, client) : 0,
-            rate: scheme?.redeemValuePerPoint ?? 0,
-            minPoints: scheme?.minRedeemPoints ?? 0,
-            maxPoints: scheme?.maxRedeemPoints ?? null,
-            maxRedeemAmount: scheme?.maxRedeemPerc != null && scheme.maxRedeemPerc > 0
-                ? round((bill.lines.reduce((s, l) => s + l.netAmt, 0) + bill.chargesAmt) *
-                    (scheme.maxRedeemPerc / 100), 2)
+            rate: spend?.redeemValuePerPoint ?? 0,
+            minPoints: spend?.minRedeemPoints ?? 0,
+            maxPoints: positiveOrNull(spend?.maxRedeemPoints),
+            maxRedeemPerc: maxPerc,
+            maxRedeemAmount: maxPerc !== null && maxPerc < 100
+                ? round((bill.lines.reduce((s, l) => s + l.netAmt, 0) + bill.chargesAmt) * (maxPerc / 100), 2)
                 : null,
-            multiple: scheme?.redeemMultiple ?? null,
+            multiple: spend?.redeemMultiple ?? null,
             earnPreview: earn?.points ?? 0,
-            schemeId: scheme?.lscId ?? null,
-            schemeName: scheme?.name ?? null,
-            allowPointRedeem: scheme?.allowPointRedeem ?? false,
+            schemeId: scheme?.lscId ?? spend?.lscId ?? null,
+            schemeName: scheme?.name ?? spend?.name ?? null,
+            allowPointRedeem: spend?.allowPointRedeem ?? false,
         };
     }
     async expiryRun(companyId, accYear, on = today(), createdBy = 'SYSTEM') {
@@ -1473,6 +1475,9 @@ exports.LoyaltyLedgerService = LoyaltyLedgerService = LoyaltyLedgerService_1 = _
     __metadata("design:paramtypes", [prisma_service_1.PrismaService])
 ], LoyaltyLedgerService);
 const WEEKDAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+function positiveOrNull(v) {
+    return v != null && v > 0 ? v : null;
+}
 function toScheme(r) {
     return {
         lscId: r.lsc_id,

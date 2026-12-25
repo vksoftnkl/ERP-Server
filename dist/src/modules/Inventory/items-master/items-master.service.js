@@ -27,6 +27,7 @@ const item_base_unit_helper_1 = require("../utils/item-base-unit.helper");
 const item_revision_1 = require("./item-revision");
 const item_unit_in_use_helper_1 = require("../utils/item-unit-in-use.helper");
 const item_hsn_check_service_1 = require("./item-hsn-check.service");
+const item_count_weight_1 = require("./item-count-weight");
 const item_recipe_service_1 = require("../item-recipe/item-recipe.service");
 const item_recipe_error_codes_1 = require("../item-recipe/item-recipe-error-codes");
 const item_made_from_fields_1 = require("../item-recipe/item-made-from.fields");
@@ -79,6 +80,11 @@ const ITEM_FOREIGN_KEYS = {
         field: 'item_scrap_of_item_id',
         what: 'item',
         code: item_error_codes_1.ItemErrorCode.UNKNOWN_REFERENCE,
+    },
+    fk_item_count_unit: {
+        field: 'item_count_unit_id',
+        what: 'unit',
+        code: item_error_codes_1.ItemErrorCode.UNKNOWN_UNIT,
     },
 };
 exports.ITEM_DELETE_REFERENCES = [
@@ -303,7 +309,7 @@ let ItemsMasterService = class ItemsMasterService {
         const conversionUnitId = (iucId) => iucId ? (unitIdByConversionId.get(iucId) ?? null) : null;
         const companyIds = collect(item.item_company_id, ...prices.map((r) => r.ipm_company_id));
         const branchIds = collect(item.item_branch_id, ...prices.map((r) => r.ipm_branch_id), ...reorders.map((r) => r.ir_branch_id));
-        const unitIds = collect(item.item_base_unit_id, ...unit_conversions.flatMap((r) => [r.iuc_unit_id, r.iuc_base_unit_id]), ...prices.map((r) => conversionUnitId(r.ipm_uc_unit_id)), ...ean_codes.map((r) => conversionUnitId(r.ean_unit_id)), ...reorders.map((r) => conversionUnitId(r.ir_unit_id)));
+        const unitIds = collect(item.item_base_unit_id, item.item_count_unit_id, ...unit_conversions.flatMap((r) => [r.iuc_unit_id, r.iuc_base_unit_id]), ...prices.map((r) => conversionUnitId(r.ipm_uc_unit_id)), ...ean_codes.map((r) => conversionUnitId(r.ean_unit_id)), ...reorders.map((r) => conversionUnitId(r.ir_unit_id)));
         const godownIds = collect(...prices.map((r) => r.ipm_godown_id), ...reorders.map((r) => r.ir_godown_id));
         const groupIds = collect(item.item_group_id);
         const categoryIds = collect(item.item_category_id);
@@ -434,6 +440,7 @@ let ItemsMasterService = class ItemsMasterService {
                 item_default_tax_name: nameOf(taxName, item.item_default_tax_id),
                 item_barcode_sticker_name: nameOf(stickerDesignName, item.item_barcode_sticker_id),
                 item_scrap_of_item_name: nameOf(scrapOfName, item.item_scrap_of_item_id),
+                item_count_unit_name: nameOf(unitName, item.item_count_unit_id),
             },
             unit_conversions: unit_conversions.map((r) => ({
                 ...r,
@@ -820,10 +827,12 @@ let ItemsMasterService = class ItemsMasterService {
             scrapRate: saveItemDto.item_scrap_rate,
             scrapOfItemId: saveItemDto.item_scrap_of_item_id,
         });
+        const countFields = (0, item_count_weight_1.resolveItemCountFields)(saveItemDto, null);
+        this.applyCountFields(data, countFields);
         const create = async (client) => {
             await this.assertBranchOfCompany(client, companyId, saveItemDto.item_branch_id ?? null);
             await this.inheritClassDefaults(client, data, saveItemDto);
-            await this.assertReferencesLive(client, saveItemDto, null);
+            await this.assertReferencesLive(client, saveItemDto, null, countFields);
             await this.assertStickerDesign(client, saveItemDto, null, companyId);
             await this.assertUniqueKeys(client, null, {
                 companyId,
@@ -996,7 +1005,9 @@ let ItemsMasterService = class ItemsMasterService {
                     ? saveItemDto.item_scrap_of_item_id
                     : existing.itemScrapOfItemId,
             });
-            await this.assertReferencesLive(client, saveItemDto, existing);
+            const countFields = (0, item_count_weight_1.resolveItemCountFields)(saveItemDto, existing);
+            this.applyCountFields(data, countFields);
+            await this.assertReferencesLive(client, saveItemDto, existing, countFields);
             await this.assertStickerDesign(client, saveItemDto, existing, saveItemDto.item_company_id !== undefined
                 ? (saveItemDto.item_company_id ?? null)
                 : existing.itemCompanyId);
@@ -1123,7 +1134,7 @@ let ItemsMasterService = class ItemsMasterService {
                     "shares them with every company's items.",
         })));
     }
-    async assertReferencesLive(client, dto, existing) {
+    async assertReferencesLive(client, dto, existing, countFields = null) {
         const checks = [
             {
                 field: 'item_group_id',
@@ -1157,6 +1168,20 @@ let ItemsMasterService = class ItemsMasterService {
                 field: 'item_base_unit_id',
                 value: dto.item_base_unit_id,
                 stored: existing?.itemBaseUnitId,
+                unknown: item_error_codes_1.ItemErrorCode.UNKNOWN_UNIT,
+                what: 'unit',
+                load: async (id) => {
+                    const row = await client.unit.findUnique({
+                        where: { unit_id: id },
+                        select: { unit_is_deleted: true, unit_is_active: true },
+                    });
+                    return row && { deleted: row.unit_is_deleted, active: row.unit_is_active };
+                },
+            },
+            {
+                field: 'item_count_unit_id',
+                value: countFields?.itemCountUnitId,
+                stored: existing?.itemCountUnitId,
                 unknown: item_error_codes_1.ItemErrorCode.UNKNOWN_UNIT,
                 what: 'unit',
                 load: async (id) => {
@@ -1367,6 +1392,15 @@ let ItemsMasterService = class ItemsMasterService {
             include: TRACK_PRESET_INCLUDE,
         });
         return this.toPayload(updated);
+    }
+    applyCountFields(data, countFields) {
+        if (!countFields) {
+            return;
+        }
+        data.itemCountWithWeight = countFields.itemCountWithWeight;
+        data.itemCountUnitId = countFields.itemCountUnitId;
+        data.itemCountMinKg = countFields.itemCountMinKg;
+        data.itemCountMaxKg = countFields.itemCountMaxKg;
     }
     applyOptionalFields(data, saveItemDto) {
         if ((0, module_service_utils_2.hasOwnProperty)(saveItemDto, 'item_branch_id')) {
@@ -1618,6 +1652,10 @@ let ItemsMasterService = class ItemsMasterService {
             item_min_shelf_life_pct: record.itemMinShelfLifePct == null ? null : (0, module_service_utils_1.toNumber)(record.itemMinShelfLifePct),
             item_itc_class: record.itemItcClass ?? null,
             item_shortage_pct: record.itemShortagePct == null ? null : (0, module_service_utils_1.toNumber)(record.itemShortagePct),
+            item_count_with_weight: record.itemCountWithWeight,
+            item_count_unit_id: record.itemCountUnitId ?? null,
+            item_count_min_kg: record.itemCountMinKg == null ? null : (0, module_service_utils_1.toNumber)(record.itemCountMinKg),
+            item_count_max_kg: record.itemCountMaxKg == null ? null : (0, module_service_utils_1.toNumber)(record.itemCountMaxKg),
             item_allow_po: record.itemAllowPo,
             item_allow_so: record.itemAllowSo,
             item_allow_neg_stock: record.itemAllowNegStock,
@@ -1682,6 +1720,16 @@ let ItemsMasterService = class ItemsMasterService {
                     field: 'item_track_preset_id',
                     code: item_error_codes_1.ItemErrorCode.TRACK_POLICY_CLASH,
                     message: "The item's stock track policy overlaps another live policy for the same item and scope. Reload the item and save again.",
+                },
+            ]);
+        }
+        const countCheck = item_count_weight_1.ITEM_COUNT_CHECKS[(0, module_service_utils_2.violatedCheckOf)(error) ?? ''];
+        if (countCheck) {
+            (0, module_service_utils_2.throwUnprocessable)('Count with weight check', [
+                {
+                    field: countCheck.field,
+                    code: countCheck.code,
+                    message: 'The count with weight fields of the item do not agree. Reload the item and save again.',
                 },
             ]);
         }

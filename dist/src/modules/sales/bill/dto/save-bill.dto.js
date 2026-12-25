@@ -780,7 +780,7 @@ __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         nullable: true,
         example: 'fixed',
-        description: 'How the freight charge is computed (snapshot of the charge master method), stored lower case',
+        description: 'Ignored — server-owned (Sales Bill R3): the company setting sales.freight_calc_type, stamped at the first save',
     }),
     (0, dtoDecorators_1.NullableLowerMaxString)(12),
     __metadata("design:type", Object)
@@ -789,7 +789,7 @@ __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         nullable: true,
         example: 'fixed',
-        description: 'How the loading charge is computed (snapshot of the charge master method), stored lower case',
+        description: 'Ignored — server-owned (Sales Bill R3): the company setting sales.loading_calc_type, stamped at the first save',
     }),
     (0, dtoDecorators_1.NullableLowerMaxString)(12),
     __metadata("design:type", Object)

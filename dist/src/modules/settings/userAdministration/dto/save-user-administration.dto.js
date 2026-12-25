@@ -28,6 +28,7 @@ class SaveUserMenuDto {
     umCanAmend;
     umCanOverride;
     umCanRetender;
+    umCanReadBill;
     umVisibility;
     umIsFavourite;
     umIsPinned;
@@ -107,6 +108,15 @@ __decorate([
     (0, dtoDecorators_1.OptionalBoolean)(),
     __metadata("design:type", Boolean)
 ], SaveUserMenuDto.prototype, "umCanRetender", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        description: 'May use Read bill (fill a Purchase Entry from a PDF or a picture). Purchase Entry only ' +
+            '(menu_verbs READ_BILL). Unlike the other flags, OMITTED = keep the stored value: a desktop ' +
+            'older than this right does not send it and must not clear it. Send false to revoke.',
+    }),
+    (0, dtoDecorators_1.OptionalBoolean)(),
+    __metadata("design:type", Boolean)
+], SaveUserMenuDto.prototype, "umCanReadBill", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)(),
     (0, dtoDecorators_1.OptionalBoolean)(),

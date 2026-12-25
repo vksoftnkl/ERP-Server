@@ -29,6 +29,7 @@ const audit_log_service_1 = require("../../audit-log/audit-log.service");
 const txn_status_log_helper_1 = require("../../../common/txn-status-log/txn-status-log.helper");
 const temp_credit_status_1 = require("../../../common/txn-status-log/temp-credit-status");
 const sale_order_service_1 = require("../sale-order/sale-order.service");
+const order_line_source_1 = require("../sale-order/order-line-source");
 const charge_carry_service_1 = require("../posting/charge-carry.service");
 const dc_fulfilment_service_1 = require("../posting/dc-fulfilment.service");
 const doc_register_service_1 = require("../../../common/posting/doc-register.service");
@@ -46,10 +47,14 @@ const transport_band_service_1 = require("../posting/transport-band.service");
 const dc_common_1 = require("../delivery-challan/dc-common");
 const sales_guards_1 = require("../posting/sales.guards");
 const sales_errors_1 = require("../posting/sales.errors");
+const bill_carried_rows_1 = require("./bill-carried-rows");
 const bill_line_godown_rule_1 = require("./bill-line-godown.rule");
 const bill_line_sale_item_rule_1 = require("./bill-line-sale-item.rule");
 const posting_types_1 = require("../posting/types/posting.types");
 const sales_doc_utils_1 = require("../posting/sales-doc.utils");
+const bill_auto_charges_1 = require("./bill-auto-charges");
+const bill_auto_charges_reader_1 = require("./bill-auto-charges.reader");
+const bill_auto_charges_service_1 = require("./bill-auto-charges.service");
 const bill_service_1 = require("./bill.service");
 const books_reconcile_guard_1 = require("../../accountsModule/reconcile/books-reconcile.guard");
 const bill_cheque_details_1 = require("./bill-cheque-details");
@@ -84,8 +89,9 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
     config;
     deliveryStatus;
     deliveryPending;
+    autoCharges;
     logger = new common_1.Logger(BillLifecycleService_1.name);
-    constructor(prisma, bills, salesContext, statutory, legs, register, stock, reservations, loyalty, promo, chargeCarry, dcFulfilment, saleOrders, transportBand, docBlocks, gst, audit, till, config, deliveryStatus, deliveryPending) {
+    constructor(prisma, bills, salesContext, statutory, legs, register, stock, reservations, loyalty, promo, chargeCarry, dcFulfilment, saleOrders, transportBand, docBlocks, gst, audit, till, config, deliveryStatus, deliveryPending, autoCharges) {
         this.prisma = prisma;
         this.bills = bills;
         this.salesContext = salesContext;
@@ -107,6 +113,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
         this.config = config;
         this.deliveryStatus = deliveryStatus;
         this.deliveryPending = deliveryPending;
+        this.autoCharges = autoCharges;
     }
     async validate(dto) {
         const ctx = await this.salesContext.resolve({ companyId: dto.sbCompanyId, branchId: dto.sbBranchId, deviceId: dto.sbDeviceId }, sales_doc_utils_1.SALES_MENU_ID.SALE_BILL);
@@ -126,8 +133,13 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
         }
         await this.prisma.$transaction(async (tx) => {
             guard.refusals.push(...(await (0, bill_voucher_type_helper_1.billTypeRefusals)(tx, (companyId, branchId, deviceId, keys) => this.salesContext.values(companyId, branchId, deviceId, keys), dto, { offlineSite: (0, offline_site_1.isOfflineSite)(this.config) })));
-            await this.runGuards(tx, snap, ctx, guard, { adjustments: dto.adjustments });
+            const posted = await this.postedBillOf(tx, dto);
+            await this.runGuards(tx, snap, ctx, guard, { adjustments: dto.adjustments, ...posted });
+            guard.refusals.push(...(await this.bills.carriedRowsDryRun(tx, dto, chargeTypes, ctx.rights.override
+                ? undefined
+                : (client, rows, opts) => this.chargeCarry.overCarried(client, rows, opts))));
             guard.refusals.push(...(await this.bills.rateDiscountDryRun(tx, dto, chargeTypes)));
+            guard.refusals.push(...(await this.autoCharges.dryRun(tx, dto)));
             await this.oldPendingDeliveryWarning(tx, dto, guard);
         });
         const proposals = await this.proposals(snap, ctx);
@@ -138,6 +150,26 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             rights: ctx.rights,
             proposals,
         };
+    }
+    async postedBillOf(tx, dto) {
+        const bill = dto.sbId
+            ? await tx.saleBill.findFirst({
+                where: {
+                    sbId: dto.sbId,
+                    sbCompanyId: dto.sbCompanyId,
+                    sbBranchId: dto.sbBranchId,
+                    sbStatus: bill_api_types_1.BILL_STATUS_POSTED,
+                    sbIsDeleted: false,
+                },
+            })
+            : null;
+        if (!bill) {
+            return {};
+        }
+        const priorItems = await tx.saleBillItem.findMany({
+            where: { sbiBillId: bill.sbId, sbiAccYear: bill.sbAccYear, sbiIsDeleted: false },
+        });
+        return { priorItems, priorCustId: bill.sbCustId ?? null, stillPosted: true };
     }
     async post(dto) {
         let posted = null;
@@ -221,7 +253,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             sbAccYear: saved.sbAccYear,
         };
         const bill = await this.bills.lockHeader(tx, keys);
-        const posted = await this.postDraftInTx(tx, bill, { overrides, adjustments: saveDto.adjustments }, now);
+        const posted = await this.postDraftInTx(tx, bill, { overrides, adjustments: saveDto.adjustments, chargesChecked: true }, now);
         return { keys, posted };
     }
     afterSaveAndPost(done) {
@@ -260,6 +292,9 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             throwOnRefusal: false,
         });
         await this.runGuards(tx, snap, ctx, guard, { adjustments: opts.adjustments });
+        if (bill.sbChargesStamped && !opts.chargesChecked) {
+            guard.refusals.push(...(await this.autoCharges.postRefusals(tx, bill)));
+        }
         if (guard.refusals.length > 0) {
             (0, sales_errors_1.throwSalesRefusals)('Bill cannot be posted', guard.refusals);
         }
@@ -336,7 +371,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
         const items = await tx.saleBillItem.findMany({
             where: { sbiBillId: bill.sbId, sbiAccYear: bill.sbAccYear, sbiIsDeleted: false },
         });
-        await lockBillOrders(tx, [bill], items);
+        await lockBillOrders(tx, [bill], [items]);
         const reversal = await this.unwind(tx, bill, items, ctx, reason, now);
         const cancelled = await tx.saleBill.update({
             where: { sbId_sbAccYear: { sbId: bill.sbId, sbAccYear: bill.sbAccYear } },
@@ -438,7 +473,8 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             });
             const before = await this.bills.getById(bill.sbId, bill.sbCompanyId, bill.sbBranchId, bill.sbAccYear);
             await (0, source_lines_1.resolveSourceLines)(tx, dto.items, source_lines_1.BILL_SOURCE_KEYS, ['SALES_ORDER', 'DELIVERY_CHALLAN']);
-            await lockBillOrders(tx, [bill, dto], [...priorItems, ...(dto.items ?? [])]);
+            await lockBillOrders(tx, [bill, dto], [priorItems, dto.items ?? priorItems]);
+            const heldCarry = (0, bill_carried_rows_1.heldBeforeOf)(await (0, bill_carried_rows_1.readBillCarriedRows)(tx, bill.sbId));
             const { restateVoucherId } = await this.unwind(tx, bill, priorItems, ctx, `Amended: ${dto.editRemark}`, now, 'amend');
             const draft = await tx.saleBill.update({
                 where: { sbId_sbAccYear: { sbId: bill.sbId, sbAccYear: bill.sbAccYear } },
@@ -480,6 +516,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             void _p;
             const { updated, items } = await this.bills.applySaveInTx(tx, draft, saveDto, ctx.actor, now, {
                 notes: `Bill amended (revision ${bill.sbRevisionNo} → ${bill.sbRevisionNo + 1}): ${dto.editRemark}`,
+                amend: true,
             });
             const parts = await this.bills.loadParts(tx, updated);
             const snap = (0, bill_snapshot_1.snapshotFromRows)(updated, items, parts.charges, parts.tenders);
@@ -488,7 +525,11 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
                 canOverride: ctx.rights.override,
                 throwOnRefusal: false,
             });
-            await this.runGuards(tx, snap, ctx, guard, { adjustments: dto.adjustments, priorItems });
+            await this.runGuards(tx, snap, ctx, guard, {
+                adjustments: dto.adjustments,
+                priorItems,
+                priorCustId: bill.sbCustId ?? null,
+            });
             if (guard.refusals.length > 0) {
                 (0, sales_errors_1.throwSalesRefusals)('Bill cannot be amended', guard.refusals);
             }
@@ -499,6 +540,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
                 revisionNo: bill.sbRevisionNo + 1,
                 restateVoucherId,
                 priorItems,
+                heldCarry,
             });
             await this.audit.logEntityChange({
                 action: 'update',
@@ -622,15 +664,25 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
                 }
             }
         }
-        await this.guardSources(tx, snap, g, s.allowBillOverOrderQty, opts.priorItems);
+        await this.guardSources(tx, snap, g, s.allowBillOverOrderQty, opts.priorItems, {
+            allowChange: s.allowCustomerChangeOnImport,
+            priorCustId: opts.priorCustId,
+            stillPosted: opts.stillPosted,
+        });
         const loyaltyTenders = snap.tenders.filter((t) => t.tenderTypeId === sales_doc_utils_1.TENDER_TYPE.LOYALTY);
         if (loyaltyTenders.length > 0) {
             const memberId = snap.loyaltyMemberId;
-            if (!memberId) {
+            const party = await this.loyaltyParty(tx, snap, s.loyaltyEnabled);
+            if (party.off) {
+                (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, party.off, { field: 'tenders' });
+            }
+            else if (!memberId) {
                 (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, 'This bill redeems points but names no loyalty member', { field: 'sbLoyaltyMemberId' });
             }
             else {
-                const preview = await this.loyalty.preview(this.loyaltySource(snap, [], memberId), tx);
+                const lines = await this.loyaltyLines(tx, snap);
+                const preview = await this.loyalty.preview(this.loyaltySource(snap, lines, memberId, party.custGroupId), tx);
+                const redeemable = preview.redeemable + (opts.stillPosted ? await this.ownRedeemed(tx, snap) : 0);
                 const points = loyaltyTenders.reduce((t, x) => t + x.unitsUsed, 0);
                 const amount = loyaltyTenders.reduce((t, x) => t + x.amount, 0);
                 if (!preview.allowPointRedeem) {
@@ -638,8 +690,8 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
                         field: 'tenders',
                     });
                 }
-                if (points > preview.redeemable + 0.0001) {
-                    (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, `Redeeming ${points} points but only ${preview.redeemable} are redeemable today`, { field: 'tenders' });
+                if (points > redeemable + 0.0001) {
+                    (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, `Redeeming ${points} points but only ${redeemable} are redeemable today`, { field: 'tenders' });
                 }
                 if (preview.minPoints > 0 && points < preview.minPoints) {
                     (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.LOYALTY_CAP, `At least ${preview.minPoints} points must be redeemed at a time`, { field: 'tenders' });
@@ -694,7 +746,9 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             }
         }
     }
-    async guardSources(tx, snap, g, allowOverOrder, priorItems) {
+    async guardSources(tx, snap, g, allowOverOrder, priorItems, party = {
+        allowChange: false,
+    }) {
         const orderLines = snap.items.filter((i) => i.srcDocType === 'SALES_ORDER' && i.srcItemId);
         const dcLines = snap.items.filter((i) => i.srcDocType === 'DELIVERY_CHALLAN' && i.srcItemId);
         const orderIds = [
@@ -703,15 +757,31 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
                 ...snap.items.map((i) => (i.srcDocType === 'SALES_ORDER' ? i.srcDocId : null)),
             ].filter((id) => !!id)),
         ];
-        const viaChallans = await (0, dc_common_1.dcSourceOrdersOfLines)(tx, dcLines.map((l) => l.srcItemId));
+        const viaChallans = await (0, dc_common_1.dcSourceOrdersOfLines)(tx, await (0, bill_auto_charges_reader_1.readChallanLineIds)(tx, snap.srcDocType, snap.srcDocId, snap.items));
         if (viaChallans.orderIds.length > 0 || viaChallans.orderLineIds.length > 0) {
             await (0, sales_guards_1.lockSourceOrders)(tx, [...orderIds, ...viaChallans.orderIds], [...orderLines.map((l) => l.srcItemId), ...viaChallans.orderLineIds]);
         }
         const sources = await (0, sales_guards_1.lockSourceOrders)(tx, orderIds, orderLines.map((l) => l.srcItemId));
+        const was = priorItems ? await ordersOfBillItems(tx, priorItems) : new Set();
+        const stands = await (0, order_line_source_1.orderLineStandings)(tx, (priorItems ?? [])
+            .filter((i) => i.sbiSrcDocType === 'SALES_ORDER')
+            .map((i) => i.sbiSrcItemId));
+        const nowId = (soiId) => (soiId ? (stands.get(soiId)?.soiId ?? soiId) : null);
+        const priorDraws = billItemDraws(priorItems ?? []).map((d) => ({
+            ...d,
+            soiId: nowId(d.soiId),
+        }));
         if (orderIds.length > 0) {
             const byId = new Map(sources.map((o) => [o.soId, o]));
+            const closed = sources.filter((o) => was.has(o.soId) && !['CONFIRMED', 'PARTIAL'].includes(o.status));
+            const closedMore = new Set((await (0, sales_guards_1.heldOrdersDrawnMore)(tx, closed.map((o) => ({ soId: o.soId, refno: o.refno, reason: null })), snapshotDraws(snap), priorDraws)).map((o) => o.soId));
             for (const id of orderIds) {
                 const o = byId.get(id);
+                if (o &&
+                    was.has(id) &&
+                    (!closedMore.has(id) || (party.stillPosted && o.status === 'COMPLETED'))) {
+                    continue;
+                }
                 if (!o || !['CONFIRMED', 'PARTIAL'].includes(o.status)) {
                     (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.ORDER_NOT_OPEN, o
                         ? `Order ${o.refno} is ${o.status} — only a CONFIRMED or PARTIAL order can be billed`
@@ -719,13 +789,35 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
                 }
             }
         }
+        const foreign = sources.filter((o) => o.companyId && o.companyId !== snap.companyId);
+        const otherParty = party.allowChange
+            ? []
+            : sources.filter((o) => o.custId !== undefined && (o.custId ?? null) !== (snap.custId ?? null));
+        if (foreign.length > 0 || otherParty.length > 0) {
+            for (const o of foreign.filter((x) => !was.has(x.soId))) {
+                (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.ORDER_NOT_OPEN, `Order ${o.refno} belongs to another company`, {
+                    field: 'items',
+                });
+            }
+            const customerKept = party.priorCustId !== undefined && (party.priorCustId ?? null) === (snap.custId ?? null);
+            for (const o of otherParty) {
+                const posted = was.has(o.soId);
+                if (posted && customerKept) {
+                    continue;
+                }
+                const who = o.custName?.trim() || 'another customer';
+                (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.BILL_ORDER_OTHER_CUSTOMER, `Order ${o.refno} is for ${who}, not this bill's customer`, {
+                    field: posted ? 'sbCustId' : 'items',
+                    params: { order: o.refno, party: who },
+                });
+            }
+        }
         const held = (0, sales_guards_1.heldAmong)(sources);
-        (0, sales_guards_1.refuseHeldOrders)(g, priorItems
-            ? await (0, sales_guards_1.heldOrdersDrawnMore)(tx, held, snapshotDraws(snap), billItemDraws(priorItems))
-            : held);
+        (0, sales_guards_1.refuseHeldOrders)(g, priorItems ? await (0, sales_guards_1.heldOrdersDrawnMore)(tx, held, snapshotDraws(snap), priorDraws) : held);
         if (orderLines.length > 0) {
             const rows = await tx.$queryRaw `
-        SELECT d.soi_id, d.soi_pending_qty, h.so_status, d.soi_is_free
+        SELECT d.soi_id, d.soi_pending_qty, h.so_status, d.soi_is_free,
+               d.soi_is_deleted, d.soi_line_no, h.so_order_refno
           FROM sales.sale_order_item d JOIN sales.sale_order h ON h.so_id = d.soi_order_id AND h.so_acc_year = d.soi_acc_year
          WHERE d.soi_id = ANY(${orderLines.map((l) => l.srcItemId)}::uuid[])`;
             const by = new Map(rows.map((r) => [r.soi_id, r]));
@@ -734,16 +826,29 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             for (const l of orderLines) {
                 taken.set(l.srcItemId, (taken.get(l.srcItemId) ?? 0) + l.qty);
             }
+            const own = new Map();
+            for (const i of priorItems ?? []) {
+                const id = i.sbiSrcDocType === 'SALES_ORDER' ? nowId(i.sbiSrcItemId) : null;
+                if (id) {
+                    const o = own.get(id) ?? { qty: 0, net: 0 };
+                    own.set(id, { qty: o.qty + (0, sales_doc_utils_1.num)(i.sbiBillQty), net: o.net + (0, sales_doc_utils_1.num)(i.sbiNetQty) });
+                }
+            }
             for (const [soiId, qty] of taken) {
                 const r = by.get(soiId);
-                if (!r) {
-                    (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.ORDER_LINE_OVER, `Order line ${soiId} does not exist`, {
-                        field: 'items',
-                    });
+                const mine = own.get(soiId);
+                if (r && mine && qty <= mine.qty + 0.0005) {
                     continue;
                 }
-                if (qty > (0, sales_doc_utils_1.num)(r.soi_pending_qty) + 0.0005) {
-                    const msg = `Order line has ${(0, sales_doc_utils_1.num)(r.soi_pending_qty)} pending; this bill takes ${qty}`;
+                if (!r || r.soi_is_deleted === true) {
+                    (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.ORDER_LINE_OVER, r
+                        ? `Order ${r.so_order_refno ?? ''} no longer has line ${r.soi_line_no}: take the line off the bill`
+                        : `Order line ${soiId} does not exist`, { field: 'items' });
+                    continue;
+                }
+                const pending = (0, sales_doc_utils_1.num)(r.soi_pending_qty) + (party.stillPosted ? (mine?.net ?? 0) : 0);
+                if (qty > pending + 0.0005) {
+                    const msg = `Order line has ${pending} pending; this bill takes ${qty}`;
                     if (allowOverOrder) {
                     }
                     else {
@@ -840,7 +945,12 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
                 }
                 const dcGstin = blank(r.sdc_cust_gstin).toUpperCase();
                 if (dcGstin !== '' && billGstin !== '' && dcGstin !== billGstin) {
-                    (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.BILL_DC_MISMATCH, `Challan ${dc} carries GST No ${dcGstin}; this bill has ${billGstin}`, { field: 'sbCustGstin', line, rule: 'GSTIN', params: { dc, gstin: dcGstin, billGstin } });
+                    (0, sales_guards_1.refuse)(g, posting_types_1.SALES_ERROR_CODES.BILL_DC_MISMATCH, `Challan ${dc} carries GST No ${dcGstin}; this bill has ${billGstin}`, {
+                        field: 'sbCustGstin',
+                        line,
+                        rule: 'GSTIN',
+                        params: { dc, gstin: dcGstin, billGstin },
+                    });
                 }
                 const dcPos = blank(r.sdc_pos_stcd);
                 if (dcPos !== '' && refPos !== '' && dcPos !== refPos) {
@@ -979,54 +1089,67 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             })),
             cogsAmount: cogsAmt,
         });
-        const voucher = await this.legs.postLegs(tx, {
-            header: {
-                companyId: bill.sbCompanyId,
-                branchId: bill.sbBranchId,
-                tenantId: bill.sbTenantId,
-                accYear: bill.sbAccYear,
-                voucherTypeId: (0, bill_voucher_type_helper_1.billVoucherTypeOf)(bill),
-                voucherDate: snap.billDate,
-                srcModule: 'SALES',
-                srcDocType: 'SALE_BILL',
-                srcDocId: bill.sbId,
-                docRefno: refno,
-                docDate: snap.billDate,
-                usrRefno: snap.usrRefno,
-                docAmount: snap.billAmt,
-                roundOff: snap.roundOff,
-                partyId,
-                userId: isUuid(snap.userId) ? snap.userId : actor,
-                sessionId: snap.sessionId,
-                deviceType: snap.deviceType,
-                deviceId: isUuid(snap.deviceId) ? snap.deviceId : null,
-                remarks: snap.remarks,
-                deviceCode: snap.billMode === 'POS' ? snap.deviceId : null,
-                createdBy: actor,
-                presetRefno: bill.sbBillRefno,
-                presetNo: bill.sbBillSlno,
-                restateVoucherId: opts.restateVoucherId ?? null,
-            },
-            legs,
-        });
-        await (0, bill_pdc_posting_helper_1.syncBillPdcRegister)(tx, bill, { voucherId: voucher.voucherId, accYear: bill.sbAccYear }, actor, now, { details: (0, bill_cheque_details_1.readDraftCheques)(bill.sbDraftCheques) });
-        const reg = await this.register.write(tx, this.registerDoc(bill, snap, voucher.voucherId, voucher.voucherLastNo, supplyNature, actor), {
-            companyEinvoiceFlag: company?.comp_einvoice_applicable ?? false,
-            interState: supplyNature === 'INTER',
-        });
+        const zeroBill = (0, sales_doc_utils_1.round2)(snap.billAmt) === 0;
+        const hasLegs = legs.some((l) => Math.round(Math.abs(l.amount) * 100) !== 0);
+        if (!hasLegs && opts.restateVoucherId) {
+            await this.legs.dropRetired(tx, opts.restateVoucherId, bill.sbAccYear, actor);
+        }
+        const voucher = !hasLegs
+            ? null
+            : await this.legs.postLegs(tx, {
+                header: {
+                    companyId: bill.sbCompanyId,
+                    branchId: bill.sbBranchId,
+                    tenantId: bill.sbTenantId,
+                    accYear: bill.sbAccYear,
+                    voucherTypeId: (0, bill_voucher_type_helper_1.billVoucherTypeOf)(bill),
+                    voucherDate: snap.billDate,
+                    srcModule: 'SALES',
+                    srcDocType: 'SALE_BILL',
+                    srcDocId: bill.sbId,
+                    docRefno: refno,
+                    docDate: snap.billDate,
+                    usrRefno: snap.usrRefno,
+                    docAmount: snap.billAmt,
+                    roundOff: snap.roundOff,
+                    partyId,
+                    userId: isUuid(snap.userId) ? snap.userId : actor,
+                    sessionId: snap.sessionId,
+                    deviceType: snap.deviceType,
+                    deviceId: isUuid(snap.deviceId) ? snap.deviceId : null,
+                    remarks: snap.remarks,
+                    deviceCode: snap.billMode === 'POS' ? snap.deviceId : null,
+                    createdBy: actor,
+                    presetRefno: bill.sbBillRefno,
+                    presetNo: bill.sbBillSlno,
+                    restateVoucherId: opts.restateVoucherId ?? null,
+                },
+                legs,
+            });
+        await (0, bill_pdc_posting_helper_1.syncBillPdcRegister)(tx, bill, voucher ? { voucherId: voucher.voucherId, accYear: bill.sbAccYear } : null, actor, now, { details: (0, bill_cheque_details_1.readDraftCheques)(bill.sbDraftCheques) });
+        const reg = zeroBill || !voucher
+            ? { gdrId: null, einvoiceApplicable: false, ewaybillApplicable: false }
+            : await this.register.write(tx, this.registerDoc(bill, snap, voucher.voucherId, voucher.voucherLastNo, supplyNature, actor), {
+                companyEinvoiceFlag: company?.comp_einvoice_applicable ?? false,
+                interState: supplyNature === 'INTER',
+            });
         const settled = (0, bill_snapshot_1.settledByTenders)(snap);
-        const ablId = await this.writeBalanceRow(tx, bill, snap, partyId, voucher.voucherId, voucher.voucherLastNo, settled, actor, now);
+        const ablId = zeroBill || !voucher
+            ? null
+            : await this.writeBalanceRow(tx, bill, snap, partyId, voucher.voucherId, voucher.voucherLastNo, settled, actor, now);
         const setOffTotal = adjustments.reduce((t, a) => t + (0, sales_doc_utils_1.num)(a.amount), 0);
-        await (0, bill_counter_allocation_helper_1.syncCounterAllocations)(tx, {
-            bill,
-            abl: { ablId, ablAccYear: bill.sbAccYear },
-            partyId,
-            voucherFor: () => ({ voucherId: voucher.voucherId, accYear: bill.sbAccYear }),
-            cap: (0, bill_snapshot_1.decimal)(Math.max(0, (0, sales_doc_utils_1.round2)(snap.billAmt - setOffTotal))),
-            actor,
-            now,
-        });
-        if (adjustments.length > 0) {
+        if (ablId && voucher) {
+            await (0, bill_counter_allocation_helper_1.syncCounterAllocations)(tx, {
+                bill,
+                abl: { ablId, ablAccYear: bill.sbAccYear },
+                partyId,
+                voucherFor: () => ({ voucherId: voucher.voucherId, accYear: bill.sbAccYear }),
+                cap: (0, bill_snapshot_1.decimal)(Math.max(0, (0, sales_doc_utils_1.round2)(snap.billAmt - setOffTotal))),
+                actor,
+                now,
+            });
+        }
+        if (ablId && adjustments.length > 0) {
             await (0, bill_adjustment_helper_1.syncBillAdjustments)(tx, {
                 billId: ablId,
                 billAccYear: bill.sbAccYear,
@@ -1043,6 +1166,9 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             }, adjustments, actor, now);
         }
         for (const t of snap.tenders.filter((x) => x.tenderTypeId === sales_doc_utils_1.TENDER_TYPE.TEMP_CREDIT && x.tempCredit)) {
+            if (!ablId) {
+                break;
+            }
             const tc = t.tempCredit;
             const dueOn = (0, sales_doc_utils_1.addDays)(snap.billDate, tc.days);
             const credit = await tx.accTempCredit.create({
@@ -1129,9 +1255,10 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
         let redeemed = 0;
         let redeemPoints = 0;
         let lscId = null;
-        if (partyId !== ctx.settings.defaultCustomerId || snap.loyaltyMemberId) {
+        const loyaltyParty = await this.loyaltyParty(tx, snap, ctx.settings.loyaltyEnabled);
+        if (!loyaltyParty.off && (partyId !== ctx.settings.defaultCustomerId || snap.loyaltyMemberId)) {
             const lines = await this.loyaltyLines(tx, snap);
-            const source = this.loyaltySource(snap, lines, snap.loyaltyMemberId);
+            const source = this.loyaltySource(snap, lines, snap.loyaltyMemberId, loyaltyParty.custGroupId);
             const memberId = await this.loyalty.resolveMember(tx, source, {
                 autoEnrol: ctx.settings.loyaltyAutoEnrol,
                 isWalkIn: partyId === ctx.settings.defaultCustomerId,
@@ -1173,12 +1300,8 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
         if (applied.length > 0) {
             await this.promo.record(tx, this.promoDoc(snap, refno), applied);
         }
-        await this.chargeCarry.consume(tx, snap.charges.map((c) => ({
-            srcChargeId: c.srcChargeId,
-            srcAccYear: c.srcAccYear,
-            amount: Math.abs(c.amount),
-            basis: (c.carryBasis ?? undefined),
-        })), { canOverride: ctx.rights.override });
+        await this.assertCarriedSources(tx, bill.sbId, snap, opts.heldCarry);
+        await this.takeOrderCharges(tx, snap, ctx.rights.override, opts.heldCarry?.amounts);
         const paid = (0, sales_doc_utils_1.round2)(settled + advanceAdjusted + noteAdjusted);
         const balance = (0, sales_doc_utils_1.round2)(snap.billAmt - paid);
         const revisionNo = opts.revisionNo ?? bill.sbRevisionNo;
@@ -1186,7 +1309,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             where: { sbId_sbAccYear: { sbId: bill.sbId, sbAccYear: bill.sbAccYear } },
             data: {
                 sbStatus: bill_api_types_1.BILL_STATUS_POSTED,
-                sbPostedVoucherId: voucher.voucherId,
+                sbPostedVoucherId: voucher?.voucherId ?? null,
                 sbDocRegisterId: reg.gdrId,
                 sbCogsAmt: (0, bill_snapshot_1.decimal)(cogsAmt),
                 sbTotalCost: (0, bill_snapshot_1.decimal)(stock.cogsTotal),
@@ -1238,18 +1361,20 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             originalRecord: { sbStatus: opts.fromStatus },
             modifiedRecord: {
                 sbStatus: bill_api_types_1.BILL_STATUS_POSTED,
-                sbPostedVoucherId: voucher.voucherId,
+                sbPostedVoucherId: voucher?.voucherId ?? null,
                 sbDocRegisterId: reg.gdrId,
                 sbCogsAmt: cogsAmt,
             },
             userId: actor,
-            notes: `Bill posted (voucher ${voucher.voucherRefno})`,
+            notes: voucher
+                ? `Bill posted (voucher ${voucher.voucherRefno})`
+                : 'Bill posted (0.00: no voucher)',
         }, tx);
         await (0, books_reconcile_guard_1.assertBooksReconcile)(tx, {
             companyId: bill.sbCompanyId,
             accYear: bill.sbAccYear,
             ledgerIds: [partyId],
-            vouchers: [{ voucherId: voucher.voucherId, accYear: bill.sbAccYear }],
+            vouchers: voucher ? [{ voucherId: voucher.voucherId, accYear: bill.sbAccYear }] : [],
         });
         return {
             bill: posted,
@@ -1381,7 +1506,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
         }, { reason, createdBy: actor });
         await this.promo.reverse(tx, { docId: bill.sbId, accYear: bill.sbAccYear }, reason, actor);
         const charges = await this.prismaChargesOf(tx, bill);
-        await this.chargeCarry.release(tx, charges);
+        await this.chargeCarry.release(tx, charges, bill.sbId);
         const abl = await tx.accBillBalance.findFirst({
             where: {
                 ablSrcDocId: bill.sbId,
@@ -1472,20 +1597,30 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
         return { reversalRefno, reversalVoucherId, restateVoucherId };
     }
     async afterStatusChange(tx, bill, items, actor, now, priorItems = []) {
-        const sign = bill.sbStatus === bill_api_types_1.BILL_STATUS_POSTED ? 1 : -1;
+        const posted = bill.sbStatus === bill_api_types_1.BILL_STATUS_POSTED;
+        const sign = posted ? 1 : -1;
+        const stands = await (0, order_line_source_1.orderLineStandings)(tx, [...items, ...priorItems]
+            .filter((i) => i.sbiSrcDocType === 'SALES_ORDER')
+            .map((i) => i.sbiSrcItemId));
         const moves = (0, stock_reservation_service_1.netOrderLineMoves)([
-            ...orderLineQtys(items, sign),
-            ...orderLineQtys(priorItems, -1),
+            ...orderLineQtys(items, sign, stands),
+            ...orderLineQtys(priorItems, -1, stands),
         ]);
+        const givenBack = [];
         for (const m of moves) {
-            await this.reservations.consume(tx, { docId: m.docId, lineNo: m.lineNo }, m.baseQty, actor, now);
+            const back = await this.reservations.consume(tx, { docId: m.docId, lineNo: m.lineNo, droppedItemId: m.droppedItemId }, m.baseQty, actor, now);
+            givenBack.push(...(back ?? []));
         }
         const direct = new Map();
-        for (const q of [...orderLineQtys(items, 1), ...orderLineQtys(priorItems, 1)]) {
+        for (const q of [
+            ...orderLineQtys(items, 1, stands),
+            ...orderLineQtys(priorItems, 1, stands),
+        ].filter((l) => !l.droppedItemId)) {
             direct.set(q.docId, [...(direct.get(q.docId) ?? []), q.lineNo]);
         }
         for (const [soId, lineNos] of direct) {
-            await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+            const back = await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+            givenBack.push(...(back ?? []));
         }
         const dcLineIds = [...items, ...priorItems]
             .filter((i) => i.sbiSrcDocType === 'DELIVERY_CHALLAN' && !!i.sbiSrcItemId)
@@ -1493,12 +1628,15 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
         const viaChallans = dcLineIds.length > 0 ? await this.dcFulfilment.orderRefsOfDcLines(tx, dcLineIds) : [];
         await this.saleOrders.syncOrderFulfilment(tx, {
             refs: [
-                ...this.bills.orderRefsOf(bill, items),
-                ...(priorItems.length > 0 ? this.bills.orderRefsOf(bill, priorItems) : []),
+                ...this.bills.orderRefsOf(bill, items, !posted),
+                ...(priorItems.length > 0 ? this.bills.orderRefsOf(bill, priorItems, true) : []),
                 ...viaChallans,
             ],
             reopenRemark: `Reopened: bill ${bill.sbBillRefno || bill.sbId} ${bill.sbStatus === bill_api_types_1.BILL_STATUS_CANCELLED ? 'cancelled' : bill.sbStatus.toLowerCase()}`,
         }, actor, now);
+        if (givenBack.length > 0) {
+            await this.reservations.rehold(tx, givenBack, actor, now);
+        }
         const dcs = await this.dcFulfilment.dcRefsOfBill(tx, bill.sbId, bill.sbAccYear);
         const priorDcLines = priorItems
             .filter((i) => i.sbiSrcDocType === 'DELIVERY_CHALLAN' && !!i.sbiSrcItemId)
@@ -1749,7 +1887,35 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             };
         });
     }
-    loyaltySource(snap, lines, memberId) {
+    async loyaltyParty(tx, snap, enabled) {
+        if (!enabled) {
+            return { off: 'Loyalty points are switched off for this company', custGroupId: null };
+        }
+        if (!snap.hasLoyalty) {
+            return { off: 'The Loyalty tick is off on this bill', custGroupId: null };
+        }
+        const [cus] = snap.custId
+            ? await tx.$queryRaw `
+          SELECT cus_group_id, cus_allow_loyalty
+            FROM sales.customers
+           WHERE cus_id = ${snap.custId}::uuid`
+            : [];
+        return {
+            off: cus?.cus_allow_loyalty ? null : 'This customer is not allowed loyalty points',
+            custGroupId: cus?.cus_group_id ?? null,
+        };
+    }
+    async ownRedeemed(tx, snap) {
+        const [r] = await tx.$queryRaw `
+      SELECT -SUM(lld_points) AS points
+        FROM sales.loyalty_ledger
+       WHERE lld_src_doc_type = 'SALE_BILL' AND lld_src_doc_id = ${snap.sbId}::uuid
+         AND lld_src_acc_year = ${snap.accYear}::char(9)
+         AND lld_member_id = ${snap.loyaltyMemberId}::uuid
+         AND lld_txn_type = 'REDEEM' AND lld_is_deleted = false`;
+        return Math.max(0, (0, sales_doc_utils_1.num)(r?.points));
+    }
+    loyaltySource(snap, lines, memberId, custGroupId) {
         return {
             docId: snap.sbId ?? '00000000-0000-0000-0000-000000000000',
             accYear: snap.accYear,
@@ -1761,12 +1927,38 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             docType: 'SALE_BILL',
             billType: snap.billType,
             memberId,
+            custGroupId,
             chargesAmt: (0, sales_doc_utils_1.round2)(snap.charges.reduce((t, c) => t + c.amount, 0)),
             redeemedAmount: (0, sales_doc_utils_1.round2)(snap.tenders
                 .filter((t) => t.tenderTypeId === sales_doc_utils_1.TENDER_TYPE.LOYALTY)
                 .reduce((t, x) => t + x.amount, 0)),
             lines,
         };
+    }
+    async assertCarriedSources(tx, sbId, snap, held) {
+        if (!snap.charges.some((c) => c.srcChargeId && c.amount !== 0)) {
+            return;
+        }
+        const refusals = await (0, bill_carried_rows_1.billCarriedRowRefusals)(tx, sbId, {
+            srcDocType: snap.srcDocType,
+            srcDocId: snap.srcDocId,
+            lines: snap.items.map((i) => ({
+                srcDocType: i.srcDocType ?? null,
+                srcDocId: i.srcDocId ?? null,
+                srcItemId: i.srcItemId ?? null,
+            })),
+        }, { held: held?.amounts, heldTypes: held?.types, lock: true });
+        if (refusals.length > 0) {
+            (0, sales_errors_1.throwSalesRefusals)('Bill cannot be posted', refusals);
+        }
+    }
+    async takeOrderCharges(tx, snap, canOverride, held) {
+        await this.chargeCarry.consume(tx, snap.charges.map((c) => ({
+            srcChargeId: c.srcChargeId,
+            srcAccYear: c.srcAccYear,
+            amount: Math.abs(c.amount),
+            basis: (c.carryBasis ?? undefined),
+        })), { canOverride, held });
     }
     async prismaChargesOf(tx, bill) {
         const rows = await tx.$queryRaw `
@@ -1803,21 +1995,37 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             tempCredit: { openOnMobile: [] },
         };
         await this.prisma.$transaction(async (tx) => {
-            if (snap.srcDocType === 'SALES_ORDER' && snap.srcDocId && snap.srcDocYear) {
-                const props = await this.chargeCarry.propose(tx, { orderId: snap.srcDocId, accYear: snap.srcDocYear }, snap.items
-                    .filter((i) => i.srcItemId)
-                    .map((i) => ({ srcLineId: i.srcItemId, taxableAmt: i.taxableAmt })));
-                out.charges = props.map((p) => ({
+            const orders = await (0, bill_auto_charges_reader_1.readCarryOrders)(tx, snap);
+            const stored = orders.length > 0 && snap.sbId ? await (0, bill_auto_charges_reader_1.readStoredBill)(tx, { sbId: snap.sbId }) : null;
+            const own = (0, bill_auto_charges_reader_1.ownCarried)(stored);
+            const zero = (0, bill_auto_charges_reader_1.postedZeroRoles)(stored?.status === bill_api_types_1.BILL_STATUS_POSTED ? stored : null);
+            const offered = (role, amount) => [...zero].some((r) => r === role) ? 0 : amount;
+            const held = new Set((stored?.charges ?? []).map((c) => c.srcCdId).filter(Boolean));
+            const isAuto = (role) => bill_auto_charges_1.AUTO_ROLES.some((r) => r === role);
+            const charges = [];
+            for (const order of orders) {
+                const props = await this.chargeCarry.propose(tx, order, order.lines, {
+                    own,
+                    ownBillId: stored?.status === bill_api_types_1.BILL_STATUS_POSTED ? snap.sbId : null,
+                });
+                charges.push(...props
+                    .filter((p) => (isAuto(p.role) ? held.has(p.srcChargeId) : order.isHeader))
+                    .map((p) => ({
                     cdSrcCdId: p.srcChargeId,
                     cdSrcAccYear: p.srcAccYear,
+                    cdChgId: p.chargeId,
                     chgName: p.chargeName,
+                    cdRole: p.role,
+                    orderId: order.orderId,
+                    orderRefno: order.refno,
                     orderAmount: p.amount,
                     carriedSoFar: p.alreadyCarried,
-                    proposed: p.proposed,
+                    proposed: offered(p.role, p.proposed),
                     basis: p.basis,
                     isFinalBill: p.completesOrder,
-                }));
+                })));
             }
+            out.charges = charges;
             if (snap.custId) {
                 const credits = await tx.$queryRaw `
           SELECT abl_id, abl_acc_year, abl_doc_refno, abl_pending_amount, abl_bill_type, abl_src_doc_id
@@ -1854,9 +2062,11 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
                         proposed: (0, sales_doc_utils_1.round2)(proposed),
                     };
                 });
-                if (snap.loyaltyMemberId || snap.custId !== ctx.settings.defaultCustomerId) {
+                const party = await this.loyaltyParty(tx, snap, ctx.settings.loyaltyEnabled);
+                if (!party.off &&
+                    (snap.loyaltyMemberId || snap.custId !== ctx.settings.defaultCustomerId)) {
                     const lines = await this.loyaltyLines(tx, snap);
-                    const source = this.loyaltySource(snap, lines, snap.loyaltyMemberId);
+                    const source = this.loyaltySource(snap, lines, snap.loyaltyMemberId, party.custGroupId);
                     const memberId = snap.loyaltyMemberId ??
                         (await this.loyalty.resolveMember(tx, source, {
                             autoEnrol: false,
@@ -1871,6 +2081,7 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
                             rate: p.rate,
                             minPoints: p.minPoints,
                             maxPoints: p.maxPoints,
+                            maxRedeemPerc: p.maxRedeemPerc,
                             maxRedeemAmount: p.maxRedeemAmount,
                             multiple: p.multiple,
                             earnPreview: p.earnPreview,
@@ -1922,7 +2133,8 @@ exports.BillLifecycleService = BillLifecycleService = BillLifecycleService_1 = _
         till_session_service_1.TillSessionService,
         config_1.ConfigService,
         delivery_status_service_1.DeliveryStatusService,
-        delivery_pending_service_1.DeliveryPendingService])
+        delivery_pending_service_1.DeliveryPendingService,
+        bill_auto_charges_service_1.BillAutoChargesService])
 ], BillLifecycleService);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
@@ -1941,16 +2153,18 @@ function refuseFreeMismatch(g, lines, sourceFree, source) {
     }
 }
 void sales_guards_1.assertBandWritable;
-function orderLineQtys(items, sign) {
+function orderLineQtys(items, sign, stands = new Map()) {
     const out = [];
     for (const i of items) {
         if (i.sbiSrcDocType !== 'SALES_ORDER' || !i.sbiSrcDocId || i.sbiSrcDocLineNo === null) {
             continue;
         }
+        const at = i.sbiSrcItemId ? stands.get(i.sbiSrcItemId) : undefined;
         const factor = new client_1.Prisma.Decimal(i.sbiToBaseFactor ?? 0);
         out.push({
-            docId: i.sbiSrcDocId,
-            lineNo: i.sbiSrcDocLineNo,
+            docId: at?.soId ?? i.sbiSrcDocId,
+            lineNo: at?.lineNo ?? i.sbiSrcDocLineNo,
+            ...(at?.dropped ? { droppedItemId: at.itemId } : {}),
             baseQty: new client_1.Prisma.Decimal(i.sbiBillQty ?? 0)
                 .times(factor.isZero() ? 1 : factor)
                 .times(sign),
@@ -1979,7 +2193,20 @@ function billItemDraws(items) {
         };
     });
 }
-async function lockBillOrders(tx, headers, lines) {
+async function ordersOfBillItems(tx, items) {
+    const ofOrder = items.filter((i) => i.sbiSrcDocType === 'SALES_ORDER');
+    const ids = new Set(ofOrder.map((i) => i.sbiSrcDocId).filter((id) => !!id));
+    const lineIds = ofOrder.map((i) => i.sbiSrcItemId).filter((id) => !!id);
+    if (lineIds.length > 0) {
+        const rows = await tx.$queryRaw `
+      SELECT DISTINCT i.soi_order_id FROM sales.sale_order_item i
+       WHERE i.soi_id = ANY(${lineIds}::uuid[])`;
+        rows.forEach((r) => ids.add(r.soi_order_id));
+    }
+    return ids;
+}
+async function lockBillOrders(tx, headers, lineSets) {
+    const lines = lineSets.flat();
     const ids = new Set();
     const lineIds = new Set();
     for (const h of headers) {
@@ -2001,7 +2228,20 @@ async function lockBillOrders(tx, headers, lines) {
     const dcLineIds = lines
         .filter((l) => l.sbiSrcDocType === 'DELIVERY_CHALLAN' && !!l.sbiSrcItemId)
         .map((l) => l.sbiSrcItemId);
-    const viaChallans = await (0, dc_common_1.dcSourceOrdersOfLines)(tx, dcLineIds);
+    const viaLineIds = new Set();
+    for (const h of headers) {
+        for (const set of lineSets) {
+            const from = set.map((l) => ({
+                srcDocType: l.sbiSrcDocType ?? null,
+                srcDocId: l.sbiSrcDocId ?? null,
+                srcItemId: l.sbiSrcItemId ?? null,
+            }));
+            for (const id of await (0, bill_auto_charges_reader_1.readChallanLineIds)(tx, h.sbSrcDocType, h.sbSrcDocId, from)) {
+                viaLineIds.add(id);
+            }
+        }
+    }
+    const viaChallans = await (0, dc_common_1.dcSourceOrdersOfLines)(tx, [...viaLineIds]);
     await (0, sales_guards_1.lockSourceOrders)(tx, [...ids, ...viaChallans.orderIds], [...lineIds, ...viaChallans.orderLineIds]);
     await lockChallanLines(tx, dcLineIds);
 }

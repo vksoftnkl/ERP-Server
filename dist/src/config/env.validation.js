@@ -110,6 +110,12 @@ exports.envValidationSchema = Joi.object({
     SERVER_ROLE: Joi.string().allow('').optional(),
     CLOCK_INTERNET_URL: Joi.string().allow('').optional(),
     ANTHROPIC_API_KEY: Joi.string().allow('').optional(),
+    AI_ENGINE: Joi.string().trim().uppercase().valid('CLAUDE', 'OLLAMA').empty('').optional(),
+    OLLAMA_URL: Joi.string()
+        .uri({ scheme: ['http', 'https'] })
+        .empty('')
+        .optional(),
+    OLLAMA_MODEL: Joi.string().allow('').optional(),
     AI_MODEL: Joi.string().allow('').optional(),
     AI_TIMEOUT_MS: Joi.number().integer().min(5000).max(600000).empty('').optional(),
     AI_ALLOW_FAKE: Joi.boolean().empty('').optional(),

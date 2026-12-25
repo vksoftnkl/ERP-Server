@@ -128,6 +128,7 @@ let MasterLookupService = class MasterLookupService {
             where: {
                 frIsDeleted: false,
                 frIsActive: true,
+                frRatePerKg: null,
                 frFromKm: { lte: distance },
                 frToKm: { gte: distance },
             },

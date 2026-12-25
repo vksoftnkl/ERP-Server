@@ -158,7 +158,7 @@ function placeholderValues(detail) {
             return;
         }
         if (typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint') {
-            const text = String(v).trim();
+            const text = String(v).trimEnd();
             if (text) {
                 out.set(k, text);
             }
@@ -189,7 +189,11 @@ function fillPlaceholders(text, values) {
     if (!text || !text.includes('{')) {
         return text;
     }
-    let out = text.replace(PLACEHOLDER, (whole, name) => values.get(name) ?? whole);
+    let out = text.replace(PLACEHOLDER, (whole, name, at) => {
+        const value = values.get(name);
+        const joined = at > 0 && !/\s/.test(text[at - 1]);
+        return (joined ? value : value?.trimStart()) ?? whole;
+    });
     if (!/\{[A-Za-z][A-Za-z0-9_]*\}/.test(out)) {
         return out;
     }

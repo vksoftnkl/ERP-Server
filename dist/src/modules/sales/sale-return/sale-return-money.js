@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.n = exports.signed = exports.zeroFigures = exports.baseOf = exports.PERCENT_FIGURES = exports.PER_UNIT_FIGURES = exports.ALL_PARTS = exports.QTY_PARTS = exports.FINE_PARTS = exports.MONEY_PARTS = exports.r6 = exports.r4 = exports.r3 = exports.r2 = exports.ONE = exports.ZERO = exports.D = void 0;
+exports.returnCostRate = returnCostRate;
 exports.resolveFactor = resolveFactor;
 exports.zeroParts = zeroParts;
 exports.addParts = addParts;
@@ -33,6 +34,10 @@ const r4 = (v) => v.toDecimalPlaces(4, HALF_UP);
 exports.r4 = r4;
 const r6 = (v) => v.toDecimalPlaces(6, HALF_UP);
 exports.r6 = r6;
+function returnCostRate(billRate, cogsAmt, qtyBase) {
+    const own = (0, exports.r6)(billRate);
+    return (0, exports.r2)(own.times(qtyBase)).equals(cogsAmt) ? own : (0, exports.r6)(cogsAmt.dividedBy(qtyBase));
+}
 function resolveFactor(lineFactor, unitFactor) {
     const own = (0, exports.D)(lineFactor);
     if (own.gt(0)) {

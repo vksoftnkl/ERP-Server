@@ -11,6 +11,7 @@ const PAYLOAD = { saId: SA_ID, saName: 'Agent One' } as SaleAgentPayload;
 describe('SaleAgentController', () => {
   let service: { save: jest.Mock; getById: jest.Mock; softDelete: jest.Mock };
   let controller: SaleAgentController;
+  let rights: Record<string, boolean>;
 
   beforeEach(() => {
     service = {
@@ -18,7 +19,12 @@ describe('SaleAgentController', () => {
       getById: jest.fn().mockResolvedValue(PAYLOAD),
       softDelete: jest.fn().mockResolvedValue({ saId: SA_ID, deleted: true }),
     };
-    controller = new SaleAgentController(service as unknown as SaleAgentService);
+    rights = { um_can_view: true, um_can_create: true, um_can_edit: true, um_can_delete: true };
+    controller = new SaleAgentController(
+      service as unknown as SaleAgentService,
+      { $queryRaw: jest.fn(async () => [rights]) } as never,
+      { getUserId: () => SA_ID } as never,
+    );
   });
 
   it('words a save without saId as a create', async () => {
@@ -53,5 +59,17 @@ describe('SaleAgentController', () => {
       data: { saId: SA_ID, deleted: true },
     });
     expect(service.softDelete).toHaveBeenCalledWith(SA_ID);
+  });
+
+  it.each([
+    ['create', 'save', () => controller.save({ saCompanyId: COMPANY_ID, saName: 'X' })],
+    ['edit', 'save', () => controller.save({ saId: SA_ID, saCompanyId: COMPANY_ID, saName: 'X' })],
+    ['view', 'getById', () => controller.getById(SA_ID)],
+    ['delete', 'softDelete', () => controller.remove(SA_ID)],
+  ] as const)('refuses without the %s right on Sales Agents', async (right, method, call) => {
+    rights[`um_can_${right}`] = false;
+
+    await expect(call()).rejects.toMatchObject({ status: 403 });
+    expect(service[method]).not.toHaveBeenCalled();
   });
 });

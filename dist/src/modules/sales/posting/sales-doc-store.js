@@ -306,6 +306,16 @@ class SalesDocStore {
                 if (!byId.has(id)) {
                     (0, module_service_utils_1.throwSalesNotFound)('Line not found', this.fi('Id'), `No active line ${id} on this document`, posting_types_1.SALES_ERROR_CODES.LINE_NOT_FOUND);
                 }
+                if (keep.has(id)) {
+                    (0, module_service_utils_1.throwSalesBadRequest)('The same line is sent twice', [
+                        {
+                            field: this.fi('Id'),
+                            code: posting_types_1.SALES_ERROR_CODES.LINE_NO_DUPLICATE,
+                            line: lineNo,
+                            message: `Line ${lineNo} names a line that is already in this save`,
+                        },
+                    ]);
+                }
                 keep.add(id);
             }
         }

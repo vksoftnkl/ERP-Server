@@ -47,6 +47,8 @@ export const BR = {
   NO_TABLE: 'BR_NO_TABLE',
   /** The given / saved layout's head words are not on this bill: read by the general way. */
   LAYOUT_MISMATCH: 'BR_LAYOUT_MISMATCH',
+  /** The total figure was not read, or differs from the amount in words: the words are taken, for a look. */
+  TOTAL_FROM_WORDS: 'BR_TOTAL_FROM_WORDS',
 } as const;
 
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);

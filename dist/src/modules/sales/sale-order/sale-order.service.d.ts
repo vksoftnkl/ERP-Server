@@ -4,6 +4,7 @@ import { AuditLogService } from '../../audit-log/audit-log.service';
 import { SaveSaleOrderDto } from './dto/save-sale-order.dto';
 import { SaleOrderCancelLinesResult, SaleOrderFulfilmentResult, SaleOrderLineRef, SaleOrderPayload, SaleOrderSrcDocPendingAmount } from './types/sale-order-api.types';
 import { SalesContextService } from '../posting/sales-context.service';
+import { StockReservationService } from '../posting/stock-reservation.service';
 import { CancelSaleOrderLinesDto } from './dto/cancel-sale-order-lines.dto';
 import { ChargeDetailService } from '../../master/charge-detail/charge-detail.service';
 import { TenderDetailService } from '../../accountsModule/tenderDetail/tender-detail.service';
@@ -38,7 +39,8 @@ export declare class SaleOrderService {
     private readonly chargeDetailService;
     private readonly tenderDetailService;
     private readonly salesContext;
-    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, chargeDetailService: ChargeDetailService, tenderDetailService: TenderDetailService, salesContext: SalesContextService);
+    private readonly reservations;
+    constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService, chargeDetailService: ChargeDetailService, tenderDetailService: TenderDetailService, salesContext: SalesContextService, reservations: StockReservationService);
     save(saveOrderDto: SaveSaleOrderDto): Promise<SaleOrderPayload>;
     prepareSave(saveOrderDto: SaveSaleOrderDto): void;
     private signedInActor;

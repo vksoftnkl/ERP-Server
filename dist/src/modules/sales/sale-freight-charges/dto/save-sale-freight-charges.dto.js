@@ -11,6 +11,9 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SaveSaleFreightChargeDto = void 0;
 const swagger_1 = require("@nestjs/swagger");
+const class_transformer_1 = require("class-transformer");
+const class_validator_1 = require("class-validator");
+const DtoTransforms_1 = require("../../../../common/dto/DtoTransforms");
 const dtoDecorators_1 = require("../../../../common/dto/dtoDecorators");
 class SaveSaleFreightChargeDto {
     frId;
@@ -21,6 +24,7 @@ class SaveSaleFreightChargeDto {
     frFromWeight;
     frToWeight;
     frFreightChrg;
+    frRatePerKg;
     frIsActive;
     frCreatedBy;
     frModifiedBy;
@@ -69,6 +73,19 @@ __decorate([
     (0, dtoDecorators_1.NullableNumber)(),
     __metadata("design:type", Object)
 ], SaveSaleFreightChargeDto.prototype, "frFreightChrg", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        minimum: 0,
+        example: 0.5,
+        description: 'Rs a kg. Required on a new row; the weights and frFreightChrg of such a row are stored 0. ' +
+            'On an edit, left out or null = unchanged (an old per-bag row stays one)',
+    }),
+    (0, class_transformer_1.Transform)(({ value }) => (0, DtoTransforms_1.toNullableNumberStrict)(value)),
+    (0, class_validator_1.ValidateIf)((dto, value) => !dto.frId || (value !== undefined && value !== null)),
+    (0, class_validator_1.IsNumber)({ maxDecimalPlaces: 4 }),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Object)
+], SaveSaleFreightChargeDto.prototype, "frRatePerKg", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({ default: true }),
     (0, dtoDecorators_1.OptionalBoolean)(),

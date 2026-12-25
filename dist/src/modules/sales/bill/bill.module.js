@@ -20,6 +20,7 @@ const bill_band_service_1 = require("./bill-band.service");
 const bill_retender_service_1 = require("./bill-retender.service");
 const bill_void_service_1 = require("./bill-void.service");
 const bill_voucher_type_service_1 = require("./bill-voucher-type.service");
+const bill_auto_charges_service_1 = require("./bill-auto-charges.service");
 const sale_order_module_1 = require("../sale-order/sale-order.module");
 const quotation_module_1 = require("../quotation/quotation.module");
 const posting_module_1 = require("../posting/posting.module");
@@ -51,6 +52,7 @@ exports.BillModule = BillModule = __decorate([
             bill_retender_service_1.BillRetenderService,
             bill_void_service_1.BillVoidService,
             bill_voucher_type_service_1.BillVoucherTypeService,
+            bill_auto_charges_service_1.BillAutoChargesService,
             bill_exception_filter_1.BillExceptionFilter,
         ],
         exports: [bill_service_1.BillService, bill_read_service_1.BillReadService, bill_lifecycle_service_1.BillLifecycleService],

@@ -841,6 +841,7 @@ class OpeningStockItemLookupDto {
     cessPerc;
     cessUnit;
     trackSignature;
+    countWithWeight;
     mrp;
     salePrice;
     loadRate;
@@ -908,6 +909,10 @@ __decorate([
     }),
     __metadata("design:type", String)
 ], OpeningStockItemLookupDto.prototype, "trackSignature", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ description: 'The item is bought by weight and by number (live birds): the purchase line asks both.' }),
+    __metadata("design:type", Boolean)
+], OpeningStockItemLookupDto.prototype, "countWithWeight", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({
         example: 0,

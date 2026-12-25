@@ -129,14 +129,31 @@ let TenderMasterService = class TenderMasterService {
         return this.createTender(saveTenderMasterDto);
     }
     async list() {
+        const branchId = this.requestContextService.getWorkBranchId();
+        const companyId = this.requestContextService.getCompanyId() ?? (await this.companyOfBranch(branchId));
+        if (!companyId) {
+            return [];
+        }
         const records = await this.prisma.accTenderMaster.findMany({
             where: {
+                tndCompanyId: companyId,
                 tndIsDeleted: false,
+                ...(branchId ? { OR: [{ tndBranchId: null }, { tndBranchId: branchId }] } : {}),
             },
             include: TENDER_MASTER_NAME_INCLUDE,
             orderBy: [{ tndDisplayPosition: 'asc' }, { tndName: 'asc' }, { tndId: 'asc' }],
         });
         return records.map((record) => this.toPayload(record));
+    }
+    async companyOfBranch(brId) {
+        if (!brId) {
+            return null;
+        }
+        const branch = await this.prisma.branchMaster.findUnique({
+            where: { brId },
+            select: { brCompId: true },
+        });
+        return branch?.brCompId ?? null;
     }
     async getById(tndId) {
         const record = await this.prisma.accTenderMaster.findFirst({

@@ -1286,7 +1286,7 @@ let SaleReturnService = SaleReturnService_1 = class SaleReturnService {
                 mrp: i.sriMaxPrice === null ? null : (0, sales_doc_utils_1.num)(i.sriMaxPrice),
                 rate: (0, sales_doc_utils_1.num)(i.sriRate),
                 costRate: l.costPerBase && l.parts.cogsAmt.gt(0)
-                    ? (0, sale_return_money_1.n)((0, sale_return_money_1.r6)(l.parts.cogsAmt.dividedBy(l.qtyBase)))
+                    ? (0, sale_return_money_1.n)((0, sale_return_money_1.returnCostRate)(l.costPerBase, l.parts.cogsAmt, l.qtyBase))
                     : null,
                 taxPerc: (0, sales_doc_utils_1.num)(i.sriTaxPerc),
             })),

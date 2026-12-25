@@ -778,6 +778,15 @@ let QuotationService = class QuotationService {
                 if (!existingMap.has(inputItem.sqiId)) {
                     (0, module_service_utils_1.throwSalesNotFound)('Quotation item not found', 'sqiId', `No active quotation line found with id ${inputItem.sqiId} on this quotation`, posting_types_1.SALES_ERROR_CODES.LINE_NOT_FOUND);
                 }
+                if (keptIds.has(inputItem.sqiId)) {
+                    (0, module_service_utils_1.throwSalesConflict)('The same quotation line is sent twice', [
+                        {
+                            field: 'sqiId',
+                            message: `Two rows of this save name the same quotation line ${inputItem.sqiId}`,
+                            code: posting_types_1.SALES_ERROR_CODES.LINE_NO_DUPLICATE,
+                        },
+                    ]);
+                }
                 keptIds.add(inputItem.sqiId);
             }
         }

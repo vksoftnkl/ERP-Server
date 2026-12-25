@@ -4,7 +4,8 @@ import { PrismaService } from 'src/database/prisma/prisma.service';
 import { findGstinHolders } from 'src/common/party/party-gstin-duplicate';
 import { PUR, purNotFound, purRefuse } from '../common/purchase.errors';
 import { supplierCompanyProblem, supplierRow, type Tx } from '../common/purchase-doc.helpers';
-import { assertNotUnknownSupplier } from '../common/purchase-unknown-supplier';
+import { assertNotUnknownSupplier, GRN_UNKNOWN_SUPPLIER_KEY } from '../common/purchase-unknown-supplier';
+import { supplierByName } from './bill-read.supplier';
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { PurchaseInvoiceService } from '../invoice/purchase-invoice.service';
 import type { GrnLinesQueryDto } from '../invoice/dto/save-purchase-invoice.dto';
@@ -21,7 +22,8 @@ import { BR_HEADER_KEYS, BR_LINE_KEYS, type BrCell, type BrCheck, type BrEInvoic
  * Contract: Shared/Prathap/purchase/ocr/build/contract-2026-12-23.md section B; plan section 5.
  *
  * The words of the bill are parsed by pure functions (bill-read.parser.ts). This service adds what needs the books:
- *   supplier   the one given, else the supplier whose GSTIN (master or a bill-from address) the bill prints
+ *   supplier   the one given, else the supplier whose GSTIN (master or a bill-from address) the bill prints, else the one whose
+ *              name the bill prints (for a look)
  *   duplicate  the same supplier + bill no already entered this year (the save's own test, purchase-invoice.service duplicateOf)
  *   GRNs       how many of the supplier's GRNs wait for a bill (the bill's own grn-lines list)
  *   items      per line, first hit wins: barcode, supplier item code, learned name, similar name among the items this
@@ -36,6 +38,8 @@ export const BR_SVC = {
   DUPLICATE_BILL: 'BR_DUPLICATE_BILL',
   /** No supplier of this company has the GSTIN the bill prints. */
   SUPPLIER_NOT_FOUND: 'BR_SUPPLIER_NOT_FOUND',
+  /** No GSTIN found the supplier; its name on the bill did (for a look). */
+  SUPPLIER_BY_NAME: 'BR_SUPPLIER_BY_NAME',
   /** More than one supplier has the GSTIN: pick one. */
   SUPPLIER_AMBIGUOUS: 'BR_SUPPLIER_AMBIGUOUS',
   /** The picked supplier's GSTINs do not include the one on the bill. */
@@ -55,7 +59,8 @@ export const BR_SVC = {
 export type BillReadHow = 'BARCODE' | 'CODE' | 'LEARNED' | 'SIMILAR' | 'NONE';
 export interface BillReadMatch { itemId: string | null; itemName: string | null; uomId: string | null; taxId: string | null; how: BillReadHow; candidates: BrCandidate[] }
 export interface BillReadAnswer {
-  supplier: { id: string | null; name: string | null; how: 'GIVEN' | 'GSTIN' | 'NONE'; gstinRead: string | null };
+  /** how NAME = found by the name printed on the bill (always for a look); nameRead = that name as printed (upper case), or null. */
+  supplier: { id: string | null; name: string | null; how: 'GIVEN' | 'GSTIN' | 'NAME' | 'NONE'; gstinRead: string | null; nameRead: string | null };
   duplicate: { piId: string; accYear: string; refno: string } | null;
   waitingGrns: number;
   header: Record<BrHeaderKey, BrCell>;
@@ -113,7 +118,9 @@ export class PurchaseBillReadService {
     // ── supplier ──
     const printed = parsed.gstins.find((g) => g.role === 'SUPPLIER') ?? null;
     const sureGstin = printed?.valid ? printed.value : !printed && parsed.einvoice?.sellerGstin && parsed.einvoice.sellerGstin !== ourGstin ? parsed.einvoice.sellerGstin : null;
-    const supplier: BillReadAnswer['supplier'] = { id: given?.sup_id ?? null, name: given?.sup_name ?? null, how: given ? 'GIVEN' : 'NONE', gstinRead: printed?.value ?? sureGstin };
+    const nameRead = parsed.supplierName?.name ?? null;
+    const supplier: BillReadAnswer['supplier'] = { id: given?.sup_id ?? null, name: given?.sup_name ?? null, how: given ? 'GIVEN' : 'NONE', gstinRead: printed?.value ?? sureGstin, nameRead };
+    let gstinNobodys = false;
     if (!given && sureGstin) {
       const found = await this.activeFirst(await this.suppliersByGstin(companyId, sureGstin));
       if (found.length === 1) {
@@ -123,10 +130,32 @@ export class PurchaseBillReadService {
         if (saved) { const again = await read(saved.layout); if (again.layoutUsed === 'GIVEN') parsed = again; else saved = null; }
       } else if (found.length > 1) {
         checks.push({ code: BR_SVC.SUPPLIER_AMBIGUOUS, level: 'LOOK', lineNo: null, cells: ['gstin'], message: `GSTIN ${sureGstin} is on ${found.length} suppliers (${found.slice(0, 3).map((f) => f.name).join(', ')}${found.length > 3 ? ' …' : ''}). Pick the supplier.` });
-      } else {
-        checks.push({ code: BR_SVC.SUPPLIER_NOT_FOUND, level: 'LOOK', lineNo: null, cells: ['gstin'], message: `No supplier has GSTIN ${sureGstin}. Pick the supplier, or add this GSTIN to its master.` });
+      } else gstinNobodys = true;
+    }
+    // no GSTIN found it (none read, a misread one, or one no supplier of ours has): the name printed on the bill
+    if (!given && !supplier.id && parsed.supplierName && !checks.some((c) => c.code === BR_SVC.SUPPLIER_AMBIGUOUS)) {
+      const m = supplierByName(parsed.supplierName.rows, await this.supplierNames(companyId), nameRead);
+      if (m.kind === 'ONE') {
+        supplier.id = m.supplier.id; supplier.name = m.supplier.name; supplier.how = 'NAME';
+        checks.push({ code: BR_SVC.SUPPLIER_BY_NAME, level: 'LOOK', lineNo: null, cells: ['gstin'], message: sureGstin
+          ? `${m.supplier.name} is taken by the name on the bill (${nameRead}): no supplier has its GSTIN ${sureGstin}. Check the supplier, and add this GSTIN to its master.`
+          : `${m.supplier.name} is taken by the name on the bill (${nameRead}): its GSTIN could not be read. Check the supplier.` });
+        saved = dto.layout ? null : await this.learned.activeLayout(companyId, m.supplier.id, kind);
+        if (saved) { const again = await read(saved.layout); if (again.layoutUsed === 'GIVEN') parsed = again; else saved = null; }
+        gstinNobodys = false;
+      } else if (m.kind === 'MANY') {
+        checks.push({ code: BR_SVC.SUPPLIER_AMBIGUOUS, level: 'LOOK', lineNo: null, cells: ['gstin'],
+          message: `The name on the bill (${nameRead}) fits ${m.suppliers.length} suppliers (${m.suppliers.slice(0, 3).map((f) => f.name).join(', ')}${m.suppliers.length > 3 ? ' …' : ''}). Pick the supplier.` });
+        gstinNobodys = false;
+      } else if (!sureGstin) {
+        checks.push({ code: BR_SVC.SUPPLIER_NOT_FOUND, level: 'LOOK', lineNo: null, cells: ['gstin'],
+          message: `The bill is from ${nameRead}, which is not one of our suppliers (its GSTIN could not be read). Pick the supplier, or add it in the Supplier master.` });
       }
-    } else if (given && sureGstin) {
+    }
+    if (gstinNobodys) {
+      checks.push({ code: BR_SVC.SUPPLIER_NOT_FOUND, level: 'LOOK', lineNo: null, cells: ['gstin'], message: `${nameRead ? `${nameRead}: no supplier` : 'No supplier'} has GSTIN ${sureGstin}. Pick the supplier, or add this GSTIN to its master.` });
+    }
+    if (given && sureGstin) {
       const theirs = await this.suppliersByGstin(companyId, sureGstin);
       if (!theirs.some((t) => t.id.toLowerCase() === given.sup_id.toLowerCase())) {
         checks.push({ code: BR_SVC.SUPPLIER_GSTIN_DIFFERS, level: 'LOOK', lineNo: null, cells: ['gstin'], message: `The bill prints GSTIN ${sureGstin}, which is not one of ${given.sup_name}'s.` });
@@ -176,6 +205,16 @@ export class PurchaseBillReadService {
     const out = [...holders];
     for (const b of byAddress) if (!out.some((o) => o.id.toLowerCase() === b.id.toLowerCase())) out.push(b);
     return out;
+  }
+
+  /** This company's live suppliers (and the shared ones), not the "supplier not known" placeholder of any company: to find one by its printed name. */
+  private async supplierNames(companyId: string): Promise<{ id: string; name: string }[]> {
+    return this.prisma.$queryRaw<{ id: string; name: string }[]>`
+      SELECT s.sup_id AS id, s.sup_name AS name
+        FROM purchase.suppliers s
+       WHERE NOT s.sup_is_deleted AND s.sup_is_active AND (s.sup_company_id IS NULL OR s.sup_company_id = ${companyId}::uuid)
+         AND NOT EXISTS (SELECT 1 FROM public.app_setting_value v
+                          WHERE v.asv_setting_key = ${GRN_UNKNOWN_SUPPLIER_KEY} AND NOT v.asv_is_deleted AND lower(btrim(v.asv_value)) = lower(s.sup_id::text))`;
   }
 
   /** Several suppliers with one GSTIN: those switched on, when there are any (a switched-off copy does not make the right one doubtful). */

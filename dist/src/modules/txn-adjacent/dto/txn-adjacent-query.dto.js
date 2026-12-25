@@ -21,6 +21,7 @@ class TxnAdjacentQueryDto {
     accYear;
     docId;
     direction;
+    startBy;
     typeCode;
     status;
     fromDate;
@@ -63,6 +64,16 @@ __decorate([
     (0, class_validator_1.IsIn)(['prev', 'next']),
     __metadata("design:type", String)
 ], TxnAdjacentQueryDto.prototype, "direction", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        enum: ['date', 'entry'],
+        description: 'Which document is the newest on an EMPTY screen (no docId): `date` (default) = by document date, as the walk; ' +
+            '`entry` = the one entered last, whatever its date (Purchase Entry, owner 23-12-2026). Ignored with a docId.',
+    }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)(['date', 'entry']),
+    __metadata("design:type", String)
+], TxnAdjacentQueryDto.prototype, "startBy", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({
         example: 'ISSUE',

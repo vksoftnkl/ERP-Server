@@ -25233,3 +25233,76 @@ PrismaClientKnownRequestError: Transaction API error: Transaction already closed
     at async TxnHoldController.save (/home/vk/Dev/erp/ERP server/src/modules/sales/txn-hold/txn-hold.controller.ts:103:18)
 2026-12-21T10:19:50.522Z ERROR [HttpError] 500 POST /api/v1/txn-holds/create code=INTERNAL_ERROR platform=- build=- version=- device=01a14a14-a211-7f53-a5f4-668222f3dc44 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
 2026-12-22T06:34:23.370Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011
+2026-12-23T13:20:12.528Z ERROR [ModuleExceptionFilter] POST /api/v1/sale-orders/create
+PrismaClientKnownRequestError: 
+Invalid `tx.saleOrderItem.create()` invocation in
+/home/vk/Dev/erp/ERP server/src/modules/sales/sale-order/sale-order.service.ts:3052:46
+
+  3049   SALE_ORDER_ITEM_DATE_TRANSFORMS,
+  3050 );
+  3051 this.applyDerivedItemQuantities(createData, inputItem, undefined);
+→ 3052 const created = await tx.saleOrderItem.create(
+Foreign key constraint violated on the constraint: `fk_soi_price_level`
+    at ei.handleRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:228:13)
+    at ei.handleAndLogRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:174:12)
+    at ei.request (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:143:12)
+    at async a (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:833:24)
+    at async SaleOrderService.syncItems (/home/vk/Dev/erp/ERP server/src/modules/sales/sale-order/sale-order.service.ts:3052:23)
+    at async SaleOrderService.createOrderInTx (/home/vk/Dev/erp/ERP server/src/modules/sales/sale-order/sale-order.service.ts:2645:19)
+    at async <anonymous> (/home/vk/Dev/erp/ERP server/src/modules/sales/sale-order/sale-order-lifecycle.service.ts:176:19)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async SaleOrderLifecycleService.saveAndPost (/home/vk/Dev/erp/ERP server/src/modules/sales/sale-order/sale-order-lifecycle.service.ts:164:7)
+    at async SaleOrderController.save (/home/vk/Dev/erp/ERP server/src/modules/sales/sale-order/sale-order.controller.ts:100:20)
+2026-12-23T13:20:12.528Z ERROR [HttpError] 500 POST /api/v1/sale-orders/create code=INTERNAL_ERROR platform=desktop build=- version=1.0.0 device=01a14a14-a211-7f53-a5f4-668222f3dc44 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-23T14:01:08.339Z ERROR [AllExceptionsFilter] GET /api/v1/configured-grid-sql/run?grid_id=222&page=1&limit=100&grid_param=%7B%22it%22%3A+null%7D
+error: bind message supplies 1 parameters, but prepared statement "" requires 0
+    at /home/vk/Dev/erp/ERP server/node_modules/pg-pool/index.js:45:11
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async Promise.all (index 0)
+    at async ConfiguredGridSqlService.runPagedQuery (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.service.ts:240:39)
+    at async ConfiguredGridSqlController.run (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.controller.ts:173:16)
+2026-12-23T14:01:08.340Z ERROR [HttpError] 500 GET /api/v1/configured-grid-sql/run code=INTERNAL_ERROR platform=- build=- version=- device=- company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-23T14:01:08.411Z ERROR [AllExceptionsFilter] GET /api/v1/configured-grid-sql/run?grid_id=222&page=1&limit=100&grid_param=%7B%22it%22%3A+null%7D
+error: bind message supplies 1 parameters, but prepared statement "" requires 0
+    at /home/vk/Dev/erp/ERP server/node_modules/pg-pool/index.js:45:11
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async Promise.all (index 0)
+    at async ConfiguredGridSqlService.runPagedQuery (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.service.ts:240:39)
+    at async ConfiguredGridSqlController.run (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.controller.ts:173:16)
+2026-12-23T14:01:08.412Z ERROR [HttpError] 500 GET /api/v1/configured-grid-sql/run code=INTERNAL_ERROR platform=- build=- version=- device=- company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-23T14:01:08.459Z ERROR [AllExceptionsFilter] GET /api/v1/configured-grid-sql/run?grid_id=222&page=1&limit=100&grid_param=%7B%22it%22%3A+null%7D
+error: bind message supplies 1 parameters, but prepared statement "" requires 0
+    at /home/vk/Dev/erp/ERP server/node_modules/pg-pool/index.js:45:11
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async Promise.all (index 0)
+    at async ConfiguredGridSqlService.runPagedQuery (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.service.ts:240:39)
+    at async ConfiguredGridSqlController.run (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.controller.ts:173:16)
+2026-12-23T14:01:08.460Z ERROR [HttpError] 500 GET /api/v1/configured-grid-sql/run code=INTERNAL_ERROR platform=- build=- version=- device=- company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-23T14:01:08.507Z ERROR [AllExceptionsFilter] GET /api/v1/configured-grid-sql/run?grid_id=222&page=1&limit=100&grid_param=%7B%22it%22%3A+%22%22%7D
+error: bind message supplies 1 parameters, but prepared statement "" requires 0
+    at /home/vk/Dev/erp/ERP server/node_modules/pg-pool/index.js:45:11
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async Promise.all (index 0)
+    at async ConfiguredGridSqlService.runPagedQuery (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.service.ts:240:39)
+    at async ConfiguredGridSqlController.run (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.controller.ts:173:16)
+2026-12-23T14:01:08.507Z ERROR [HttpError] 500 GET /api/v1/configured-grid-sql/run code=INTERNAL_ERROR platform=- build=- version=- device=- company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-23T14:04:07.605Z ERROR [AllExceptionsFilter] GET /api/v1/configured-grid-sql/run?grid_id=222&page=1&limit=100&grid_param=%7B%22it%22%3A+%22%22%7D
+error: bind message supplies 1 parameters, but prepared statement "" requires 0
+    at /home/vk/Dev/erp/ERP server/node_modules/pg-pool/index.js:45:11
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async Promise.all (index 0)
+    at async ConfiguredGridSqlService.runPagedQuery (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.service.ts:240:39)
+    at async ConfiguredGridSqlController.run (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.controller.ts:173:16)
+2026-12-23T14:04:07.606Z ERROR [HttpError] 500 GET /api/v1/configured-grid-sql/run code=INTERNAL_ERROR platform=- build=- version=- device=- company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-23T14:04:07.653Z ERROR [AllExceptionsFilter] GET /api/v1/configured-grid-sql/run?grid_id=222&page=1&limit=100&grid_param=%7B%22it%22%3A+%22%22%7D
+error: bind message supplies 1 parameters, but prepared statement "" requires 0
+    at /home/vk/Dev/erp/ERP server/node_modules/pg-pool/index.js:45:11
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async Promise.all (index 0)
+    at async ConfiguredGridSqlService.runPagedQuery (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.service.ts:240:39)
+    at async ConfiguredGridSqlController.run (/home/vk/Dev/erp/ERP server/src/common/configured-grid-sql/configured-grid-sql.controller.ts:173:16)
+2026-12-23T14:04:07.654Z ERROR [HttpError] 500 GET /api/v1/configured-grid-sql/run code=INTERNAL_ERROR platform=- build=- version=- device=- company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-25T05:20:46.683Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011
+2026-12-25T05:23:06.125Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011
+2026-12-25T05:24:14.943Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011
+2026-12-25T05:37:27.408Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011

@@ -74,6 +74,10 @@ export interface ItemPayload extends MadeFromItemFields {
     item_min_shelf_life_pct?: number | null;
     item_itc_class?: string | null;
     item_shortage_pct?: number | null;
+    item_count_with_weight?: boolean;
+    item_count_unit_id?: string | null;
+    item_count_min_kg?: number | null;
+    item_count_max_kg?: number | null;
     item_allow_po: boolean;
     item_allow_so: boolean;
     item_allow_neg_stock: boolean;
@@ -121,5 +125,6 @@ export interface ItemPayload extends MadeFromItemFields {
     item_default_tax_name?: string | null;
     item_barcode_sticker_name?: string | null;
     item_scrap_of_item_name?: string | null;
+    item_count_unit_name?: string | null;
     item_units_in_use?: boolean;
 }

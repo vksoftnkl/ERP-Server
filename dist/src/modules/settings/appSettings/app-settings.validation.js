@@ -1,11 +1,13 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.GRN_UNKNOWN_SUPPLIER_SETTING_KEY = exports.EMPTY_BAG_ITEM_SETTING_KEY = exports.BULK_GODOWN_SETTING_KEY = exports.LABEL_COST_CODE_KEY = void 0;
+exports.isShiftStartKey = exports.SHIFT_START_KEYS = exports.SHIFT2_START_KEY = exports.SHIFT1_START_KEY = exports.GRN_UNKNOWN_SUPPLIER_SETTING_KEY = exports.EMPTY_BAG_ITEM_SETTING_KEY = exports.BULK_GODOWN_SETTING_KEY = exports.LABEL_COST_CODE_KEY = void 0;
 exports.isCastableToDataType = isCastableToDataType;
 exports.validateSettingValue = validateSettingValue;
 exports.toAllowedValues = toAllowedValues;
 exports.isScopeWithinMax = isScopeWithinMax;
 exports.normalizeKeyedValue = normalizeKeyedValue;
+exports.shiftTimeErrors = shiftTimeErrors;
+exports.shiftOrderOk = shiftOrderOk;
 exports.keyRuleErrors = keyRuleErrors;
 const DtoTransforms_1 = require("../../../common/dto/DtoTransforms");
 const app_settings_api_types_1 = require("./types/app-settings-api.types");
@@ -109,11 +111,39 @@ exports.BULK_GODOWN_SETTING_KEY = 'inventory.bulk_godown';
 exports.EMPTY_BAG_ITEM_SETTING_KEY = 'inventory.empty_bag_item';
 var purchase_unknown_supplier_1 = require("../../purchase/common/purchase-unknown-supplier");
 Object.defineProperty(exports, "GRN_UNKNOWN_SUPPLIER_SETTING_KEY", { enumerable: true, get: function () { return purchase_unknown_supplier_1.GRN_UNKNOWN_SUPPLIER_KEY; } });
+exports.SHIFT1_START_KEY = 'meatshop.shift1_start';
+exports.SHIFT2_START_KEY = 'meatshop.shift2_start';
+exports.SHIFT_START_KEYS = [exports.SHIFT1_START_KEY, exports.SHIFT2_START_KEY];
+const isShiftStartKey = (key) => exports.SHIFT_START_KEYS.includes(key);
+exports.isShiftStartKey = isShiftStartKey;
+const TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 function normalizeKeyedValue(key, value) {
     if (value === null) {
         return null;
     }
+    if ((0, exports.isShiftStartKey)(key)) {
+        return value.trim();
+    }
     return key === exports.LABEL_COST_CODE_KEY ? value.trim().toUpperCase() : value;
+}
+function shiftTimeErrors(key, value, label, field) {
+    if (!(0, exports.isShiftStartKey)(key) || (typeof value === 'string' && TIME_OF_DAY_PATTERN.test(value))) {
+        return [];
+    }
+    return [
+        {
+            field,
+            code: app_settings_error_codes_1.AppSettingsErrorCode.TIME_INVALID,
+            message: `"${value ?? ''}" is not a time of day for setting "${key}": 24-hour HH:MM, like 06:00 or 13:30.`,
+            params: { label: label?.trim() || key },
+        },
+    ];
+}
+function shiftOrderOk(shift1, shift2) {
+    if (!shift1 || !shift2 || !TIME_OF_DAY_PATTERN.test(shift1) || !TIME_OF_DAY_PATTERN.test(shift2)) {
+        return true;
+    }
+    return shift2 > shift1;
 }
 function keyRuleErrors(key, value, field) {
     if (value === null || value === undefined || key !== exports.LABEL_COST_CODE_KEY) {

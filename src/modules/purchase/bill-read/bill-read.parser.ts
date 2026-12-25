@@ -3,7 +3,7 @@ import { BR_LINE_KEYS } from './bill-read.types';
 import { pageRows, unionBox, type BrPageRows, type BrRow, type BrTok } from './bill-read.rows';
 import { brKey, parseBillDate, parseExpiry, parsePercent, readNumber, type BrNumberRead } from './bill-read.text';
 import { readPageTable, readPageTableByLayout, UNIT_WORDS, type BrCol, type BrPageTable, type BrRawLine } from './bill-read.table';
-import { BR_CONF_OK, cellOf, decodeEInvoiceQr, emptyCell, findBillDate, findBillNo, findGstins, findIrn, readSpot, readTotals, srcOf, type BrSrc, type BrTotalRead } from './bill-read.header';
+import { amountInWords, BR_CONF_OK, cellOf, decodeEInvoiceQr, emptyCell, findAckNo, findBillNoAndDate, findGstins, findIrn, findSupplierName, readSpot, readTotals, srcOf, type BrSrc, type BrTotalRead } from './bill-read.header';
 import { applyQr, BR, checkGstin, checkLineArithmetic, checkSerials, checkTotals, closeTotals, type BrTotalsWork, type BrWorkLine } from './bill-read.checks';
 import { runSteps, runStepsAsync } from './bill-read.yield';
 
@@ -152,7 +152,7 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
   const ocr1 = srcOf(first);
   const spots = layoutUsed === 'GIVEN' ? opts.layout?.spots : undefined;
   // a taught spot: its label on the page wins; its bare box is used only where the general reading found nothing
-  const byLabel = { billNo: findBillNo(headRows, ocr1, 1), billDate: findBillDate(headRows, ocr1, 1) };
+  const byLabel = findBillNoAndDate(headRows, ocr1, 1);
   const spotCell = (key: 'billNo' | 'billDate'): BrCell => {
     const spot = first ? readSpot(spots?.[key], first) : null;
     if (!spot || (!spot.byLabel && byLabel[key].value !== null)) return byLabel[key];
@@ -171,6 +171,7 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
     billNo: spotCell('billNo'), billDate: spotCell('billDate'),
     total: emptyCell(1), taxable: emptyCell(1), tax: emptyCell(1), roundOff: emptyCell(1),
     irn: prs.map((pr) => findIrn(pr.rows, srcOf(pr), pr.page)).find((c) => c.value !== null) ?? emptyCell(1),
+    ackNo: findAckNo(headRows, ocr1, 1),
   };
   let gstins = findGstins(headRows, ocr1.ocr, opts.buyerGstin ?? null);
   if (!gstins.some((g) => g.role === 'SUPPLIER')) gstins = prs.flatMap((pr) => findGstins(pr.rows, pr.source === 'OCR', opts.buyerGstin ?? null));
@@ -208,6 +209,23 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
     if (tok && read && read.value !== null && (spot?.byLabel || header.total.value === null)) { header.total = cellOf([tok], read.value, page, totalsOcr); tw.reads.total = read; }
   }
 
+  // the amount in words (Tally: "Amount Chargeable (in words)") is a second reading of the total: printed figure and words that
+  // agree make it sure; an unread or other figure gives way to the words, for a look
+  const words = amountInWords(totalRows);
+  let wordsAgree = false;
+  if (words) {
+    if (typeof header.total.value === 'number' && Math.abs(header.total.value - words.value) < 0.005) wordsAgree = true;
+    else {
+      const was = header.total.value;
+      header.total = cellOf(words.toks, words.value, page, totalsOcr, 'LOOK');
+      header.total.raw = words.toks.map((t) => t.t).join(' ');
+      tw.reads.total = { value: words.value, decimals: 2, alts: [] };
+      checks.push({ code: BR.TOTAL_FROM_WORDS, level: 'LOOK', lineNo: null, cells: ['total'],
+        message: was === null ? `The bill total is read from the amount in words: ${words.value.toFixed(2)}. Check it.`
+          : `The amount in words says ${words.value.toFixed(2)}, the total figure reads ${was}: the words are taken. Check it.` });
+    }
+  }
+
   // ── checks ──
   if (found > BR_MOST_LINES) checks.push({ code: BR.LINE_MISSING, level: 'ERROR', lineNo: null, cells: [], message: `This bill has ${found} lines; only the first ${BR_MOST_LINES} were read.` });
   for (let i = 0; i < work.length; i += 50) { checkLineArithmetic(work.slice(i, i + 50), checks); yield; }
@@ -221,6 +239,7 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
   const einvoice = pages.flatMap((p) => p.qr ?? []).map(decodeEInvoiceQr).find((q) => q !== null) ?? null;
   applyQr(header, gstins, einvoice, lines.length, checks);
   closeTotals(header, checks);
+  if (wordsAgree && header.total.state === 'LOOK' && !checks.some((c) => c.level === 'ERROR' && c.cells.includes('total'))) header.total.state = 'OK';
   // A bill no read from a picture is never vouched for: it feeds the duplicate-bill test, and one misread character
   // ("DA-1181" for "DA-1187") would pass a bill that is already entered. Only the e-invoice QR saying the same makes it sure.
   if (ocr1.ocr && header.billNo.state === 'OK' && header.billNo.box !== null
@@ -234,7 +253,8 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
   }
 
   const general = layoutUsed === 'GENERAL' ? tables[0] : undefined;
-  return { header, gstins, taxKinds, lines, checks, einvoice, layoutUsed, detectedLayout: general ? layoutOf(general, prs[general.page - 1], header, pages) : null };
+  const supplierName = findSupplierName(headRows, ocr1.ocr);
+  return { header, gstins, taxKinds, lines, checks, einvoice, supplierName, layoutUsed, detectedLayout: general ? layoutOf(general, prs[general.page - 1], header, pages) : null };
 }
 
 const RANK: Record<BrState, number> = { OK: 0, LOOK: 1, ERROR: 2 };

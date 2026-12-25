@@ -28,6 +28,7 @@ export interface LoyaltyPreview {
     rate: number;
     minPoints: number;
     maxPoints: number | null;
+    maxRedeemPerc: number | null;
     maxRedeemAmount: number | null;
     multiple: number | null;
     earnPreview: number;

@@ -20,6 +20,7 @@ const ai_ask_registry_1 = require("./ai-ask.registry");
 const ai_claude_client_1 = require("./ai-claude.client");
 const ai_fake_client_1 = require("./ai-fake.client");
 const ai_prompt_1 = require("./ai-prompt");
+const ai_ollama_client_1 = require("./ai-ollama.client");
 const ai_query_runner_1 = require("./ai-query.runner");
 const ai_report_constants_1 = require("./ai-report.constants");
 const ai_report_core_1 = require("./ai-report.core");
@@ -84,8 +85,9 @@ let AiAskService = AiAskService_1 = class AiAskService {
     claude;
     fake;
     access;
+    ollama;
     logger = new common_1.Logger(AiAskService_1.name);
-    constructor(prisma, config, core, registry, runner, claude, fake, access) {
+    constructor(prisma, config, core, registry, runner, claude, fake, access, ollama) {
         this.prisma = prisma;
         this.config = config;
         this.core = core;
@@ -94,6 +96,10 @@ let AiAskService = AiAskService_1 = class AiAskService {
         this.claude = claude;
         this.fake = fake;
         this.access = access;
+        this.ollama = ollama;
+    }
+    get engine() {
+        return this.config.get('ai.engine') === 'OLLAMA' ? this.ollama : this.claude;
     }
     aiBudgetMs = ai_report_constants_1.AI_ASK_AI_BUDGET_MS;
     async status(q) {
@@ -102,7 +108,7 @@ let AiAskService = AiAskService_1 = class AiAskService {
         const s = await this.core.settings(c);
         await this.core.closeStale({ ailCompanyId: c.companyId });
         const u = await this.core.usageToday(c);
-        const fakeOnly = !this.claude.isConfigured() && this.fakeAllowed();
+        const fakeOnly = !this.engine.isConfigured() && this.fakeAllowed();
         const site = this.access.siteOnly() === null;
         let state = 'READY';
         let reasonCode = null;
@@ -115,7 +121,7 @@ let AiAskService = AiAskService_1 = class AiAskService {
             state = 'OFF';
             reasonCode = ai_report_errors_1.AIR_ERR.OFF;
         }
-        else if (!this.claude.isConfigured() && !fakeOnly) {
+        else if (!this.engine.isConfigured() && !fakeOnly) {
             state = 'NOT_SET_UP';
             reasonCode = ai_report_errors_1.AIR_ERR.NOT_SET_UP;
         }
@@ -149,7 +155,7 @@ let AiAskService = AiAskService_1 = class AiAskService {
         return {
             state,
             reasonCode,
-            model: fakeOnly ? ai_report_constants_1.AI_FAKE_MODEL : this.claude.model,
+            model: fakeOnly ? ai_report_constants_1.AI_FAKE_MODEL : this.engine.model,
             effort: s.effort,
             catalogueVersion: catalogue_1.AI_CATALOGUE_VERSION,
             companyToday: u.companyToday,
@@ -170,7 +176,7 @@ let AiAskService = AiAskService_1 = class AiAskService {
     }
     async probe() {
         try {
-            await this.claude.probe(this.claude.model);
+            await this.engine.probe(this.engine.model);
             return null;
         }
         catch (e) {
@@ -205,7 +211,7 @@ let AiAskService = AiAskService_1 = class AiAskService {
             throw new ai_report_errors_1.AiReportError(ai_report_errors_1.AIR_ERR.QUESTION_TOO_LONG, `The question has ${question.length} characters (at most ${ai_report_constants_1.AI_QUESTION_MAX_CHARS}).`, { field: 'question' });
         }
         const useFake = (0, ai_fake_client_1.useFakeFor)(question, process.env.NODE_ENV, this.fakeAllowed());
-        const client = useFake ? this.fake : this.claude;
+        const client = useFake ? this.fake : this.engine;
         if (!client.isConfigured()) {
             throw new ai_report_errors_1.AiReportError(ai_report_errors_1.AIR_ERR.NOT_SET_UP, 'This server has no AI key (ANTHROPIC_API_KEY).', {
                 extra: { setup: 'AI_KEY' },
@@ -215,7 +221,7 @@ let AiAskService = AiAskService_1 = class AiAskService {
         const followUps = dto.followUpOf ? await this.thread(c, dto.followUpOf) : [];
         await this.core.closeStale({ ailUserId: c.userId });
         const todayIso = (0, ai_settings_1.istDay)();
-        const model = useFake ? ai_report_constants_1.AI_FAKE_MODEL : this.claude.model;
+        const model = useFake ? ai_report_constants_1.AI_FAKE_MODEL : this.engine.model;
         const branches = await this.core.branchScope(c, s);
         const turn = (0, ai_prompt_1.buildVolatileTurn)({
             todayIso,
@@ -271,7 +277,8 @@ let AiAskService = AiAskService_1 = class AiAskService {
             settings: s,
             scope: this.core.runScope(c, branches, todayIso),
             turn,
-            timeoutMs: this.claude.timeoutMs,
+            branchNames: branches.branchNames,
+            timeoutMs: this.engine.timeoutMs,
             startedAt: Date.now(),
             signal: this.registry.start(row.ailId),
         };
@@ -322,6 +329,8 @@ let AiAskService = AiAskService_1 = class AiAskService {
             const first = await job.client.ask({
                 question: job.question,
                 turn: job.turn,
+                todayIso: job.scope.todayIso,
+                branchNames: job.branchNames,
                 attempt: 1,
                 followUps: job.followUps,
                 model: job.model,
@@ -338,12 +347,16 @@ let AiAskService = AiAskService_1 = class AiAskService {
                     run = await this.run(job, answer.sql);
                 }
                 catch (e) {
+                    if (job.client.kind === 'OLLAMA')
+                        throw e;
                     if (!(0, ai_report_errors_1.isAiReportError)(e) || !RETRY_CODES.has(e.code) || job.signal.aborted)
                         throw e;
                     retried = true;
                     const second = await job.client.ask({
                         question: job.question,
                         turn: (0, ai_prompt_1.buildRetryTurn)(job.turn, answer.sql, this.retryReason(e, job.settings)),
+                        todayIso: job.scope.todayIso,
+                        branchNames: job.branchNames,
                         attempt: 2,
                         followUps: job.followUps,
                         model: job.model,
@@ -651,6 +664,7 @@ exports.AiAskService = AiAskService = AiAskService_1 = __decorate([
         ai_query_runner_1.AiQueryRunner,
         ai_claude_client_1.AiClaudeClient,
         ai_fake_client_1.AiFakeClient,
-        ai_sql_access_1.AiSqlAccess])
+        ai_sql_access_1.AiSqlAccess,
+        ai_ollama_client_1.AiOllamaClient])
 ], AiAskService);
 //# sourceMappingURL=ai-ask.service.js.map

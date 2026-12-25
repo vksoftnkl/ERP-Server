@@ -6,6 +6,7 @@ export declare class VoucherPostingService {
     constructor(prisma: PrismaService);
     postLegs(tx: Prisma.TransactionClient, doc: VoucherLegSource): Promise<VoucherPostingResult>;
     retireForRestate(tx: Prisma.TransactionClient, voucherId: string, accYear: string, actor?: string): Promise<boolean>;
+    dropRetired(tx: Prisma.TransactionClient, voucherId: string, accYear: string, actor?: string): Promise<void>;
     private restateLegs;
     private postIntoDraft;
     private insertLegs;

@@ -79,7 +79,9 @@ __decorate([
 __decorate([
     (0, common_1.Get)('list'),
     (0, common_1.Version)(api_version_1.API_VERSION),
-    (0, swagger_1.ApiOperation)({ summary: 'List all active tenders' }),
+    (0, swagger_1.ApiOperation)({
+        summary: "List the working company's live tenders (branch tenders: that branch only)",
+    }),
     (0, swagger_1.ApiQuery)({
         name: 'moduleName',
         required: false,

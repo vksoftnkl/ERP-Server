@@ -117,6 +117,7 @@ export declare class BillItemPayloadDto {
     sbiLoadAmt: number;
     sbiUnloadQty: number;
     sbiUnloadAmt: number;
+    sbiKgPerUnit: number | null;
     sbiRoundOff: number;
     sbiNetAmt: number;
     sbiSoldPrice: number | null;
@@ -238,6 +239,9 @@ export declare class BillPayloadDto {
     sbRemarks: string | null;
     sbFreightCalcType: string | null;
     sbLoadingCalcType: string | null;
+    sbChargesStamped: boolean;
+    sbFreightKm: number | null;
+    sbFreightRatePerKg: number | null;
     sbDiscAlterBase: boolean | null;
     sbRoundOffStep: number;
     sbStatus: string;

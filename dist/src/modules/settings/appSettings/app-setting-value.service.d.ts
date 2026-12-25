@@ -21,6 +21,8 @@ export declare class AppSettingValueService {
     private loadWritableDef;
     private ensureScopeIsPermitted;
     private ensureValueIsAllowed;
+    private ensureShiftOrder;
+    private shiftPlaces;
     private ensureBulkGodown;
     private ensureEmptyBagItem;
     private ensureUnknownSupplier;

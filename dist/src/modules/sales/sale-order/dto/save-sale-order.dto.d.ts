@@ -3,6 +3,7 @@ import { SaveTenderDetailDto } from '../../../accountsModule/tenderDetail/dto/sa
 import { SaveSaleOrderItemDto } from './save-sale-order-item.dto';
 export declare class SaveSaleOrderDto {
     soId?: string;
+    soBaseModifiedOn?: string | null;
     soCompanyId: string;
     soBranchId: string;
     soTenantId?: string | null;

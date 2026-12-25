@@ -336,14 +336,15 @@ ORDER BY led_name;$seed$, NULL)
 FROM accounts.acc_tender_types
 WHERE ttm_is_active = true AND ttm_is_deleted = false
 ORDER BY ttm_type_id;$seed$, NULL)
-    ,(45, 'SALES AGENTS'             , NULL, 'sa_name'             , 'asc'      , 10, false, 0   , 'Desktop', 'sa_name'           , 'system', $seed$SELECT
-      sa_id,
-      sa_code,
-      sa_name
-FROM sales.sale_agents
-WHERE sa_is_active = true
-      AND sa_is_deleted = false
-      AND sa_branch_id IN (NULL, isa_branch_id);$seed$, NULL)
+    ,(45, 'SALES AGENTS'             , NULL, 'sa_name'             , 'asc'      , 10, false, 0   , 'Desktop', 'sa_name'           , 'system', $seed$SELECT a.sa_id,
+       a.sa_code,
+       a.sa_name
+  FROM sales.sale_agents a
+  JOIN public.branch_master b ON b.br_id::text = 'isa_branch_id' AND b.br_comp_id = a.sa_company_id
+ WHERE a.sa_is_active = true
+   AND a.sa_is_deleted = false
+   AND (a.sa_branch_id IS NULL OR a.sa_branch_id = b.br_id)
+ ORDER BY a.sa_name$seed$, NULL)
     ,(46, 'INDIAN BANKS LIST'        , NULL, 'bnk_name'            , 'asc'      , 10, false, 0   , 'Desktop', 'bnk_name'          , 'system', $seed$SELECT
 	bnk_name,
 	bnk_name

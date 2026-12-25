@@ -386,6 +386,12 @@ let SellingPriceBulkService = class SellingPriceBulkService {
         const costs = await this.gateway.loadRowCosts(tx, rows.map((r) => ({ itemId: r.itemId, uomId: r.uomId, mrp: r.mrp, salePrice: null })), companyId, branchId);
         return costs.map((c) => (c.minPrice > 0 ? new client_1.Prisma.Decimal(c.minPrice) : null));
     }
+    async currentSellA(tx, companyId, branchId, rows) {
+        if (!rows.length)
+            return [];
+        const costs = await this.gateway.loadRowCosts(tx, rows.map((r) => ({ itemId: r.itemId, uomId: r.uomId, mrp: r.mrp, salePrice: null })), companyId, branchId);
+        return costs.map((c) => (c.prices && c.prices[0] > 0 ? new client_1.Prisma.Decimal(c.prices[0]) : null));
+    }
     buildSaveMessage(result) {
         if (result.needsConfirm) {
             return `${result.problems.length} price(s) are below cost. Confirm to save them.`;

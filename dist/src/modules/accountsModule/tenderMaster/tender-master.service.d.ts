@@ -10,6 +10,7 @@ export declare class TenderMasterService {
     constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService);
     save(saveTenderMasterDto: SaveTenderMasterDto): Promise<TenderMasterPayload>;
     list(): Promise<TenderMasterPayload[]>;
+    private companyOfBranch;
     getById(tndId: string): Promise<TenderMasterPayload>;
     softDelete(tndId: string): Promise<{
         tndId: string;
