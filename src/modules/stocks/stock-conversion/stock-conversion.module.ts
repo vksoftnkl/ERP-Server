@@ -9,6 +9,8 @@ import { StockCogsModeService } from '../posting/stock-cogs-mode.service';
 import { StockPostingModule } from '../posting/stock-posting.module';
 import { SellingPriceBulkModule } from '../selling-price-bulk/selling-price-bulk.module';
 import { StockVoucherExceptionFilter } from '../stock-voucher/stock-voucher-exception.filter';
+import { StockCleaningController } from './stock-cleaning.controller';
+import { StockCleaningService } from './stock-cleaning.service';
 import { StockConversionController } from './stock-conversion.controller';
 import { StockConversionGateway } from './stock-conversion.gateway';
 import { StockConversionPrices } from './stock-conversion.prices';
@@ -39,9 +41,10 @@ import { StockConversionWorker } from './stock-conversion.worker';
     AuditLogModule,
     TxnDateModule,
   ],
-  controllers: [StockConversionController],
+  controllers: [StockConversionController, StockCleaningController],
   providers: [
     StockConversionService,
+    StockCleaningService,
     StockConversionWorker,
     StockConversionGateway,
     StockConversionStore,

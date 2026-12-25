@@ -46,6 +46,9 @@ const fact = (f: Fact): ScvItemFact => ({
   baseUnitName: 'Kilogram',
   bigFactor: null,
   recipeRowCount: 0,
+  countWithWeight: false,
+  countMinKg: null,
+  countMaxKg: null,
   ...f,
 });
 
@@ -68,6 +71,8 @@ interface Fixture {
   employees?: Record<string, { name: string; companyId: string | null }>;
   /** Godowns that are deleted or inactive (names → live false). */
   deadGodowns?: string[];
+  /** The last bird receipt's kg a bird, per item. */
+  arrivals?: Record<string, number>;
 }
 
 function worker(fx: Fixture) {
@@ -87,6 +92,8 @@ function worker(fx: Fixture) {
         lotRateWot: D(h.rate),
         avgRateWot: D(h.rate),
       })),
+    lastArrivals: async (_c: unknown, _s: unknown, ids: string[]) =>
+      new Map(ids.filter((i) => fx.arrivals?.[i]).map((i) => [i, { perCount: D(fx.arrivals![i]), refno: 'GRN/1', docDate: '2026-11-24' }])),
     avgRates: async () => new Map(),
     lotRate: async () => null,
     onHand: async () => (itemId: string, godownId: string | null) => D(fx.onHand?.[`${itemId}@${godownId}`] ?? 0),
@@ -773,5 +780,82 @@ describe('StockConversionWorker — a Break', () => {
     expect(codes(fine)).toEqual([]);
     w.recostBreak(fine, [{ lineNo: 1, splitNo: 1, lotId: 'HL', batchNo: null, expiryDate: null, qty: D(12), rateWot: D(300), valueWot: D('3600.00') }]);
     expect(fine.problems).toEqual([expect.objectContaining({ code: 'SCV_SCRAP_ABOVE_INPUT', params: expect.objectContaining({ outValue: '3,600.00' }) })]);
+  });
+});
+
+describe('StockConversionWorker — a cleaning (meat shop step 4)', () => {
+  const LIVE = fact({ itemId: 'live', itemName: 'LIVE BROILER', countWithWeight: true, countMinKg: D(1.5), countMaxKg: D(3) });
+  const MEAT = fact({ itemId: 'meat', itemName: 'BROILER MEAT' });
+  const birds: Fixture = {
+    facts: [LIVE, MEAT, SUGAR, P1],
+    recipes: [
+      { itemId: 'meat', lineNo: 1, choiceNo: 1, inputItemId: 'live', qty: 1, lossPct: 48.59 },
+      { itemId: 'p1', lineNo: 1, choiceNo: 1, inputItemId: 'sugar', qty: 1, lossPct: 1 },
+    ],
+    holdings: { [`live@${MAIN}`]: [{ lotId: 'L', available: 629, rate: 116.15 }] },
+    onHand: { [`live@${MAIN}`]: 629 },
+    arrivals: { live: 2.111 },
+  };
+  const clean = (input: Record<string, unknown>, over: Partial<NormalDoc> = {}) =>
+    doc({ packedByEmpId: 'kumar', items: [line(1, 'meat', 28.5)], inputs: [{ inputItemId: 'live', fromGodownId: null, actualUsed: null, ...input }], ...over });
+  const run = (d: NormalDoc, fx: Fixture = birds) => {
+    const { w, client } = worker({ ...fx, employees: { kumar: { name: 'KUMAR', companyId: CO } } });
+    return w.buildMake(client, d);
+  };
+
+  it('takes the live kg from birds × the last receipt, and puts the cleaning loss into the cost', async () => {
+    const w = await run(clean({ count: 20 }));
+    expect(codes(w)).toEqual([]);
+    const row = presentWork(w, null).inputs[0];
+    expect(row).toMatchObject({ countWithWeight: true, count: 20, perCount: 2.111, weighed: false, actualUsed: null, actualUsedDefault: 42.22, madePct: 67.5, check: 'WITHIN' });
+    expect(w.lines[0].costRate.toFixed(2)).toBe('172.06');
+  });
+
+  it('keeps a typed kg over the average', async () => {
+    const row = presentWork(await run(clean({ count: 20, actualUsed: D(41.5) })), null).inputs[0];
+    expect(row).toMatchObject({ weighed: true, actualUsed: 41.5, perCount: 2.111, madePct: 68.7 });
+  });
+
+  it('names what is missing, for the post only: a draft still saves', async () => {
+    const w = await run(clean({}, { packedByEmpId: null }));
+    expect(codes(w)).toEqual(['SCV_COUNT_REQUIRED', 'SCV_CLEANED_BY_REQUIRED']);
+    expect(w.problems.every((p) => p.stage === 'POST')).toBe(true);
+  });
+
+  it('asks for the kg when no receipt says what a bird weighs', async () => {
+    expect(codes(await run(clean({ count: 20 }), { ...birds, arrivals: {} }))).toEqual(['SCV_COUNT_KG_REQUIRED']);
+    expect(codes(await run(clean({ count: 20, actualUsed: D(42) }), { ...birds, arrivals: {} }))).toEqual([]);
+  });
+
+  it('asks about a typed kg outside the limits; refuses it when the setting says so', async () => {
+    const ask = await run(clean({ count: 20, actualUsed: D(80) }, { items: [line(1, 'meat', 54)] }));
+    expect(codes(ask)).toEqual(['SCV_COUNT_KG_OUTSIDE']);
+    expect(thrown(() => refuse(ask.problems, {}))).toMatchObject({ status: 409, codes: ['SCV_COUNT_KG_OUTSIDE'] });
+    expect(() => refuse(ask.problems, { confirmKgPerCount: true })).not.toThrow();
+    const no = await run(clean({ count: 20, actualUsed: D(80) }, { items: [line(1, 'meat', 54)] }), { ...birds, settings: { 'meatshop.kg_per_bird_check': 'REFUSE' } });
+    expect(thrown(() => refuse(no.problems, { confirmKgPerCount: true }))).toMatchObject({ status: 422, codes: ['SCV_COUNT_KG_OUTSIDE'] });
+  });
+
+  it('asks when the meat is too low, and refuses more meat than live kg', async () => {
+    const low = await run(clean({ count: 20 }, { items: [line(1, 'meat', 25)] }));
+    expect(low.problems).toMatchObject([{ code: 'SCV_LOSS_ABOVE_ALLOWED', confirm: 'LOSS' }]);
+    const over = await run(clean({ count: 20 }, { items: [line(1, 'meat', 45)] }));
+    expect(over.problems).toMatchObject([{ code: 'SCV_ACTUAL_BELOW_NEEDED', rule: 'CLEANING' }]);
+  });
+
+  it("works a stored draft on its own kg a bird, not a newer receipt's", async () => {
+    const w = await run(clean({ count: 20, actualUsed: D(40), perCount: D(2) }));
+    expect(presentWork(w, null).inputs[0]).toMatchObject({ perCount: 2, weighed: false, actualUsed: null, actualUsedDefault: 40 });
+  });
+
+  it('keeps a draft\'s birds when the item\'s tick is taken off before the post', async () => {
+    const w = await run(clean({ count: 20, actualUsed: D(40), perCount: D(2) }), { ...birds, facts: [{ ...LIVE, countWithWeight: false }, MEAT] });
+    expect(presentWork(w, null).inputs[0]).toMatchObject({ count: 20, perCount: 2, actualUsedDefault: 40 });
+  });
+
+  it('leaves every other Make alone, a sent count too', async () => {
+    const w = await run(doc({ items: [line(1, 'p1', 10)], inputs: [{ inputItemId: 'sugar', fromGodownId: null, actualUsed: null, count: 5 }] }));
+    expect(codes(w)).toEqual([]);
+    expect(presentWork(w, null).inputs[0]).toMatchObject({ countWithWeight: false, count: null, perCount: null, weighed: null, madePct: null });
   });
 });

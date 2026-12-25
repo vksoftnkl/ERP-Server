@@ -162,10 +162,13 @@ export class StockConversionService {
 
   async save(dto: SaveStockConversionDto): Promise<ScvResult> {
     const actor = this.actor();
-    const doc = normalize(dto);
+    let doc = normalize(dto);
+    const newId = dto.header.scvId ? null : (dto.header.newScvId ?? null);
     let notes: ScvPriceNote[] = [];
-    const id = await this.run(async (tx) => {
-      const saved = await this.saveIn(tx, doc, actor);
+    const made = newId ? await this.alreadyMade(newId, doc) : null;
+    if (made) return made;
+    const work = async (tx: Tx) => {
+      const saved = await this.saveIn(tx, doc, actor, newId);
       if (dto.header.post === true) {
         // SF2: the post's refusals inside this /save name the rows by the positions as sent (the
         // screen still shows a Qty-0 row then); /post names the stored 1..n numbers
@@ -174,17 +177,51 @@ export class StockConversionService {
           saved.scvId,
           saved.accYear,
           actor,
-          { confirmAboveLoss: dto.header.confirmAboveLoss === true, confirmBelowCost: dto.header.confirmBelowCost === true },
+          { confirmAboveLoss: dto.header.confirmAboveLoss === true, confirmBelowCost: dto.header.confirmBelowCost === true, confirmKgPerCount: dto.header.confirmKgPerCount === true },
           saved.sent,
         );
       }
       return saved;
-    });
+    };
+    let id: { scvId: string; accYear: string };
+    try {
+      id = await this.run(work);
+    } catch (error) {
+      // the same save twice at the same moment: the other one posted while this one waited for its number, so this one
+      // met its id, or stock it had already used; whatever the refusal, the posted entry is the answer
+      const other = newId ? await this.alreadyMade(newId, doc) : null;
+      if (other) return other;
+      if (!newId || !isUniqueConstraintError(error)) throw error;
+      const drafted = await this.store.header(this.prisma, newId, doc.accYear);
+      if (drafted?.status !== 'DRAFT') throw error;
+      // the other one saved a draft: this save updates it, from a fresh copy of what was sent
+      doc = { ...normalize(dto), scvId: newId };
+      id = await this.run(work);
+    }
     return { document: await this.read(id.scvId, id.accYear), notes };
   }
 
+  /** A save under this new id would change a draft already made with it: the controller asks for Edit, not Create. */
+  async changesDraft(newId: string, accYear: string): Promise<boolean> {
+    return (await this.store.header(this.prisma, newId, accYear))?.status === 'DRAFT';
+  }
+
+  /**
+   * One request key per save (erp-db-design S6): the client mints a new entry's id. Already POSTED = the answer was lost
+   * on the way, so it is given again and nothing is written. Still a DRAFT (or cancelled) = this save is an update of it.
+   */
+  private async alreadyMade(newId: string, doc: NormalDoc): Promise<ScvResult | null> {
+    const h = await this.store.header(this.prisma, newId, doc.accYear);
+    if (!h) return null;
+    if (h.status === 'POSTED' && sameScope(h, doc.companyId, doc.branchId) && h.mode === doc.mode) {
+      return { document: await this.read(newId, doc.accYear), notes: [] };
+    }
+    doc.scvId = newId;
+    return null;
+  }
+
   /** Returns the entry and `sent`: its stored line numbers → the positions the request sent (SF2). */
-  private async saveIn(tx: Tx, doc: NormalDoc, actor: string): Promise<{ scvId: string; accYear: string; sent: LineNumbers }> {
+  private async saveIn(tx: Tx, doc: NormalDoc, actor: string, newId: string | null = null): Promise<{ scvId: string; accYear: string; sent: LineNumbers }> {
     let stored: ScvHeaderRow | null = null;
     if (doc.scvId) {
       stored = await this.store.header(tx, doc.scvId, doc.accYear, true);
@@ -207,6 +244,9 @@ export class StockConversionService {
       userId: actor,
     });
     const before = stored ? await this.document(tx, stored.scvId, stored.accYear) : null;
+    for (const input of doc.inputs) {
+      if (input.count === undefined) input.count = before?.inputs.find((r) => r.inputItemId === input.inputItemId)?.count ?? null;
+    }
     // the number at the FIRST save, per device, under an advisory lock (offline-safe, §16.1)
     let refno = stored?.refno ?? null;
     if (!stored) {
@@ -244,6 +284,7 @@ export class StockConversionService {
     } else {
       const created = await tx.stockConversion.create({
         data: {
+          ...(newId ? { scvId: newId } : {}),
           scvAccYear: doc.accYear,
           scvCompanyId: doc.companyId,
           scvBranchId: doc.branchId,
@@ -326,6 +367,7 @@ export class StockConversionService {
       notes = await this.postIn(tx, dto.scvId, dto.accYear, actor, {
         confirmAboveLoss: dto.confirmAboveLoss === true,
         confirmBelowCost: dto.confirmBelowCost === true,
+        confirmKgPerCount: dto.confirmKgPerCount === true,
       });
       return { scvId: dto.scvId, accYear: dto.accYear };
     });
@@ -343,7 +385,7 @@ export class StockConversionService {
     scvId: string,
     accYear: string,
     actor: string,
-    confirm: { confirmAboveLoss: boolean; confirmBelowCost: boolean },
+    confirm: { confirmAboveLoss: boolean; confirmBelowCost: boolean; confirmKgPerCount: boolean },
     sent?: LineNumbers,
   ): Promise<ScvPriceNote[]> {
     const named = (problems: ScvProblem[]) => (sent ? renameProblems(problems, sent) : problems);
@@ -929,6 +971,7 @@ export function normalize(dto: SaveStockConversionDto): NormalDoc {
     remarks: h.remarks?.trim() || null,
     confirmAboveLoss: h.confirmAboveLoss === true,
     confirmBelowCost: h.confirmBelowCost === true,
+    confirmKgPerCount: h.confirmKgPerCount === true,
     items: (dto.items ?? []).map((i, k) => ({
       lineNo: k + 1,
       lineId: null,
@@ -943,7 +986,7 @@ export function normalize(dto: SaveStockConversionDto): NormalDoc {
       choices: (i.choices ?? []).map((c) => ({ recipeLineNo: c.recipeLineNo, inputItemId: c.inputItemId })),
       lotId: i.lotId ?? null,
     })),
-    inputs: (dto.inputs ?? []).map((r) => ({ inputItemId: r.inputItemId, fromGodownId: r.fromGodownId ?? null, actualUsed: dec(r.actualUsed) })),
+    inputs: (dto.inputs ?? []).map((r) => ({ inputItemId: r.inputItemId, fromGodownId: r.fromGodownId ?? null, actualUsed: dec(r.actualUsed), count: r.count })),
     scrap: (dto.scrap ?? []).map((s, k) => ({
       lineNo: k + 1,
       itemId: s.itemId,
@@ -1009,10 +1052,10 @@ function notDraft(h: ScvHeaderRow): ScvProblem {
  */
 export function refuse(
   problems: readonly ScvProblem[],
-  confirm: { confirmAboveLoss?: boolean; confirmBelowCost?: boolean; at?: 'POST' },
+  confirm: { confirmAboveLoss?: boolean; confirmBelowCost?: boolean; confirmKgPerCount?: boolean; at?: 'POST' },
 ): void {
   const live = problems.filter(
-    (p) => !(p.confirm === 'LOSS' && confirm.confirmAboveLoss) && !(p.confirm === 'COST' && confirm.confirmBelowCost),
+    (p) => !(p.confirm === 'LOSS' && confirm.confirmAboveLoss) && !(p.confirm === 'COST' && confirm.confirmBelowCost) && !(p.confirm === 'KG' && confirm.confirmKgPerCount),
   );
   if (!live.length) return;
   const detail = (p: ScvProblem) => ({

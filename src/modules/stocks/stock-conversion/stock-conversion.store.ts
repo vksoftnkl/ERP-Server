@@ -130,7 +130,7 @@ export class StockConversionStore {
    * its use rows as FROZEN (P1): the worker builds its uses from them, never from the live recipe,
    * and no use row is turned into an "or" pick (S3: a pick a later recipe edit dropped is no refusal).
    */
-  toNormal(h: ScvHeaderRow, c: ScvChildren, flags: { confirmAboveLoss?: boolean; confirmBelowCost?: boolean } = {}): NormalDoc {
+  toNormal(h: ScvHeaderRow, c: ScvChildren, flags: { confirmAboveLoss?: boolean; confirmBelowCost?: boolean; confirmKgPerCount?: boolean } = {}): NormalDoc {
     const make = h.mode === 'MAKE';
     return {
       scvId: h.scvId,
@@ -146,6 +146,7 @@ export class StockConversionStore {
       remarks: h.remarks,
       confirmAboveLoss: flags.confirmAboveLoss === true,
       confirmBelowCost: flags.confirmBelowCost === true,
+      confirmKgPerCount: flags.confirmKgPerCount === true,
       items: c.items.map((i) => ({
         lineNo: i.scviLineNo,
         lineId: i.scviId,
@@ -172,7 +173,13 @@ export class StockConversionStore {
           }))
         : null,
       inputs: make
-        ? c.inputs.map((r) => ({ inputItemId: r.scvnInputItemId, fromGodownId: r.scvnGodownId, actualUsed: r.scvnActualQty ? D(r.scvnActualQty) : null }))
+        ? c.inputs.map((r) => ({
+            inputItemId: r.scvnInputItemId,
+            fromGodownId: r.scvnGodownId,
+            actualUsed: r.scvnActualQty ? D(r.scvnActualQty) : null,
+            count: r.scvnCount,
+            perCount: r.scvnQtyPerCount ? D(r.scvnQtyPerCount) : null,
+          }))
         : [],
       back: make
         ? []
@@ -309,6 +316,8 @@ export class StockConversionStore {
             fromRule: 'STORED' as const,
             uses: own,
             actualTyped: r.scvnActualQty ? D(r.scvnActualQty) : null,
+            count: r.scvnCount,
+            perCount: r.scvnQtyPerCount ? D(r.scvnQtyPerCount) : null,
             sameScrap: D(r.scvnSameScrapQty),
             loss: { ...loss, excessQty: D(r.scvnWrittenOffQty) },
             inStock: ZERO,
@@ -479,6 +488,8 @@ export class StockConversionStore {
             scvnGodownId: r.godownId,
             scvnNeededQty: r.loss.needed,
             scvnActualQty: r.actualTyped,
+            scvnCount: r.count,
+            scvnQtyPerCount: r.count === null ? null : r.perCount,
             scvnSameScrapQty: r.sameScrap,
             scvnLossQty: r.loss.lossQty,
             scvnAllowedQty: r.loss.allowedQty,

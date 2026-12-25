@@ -187,6 +187,7 @@
 -- the rest after Remarks; new 72 Cess %, 73 Cess / unit, 74 Cess amt after Tax (ids 3097-3099); Size, Colour, Model,
 -- HSN, Weight shown, Wastage 60 / 61 hidden; 57 PO / GRN qty not compulsory and not a focus stop.
 -- 56 again as 20261225150000_meat_shop_step2 leaves it: 75-78 Birds / recd / dead / short (ids 3104-3107) before Billed / Recd / Dmg / Short.
+-- 95 STOCK CONVERSION - WHAT GOES IN as 20261225210000_meat_shop_step4 leaves it: 14 Birds, 15 Kg a bird before Needed, 16 Meat % before Check (ids 3112-3114).
 -- 58 GRN - LINES as 20261225170000_meat_shop_step3 leaves it: 39-42 Birds / recd / dead / short (ids 3108-3111) before Challan / Received / Dmg / Short.
 -- 2026-12-03: 51-55, 60, 61, 63, 64 are carried now, and the layouts later migrations and
 -- saved layouts changed are written as the reference database holds them.
@@ -2849,15 +2850,18 @@ SELECT v.* FROM (VALUES
     ,(2963, 95  , 2  , 'For'                     , 8.39             , true , false, 2  , false, NULL, NULL, true , false, 'system')
     ,(2964, 95  , 3  , 'From godown'             , 9.04             , true , true , 3  , false, NULL, NULL, true , false, 'system')
     ,(2965, 95  , 4  , 'In stock'                , 6.30             , true , false, 4  , false, NULL, NULL, true , false, 'system')
-    ,(2966, 95  , 5  , 'Needed'                  , 6.78             , true , false, 5  , false, NULL, NULL, true , false, 'system')
-    ,(2967, 95  , 6  , 'Actual used'             , 5.89             , true , true , 6  , false, NULL, NULL, true , false, 'system')
-    ,(2968, 95  , 7  , 'Same-mat. scrap'         , 7.51             , true , false, 7  , false, NULL, NULL, true , false, 'system')
-    ,(2969, 95  , 8  , 'Loss'                    , 9.12             , true , false, 8  , false, NULL, NULL, true , false, 'system')
-    ,(2970, 95  , 9  , 'Allowed'                 , 8.72             , true , false, 9  , false, NULL, NULL, true , false, 'system')
-    ,(2971, 95  , 10 , 'Check'                   , 5.65             , true , false, 10 , false, NULL, NULL, true , false, 'system')
-    ,(2972, 95  , 11 , 'Lot · expiry used'       , 13.08            , true , false, 11 , false, NULL, NULL, true , false, 'system')
-    ,(2973, 95  , 12 , 'InputItemId'             , 0.00             , false, false, 12 , false, NULL, NULL, true , false, 'system')
-    ,(2974, 95  , 13 , 'GodownId'                , 0.00             , false, false, 13 , false, NULL, NULL, true , false, 'system')
+    ,(2966, 95  , 5  , 'Needed'                  , 6.78             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(2967, 95  , 6  , 'Actual used'             , 5.89             , true , true , 8  , false, NULL, NULL, true , false, 'system')
+    ,(2968, 95  , 7  , 'Same-mat. scrap'         , 7.51             , true , false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(2969, 95  , 8  , 'Loss'                    , 9.12             , true , false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(2970, 95  , 9  , 'Allowed'                 , 8.72             , true , false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(2971, 95  , 10 , 'Check'                   , 5.65             , true , false, 13 , false, NULL, NULL, true , false, 'system')
+    ,(2972, 95  , 11 , 'Lot · expiry used'       , 13.08            , true , false, 14 , false, NULL, NULL, true , false, 'system')
+    ,(2973, 95  , 12 , 'InputItemId'             , 0.00             , false, false, 15 , false, NULL, NULL, true , false, 'system')
+    ,(2974, 95  , 13 , 'GodownId'                , 0.00             , false, false, 16 , false, NULL, NULL, true , false, 'system')
+    ,(3112, 95  , 14 , 'Birds'                   , 4.50             , true , true , 5  , false, NULL, NULL, true , false, 'system')
+    ,(3113, 95  , 15 , 'Kg a bird'               , 5.50             , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3114, 95  , 16 , 'Meat %'                  , 5.00             , true , false, 12 , false, NULL, NULL, true , false, 'system')
     -- ============ STOCK CONVERSION - SCRAP (id 96) ============
     ,(2975, 96  , 0  , '#'                       , 3.35             , true , false, 0  , false, NULL, NULL, true , false, 'system')
     ,(2976, 96  , 1  , 'Scrap item'              , 19.56            , true , true , 1  , false, NULL, NULL, true , false, 'system')

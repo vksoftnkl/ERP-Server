@@ -195,6 +195,17 @@ export enum ScvErrorCode {
    * header.packedByEmpId. params: what (item | scrap item | packer), name.
    */
   COMPANY_MISMATCH = 'SCV_COMPANY_MISMATCH',
+  /** 422 at the post (meat shop step 4) — an input counted with weight has no count. Field inputs.N.count. params: input. */
+  COUNT_REQUIRED = 'SCV_COUNT_REQUIRED',
+  /** 422 at the post — no kg typed and no receipt to take the kg a bird from. Field inputs.N.actualUsed. params: input. */
+  COUNT_KG_REQUIRED = 'SCV_COUNT_KG_REQUIRED',
+  /**
+   * The typed kg ÷ birds is outside the item's limits: 409 confirmable (confirmKgPerCount), or 422 rule REFUSE when
+   * meatshop.kg_per_bird_check says so. Field inputs.N.actualUsed. params: input, kg, limits.
+   */
+  COUNT_KG_OUTSIDE = 'SCV_COUNT_KG_OUTSIDE',
+  /** 422 at the post — a cleaning must say who cleaned. Field header.packedByEmpId. */
+  CLEANED_BY_REQUIRED = 'SCV_CLEANED_BY_REQUIRED',
 }
 
 /** App Settings: inventory.empty_bag_item names an item not ticked Scrap (N4). params: item. */

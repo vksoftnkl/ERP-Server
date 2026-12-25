@@ -2,7 +2,7 @@ import { wordingFor, type UserWording } from 'src/common/error-wording/error-wor
 import { stockCostWithGst } from '../selling-price-bulk/stock-cost.reader';
 import type { ScvMode, ScvStatus, ScvTitle } from './stock-conversion.constants';
 import { defaultActual, qtyText, sum, ZERO, type Dec, type LotTake } from './stock-conversion.rules';
-import type { ScvProblem, Work } from './stock-conversion.worker';
+import { isWeighed, type ScvProblem, type Work, type WorkInput } from './stock-conversion.worker';
 
 /**
  * Kit phase 1 B1 — the ONE document shape (plan §10.2) every route answers with: /save, /validate,
@@ -113,6 +113,15 @@ export interface ScvInputOut {
   actualUsed: number | null;
   /** P2 (11-30): what a blank Actual used means = needed + sameMaterialScrap (no loss). Break: null. */
   actualUsedDefault: number | null;
+  /** An item counted with weight (live birds): the entry is a cleaning and shows the four below; else null. */
+  countWithWeight: boolean;
+  count: number | null;
+  /** The kg a bird of the last receipt (a posted entry: as it was then). */
+  perCount: number | null;
+  /** true = Actual used was typed; false = birds × perCount, answered in actualUsedDefault (actualUsed null). */
+  weighed: boolean | null;
+  /** Cleaned kg ÷ live kg, %. */
+  madePct: number | null;
   sameMaterialScrap: number;
   lossQty: number;
   lossPct: number;
@@ -219,6 +228,24 @@ export function istIso(at: Date | null | undefined): string | null {
   if (!at) return null;
   const t = new Date(at.getTime() + 330 * 60_000).toISOString().slice(0, 19);
   return `${t}+05:30`;
+}
+
+/** A cleaning's live kg worked from its birds. */
+const worked = (r: WorkInput): boolean => r.count !== null && r.actualTyped !== null && !isWeighed(r);
+
+const NO_COUNT = { countWithWeight: false, count: null, perCount: null, weighed: null, madePct: null };
+
+/** A cleaning's birds; a posted entry keeps them when the item's tick is taken off later. */
+function countOf(r: WorkInput): Pick<ScvInputOut, 'countWithWeight' | 'count' | 'perCount' | 'weighed' | 'madePct'> {
+  if (!r.fact?.countWithWeight && r.count === null) return NO_COUNT;
+  const live = r.actualTyped;
+  return {
+    countWithWeight: true,
+    count: r.count,
+    perCount: num(r.perCount),
+    weighed: live === null ? null : isWeighed(r),
+    madePct: live?.greaterThan(0) ? r.loss.needed.times(100).dividedBy(live).toDecimalPlaces(1).toNumber() : null,
+  };
 }
 
 function lotsOf(takes: readonly LotTake[]): ScvLotOut[] {
@@ -361,8 +388,10 @@ export function presentWork(work: Work, stored: ScvStoredHeader | null, opts: { 
           inStock: liveQty(r.inStock),
           allowsNegative: r.allowsNegative,
           needed: r.loss.needed.toNumber(),
-          actualUsed: num(r.actualTyped),
-          actualUsedDefault: defaultActual({ sameScrap: r.sameScrap, uses: r.uses }).toNumber(),
+          // birds × kg a bird is a default, never "typed": echoed back as typed it would freeze when the birds change
+          actualUsed: worked(r) ? null : num(r.actualTyped),
+          actualUsedDefault: (worked(r) ? r.actualTyped! : defaultActual({ sameScrap: r.sameScrap, uses: r.uses })).toNumber(),
+          ...countOf(r),
           sameMaterialScrap: r.sameScrap.toNumber(),
           lossQty: r.loss.lossQty.toNumber(),
           lossPct: r.loss.lossPct.toNumber(),
@@ -401,6 +430,7 @@ export function presentWork(work: Work, stored: ScvStoredHeader | null, opts: { 
         needed: b.backDefault.toNumber(),
         actualUsed: b.back.toNumber(),
         actualUsedDefault: null,
+        ...NO_COUNT,
         sameMaterialScrap: 0,
         lossQty: 0,
         lossPct: 0,

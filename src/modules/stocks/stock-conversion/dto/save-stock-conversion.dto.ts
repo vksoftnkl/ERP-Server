@@ -96,6 +96,10 @@ export class ScvInputDto {
   @ApiPropertyOptional({ nullable: true, minimum: 0, description: 'Actual used, base unit. Blank = needed + same-material scrap back.' })
   @NullableNumber(0)
   actualUsed?: number | null;
+
+  @ApiPropertyOptional({ nullable: true, minimum: 1, description: 'An item counted with weight (live birds): how many went in. actualUsed blank then = count × the last receipt\'s kg each. Ignored for other items.' })
+  @NullableInteger(1)
+  count?: number | null;
 }
 
 export class ScvScrapDto {
@@ -147,6 +151,10 @@ export class ScvHeaderDto {
   @ApiPropertyOptional({ format: 'uuid', description: 'A saved DRAFT to update; absent = a new entry.' })
   @OptionalUuid()
   scvId?: string;
+
+  @ApiPropertyOptional({ format: 'uuid', description: 'A NEW entry\'s own id (uuidv7) minted by the client: the same save sent again answers the entry already made instead of making a second one.' })
+  @OptionalUuid()
+  newScvId?: string;
 
   @ApiProperty({ example: '2026-2027' })
   @TrimmedString(9)
@@ -204,6 +212,11 @@ export class ScvHeaderDto {
   @IsOptional()
   @IsBoolean()
   confirmBelowCost?: boolean;
+
+  @ApiPropertyOptional({ description: 'Post past SCV_COUNT_KG_OUTSIDE (a typed live kg outside the item\'s kg a bird).' })
+  @IsOptional()
+  @IsBoolean()
+  confirmKgPerCount?: boolean;
 }
 
 export class SaveStockConversionDto {
@@ -272,6 +285,11 @@ export class PostStockConversionDto {
   @IsOptional()
   @IsBoolean()
   confirmBelowCost?: boolean;
+
+  @ApiPropertyOptional({ description: 'Post past SCV_COUNT_KG_OUTSIDE (a typed live kg outside the item\'s kg a bird).' })
+  @IsOptional()
+  @IsBoolean()
+  confirmKgPerCount?: boolean;
 }
 
 /** POST /stock/conversion/cancel. A blank reason is SCV_CANCEL_REASON_REQUIRED (422). */
@@ -316,4 +334,25 @@ export class GetStockConversionQueryDto {
   @ApiProperty({ format: 'uuid' })
   @RequiredUuid()
   scvId!: string;
+}
+
+/** GET /stock/cleaning/setup and /stock/cleaning/day. */
+export class StockCleaningQueryDto {
+  @ApiProperty({ format: 'uuid' })
+  @RequiredUuid()
+  companyId!: string;
+
+  @ApiProperty({ format: 'uuid' })
+  @RequiredUuid()
+  branchId!: string;
+
+  @ApiProperty({ example: '2026-2027' })
+  @TrimmedString(9)
+  @Matches(ACC_YEAR, { message: 'accYear must be YYYY-YYYY, e.g. 2026-2027' })
+  accYear!: string;
+
+  @ApiProperty({ example: '2026-12-25' })
+  @TrimmedString(10)
+  @Matches(DAY, { message: 'docDate must be YYYY-MM-DD' })
+  docDate!: string;
 }

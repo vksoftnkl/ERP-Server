@@ -49,6 +49,9 @@ import {
 
 type Client = Prisma.TransactionClient | PrismaService;
 
+/** App Settings, Meat shop: WARN | REFUSE a kg a bird outside the item's limits (as Purchase Entry and the GRN). */
+const KG_PER_BIRD_SETTING_KEY = 'meatshop.kg_per_bird_check';
+
 /**
  * Kit phase 1 B1 — the worked document (plan §10.2 / §10.3 / §11): one builder for /validate,
  * /save, the GET of a draft and the post, so the screen's preview and the post can never disagree
@@ -80,6 +83,10 @@ export interface NormalInput {
   inputItemId: string;
   fromGodownId: string | null;
   actualUsed: Dec | null;
+  /** An input counted with weight: how many went in; undefined = not sent (an older client): a draft keeps its own. */
+  count?: number | null;
+  /** A stored draft's kg a bird (a request never sends it: it is read from the last receipt). */
+  perCount?: Dec | null;
 }
 
 export interface NormalScrap {
@@ -127,6 +134,7 @@ export interface NormalDoc {
   remarks: string | null;
   confirmAboveLoss: boolean;
   confirmBelowCost: boolean;
+  confirmKgPerCount?: boolean;
   items: NormalItem[];
   inputs: NormalInput[];
   scrap: NormalScrap[];
@@ -152,8 +160,8 @@ export interface ScvProblem {
   rule?: string;
   status: 400 | 404 | 409 | 422;
   stage: ProblemStage;
-  /** A 409 the operator may post past: LOSS = confirmAboveLoss, COST = confirmBelowCost. */
-  confirm?: 'LOSS' | 'COST';
+  /** A 409 the operator may post past: LOSS = confirmAboveLoss, COST = confirmBelowCost, KG = confirmKgPerCount. */
+  confirm?: 'LOSS' | 'COST' | 'KG';
 }
 
 // ── the worked document ──────────────────────────────────────────────────
@@ -227,6 +235,9 @@ export interface WorkInput {
   fromRule: 'SENT' | 'OWN_ROW' | 'BULK_GODOWN' | 'TO_GODOWN' | 'STORED';
   uses: WorkUse[];
   actualTyped: Dec | null;
+  /** An input counted with weight (birds): how many, the kg one weighed on arrival; else null. */
+  count: number | null;
+  perCount: Dec | null;
   sameScrap: Dec;
   loss: LossCheck;
   inStock: Dec;
@@ -314,6 +325,7 @@ export class StockConversionWorker {
       bulkGodownId: value(BULK_GODOWN_SETTING_KEY)?.toLowerCase() ?? null,
       emptyBagItemId: value(EMPTY_BAG_SETTING_KEY),
       belowCost: resolveBelowCostPolicy(effective),
+      kgPerCountRefuse: value(KG_PER_BIRD_SETTING_KEY)?.toUpperCase() === 'REFUSE',
     };
   }
 
@@ -554,6 +566,8 @@ export class StockConversionWorker {
         fromRule,
         uses: own,
         actualTyped: sent?.actualUsed ?? null,
+        count: null,
+        perCount: null,
         sameScrap: ZERO,
         loss: lossCheck({ inputItemId: id, actual: null, sameScrap: ZERO, uses: own }),
         inStock: ZERO,
@@ -580,6 +594,8 @@ export class StockConversionWorker {
         row.problem = 'INPUT_NO_STOCK';
       }
     }
+
+    await this.cleaning(client, doc, inputs, set.kgPerCountRefuse, problems);
 
     // 3 · scrap (Q14 / Q16) and the empty-bag suggestion (N4).
     const scrap: WorkScrap[] = [];
@@ -618,6 +634,8 @@ export class StockConversionWorker {
             needed: qtyText(row.loss.needed.plus(row.sameScrap)),
           }),
         );
+        // a cleaning: more meat than the birds weighed, in its own words
+        if (row.fact?.countWithWeight) problems[problems.length - 1].rule = 'CLEANING';
         row.problem = 'ACTUAL_BELOW_NEEDED';
       }
     }
@@ -761,6 +779,61 @@ export class StockConversionWorker {
     }
     this.costMake(work);
     return work;
+  }
+
+  /**
+   * Meat shop step 4 (plan-meat-shop-step4-cleaning-2026-12-25): an input ticked "Count with weight" makes the entry a
+   * cleaning. It needs the birds and who cleaned; its live kg is birds × the last receipt's kg a bird unless typed. What
+   * is missing refuses the POST only: a draft may wait for it. Every other Make passes through untouched.
+   */
+  private async cleaning(client: Client, doc: NormalDoc, inputs: WorkInput[], refuseKg: boolean, problems: ScvProblem[]): Promise<void> {
+    const live = inputs.filter((r) => r.fact?.countWithWeight);
+    for (const row of inputs.filter((r) => !r.fact?.countWithWeight)) {
+      // the item's tick was taken off after the draft was saved: it keeps the birds it was saved with
+      const kept = doc.inputs.find((i) => i.inputItemId === row.inputItemId && i.count && i.perCount);
+      if (kept) {
+        row.count = kept.count!;
+        row.perCount = kept.perCount!;
+      }
+    }
+    if (!live.length) return;
+    const arrivals = await this.gateway.lastArrivals(client, { companyId: doc.companyId, branchId: doc.branchId, accYear: doc.accYear, onDate: doc.docDate }, live.map((r) => r.inputItemId));
+    const post = (code: ScvErrorCode, field: string, message: string, params: Record<string, string>) =>
+      problems.push({ ...p422(code, field, null, message, params), stage: 'POST' });
+    for (const row of live) {
+      const sent = doc.inputs.find((i) => i.inputItemId === row.inputItemId);
+      const name = row.fact!.itemName;
+      row.count = sent?.count ?? null;
+      row.perCount = sent?.perCount ?? arrivals.get(row.inputItemId)?.perCount ?? null;
+      if (row.count === null) {
+        post(ScvErrorCode.COUNT_REQUIRED, `inputs.${row.rowNo}.count`, `${name}: enter the number of birds.`, { input: name });
+        row.problem = row.problem ?? 'COUNT_REQUIRED';
+        continue;
+      }
+      if (row.actualTyped === null) {
+        if (row.perCount) row.actualTyped = liveKg(row.count, row.perCount);
+        else {
+          post(ScvErrorCode.COUNT_KG_REQUIRED, `inputs.${row.rowNo}.actualUsed`, `${name}: no bird receipt to take the kg a bird from. Type the live kg.`, { input: name });
+          row.problem = row.problem ?? 'COUNT_KG_REQUIRED';
+        }
+      } else if (isWeighed(row)) {
+        const kg = row.actualTyped.dividedBy(row.count);
+        const { countMinKg: min, countMaxKg: max } = row.fact!;
+        if ((min && kg.lessThan(min)) || (max && kg.greaterThan(max))) {
+          const limits = min && max ? `${min.toFixed(3)} to ${max.toFixed(3)}` : min ? `${min.toFixed(3)} or more` : `${max!.toFixed(3)} or less`;
+          problems.push({
+            code: ScvErrorCode.COUNT_KG_OUTSIDE,
+            field: `inputs.${row.rowNo}.actualUsed`,
+            line: null,
+            message: `${name}: ${kg.toFixed(3)} kg a bird. The item allows ${limits}.`,
+            params: { input: name, kg: kg.toFixed(3), limits },
+            stage: 'POST',
+            ...(refuseKg ? { status: 422 as const, rule: 'REFUSE' } : { status: 409 as const, confirm: 'KG' as const }),
+          });
+        }
+      }
+    }
+    if (!doc.packedByEmpId) post(ScvErrorCode.CLEANED_BY_REQUIRED, 'header.packedByEmpId', 'Pick who cleaned the birds.', {});
   }
 
   /** Post: the uses' lots and values as the REPACK_OUT ledger rows hold them (line = use + 1). */
@@ -1293,6 +1366,16 @@ export function usableBulkGodown(
 
 function defaultPolicy(): ScvPolicy {
   return { issueStrategy: 'FEFO', valuation: 'WAVG', allowNegative: 'ALLOW', tracksAny: false };
+}
+
+/** Birds × kg a bird, to the gram. */
+export function liveKg(count: number, perCount: Dec): Dec {
+  return perCount.times(count).toDecimalPlaces(3);
+}
+
+/** The live kg was typed off a scale, not birds × the last receipt's kg a bird. */
+export function isWeighed(r: { count: number | null; perCount: Dec | null; actualTyped: Dec | null }): boolean {
+  return r.actualTyped !== null && !(r.count !== null && r.perCount !== null && r.actualTyped.equals(liveKg(r.count, r.perCount)));
 }
 
 function p422(code: string, field: string, line: number | null, message: string, params?: Record<string, string | number>): ScvProblem {

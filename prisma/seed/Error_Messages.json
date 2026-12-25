@@ -8947,6 +8947,54 @@
       "todo": "Check the actual used."
     },
     {
+      "code": "SCV_ACTUAL_BELOW_NEEDED",
+      "variant": "rule=CLEANING",
+      "lang": "en",
+      "title": "More meat than live kg",
+      "line": "{input}: {actual} kg live cannot give {needed} kg of meat.",
+      "todo": "Check the birds and the cleaned kg."
+    },
+    {
+      "code": "SCV_COUNT_REQUIRED",
+      "variant": "",
+      "lang": "en",
+      "title": "Birds not entered",
+      "line": "{input}: enter the number of birds.",
+      "todo": "Type it in Birds."
+    },
+    {
+      "code": "SCV_COUNT_KG_REQUIRED",
+      "variant": "",
+      "lang": "en",
+      "title": "Live kg not known",
+      "line": "{input}: there is no bird receipt to take the kg a bird from.",
+      "todo": "Weigh the birds and type the live kg."
+    },
+    {
+      "code": "SCV_COUNT_KG_OUTSIDE",
+      "variant": "",
+      "lang": "en",
+      "title": "Kg a bird outside the limits",
+      "line": "{input}: {kg} kg a bird. The item allows {limits}.",
+      "todo": "Check the birds and the live kg, or save it anyway."
+    },
+    {
+      "code": "SCV_COUNT_KG_OUTSIDE",
+      "variant": "rule=REFUSE",
+      "lang": "en",
+      "title": "Kg a bird outside the limits",
+      "line": "{input}: {kg} kg a bird. The item allows {limits}.",
+      "todo": "Check the birds and the live kg."
+    },
+    {
+      "code": "SCV_CLEANED_BY_REQUIRED",
+      "variant": "",
+      "lang": "en",
+      "title": "Who cleaned?",
+      "line": "The entry does not say who cleaned the birds.",
+      "todo": "Pick the person in Cleaned by."
+    },
+    {
       "code": "SCV_LOSS_ABOVE_ALLOWED",
       "variant": "",
       "lang": "en",

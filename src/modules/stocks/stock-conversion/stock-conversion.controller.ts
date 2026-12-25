@@ -80,7 +80,9 @@ export class StockConversionController {
   @ApiConflictResponse({ type: HttpErrorResponseDto, description: 'SCV_NOT_DRAFT, SCV_NUMBER_TAKEN; with post: the confirmable SCV_LOSS_ABOVE_ALLOWED / SCV_PRICE_BELOW_COST (warning), SCV / STOCK_GODOWN_FROZEN.' })
   @ApiUnprocessableEntityResponse({ type: HttpErrorResponseDto })
   async save(@Body() dto: SaveStockConversionDto): Promise<ScvSuccess<ScvDocument | ScvWithNotes>> {
-    await this.requireRight(dto.header.scvId ? 'edit' : 'create', dto.header.scvId ? 'edit a stock conversion' : 'create a stock conversion');
+    const { scvId, newScvId, accYear } = dto.header;
+    const edit = !!scvId || (!!newScvId && (await this.service.changesDraft(newScvId, accYear)));
+    await this.requireRight(edit ? 'edit' : 'create', edit ? 'edit a stock conversion' : 'create a stock conversion');
     if (dto.header.post === true) {
       await this.requireRight('post', 'post a stock conversion');
     }

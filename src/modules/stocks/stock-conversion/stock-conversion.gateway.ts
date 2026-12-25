@@ -37,6 +37,18 @@ export interface ScvItemFact {
   /** The Big unit's factor to the base (N4), null when the item has none. */
   bigFactor: Dec | null;
   recipeRowCount: number;
+  /** item_count_with_weight (live birds): the entry asks how many went in. */
+  countWithWeight: boolean;
+  /** The item's kg-per-count limits, null = none. */
+  countMinKg: Dec | null;
+  countMaxKg: Dec | null;
+}
+
+/** The last posted receipt of an item counted with weight: what one of them weighed on arrival. */
+export interface ScvArrival {
+  perCount: Dec;
+  refno: string;
+  docDate: string;
 }
 
 /** The effective stock track policy of an item at a branch on a day. */
@@ -127,7 +139,9 @@ export class StockConversionGateway {
     const list = unique(ids);
     if (!list.length) return new Map();
     const rows = await client.$queryRaw<
-      Array<Omit<ScvItemFact, 'packingCharge' | 'scrapRate' | 'bigFactor'> & {
+      Array<Omit<ScvItemFact, 'packingCharge' | 'scrapRate' | 'bigFactor' | 'countMinKg' | 'countMaxKg'> & {
+        countMinKg: Prisma.Decimal | null;
+        countMaxKg: Prisma.Decimal | null;
         packingCharge: Prisma.Decimal;
         scrapRate: Prisma.Decimal | null;
         bigFactor: Prisma.Decimal | null;
@@ -151,7 +165,10 @@ export class StockConversionGateway {
              base.iuc_id               AS "baseUomId",
              u.unit_name               AS "baseUnitName",
              big.iuc_to_base_factor    AS "bigFactor",
-             COALESCE(r.n, 0)::int     AS "recipeRowCount"
+             COALESCE(r.n, 0)::int     AS "recipeRowCount",
+             i.item_count_with_weight  AS "countWithWeight",
+             i.item_count_min_kg       AS "countMinKg",
+             i.item_count_max_kg       AS "countMaxKg"
         FROM inventory.item_master i
         LEFT JOIN inventory.item_unit_master u ON u.unit_id = i.item_base_unit_id
         LEFT JOIN LATERAL (SELECT c.iuc_id FROM inventory.item_unit_conversion c
@@ -172,9 +189,49 @@ export class StockConversionGateway {
           packingCharge: D(r.packingCharge),
           scrapRate: r.scrapRate === null ? null : D(r.scrapRate),
           bigFactor: r.bigFactor === null ? null : D(r.bigFactor),
+          countMinKg: r.countMinKg === null ? null : D(r.countMinKg),
+          countMaxKg: r.countMaxKg === null ? null : D(r.countMaxKg),
         },
       ]),
     );
+  }
+
+  /**
+   * Meat shop step 4: per item, the kg a bird of its last POSTED receipt at this branch up to the day (a GRN or a
+   * purchase bill keyed with birds; the kg and birds that arrived alive). This accounting year and the one before, so
+   * the first cleaning of April still finds March's load.
+   */
+  async lastArrivals(
+    client: Client,
+    s: { companyId: string; branchId: string; accYear: string; onDate: string },
+    ids: readonly string[],
+  ): Promise<Map<string, ScvArrival>> {
+    const list = unique(ids);
+    if (!list.length) return new Map();
+    const from = Number(s.accYear.slice(0, 4));
+    const years = [`${from - 1}-${from}`, s.accYear.trim()];
+    const rows = await client.$queryRaw<Array<{ itemId: string; perCount: Prisma.Decimal; refno: string; docDate: string }>>`
+      SELECT DISTINCT ON (a.item_id) a.item_id AS "itemId", a.kg / a.birds AS "perCount", a.refno, a.doc_date::text AS "docDate"
+        FROM (SELECT l.gri_item_id AS item_id, l.gri_received_qty * l.gri_to_base_factor AS kg, l.gri_received_count AS birds,
+                     h.grn_refno AS refno, h.grn_doc_date AS doc_date, h.grn_doc_datetime AS at
+                FROM purchase.pur_grn_item l
+                JOIN purchase.pur_grn h ON h.grn_id = l.gri_grn_id AND h.grn_acc_year = l.gri_acc_year
+               WHERE l.gri_item_id = ANY(${list}::uuid[]) AND l.gri_acc_year = ANY(${years}::bpchar[])
+                 AND l.gri_received_count > 0 AND NOT l.gri_is_deleted
+                 AND h.grn_company_id = ${s.companyId}::uuid AND h.grn_branch_id = ${s.branchId}::uuid
+                 AND h.grn_status = 'POSTED' AND NOT h.grn_is_deleted AND h.grn_doc_date <= ${s.onDate}::date
+              UNION ALL
+              SELECT l.pii_item_id, l.pii_received_qty * l.pii_to_base_factor, l.pii_received_count,
+                     h.pi_refno, h.pi_doc_date, h.pi_doc_datetime
+                FROM purchase.pur_invoice_item l
+                JOIN purchase.pur_invoice h ON h.pi_id = l.pii_pi_id AND h.pi_acc_year = l.pii_acc_year
+               WHERE l.pii_item_id = ANY(${list}::uuid[]) AND l.pii_acc_year = ANY(${years}::bpchar[])
+                 AND l.pii_received_count > 0 AND NOT l.pii_is_deleted
+                 AND h.pi_company_id = ${s.companyId}::uuid AND h.pi_branch_id = ${s.branchId}::uuid
+                 AND h.pi_status = 'POSTED' AND NOT h.pi_is_deleted AND h.pi_doc_date <= ${s.onDate}::date) a
+       WHERE a.kg > 0
+       ORDER BY a.item_id, a.doc_date DESC, a.at DESC`;
+    return new Map(rows.map((r) => [r.itemId, { perCount: D(r.perCount).toDecimalPlaces(6), refno: r.refno, docDate: r.docDate }]));
   }
 
   /** The effective policy of each item at the branch on the day (one resolver: effectivePolicyLateral). */

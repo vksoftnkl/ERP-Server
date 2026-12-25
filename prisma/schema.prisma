@@ -18200,6 +18200,10 @@ model StockConversionInput {
   scvnNeededQty         Decimal   @default(0) @db.Decimal(18, 6)       @map("scvn_needed_qty")
   /// Make: Actual used (NULL = needed). Break: Back (<= the default).
   scvnActualQty         Decimal?  @db.Decimal(18, 6)                   @map("scvn_actual_qty")
+  /// Make, an item counted with weight: how many (birds) went in; NULL otherwise (ck_scvn_count).
+  scvnCount             Int?                                           @map("scvn_count")
+  /// Base qty per count offered from the last receipt (kg a bird); NULL when none was known.
+  scvnQtyPerCount       Decimal?  @db.Decimal(18, 6)                   @map("scvn_qty_per_count")
   /// Make: same-material scrap back (recovered in the loss).
   scvnSameScrapQty      Decimal   @default(0) @db.Decimal(18, 6)       @map("scvn_same_scrap_qty")
   /// Make: actual used - needed - same-material scrap back.
