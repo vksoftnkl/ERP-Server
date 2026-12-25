@@ -5,6 +5,7 @@ import { AppSettingsModule } from '../../settings/appSettings/app-settings.modul
 import { ChargeCarryService } from './charge-carry.service';
 import { DcFulfilmentService } from './dc-fulfilment.service';
 import { GstGatewayService } from './gst-gateway.service';
+import { LoyaltyExpiryScheduler } from './loyalty-expiry.scheduler';
 import { LoyaltyLedgerService } from './loyalty-ledger.service';
 import { PromotionUsageService } from './promotion-usage.service';
 import { SalesContextService } from './sales-context.service';
@@ -47,7 +48,7 @@ const SERVICES = [
 
 @Module({
   imports: [CommonPostingModule, StockPostingModule, AppSettingsModule],
-  providers: SERVICES,
+  providers: [...SERVICES, LoyaltyExpiryScheduler],
   exports: [...SERVICES, CommonPostingModule, StockPostingModule],
 })
 export class SalesPostingModule {}

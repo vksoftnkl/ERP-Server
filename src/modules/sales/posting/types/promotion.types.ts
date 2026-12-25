@@ -53,16 +53,20 @@ export interface PromotionApplied {
   remarks?: string | null;
 }
 
-/** The three caps, and whether each has been reached chain-wide. */
-export interface PromotionCapReport {
+/** How the bill is being judged: see PromotionUsageService.check. */
+export interface PromotionCheckOptions {
+  /** The bill as it was posted, when it is being changed (or checked again). */
+  prior?: { applied: PromotionApplied[]; custId: string | null };
+  /** The company's walk-in customer: no limit per customer. */
+  isWalkIn?: boolean;
+  /** A save: lock limited offers until it ends. */
+  lock?: boolean;
+}
+
+/** One offer the bill may not have, in words: `${name} ${reason}`. */
+export interface PromotionIssue {
+  code: 'SALES_PROMO_NOT_LIVE' | 'SALES_PROMO_LIMIT';
   schemeId: string;
-  uses: number;
-  custUses: number;
-  given: number;
-  maxUses: number;
-  maxPerCust: number;
-  budget: number;
-  usesExceeded: boolean;
-  custUsesExceeded: boolean;
-  budgetExceeded: boolean;
+  name: string;
+  reason: string;
 }

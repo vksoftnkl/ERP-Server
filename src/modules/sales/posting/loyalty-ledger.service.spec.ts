@@ -165,6 +165,7 @@ function fakeDb(overrides: Partial<Db> = {}) {
     if (sql.includes('lmb_status, lmb_branch_id')) return db.lockMember;
     if (sql.includes('SELECT lmb_comp_id, lmb_cust_id')) return db.consumeMember;
     if (sql.includes('SELECT lmb_balance_points')) return [{ lmb_balance_points: db.balance }];
+    if (sql.includes('SELECT m.lmb_id')) return []; // expiryRun locks the wallets
     if (sql.includes('SELECT lmb_id')) return db.existingMember;
     if (sql.includes('SUM(lld_lot_balance) AS total')) return [{ total: db.redeemable }];
     if (sql.includes('lld_active_from, lld_txn_date, lld_lsc_id, lld_branch_id')) return db.lots;
@@ -2235,6 +2236,17 @@ describe('LoyaltyLedgerService', () => {
         }),
         expect.objectContaining({ rowNo: 2, points: '-10.0000', lotId: LOT_B, lscId: null, srcDocId: runId }),
       ]); // prettier-ignore
+    });
+
+    it('continues the numbering of an earlier run on the same day', async () => {
+      const { tx, queryRaw } = fakeDb({
+        lapsed: [original(LOT_A, 'EARN', 40, { lld_lot_balance: new Prisma.Decimal(5) })],
+        maxRowNos: [{ lld_txn_type: 'EXPIRE', max_row_no: 7 }],
+      });
+      prisma.$transaction.mockImplementation(async (cb: (t: unknown) => unknown) => cb(tx));
+
+      await expect(service.expiryRun(COMPANY_ID, YEAR, '2026-10-19')).resolves.toBe(1);
+      expect(ledgerRows(queryRaw)).toEqual([expect.objectContaining({ rowNo: 8 })]);
     });
 
     it('writes nothing when nothing has lapsed', async () => {

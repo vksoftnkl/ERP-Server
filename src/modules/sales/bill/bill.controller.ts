@@ -136,6 +136,22 @@ export class BillController {
     return this.ok('Bill validated', await this.lifecycle.validate(dto));
   }
 
+  // ── Loyalty step 3 ────────────────────────────────────────────────────────
+  @Post('points-preview')
+  @Version(API_VERSION)
+  @ApiOperation({
+    summary: 'The points this bill will earn, by the same sums as the post. Writes nothing.',
+    description:
+      'The whole bill payload, as /bills/validate. enabled false = loyalty is off for the ' +
+      'company: no use asking again. Right: View on Sales Bill, else 403 SALES_RIGHT_VIEW.',
+  })
+  @ApiCreatedResponse({ description: '{ enabled, points }' })
+  async pointsPreview(
+    @Body() dto: ValidateBillDto,
+  ): Promise<BillSuccessResponse<{ enabled: boolean; points: number }>> {
+    return this.ok('Points worked out', await this.lifecycle.pointsPreview(dto));
+  }
+
   // ── Sales Bill R3 ─────────────────────────────────────────────────────────
   @Post('auto-charges')
   @Version(API_VERSION)

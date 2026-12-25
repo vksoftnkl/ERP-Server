@@ -2081,6 +2081,8 @@ export class LoyaltyLedgerService {
    *     same day must produce the same id.
    *  2. A swept lot has a zero balance and is not selected again.
    *
+   * Called every hour by LoyaltyExpiryScheduler.
+   *
    * The `|coupon|` segment of `couponExpiryRun` exists so the two run ids can
    * never collide for one company on one day.
    */
@@ -2093,6 +2095,20 @@ export class LoyaltyLedgerService {
     const runId = deterministicUuid(`${companyId}|${on}`);
 
     return this.prisma.$transaction(async (tx) => {
+      // The wallets first, as consume() does: a bill using points now is waited for, and
+      // the balances below are read after it.
+      await tx.$queryRaw`
+        SELECT m.lmb_id
+          FROM sales.loyalty_member m
+         WHERE m.lmb_comp_id = ${companyId}::uuid
+           AND EXISTS (
+                 SELECT 1 FROM sales.loyalty_ledger l
+                  WHERE l.lld_member_id   = m.lmb_id
+                    AND l.lld_is_deleted  = false
+                    AND l.lld_lot_balance > 0
+                    AND l.lld_expires_on  < ${on}::date)
+         ORDER BY m.lmb_id
+           FOR UPDATE`;
       const lapsed = await tx.$queryRaw<LedgerRowOut[]>`
         SELECT lld_id, lld_acc_year, lld_comp_id, lld_branch_id, lld_member_id, lld_cust_id,
                lld_txn_type, lld_points, lld_lot_balance, lld_lot_id, lld_lot_acc_year,
@@ -2111,6 +2127,10 @@ export class LoyaltyLedgerService {
         return 0;
       }
 
+      // A second run on the same day (points a cancelled bill gave back to a lapsed lot)
+      // continues the day's numbering.
+      const doc = { docId: runId, accYear, docType: 'EXPIRY_RUN' as const };
+      const used = (await this.maxRowNos(tx, doc)).get('EXPIRE') ?? 0;
       const rows: LoyaltyLedgerRowInput[] = lapsed.map((lot, i) => ({
         compId: lot.lld_comp_id,
         branchId: lot.lld_branch_id,
@@ -2120,7 +2140,7 @@ export class LoyaltyLedgerService {
         // Carry the scheme from the lot so the member statement keeps it.
         lscId: lot.lld_lsc_id,
         txnType: 'EXPIRE',
-        rowNo: i + 1,
+        rowNo: used + i + 1,
         points: -Number(lot.lld_lot_balance ?? 0),
         txnDate: on,
         lotId: lot.lld_id,
@@ -2135,7 +2155,7 @@ export class LoyaltyLedgerService {
 
       await this.writeLedgerRows(tx, rows);
       return rows.length;
-    });
+    }, { timeout: 120_000 });
   }
 
   /**

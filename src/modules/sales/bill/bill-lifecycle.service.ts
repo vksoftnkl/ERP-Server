@@ -54,6 +54,7 @@ import {
   assertBandWritable,
   assertCancellable,
   assertCreditLimit,
+  assertRight,
   assertSalesmen,
   assertTenderTotal,
   assertVoucherPartitionExists,
@@ -61,6 +62,7 @@ import {
   loadDeclaredLocks,
   heldAmong,
   heldOrdersDrawnMore,
+  info,
   lockSourceOrders,
   type OrderDraw,
   refuse,
@@ -319,6 +321,53 @@ export class BillLifecycleService {
       rights: ctx.rights,
       proposals,
     };
+  }
+
+  /** POST /bills/points-preview: what the bill on screen will earn when it is saved. */
+  async pointsPreview(dto: ValidateBillDto): Promise<{ enabled: boolean; points: number }> {
+    const ctx = await this.salesContext.resolve(
+      { companyId: dto.sbCompanyId, branchId: dto.sbBranchId, deviceId: dto.sbDeviceId },
+      SALES_MENU_ID.SALE_BILL,
+    );
+    if (!ctx.rights.view) {
+      await assertRight(this.prisma, ctx.userId, SALES_MENU_ID.SALE_BILL, 'view');
+    }
+    if (!ctx.settings.loyaltyEnabled) {
+      return { enabled: false, points: 0 };
+    }
+    const none = { enabled: true, points: 0 };
+    const masters = await this.tenderMasters(
+      this.prisma,
+      (dto.tenders ?? []).map((t) => t.tdTenderId),
+    );
+    const chargeTypes = await this.bills.chargeTypesOf(this.prisma, dto.charges);
+    const snap = snapshotFromDto(dto, masters, chargeTypes, ctx.businessToday);
+    const isWalkIn = snap.custId === ctx.settings.defaultCustomerId;
+    if (!snap.custId || snap.items.length === 0 || (isWalkIn && !snap.loyaltyMemberId)) {
+      return none;
+    }
+    return this.prisma.$transaction(async (tx) => {
+      const party = await this.loyaltyParty(tx, snap, true);
+      if (party.off) {
+        return none;
+      }
+      const source = this.loyaltySource(
+        snap,
+        await this.loyaltyLines(tx, snap),
+        snap.loyaltyMemberId,
+        party.custGroupId,
+      );
+      const memberId =
+        snap.loyaltyMemberId ??
+        (await this.loyalty.resolveMember(tx, source, { autoEnrol: false, isWalkIn })) ??
+        // A first bill: the save opens the wallet.
+        (ctx.settings.loyaltyAutoEnrol ? source.custId : null);
+      if (!memberId) {
+        return none;
+      }
+      const earn = await this.loyalty.earn(tx, { ...source, memberId }, { memberId, dryRun: true });
+      return { enabled: true, points: earn.points };
+    });
   }
 
   /** The stored bill behind a /validate when it is POSTED; {} for a new bill or a draft. */
@@ -1315,18 +1364,28 @@ export class BillLifecycleService {
       stillPosted: opts.stillPosted,
     });
 
-    // 10 · promotions live?
-    // const schemeIds = [
-    //   ...new Set(snap.items.map((i) => i.schemeId).filter((x): x is string => !!x)),
-    // ];
-    // if (schemeIds.length > 0) {
-    //   const issues = await this.promo.validateApplied(tx, this.promoDoc(snap), schemeIds, {
-    //     throwOnFirst: false,
-    //   });
-    //   for (const issue of issues) {
-    //     warn(g, SALES_ERROR_CODES.PROMO_NOT_LIVE, issue.message, { field: 'items' });
-    //   }
-    // }
+    // 10 · offers: on now, for this customer, within their limits (owner 25-12: an offer that
+    // has ended by the time the bill is saved is refused; an offline shop is only told).
+    const offers = this.promoApplied(snap);
+    if (offers.length > 0) {
+      const issues = await this.promo.check(tx, this.promoDoc(snap), offers, {
+        lock: !g.dryRun,
+        isWalkIn: snap.custId !== null && snap.custId === s.defaultCustomerId,
+        prior: opts.priorItems
+          ? { applied: this.priorOffers(opts.priorItems), custId: opts.priorCustId ?? null }
+          : undefined,
+      });
+      for (const issue of issues) {
+        const line = snap.items.find((i) => i.schemeId === issue.schemeId)?.lineNo;
+        const msg = `Offer ${issue.name} ${issue.reason}`;
+        const note = { field: 'sbiSchemeId', line, params: { offer: issue.name, reason: issue.reason } };
+        if (isOfflineSite(this.config)) {
+          info(g, issue.code, msg, note);
+        } else {
+          refuse(g, issue.code, msg, note);
+        }
+      }
+    }
 
     // 11 · loyalty — a redemption within its caps.
     const loyaltyTenders = snap.tenders.filter((t) => t.tenderTypeId === TENDER_TYPE.LOYALTY);
@@ -3219,7 +3278,27 @@ export class BillLifecycleService {
     };
   }
 
-  private promoApplied(snap: BillSnapshot): PromotionApplied[] {
+  /** What each offer gave on the bill as it was posted. */
+  private priorOffers(items: SaleBillItem[]): PromotionApplied[] {
+    return this.promoApplied({
+      items: items.map((i) => ({
+        schemeId: i.sbiSchemeId,
+        taxableAmt: num(i.sbiTaxableAmt),
+        qty: num(i.sbiBillQty),
+        schDiscAmt: num(i.sbiSchDiscAmt),
+        billSchAmt: num(i.sbiBillSchAmt),
+        isFree: i.sbiIsFree,
+        freeType: i.sbiFreeType,
+      })),
+    });
+  }
+
+  private promoApplied(snap: {
+    items: Pick<
+      BillSnapshot['items'][number],
+      'schemeId' | 'taxableAmt' | 'qty' | 'schDiscAmt' | 'billSchAmt' | 'isFree' | 'freeType'
+    >[];
+  }): PromotionApplied[] {
     const by = new Map<string, PromotionApplied>();
     for (const i of snap.items) {
       if (!i.schemeId) {

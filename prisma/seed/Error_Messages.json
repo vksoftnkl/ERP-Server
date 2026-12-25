@@ -750,9 +750,17 @@
       "code": "SALES_PROMO_NOT_LIVE",
       "variant": "",
       "lang": "en",
-      "title": "Offer ended",
-      "line": "This offer is not on now.",
-      "todo": "Remove the offer."
+      "title": "Offer not on",
+      "line": "{offer} {reason}.",
+      "todo": "The offer is taken off. Check the new amount and save again."
+    },
+    {
+      "code": "SALES_PROMO_LIMIT",
+      "variant": "",
+      "lang": "en",
+      "title": "Offer limit reached",
+      "line": "{offer} {reason}.",
+      "todo": "The offer is taken off. Check the new amount and save again."
     },
     {
       "code": "SALES_CHARGE_OVER_CARRY",
