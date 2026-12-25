@@ -6,6 +6,7 @@ exports.presentWork = presentWork;
 const error_wording_1 = require("../../../common/error-wording/error-wording");
 const stock_cost_reader_1 = require("../selling-price-bulk/stock-cost.reader");
 const stock_conversion_rules_1 = require("./stock-conversion.rules");
+const stock_conversion_worker_1 = require("./stock-conversion.worker");
 const num = (v) => (v === null || v === undefined ? null : v.toNumber());
 const n0 = (v) => (v ? v.toNumber() : 0);
 function istIso(at) {
@@ -13,6 +14,20 @@ function istIso(at) {
         return null;
     const t = new Date(at.getTime() + 330 * 60_000).toISOString().slice(0, 19);
     return `${t}+05:30`;
+}
+const worked = (r) => r.count !== null && r.actualTyped !== null && !(0, stock_conversion_worker_1.isWeighed)(r);
+const NO_COUNT = { countWithWeight: false, count: null, perCount: null, weighed: null, madePct: null };
+function countOf(r) {
+    if (!r.fact?.countWithWeight && r.count === null)
+        return NO_COUNT;
+    const live = r.actualTyped;
+    return {
+        countWithWeight: true,
+        count: r.count,
+        perCount: num(r.perCount),
+        weighed: live === null ? null : (0, stock_conversion_worker_1.isWeighed)(r),
+        madePct: live?.greaterThan(0) ? r.loss.needed.times(100).dividedBy(live).toDecimalPlaces(1).toNumber() : null,
+    };
 }
 function lotsOf(takes) {
     const by = new Map();
@@ -148,8 +163,9 @@ function presentWork(work, stored, opts = {}) {
                 inStock: liveQty(r.inStock),
                 allowsNegative: r.allowsNegative,
                 needed: r.loss.needed.toNumber(),
-                actualUsed: num(r.actualTyped),
-                actualUsedDefault: (0, stock_conversion_rules_1.defaultActual)({ sameScrap: r.sameScrap, uses: r.uses }).toNumber(),
+                actualUsed: worked(r) ? null : num(r.actualTyped),
+                actualUsedDefault: (worked(r) ? r.actualTyped : (0, stock_conversion_rules_1.defaultActual)({ sameScrap: r.sameScrap, uses: r.uses })).toNumber(),
+                ...countOf(r),
                 sameMaterialScrap: r.sameScrap.toNumber(),
                 lossQty: r.loss.lossQty.toNumber(),
                 lossPct: r.loss.lossPct.toNumber(),
@@ -187,6 +203,7 @@ function presentWork(work, stored, opts = {}) {
             needed: b.backDefault.toNumber(),
             actualUsed: b.back.toNumber(),
             actualUsedDefault: null,
+            ...NO_COUNT,
             sameMaterialScrap: 0,
             lossQty: 0,
             lossPct: 0,

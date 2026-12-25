@@ -14,6 +14,8 @@ exports.renumberLines = renumberLines;
 exports.sentNumbers = sentNumbers;
 exports.renameProblems = renameProblems;
 exports.usableBulkGodown = usableBulkGodown;
+exports.liveKg = liveKg;
+exports.isWeighed = isWeighed;
 exports.dmy = dmy;
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
@@ -28,6 +30,7 @@ const stock_cost_reader_1 = require("../selling-price-bulk/stock-cost.reader");
 const stock_conversion_constants_1 = require("./stock-conversion.constants");
 const stock_conversion_gateway_1 = require("./stock-conversion.gateway");
 const stock_conversion_rules_1 = require("./stock-conversion.rules");
+const KG_PER_BIRD_SETTING_KEY = 'meatshop.kg_per_bird_check';
 let StockConversionWorker = class StockConversionWorker {
     gateway;
     recipes;
@@ -44,6 +47,7 @@ let StockConversionWorker = class StockConversionWorker {
             bulkGodownId: value(app_settings_validation_1.BULK_GODOWN_SETTING_KEY)?.toLowerCase() ?? null,
             emptyBagItemId: value(stock_conversion_constants_1.EMPTY_BAG_SETTING_KEY),
             belowCost: (0, below_cost_policy_helper_1.resolveBelowCostPolicy)(effective),
+            kgPerCountRefuse: value(KG_PER_BIRD_SETTING_KEY)?.toUpperCase() === 'REFUSE',
         };
     }
     async headerProblems(client, doc, godowns, problems) {
@@ -248,6 +252,8 @@ let StockConversionWorker = class StockConversionWorker {
                 fromRule,
                 uses: own,
                 actualTyped: sent?.actualUsed ?? null,
+                count: null,
+                perCount: null,
                 sameScrap: stock_conversion_rules_1.ZERO,
                 loss: (0, stock_conversion_rules_1.lossCheck)({ inputItemId: id, actual: null, sameScrap: stock_conversion_rules_1.ZERO, uses: own }),
                 inStock: stock_conversion_rules_1.ZERO,
@@ -272,6 +278,7 @@ let StockConversionWorker = class StockConversionWorker {
                 row.problem = 'INPUT_NO_STOCK';
             }
         }
+        await this.cleaning(client, doc, inputs, set.kgPerCountRefuse, problems);
         const scrap = [];
         for (const s of doc.scrap) {
             if (!s.qty.greaterThan(0))
@@ -303,6 +310,8 @@ let StockConversionWorker = class StockConversionWorker {
                     actual: (0, stock_conversion_rules_1.qtyText)(row.loss.actual),
                     needed: (0, stock_conversion_rules_1.qtyText)(row.loss.needed.plus(row.sameScrap)),
                 }));
+                if (row.fact?.countWithWeight)
+                    problems[problems.length - 1].rule = 'CLEANING';
                 row.problem = 'ACTUAL_BELOW_NEEDED';
             }
         }
@@ -431,6 +440,57 @@ let StockConversionWorker = class StockConversionWorker {
         }
         this.costMake(work);
         return work;
+    }
+    async cleaning(client, doc, inputs, refuseKg, problems) {
+        const live = inputs.filter((r) => r.fact?.countWithWeight);
+        for (const row of inputs.filter((r) => !r.fact?.countWithWeight)) {
+            const kept = doc.inputs.find((i) => i.inputItemId === row.inputItemId && i.count && i.perCount);
+            if (kept) {
+                row.count = kept.count;
+                row.perCount = kept.perCount;
+            }
+        }
+        if (!live.length)
+            return;
+        const arrivals = await this.gateway.lastArrivals(client, { companyId: doc.companyId, branchId: doc.branchId, accYear: doc.accYear, onDate: doc.docDate }, live.map((r) => r.inputItemId));
+        const post = (code, field, message, params) => problems.push({ ...p422(code, field, null, message, params), stage: 'POST' });
+        for (const row of live) {
+            const sent = doc.inputs.find((i) => i.inputItemId === row.inputItemId);
+            const name = row.fact.itemName;
+            row.count = sent?.count ?? null;
+            row.perCount = sent?.perCount ?? arrivals.get(row.inputItemId)?.perCount ?? null;
+            if (row.count === null) {
+                post(stock_conversion_constants_1.ScvErrorCode.COUNT_REQUIRED, `inputs.${row.rowNo}.count`, `${name}: enter the number of birds.`, { input: name });
+                row.problem = row.problem ?? 'COUNT_REQUIRED';
+                continue;
+            }
+            if (row.actualTyped === null) {
+                if (row.perCount)
+                    row.actualTyped = liveKg(row.count, row.perCount);
+                else {
+                    post(stock_conversion_constants_1.ScvErrorCode.COUNT_KG_REQUIRED, `inputs.${row.rowNo}.actualUsed`, `${name}: no bird receipt to take the kg a bird from. Type the live kg.`, { input: name });
+                    row.problem = row.problem ?? 'COUNT_KG_REQUIRED';
+                }
+            }
+            else if (isWeighed(row)) {
+                const kg = row.actualTyped.dividedBy(row.count);
+                const { countMinKg: min, countMaxKg: max } = row.fact;
+                if ((min && kg.lessThan(min)) || (max && kg.greaterThan(max))) {
+                    const limits = min && max ? `${min.toFixed(3)} to ${max.toFixed(3)}` : min ? `${min.toFixed(3)} or more` : `${max.toFixed(3)} or less`;
+                    problems.push({
+                        code: stock_conversion_constants_1.ScvErrorCode.COUNT_KG_OUTSIDE,
+                        field: `inputs.${row.rowNo}.actualUsed`,
+                        line: null,
+                        message: `${name}: ${kg.toFixed(3)} kg a bird. The item allows ${limits}.`,
+                        params: { input: name, kg: kg.toFixed(3), limits },
+                        stage: 'POST',
+                        ...(refuseKg ? { status: 422, rule: 'REFUSE' } : { status: 409, confirm: 'KG' }),
+                    });
+                }
+            }
+        }
+        if (!doc.packedByEmpId)
+            post(stock_conversion_constants_1.ScvErrorCode.CLEANED_BY_REQUIRED, 'header.packedByEmpId', 'Pick who cleaned the birds.', {});
     }
     recostMake(work, out) {
         for (const use of work.lines.flatMap((l) => l.uses)) {
@@ -898,6 +958,12 @@ function usableBulkGodown(settingGodownId, godown, branchId) {
 }
 function defaultPolicy() {
     return { issueStrategy: 'FEFO', valuation: 'WAVG', allowNegative: 'ALLOW', tracksAny: false };
+}
+function liveKg(count, perCount) {
+    return perCount.times(count).toDecimalPlaces(3);
+}
+function isWeighed(r) {
+    return r.actualTyped !== null && !(r.count !== null && r.perCount !== null && r.actualTyped.equals(liveKg(r.count, r.perCount)));
 }
 function p422(code, field, line, message, params) {
     return { code, field, line, message, ...(params ? { params } : {}), status: 422, stage: 'SAVE' };

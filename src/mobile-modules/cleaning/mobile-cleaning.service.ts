@@ -6,6 +6,7 @@ import { PrismaService } from '../../database/prisma/prisma.service';
 import type { SaveStockConversionDto } from '../../modules/stocks/stock-conversion/dto/save-stock-conversion.dto';
 import { StockCleaningService, type CleaningDay, type CleaningSetup } from '../../modules/stocks/stock-conversion/stock-cleaning.service';
 import { SCV_RIGHT_PREFIX, ScvErrorCode, STOCK_CONVERSION_MENU_ID } from '../../modules/stocks/stock-conversion/stock-conversion.constants';
+import type { ScvDocument } from '../../modules/stocks/stock-conversion/stock-conversion.present';
 import { StockConversionService } from '../../modules/stocks/stock-conversion/stock-conversion.service';
 import { MobileErrorCode } from '../common/mobile-error-codes';
 import {
@@ -17,6 +18,8 @@ import {
   resolveMobileDevice,
 } from '../common/mobile-scope';
 import type { MobileCleaningSaveDto } from './dto/mobile-cleaning.dto';
+
+type CleaningErrorDetail = ModuleErrorDetail & { params: Record<string, string>; rule?: string };
 
 interface Named {
   id: string;
@@ -57,7 +60,7 @@ export interface MobileCleaningSaved {
 /**
  * The shop app's door to a cleaning (meat shop step 4). It holds no rule of its own: the reads are StockCleaningService,
  * the save is StockConversionService's Make, with the rights of menu 43 as /stock/conversion asks them. It adds what a
- * phone cannot know: its device, company, branch and accounting year.
+ * phone cannot know: its device, company, branch and accounting year, and it keeps the entry a cleaning (requireBird).
  */
 @Injectable()
 export class MobileCleaningService {
@@ -112,6 +115,9 @@ export class MobileCleaningService {
 
   async save(dto: MobileCleaningSaveDto): Promise<MobileCleaningSaved> {
     const userId = requireMobileLogin(this.requestContext.getUserId());
+    // before every other check: a resend after a lost answer must never be refused, or people type the cleaning again
+    const posted = await this.conversion.postedMake(dto.clientUuid, dto.companyId, dto.branchId);
+    if (posted) return answer(dto, posted);
     const device = await resolveMobileDevice(this.prisma, dto.deviceUid);
     await assertMobileCompany(this.prisma, dto.companyId);
     const branchId = await requireMobileBranchOfCompany(this.prisma, dto.companyId, dto.branchId, 'branchId');
@@ -119,14 +125,17 @@ export class MobileCleaningService {
     const edit = await this.conversion.changesDraft(dto.clientUuid, accYear);
     await this.requireRight(userId, edit ? 'edit' : 'create', edit ? 'edit a stock conversion' : 'create a stock conversion');
     await this.requireRight(userId, 'post', 'post a stock conversion');
-    // kept on the phone since an earlier day, the cleaner may be gone by now
+    // kept on the phone since an earlier day, the cleaner may have left (inactive) by now; no company = works for all, as /open lists
     const [cleaner] = await this.prisma.$queryRaw<Array<{ ok: number }>>`
-      SELECT 1 AS ok FROM public.employee_master WHERE emp_id = ${dto.empId}::uuid AND NOT emp_is_deleted`;
+      SELECT 1 AS ok FROM public.employee_master
+       WHERE emp_id = ${dto.empId}::uuid AND NOT emp_is_deleted
+         AND (emp_company_id IS NULL OR emp_company_id = ${dto.companyId}::uuid)`;
     if (!cleaner) {
       throwUnprocessable<ModuleErrorDetail>('Cleaner not found', [
-        { field: 'empId', message: 'Who cleaned is no longer in the staff list. Pick who cleaned.', code: ScvErrorCode.CLEANED_BY_REQUIRED },
+        { field: 'empId', message: "Who cleaned is not in this shop's staff list. Pick who cleaned.", code: ScvErrorCode.CLEANED_BY_REQUIRED },
       ]);
     }
+    const recipeLineNo = await this.requireBird(dto.itemId, dto.inputItemId);
     const body: SaveStockConversionDto = {
       header: {
         newScvId: dto.clientUuid,
@@ -143,23 +152,60 @@ export class MobileCleaningService {
         confirmAboveLoss: dto.confirmAboveLoss === true,
         confirmBelowCost: dto.confirmBelowCost === true,
       },
-      items: [{ lineNo: 1, itemId: dto.itemId, qty: dto.cleanedKg }],
+      // the bird is named as the pick: where Made from offers several birds, the save would take the first one
+      items: [{ lineNo: 1, itemId: dto.itemId, qty: dto.cleanedKg, choices: [{ recipeLineNo, inputItemId: dto.inputItemId }] }],
       inputs: [{ inputItemId: dto.inputItemId, fromGodownId: dto.fromGodownId, count: dto.birds, actualUsed: dto.liveKg ?? null }],
     };
-    const { document } = await this.conversion.save(body);
-    const input = document.inputs.find((i) => i.inputItemId === dto.inputItemId);
-    return {
-      clientUuid: dto.clientUuid,
-      refno: document.header.refno ?? '',
-      status: document.header.status ?? 'DRAFT',
-      birds: input?.count ?? null,
-      liveKg: input ? (input.actualUsed ?? input.actualUsedDefault) : null,
-      cleanedKg: document.items[0]?.qty ?? dto.cleanedKg,
-      madePct: input?.madePct ?? null,
-    };
+    const { document } = await this.conversion.save(body, { phone: true });
+    return answer(dto, document);
+  }
+
+  /**
+   * The bird must still be counted with weight and in the meat's Made from: without either, the save would post a plain
+   * Make and lose the birds. Returns the bird's Made from line.
+   */
+  private async requireBird(itemId: string, inputItemId: string): Promise<number> {
+    const made = await this.cleaning.madeFrom(itemId, inputItemId);
+    if (made?.recipeLineNo == null) {
+      const params = { item: made?.itemName ?? 'This meat', input: made?.inputName ?? 'this bird' };
+      throwUnprocessable<CleaningErrorDetail>('Not made from this bird', [
+        {
+          field: 'inputItemId',
+          message: `${params.item} is not made from ${params.input} now. Pick the right bird, or ask the office to check Made from on the item card.`,
+          code: ScvErrorCode.CHOICE_NOT_LISTED,
+          rule: 'CLEANING',
+          params,
+        },
+      ]);
+    }
+    if (!made.counted) {
+      throwUnprocessable<CleaningErrorDetail>('Not a live bird', [
+        {
+          field: 'inputItemId',
+          message: `${made.inputName} is not set up as a live bird now. Ask the office to tick "Count with weight" on its item card, then save this cleaning again.`,
+          code: ScvErrorCode.INPUT_NOT_COUNTED,
+          params: { input: made.inputName },
+        },
+      ]);
+    }
+    return made.recipeLineNo;
   }
 
   private async requireRight(userId: string, right: MenuRight, action: string): Promise<void> {
     await assertMenuRight(this.prisma, { userId, menuId: STOCK_CONVERSION_MENU_ID, right, codePrefix: SCV_RIGHT_PREFIX, action });
   }
+}
+
+/** The same answer for the save that posted it and for every resend. */
+function answer(dto: MobileCleaningSaveDto, document: ScvDocument): MobileCleaningSaved {
+  const input = document.inputs.find((i) => i.inputItemId === dto.inputItemId);
+  return {
+    clientUuid: dto.clientUuid,
+    refno: document.header.refno ?? '',
+    status: document.header.status ?? 'DRAFT',
+    birds: input?.count ?? null,
+    liveKg: input ? (input.actualUsed ?? input.actualUsedDefault) : null,
+    cleanedKg: document.items[0]?.qty ?? dto.cleanedKg,
+    madePct: input?.madePct ?? null,
+  };
 }

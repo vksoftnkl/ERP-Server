@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.GetStockConversionQueryDto = exports.CancelStockConversionDto = exports.PostStockConversionDto = exports.SaveStockConversionDto = exports.ScvHeaderDto = exports.ScvBackDto = exports.ScvScrapDto = exports.ScvInputDto = exports.ScvItemDto = exports.ScvChoiceDto = void 0;
+exports.StockCleaningQueryDto = exports.GetStockConversionQueryDto = exports.CancelStockConversionDto = exports.PostStockConversionDto = exports.SaveStockConversionDto = exports.ScvHeaderDto = exports.ScvBackDto = exports.ScvScrapDto = exports.ScvInputDto = exports.ScvItemDto = exports.ScvChoiceDto = void 0;
 const swagger_1 = require("@nestjs/swagger");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -110,6 +110,7 @@ class ScvInputDto {
     inputItemId;
     fromGodownId;
     actualUsed;
+    count;
 }
 exports.ScvInputDto = ScvInputDto;
 __decorate([
@@ -127,6 +128,11 @@ __decorate([
     (0, dtoDecorators_1.NullableNumber)(0),
     __metadata("design:type", Object)
 ], ScvInputDto.prototype, "actualUsed", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ nullable: true, minimum: 1, description: 'An item counted with weight (live birds): how many went in. actualUsed blank then = count × the last receipt\'s kg each. Ignored for other items.' }),
+    (0, dtoDecorators_1.NullableInteger)(1),
+    __metadata("design:type", Object)
+], ScvInputDto.prototype, "count", void 0);
 class ScvScrapDto {
     lineNo;
     itemId;
@@ -196,6 +202,7 @@ __decorate([
 ], ScvBackDto.prototype, "back", void 0);
 class ScvHeaderDto {
     scvId;
+    newScvId;
     accYear;
     companyId;
     branchId;
@@ -209,6 +216,7 @@ class ScvHeaderDto {
     post;
     confirmAboveLoss;
     confirmBelowCost;
+    confirmKgPerCount;
 }
 exports.ScvHeaderDto = ScvHeaderDto;
 __decorate([
@@ -216,6 +224,11 @@ __decorate([
     (0, dtoDecorators_1.OptionalUuid)(),
     __metadata("design:type", String)
 ], ScvHeaderDto.prototype, "scvId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ format: 'uuid', description: 'A NEW entry\'s own id (uuidv7) minted by the client: the same save sent again answers the entry already made instead of making a second one.' }),
+    (0, dtoDecorators_1.OptionalUuid)(),
+    __metadata("design:type", String)
+], ScvHeaderDto.prototype, "newScvId", void 0);
 __decorate([
     (0, swagger_1.ApiProperty)({ example: '2026-2027' }),
     (0, dtoDecorators_1.TrimmedString)(9),
@@ -286,6 +299,12 @@ __decorate([
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], ScvHeaderDto.prototype, "confirmBelowCost", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'Post past SCV_COUNT_KG_OUTSIDE (a typed live kg outside the item\'s kg a bird).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], ScvHeaderDto.prototype, "confirmKgPerCount", void 0);
 class SaveStockConversionDto {
     header;
     items;
@@ -342,6 +361,7 @@ class PostStockConversionDto {
     branchId;
     confirmAboveLoss;
     confirmBelowCost;
+    confirmKgPerCount;
 }
 exports.PostStockConversionDto = PostStockConversionDto;
 __decorate([
@@ -377,6 +397,12 @@ __decorate([
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], PostStockConversionDto.prototype, "confirmBelowCost", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'Post past SCV_COUNT_KG_OUTSIDE (a typed live kg outside the item\'s kg a bird).' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], PostStockConversionDto.prototype, "confirmKgPerCount", void 0);
 class CancelStockConversionDto {
     scvId;
     accYear;
@@ -439,4 +465,33 @@ __decorate([
     (0, dtoDecorators_1.RequiredUuid)(),
     __metadata("design:type", String)
 ], GetStockConversionQueryDto.prototype, "scvId", void 0);
+class StockCleaningQueryDto {
+    companyId;
+    branchId;
+    accYear;
+    docDate;
+}
+exports.StockCleaningQueryDto = StockCleaningQueryDto;
+__decorate([
+    (0, swagger_1.ApiProperty)({ format: 'uuid' }),
+    (0, dtoDecorators_1.RequiredUuid)(),
+    __metadata("design:type", String)
+], StockCleaningQueryDto.prototype, "companyId", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ format: 'uuid' }),
+    (0, dtoDecorators_1.RequiredUuid)(),
+    __metadata("design:type", String)
+], StockCleaningQueryDto.prototype, "branchId", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: '2026-2027' }),
+    (0, dtoDecorators_1.TrimmedString)(9),
+    (0, class_validator_1.Matches)(ACC_YEAR, { message: 'accYear must be YYYY-YYYY, e.g. 2026-2027' }),
+    __metadata("design:type", String)
+], StockCleaningQueryDto.prototype, "accYear", void 0);
+__decorate([
+    (0, swagger_1.ApiProperty)({ example: '2026-12-25' }),
+    (0, dtoDecorators_1.TrimmedString)(10),
+    (0, class_validator_1.Matches)(DAY, { message: 'docDate must be YYYY-MM-DD' }),
+    __metadata("design:type", String)
+], StockCleaningQueryDto.prototype, "docDate", void 0);
 //# sourceMappingURL=save-stock-conversion.dto.js.map

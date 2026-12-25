@@ -1,19 +1,23 @@
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
 import { ListPromotionSchemeQueryDto } from './dto/list-promotion-scheme-query.dto';
 import { SavePromotionSchemeDto } from './dto/save-promotion-scheme.dto';
 import { PromotionSchemeDeleteResult, PromotionSchemeEligibilityPayload, PromotionSchemePayload } from './types/promotion-scheme-api.types';
+import { SalesWriteClient } from "../../../common/utils/module-service.utils";
+type WriteClient = SalesWriteClient;
 export declare class PromotionSchemeService {
     private readonly prisma;
     private readonly auditLogService;
     private readonly requestContextService;
     constructor(prisma: PrismaService, auditLogService: AuditLogService, requestContextService: RequestContextService);
-    saveScheme(dto: SavePromotionSchemeDto): Promise<PromotionSchemePayload>;
+    saveScheme(dto: SavePromotionSchemeDto, tx?: Prisma.TransactionClient): Promise<PromotionSchemePayload>;
+    private inTransaction;
     listSchemes(query: ListPromotionSchemeQueryDto): Promise<PromotionSchemePayload[]>;
-    getSchemeById(prmId: string): Promise<PromotionSchemePayload>;
+    getSchemeById(prmId: string, client?: WriteClient): Promise<PromotionSchemePayload>;
     checkEligibility(prmId: string, cusId: string): Promise<PromotionSchemeEligibilityPayload>;
-    softDeleteScheme(prmId: string, modifiedBy?: string): Promise<PromotionSchemeDeleteResult>;
+    softDeleteScheme(prmId: string, modifiedBy?: string, outerTx?: Prisma.TransactionClient): Promise<PromotionSchemeDeleteResult>;
     private createScheme;
     private updateScheme;
     private applySchemeFields;
@@ -43,3 +47,4 @@ export declare class PromotionSchemeService {
     private throwConflict;
     private throwNotFound;
 }
+export {};

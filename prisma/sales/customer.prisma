@@ -20,6 +20,10 @@ model Customer {
   cusPhone1            String?   @db.VarChar(20)                                  @map("cus_phone1")
   cusPhone2            String?   @db.VarChar(20)                                  @map("cus_phone2")
   cusWhatsappNo        String?   @db.VarChar(20)                                  @map("cus_whatsapp_no")
+  /// Agreed to get offers on WhatsApp, when, and who noted it.
+  cusWaOffers         Boolean   @default(false)                                        @map("cus_wa_offers")
+  cusWaOffersOn       DateTime? @db.Timestamptz(6)                                     @map("cus_wa_offers_on")
+  cusWaOffersBy       String?   @db.VarChar(50)                                        @map("cus_wa_offers_by")
   cusEmail             String?   @db.VarChar(120)                                 @map("cus_email")
   cusAadharNo          String?   @db.VarChar(12)                                  @map("cus_aadhar_no")
   cusContactPerson     String?   @db.VarChar(150)                                 @map("cus_contact_person")

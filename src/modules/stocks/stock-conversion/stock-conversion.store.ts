@@ -83,6 +83,17 @@ export class StockConversionStore {
     return row ? { ...row, versionNo: Number(row.versionNo) } : null;
   }
 
+  /** The year of this company and branch's POSTED Make with this id, whatever its date; null = none posted. */
+  async postedMakeYear(client: Client, scvId: string, companyId: string, branchId: string): Promise<string | null> {
+    const [row] = await client.$queryRaw<{ accYear: string }[]>`
+      SELECT btrim(h.scv_acc_year) AS "accYear"
+        FROM stock.stock_conversion h
+       WHERE h.scv_id = ${scvId}::uuid AND h.scv_company_id = ${companyId}::uuid AND h.scv_branch_id = ${branchId}::uuid
+         AND h.scv_mode = 'MAKE' AND h.scv_status = 'POSTED' AND NOT h.scv_is_deleted
+       LIMIT 1`;
+    return row?.accYear ?? null;
+  }
+
   async children(client: Client, scvId: string, accYear: string): Promise<ScvChildren> {
     const where = { AccYear: accYear, ConversionId: scvId };
     const [items, uses, inputs, scrap] = await Promise.all([

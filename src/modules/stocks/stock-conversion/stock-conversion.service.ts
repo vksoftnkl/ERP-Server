@@ -65,6 +65,15 @@ export interface ScvResult {
   notes: ScvPriceNote[];
 }
 
+/** What a caller inside the server may ask of a save. Never read from a request body. */
+export interface ScvSaveOptions {
+  /**
+   * The shop app's save (owner, 25-12): kept on the phone without Wi-Fi, it posts with its own date up to
+   * system.mobile_doc_max_days back, without the Change date right and past a closed till day (it takes no money).
+   */
+  phone?: boolean;
+}
+
 /** One row of a shadow voucher. */
 interface ShadowRow {
   lineNo: number;
@@ -100,6 +109,7 @@ interface ShadowRow {
  * judged CANCEL on its stored day (year not OPEN → VCH_YEAR_CLOSED, books locked → TXN_DATE_BOOKS_LOCKED rule CHANGE);
  * a DRAFT cancel takes no date check (it moved no stock). The worker's April–March SCV_DATE_OUTSIDE_YEAR is retired
  * (the guard's TXN_DATE_OUTSIDE_YEAR judges the fiscal_years row).
+ * The shop app's save (ScvSaveOptions.phone) is judged kind MOBILE without the till rule instead.
  */
 @Injectable()
 export class StockConversionService {
@@ -160,7 +170,8 @@ export class StockConversionService {
   //  /save (+ post: true)
   // ═══════════════════════════════════════════════════════════════════════
 
-  async save(dto: SaveStockConversionDto): Promise<ScvResult> {
+  async save(dto: SaveStockConversionDto, options: ScvSaveOptions = {}): Promise<ScvResult> {
+    const phone = options.phone === true;
     const actor = this.actor();
     let doc = normalize(dto);
     const newId = dto.header.scvId ? null : (dto.header.newScvId ?? null);
@@ -168,7 +179,7 @@ export class StockConversionService {
     const made = newId ? await this.alreadyMade(newId, doc) : null;
     if (made) return made;
     const work = async (tx: Tx) => {
-      const saved = await this.saveIn(tx, doc, actor, newId);
+      const saved = await this.saveIn(tx, doc, actor, newId, phone);
       if (dto.header.post === true) {
         // SF2: the post's refusals inside this /save name the rows by the positions as sent (the
         // screen still shows a Qty-0 row then); /post names the stored 1..n numbers
@@ -179,6 +190,7 @@ export class StockConversionService {
           actor,
           { confirmAboveLoss: dto.header.confirmAboveLoss === true, confirmBelowCost: dto.header.confirmBelowCost === true, confirmKgPerCount: dto.header.confirmKgPerCount === true },
           saved.sent,
+          phone,
         );
       }
       return saved;
@@ -201,6 +213,12 @@ export class StockConversionService {
     return { document: await this.read(id.scvId, id.accYear), notes };
   }
 
+  /** The entry posted under this id at this company and branch, as its save answered it; null = none posted. */
+  async postedMake(scvId: string, companyId: string, branchId: string): Promise<ScvDocument | null> {
+    const accYear = await this.store.postedMakeYear(this.prisma, scvId, companyId, branchId);
+    return accYear ? this.read(scvId, accYear) : null;
+  }
+
   /** A save under this new id would change a draft already made with it: the controller asks for Edit, not Create. */
   async changesDraft(newId: string, accYear: string): Promise<boolean> {
     return (await this.store.header(this.prisma, newId, accYear))?.status === 'DRAFT';
@@ -221,7 +239,7 @@ export class StockConversionService {
   }
 
   /** Returns the entry and `sent`: its stored line numbers → the positions the request sent (SF2). */
-  private async saveIn(tx: Tx, doc: NormalDoc, actor: string, newId: string | null = null): Promise<{ scvId: string; accYear: string; sent: LineNumbers }> {
+  private async saveIn(tx: Tx, doc: NormalDoc, actor: string, newId: string | null = null, phone = false): Promise<{ scvId: string; accYear: string; sent: LineNumbers }> {
     let stored: ScvHeaderRow | null = null;
     if (doc.scvId) {
       stored = await this.store.header(tx, doc.scvId, doc.accYear, true);
@@ -242,6 +260,7 @@ export class StockConversionService {
       docDate: doc.docDate,
       mode: 'NEW',
       userId: actor,
+      phone,
     });
     const before = stored ? await this.document(tx, stored.scvId, stored.accYear) : null;
     for (const input of doc.inputs) {
@@ -387,12 +406,13 @@ export class StockConversionService {
     actor: string,
     confirm: { confirmAboveLoss: boolean; confirmBelowCost: boolean; confirmKgPerCount: boolean },
     sent?: LineNumbers,
+    phone = false,
   ): Promise<ScvPriceNote[]> {
     const named = (problems: ScvProblem[]) => (sent ? renameProblems(problems, sent) : problems);
     const h = (await this.store.header(tx, scvId, accYear, true))!;
     if (h.status !== 'DRAFT') refuse([notDraft(h)], {});
     // txn date rule: the draft's STORED date judged NEW at the post too (saved on another day, or before the rule)
-    await this.assertDate(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, docDate: h.docDate, mode: 'NEW', userId: actor });
+    await this.assertDate(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, docDate: h.docDate, mode: 'NEW', userId: actor, phone });
     const before = await this.document(tx, scvId, accYear);
     const c = await this.store.children(tx, scvId, accYear);
     const doc = this.store.toNormal(h, c, confirm);
@@ -793,12 +813,12 @@ export class StockConversionService {
   // ═══════════════════════════════════════════════════════════════════════
 
   /**
-   * Every date refusal of this doc date (never throws; warnings — the clock rule in WARN mode — left out): kind OTHER,
+   * Every date refusal of this doc date (never throws; warnings — the clock rule in WARN mode — left out): kind OTHER (the shop app: MOBILE),
    * field header.docDate. NEW = a save / validate / post; CANCEL = the stored day of a posted entry (storedDate = it).
    */
   private async dateRefusals(
     client: Tx | PrismaService,
-    c: { companyId: string; branchId: string; accYear: string; docDate: string; mode: Extract<TxnDateMode, 'NEW' | 'CANCEL'>; userId?: string },
+    c: { companyId: string; branchId: string; accYear: string; docDate: string; mode: Extract<TxnDateMode, 'NEW' | 'CANCEL'>; userId?: string; phone?: boolean },
   ): Promise<TxnDateRefusal[]> {
     const docDate = c.docDate.slice(0, 10);
     const all = await this.txnDate.checkDocDate(client, {
@@ -808,7 +828,7 @@ export class StockConversionService {
       docDate,
       field: SCV_DATE_FIELD,
       userId: c.userId ?? this.actor(),
-      kind: 'OTHER',
+      ...(c.phone ? { kind: 'MOBILE', noTill: true } : { kind: 'OTHER' }),
       mode: c.mode,
       storedDate: c.mode === 'CANCEL' ? docDate : null,
     });
@@ -818,7 +838,7 @@ export class StockConversionService {
   /** The date refusals as one 422 (throwTxnDate); returns when there is none. */
   private async assertDate(
     tx: Tx,
-    c: { companyId: string; branchId: string; accYear: string; docDate: string; mode: Extract<TxnDateMode, 'NEW' | 'CANCEL'>; userId: string },
+    c: { companyId: string; branchId: string; accYear: string; docDate: string; mode: Extract<TxnDateMode, 'NEW' | 'CANCEL'>; userId: string; phone?: boolean },
   ): Promise<void> {
     const refusals = await this.dateRefusals(tx, c);
     if (refusals.length) throwTxnDate(refusals);

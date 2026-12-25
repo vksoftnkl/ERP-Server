@@ -20,6 +20,7 @@ export declare class ScvInputDto {
     inputItemId: string;
     fromGodownId?: string | null;
     actualUsed?: number | null;
+    count?: number | null;
 }
 export declare class ScvScrapDto {
     lineNo: number;
@@ -37,6 +38,7 @@ export declare class ScvBackDto {
 }
 export declare class ScvHeaderDto {
     scvId?: string;
+    newScvId?: string;
     accYear: string;
     companyId: string;
     branchId: string;
@@ -50,6 +52,7 @@ export declare class ScvHeaderDto {
     post?: boolean;
     confirmAboveLoss?: boolean;
     confirmBelowCost?: boolean;
+    confirmKgPerCount?: boolean;
 }
 export declare class SaveStockConversionDto {
     header: ScvHeaderDto;
@@ -65,6 +68,7 @@ export declare class PostStockConversionDto {
     branchId: string;
     confirmAboveLoss?: boolean;
     confirmBelowCost?: boolean;
+    confirmKgPerCount?: boolean;
 }
 export declare class CancelStockConversionDto {
     scvId: string;
@@ -78,4 +82,10 @@ export declare class GetStockConversionQueryDto {
     branchId: string;
     accYear: string;
     scvId: string;
+}
+export declare class StockCleaningQueryDto {
+    companyId: string;
+    branchId: string;
+    accYear: string;
+    docDate: string;
 }

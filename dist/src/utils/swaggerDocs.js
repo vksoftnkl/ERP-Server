@@ -114,6 +114,7 @@ const error_messages_module_1 = require("../modules/error-messages/error-message
 const mobile_customer_module_1 = require("../mobile-modules/customer/mobile-customer.module");
 const mobile_item_module_1 = require("../mobile-modules/item/mobile-item.module");
 const mobile_order_module_1 = require("../mobile-modules/order/mobile-order.module");
+const mobile_cleaning_module_1 = require("../mobile-modules/cleaning/mobile-cleaning.module");
 const mobile_visit_module_1 = require("../mobile-modules/visit/mobile-visit.module");
 const mobile_bill_module_1 = require("../mobile-modules/bill/mobile-bill.module");
 const mobile_receipt_module_1 = require("../mobile-modules/receipt/mobile-receipt.module");
@@ -670,6 +671,13 @@ exports.swaggerModuleDocuments = [
         description: 'React Native app, /mobile/visits/create: a salesman check-in at a customer (reason ' +
             'code, remarks, GPS fix, visit time) into sales.customer_visit; safe to resend (cvClientUuid)',
         include: [mobile_visit_module_1.MobileVisitModule],
+    },
+    {
+        path: 'mobile-cleaning',
+        title: 'Mobile Cleaning API',
+        description: 'Shop app, /mobile/cleaning/*: open (birds, staff, godowns and the day of the phone\'s ' +
+            'branch) and save (one cleaning, posted; safe to resend).',
+        include: [mobile_cleaning_module_1.MobileCleaningModule],
     },
     {
         path: 'mobile-bills',

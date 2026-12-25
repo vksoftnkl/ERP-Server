@@ -306,6 +306,8 @@ VALUES
     ,( 318,   26, 'Supplier Bill Layouts'                , NULL                  , true ,   7.00, NULL, NULL, NULL, true , false)
     -- 325 Sales Agents (20261225130000_sales_agents_master), last of 17 Sales Masters. Verbs below.
     ,( 325,   17, 'Sales Agents'                         , NULL                  , true ,  80.00, NULL, NULL, NULL, true , false)
+    -- 326 Coupons (20261225233000_coupons_step2_screen), under 66 Offers. Verbs below.
+    ,( 326,   66, 'Coupons'                              , NULL                  , true ,  20.00, NULL, NULL, NULL, true , false)
     ,( 296,    2, 'Reorder → PO'                         , NULL                  , true ,   2.50, NULL, NULL, NULL, true , false)
 ON CONFLICT (menu_id) DO NOTHING;
 
@@ -700,6 +702,13 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE,EDIT}'
  WHERE menu_id = 325
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Coupons (326, 20261225233000_coupons_step2_screen): EDIT also makes, gives and blocks numbers; the list does not
+-- export. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT}'
+ WHERE menu_id = 326
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

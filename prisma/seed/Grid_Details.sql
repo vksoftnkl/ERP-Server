@@ -1170,7 +1170,7 @@ FROM sales.promotion_scheme pm
 LEFT JOIN public.companys      c ON c.comp_id = pm.prm_comp_id
 LEFT JOIN public.branch_master b ON b.br_id   = pm.prm_branch_id
 
-WHERE (
+WHERE pm.prm_coupon_batch_id IS NULL AND (
         (iprm_state = 'DELETED' AND pm.prm_is_deleted = true)
      OR (iprm_state <> 'DELETED' AND pm.prm_is_deleted = false
          AND (

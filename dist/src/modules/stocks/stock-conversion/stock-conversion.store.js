@@ -43,6 +43,15 @@ let StockConversionStore = class StockConversionStore {
        ${forUpdate}`;
         return row ? { ...row, versionNo: Number(row.versionNo) } : null;
     }
+    async postedMakeYear(client, scvId, companyId, branchId) {
+        const [row] = await client.$queryRaw `
+      SELECT btrim(h.scv_acc_year) AS "accYear"
+        FROM stock.stock_conversion h
+       WHERE h.scv_id = ${scvId}::uuid AND h.scv_company_id = ${companyId}::uuid AND h.scv_branch_id = ${branchId}::uuid
+         AND h.scv_mode = 'MAKE' AND h.scv_status = 'POSTED' AND NOT h.scv_is_deleted
+       LIMIT 1`;
+        return row?.accYear ?? null;
+    }
     async children(client, scvId, accYear) {
         const where = { AccYear: accYear, ConversionId: scvId };
         const [items, uses, inputs, scrap] = await Promise.all([
@@ -99,6 +108,7 @@ let StockConversionStore = class StockConversionStore {
             remarks: h.remarks,
             confirmAboveLoss: flags.confirmAboveLoss === true,
             confirmBelowCost: flags.confirmBelowCost === true,
+            confirmKgPerCount: flags.confirmKgPerCount === true,
             items: c.items.map((i) => ({
                 lineNo: i.scviLineNo,
                 lineId: i.scviId,
@@ -125,7 +135,13 @@ let StockConversionStore = class StockConversionStore {
                 }))
                 : null,
             inputs: make
-                ? c.inputs.map((r) => ({ inputItemId: r.scvnInputItemId, fromGodownId: r.scvnGodownId, actualUsed: r.scvnActualQty ? (0, stock_conversion_rules_1.D)(r.scvnActualQty) : null }))
+                ? c.inputs.map((r) => ({
+                    inputItemId: r.scvnInputItemId,
+                    fromGodownId: r.scvnGodownId,
+                    actualUsed: r.scvnActualQty ? (0, stock_conversion_rules_1.D)(r.scvnActualQty) : null,
+                    count: r.scvnCount,
+                    perCount: r.scvnQtyPerCount ? (0, stock_conversion_rules_1.D)(r.scvnQtyPerCount) : null,
+                }))
                 : [],
             back: make
                 ? []
@@ -250,6 +266,8 @@ let StockConversionStore = class StockConversionStore {
                     fromRule: 'STORED',
                     uses: own,
                     actualTyped: r.scvnActualQty ? (0, stock_conversion_rules_1.D)(r.scvnActualQty) : null,
+                    count: r.scvnCount,
+                    perCount: r.scvnQtyPerCount ? (0, stock_conversion_rules_1.D)(r.scvnQtyPerCount) : null,
                     sameScrap: (0, stock_conversion_rules_1.D)(r.scvnSameScrapQty),
                     loss: { ...loss, excessQty: (0, stock_conversion_rules_1.D)(r.scvnWrittenOffQty) },
                     inStock: stock_conversion_rules_1.ZERO,
@@ -403,6 +421,8 @@ let StockConversionStore = class StockConversionStore {
                         scvnGodownId: r.godownId,
                         scvnNeededQty: r.loss.needed,
                         scvnActualQty: r.actualTyped,
+                        scvnCount: r.count,
+                        scvnQtyPerCount: r.count === null ? null : r.perCount,
                         scvnSameScrapQty: r.sameScrap,
                         scvnLossQty: r.loss.lossQty,
                         scvnAllowedQty: r.loss.allowedQty,

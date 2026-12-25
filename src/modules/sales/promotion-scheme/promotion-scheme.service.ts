@@ -125,8 +125,19 @@ export class PromotionSchemeService {
 
   // ─── §1 the header ──────────────────────────────────────────────────────────
 
-  async saveScheme(dto: SavePromotionSchemeDto): Promise<PromotionSchemePayload> {
-    return dto.prm_id ? this.updateScheme(dto) : this.createScheme(dto);
+  /** `tx`: the caller's transaction, when the scheme is saved as part of something bigger (a coupon). */
+  async saveScheme(
+    dto: SavePromotionSchemeDto,
+    tx?: Prisma.TransactionClient,
+  ): Promise<PromotionSchemePayload> {
+    return dto.prm_id ? this.updateScheme(dto, tx) : this.createScheme(dto, tx);
+  }
+
+  private inTransaction<T>(
+    tx: Prisma.TransactionClient | undefined,
+    work: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return tx ? work(tx) : this.prisma.$transaction(work);
   }
 
   /**
@@ -160,8 +171,11 @@ export class PromotionSchemeService {
     return schemes.map(toSchemePayload);
   }
 
-  async getSchemeById(prmId: string): Promise<PromotionSchemePayload> {
-    const scheme = await this.findSchemeWithChildren(this.prisma, prmId);
+  async getSchemeById(
+    prmId: string,
+    client: WriteClient = this.prisma,
+  ): Promise<PromotionSchemePayload> {
+    const scheme = await this.findSchemeWithChildren(client, prmId);
     if (!scheme) {
       this.throwNotFound(
         'prm_id',
@@ -282,8 +296,12 @@ export class PromotionSchemeService {
    * transaction. A live child under a dead header is the state that makes a
    * campaign reappear at a till after head office withdrew it.
    */
-  async softDeleteScheme(prmId: string, modifiedBy?: string): Promise<PromotionSchemeDeleteResult> {
-    return this.prisma.$transaction(async (tx) => {
+  async softDeleteScheme(
+    prmId: string,
+    modifiedBy?: string,
+    outerTx?: Prisma.TransactionClient,
+  ): Promise<PromotionSchemeDeleteResult> {
+    return this.inTransaction(outerTx, async (tx) => {
       const existing = await this.findSchemeWithChildren(tx, prmId);
       if (!existing) {
         this.throwNotFound(
@@ -361,7 +379,10 @@ export class PromotionSchemeService {
     });
   }
 
-  private async createScheme(dto: SavePromotionSchemeDto): Promise<PromotionSchemePayload> {
+  private async createScheme(
+    dto: SavePromotionSchemeDto,
+    outerTx?: Prisma.TransactionClient,
+  ): Promise<PromotionSchemePayload> {
     const actor = this.resolveWriteActor(dto.prm_created_by);
 
     const data: Prisma.PromotionSchemeUncheckedCreateInput = {
@@ -376,10 +397,9 @@ export class PromotionSchemeService {
 
     const effective = this.effectiveScheme(null, data);
     this.assertSchemeInvariants(effective);
-    await this.assertCodeIsFree(this.prisma, data.prmCompId, effective.prmCode, null);
+    await this.assertCodeIsFree(outerTx ?? this.prisma, data.prmCompId, effective.prmCode, null);
 
-    return this.prisma
-      .$transaction(async (tx) => {
+    return this.inTransaction(outerTx, async (tx) => {
         const row = await tx.promotionScheme.create({ data });
         await this.audit(
           tx,
@@ -405,11 +425,13 @@ export class PromotionSchemeService {
       });
   }
 
-  private async updateScheme(dto: SavePromotionSchemeDto): Promise<PromotionSchemePayload> {
+  private async updateScheme(
+    dto: SavePromotionSchemeDto,
+    outerTx?: Prisma.TransactionClient,
+  ): Promise<PromotionSchemePayload> {
     const prmId = requireUuid(dto.prm_id, 'prm_id');
 
-    return this.prisma
-      .$transaction(async (tx) => {
+    return this.inTransaction(outerTx, async (tx) => {
         const existing = await this.findSchemeWithChildren(tx, prmId);
         if (!existing) {
           this.throwNotFound(

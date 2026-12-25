@@ -51,6 +51,14 @@ export interface CleaningDay {
   totals: Array<CleaningSum & { inputItemId: string; inputName: string }>;
   byCleaner: Array<CleaningSum & { inputItemId: string; inputName: string; empId: string | null; cleanedBy: string | null }>;
 }
+
+export interface CleaningMadeFrom {
+  itemName: string;
+  inputName: string;
+  counted: boolean;
+  recipeLineNo: number | null;
+}
+
 interface CleaningSum {
   entries: number;
   birds: number;
@@ -129,6 +137,25 @@ export class StockCleaningService {
       staff,
       godowns,
     };
+  }
+
+  /**
+   * How this meat is made from this bird now: the bird's "Count with weight" tick and its Made from line (null = the meat
+   * is not made from it). Of several lines, the one where the bird is the first choice. null = an item is not there.
+   */
+  async madeFrom(itemId: string, inputItemId: string): Promise<CleaningMadeFrom | null> {
+    const [row] = await this.prisma.$queryRaw<CleaningMadeFrom[]>`
+      SELECT m.item_name_en AS "itemName", l.item_name_en AS "inputName", l.item_count_with_weight AS "counted",
+             r.iri_line_no::int AS "recipeLineNo"
+        FROM inventory.item_master m
+        JOIN inventory.item_master l ON l.item_id = ${inputItemId}::uuid
+        /* LEFT: a bird taken out of Made from must still be named in the refusal */
+        LEFT JOIN inventory.item_recipe_input r ON r.iri_item_id = m.item_id AND r.iri_input_item_id = l.item_id
+         AND r.iri_is_active AND NOT r.iri_is_deleted
+       WHERE m.item_id = ${itemId}::uuid
+       ORDER BY r.iri_choice_no, r.iri_line_no
+       LIMIT 1`;
+    return row ?? null;
   }
 
   /** The day's cleanings, newest first; a cancelled one is left out. */

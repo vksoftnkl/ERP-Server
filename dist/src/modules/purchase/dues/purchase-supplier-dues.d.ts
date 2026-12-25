@@ -85,7 +85,7 @@ export declare class PurchaseSupplierDuesService {
             accYear: string;
             voucherRefno: string | null;
             legs: {
-                drCr: "CR" | "DR";
+                drCr: "DR" | "CR";
                 role: string | null;
                 ledgerId: string | null;
                 ledgerName: string | null;
@@ -169,7 +169,7 @@ export declare class PurchaseSupplierDuesController {
                 accYear: string;
                 voucherRefno: string | null;
                 legs: {
-                    drCr: "CR" | "DR";
+                    drCr: "DR" | "CR";
                     role: string | null;
                     ledgerId: string | null;
                     ledgerName: string | null;

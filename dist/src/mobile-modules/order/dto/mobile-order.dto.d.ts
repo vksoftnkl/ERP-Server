@@ -3,7 +3,7 @@ import { SaveSaleOrderItemDto } from "../../../modules/sales/sale-order/dto/save
 declare const MobileOrderLineDto_base: import("@nestjs/common").Type<Omit<SaveSaleOrderItemDto, "soiId" | "soiOrderId" | "soiCompanyId" | "soiBranchId" | "soiTenantId" | "soiAccYear" | "soiCreatedBy" | "soiModifiedBy">>;
 export declare class MobileOrderLineDto extends MobileOrderLineDto_base {
 }
-declare const CreateMobileOrderDto_base: import("@nestjs/common").Type<Omit<SaveSaleOrderDto, "items" | "post" | "charges" | "tenders" | "soId" | "soBranchId" | "soTenantId" | "soAccYear" | "soSessionId" | "soDeviceId" | "soOrderSlno" | "soOrderRefno" | "soUserId" | "soStatus" | "soCreatedBy" | "soModifiedBy" | "waOnPost">>;
+declare const CreateMobileOrderDto_base: import("@nestjs/common").Type<Omit<SaveSaleOrderDto, "items" | "charges" | "post" | "tenders" | "soId" | "soBranchId" | "soTenantId" | "soAccYear" | "soSessionId" | "soDeviceId" | "soOrderSlno" | "soOrderRefno" | "soUserId" | "soStatus" | "soCreatedBy" | "soModifiedBy" | "waOnPost">>;
 export declare class CreateMobileOrderDto extends CreateMobileOrderDto_base {
     soClientUuid: string;
     deviceUid: string;

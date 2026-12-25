@@ -23,7 +23,7 @@ const DTO: MobileCleaningSaveDto = {
   toGodownId: 'g-cut',
 };
 
-function make(o: { rights?: object; device?: object | null; branches?: object[]; userId?: string | null; draft?: boolean; named?: object[]; cleaner?: boolean } = {}) {
+function make(o: { rights?: object; device?: object | null; branches?: object[]; userId?: string | null; draft?: boolean; named?: object[]; cleaner?: boolean; posted?: boolean; made?: object | null } = {}) {
   const prisma = {
     $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
       const sql = strings.join('?');
@@ -38,20 +38,19 @@ function make(o: { rights?: object; device?: object | null; branches?: object[];
       throw new Error(`unscripted read: ${sql}`);
     }),
   };
-  const cleaning = { setup: jest.fn(async () => ({ items: [], staff: [], godowns: [] })), day: jest.fn(async () => ({ docDate: '2026-12-25', rows: [], totals: [], byCleaner: [] })) };
+  const document = {
+    header: { refno: 'SCV/2026-2027/D14/00012', status: 'POSTED' },
+    items: [{ qty: 26.3 }],
+    inputs: [{ inputItemId: 'bird', count: 20, actualUsed: null, actualUsedDefault: 40.35, madePct: 65.2 }],
+  };
+  const cleaning = { madeFrom: jest.fn(async () => (o.made === undefined ? { itemName: 'Chicken', inputName: 'Broiler', counted: true, recipeLineNo: 2 } : o.made)), setup: jest.fn(async () => ({ items: [], staff: [], godowns: [] })), day: jest.fn(async () => ({ docDate: '2026-12-25', rows: [], totals: [], byCleaner: [] })) };
   const conversion = {
     changesDraft: jest.fn(async () => o.draft === true),
-    save: jest.fn(async (_body: unknown) => ({
-      notes: [],
-      document: {
-        header: { refno: 'SCV/2026-2027/D14/00012', status: 'POSTED' },
-        items: [{ qty: 26.3 }],
-        inputs: [{ inputItemId: 'bird', count: 20, actualUsed: null, actualUsedDefault: 40.35, madePct: 65.2 }],
-      },
-    })),
+    postedMake: jest.fn(async () => (o.posted ? document : null)),
+    save: jest.fn(async (_body: unknown, _options?: unknown) => ({ notes: [], document })),
   };
   const context = { getUserId: () => (o.userId === undefined ? 'user-1' : o.userId) };
-  return { service: new MobileCleaningService(prisma as never, context as never, cleaning as never, conversion as never), cleaning, conversion };
+  return { service: new MobileCleaningService(prisma as never, context as never, cleaning as never, conversion as never), prisma, cleaning, conversion };
 }
 
 const code = async (p: Promise<unknown>): Promise<string> => {
@@ -103,9 +102,9 @@ describe('MobileCleaningService', () => {
     });
     expect(conversion.save).toHaveBeenCalledWith({
       header: expect.objectContaining({ newScvId: DTO.clientUuid, deviceId: 'dev-1', branchId: BR, mode: 'MAKE', post: true, packedByEmpId: 'emp', toGodownId: 'g-cut', confirmKgPerCount: false, confirmAboveLoss: false }),
-      items: [{ lineNo: 1, itemId: 'meat', qty: 26.3 }],
+      items: [{ lineNo: 1, itemId: 'meat', qty: 26.3, choices: [{ recipeLineNo: 2, inputItemId: 'bird' }] }],
       inputs: [{ inputItemId: 'bird', fromGodownId: 'g-live', count: 20, actualUsed: null }],
-    });
+    }, { phone: true });
   });
 
   it('weighed birds and the answers to the questions go along', async () => {
@@ -114,6 +113,42 @@ describe('MobileCleaningService', () => {
     const body = conversion.save.mock.calls[0][0] as { header: object; inputs: Array<{ actualUsed: number }> };
     expect(body.inputs[0].actualUsed).toBe(41);
     expect(body.header).toMatchObject({ confirmKgPerCount: true, confirmAboveLoss: true, confirmBelowCost: false });
+  });
+
+  it('already posted: the first answer again, before the phone, branch, rights, cleaner, bird and date are looked at', async () => {
+    const first = await make().service.save(DTO);
+    const { service, prisma, cleaning, conversion } = make({ posted: true, device: null, branches: [], rights: {}, cleaner: false, made: null });
+    await expect(service.save(DTO)).resolves.toEqual(first);
+    expect(conversion.postedMake).toHaveBeenCalledWith(DTO.clientUuid, CO, BR);
+    for (const f of [prisma.$queryRaw, cleaning.madeFrom, conversion.changesDraft, conversion.save]) expect(f).not.toHaveBeenCalled();
+  });
+
+  it('already posted still needs a login', async () => {
+    const { service, conversion } = make({ posted: true, userId: null });
+    await expect(service.save(DTO)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(conversion.postedMake).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['lost its tick', { itemName: 'Chicken', inputName: 'Broiler', counted: false, recipeLineNo: 1 }, ['SCV_INPUT_NOT_COUNTED', 'Broiler is not set up as a live bird now']],
+    ['left Made from', { itemName: 'Chicken', inputName: 'Broiler', counted: true, recipeLineNo: null }, ['SCV_CHOICE_NOT_LISTED', '"rule":"CLEANING"', 'Chicken is not made from Broiler now']],
+    ['is unknown', null, ['SCV_CHOICE_NOT_LISTED', 'This meat is not made from this bird now']],
+  ])('a bird that %s is refused, never posted as a plain Make', async (_w, made, texts) => {
+    const { service, conversion } = make({ made });
+    const p = service.save(DTO);
+    await expect(p).rejects.toMatchObject({ status: 422 });
+    const said = await code(p);
+    for (const t of texts) expect(said).toContain(t);
+    expect(conversion.save).not.toHaveBeenCalled();
+  });
+
+  it("the cleaner is looked for in the entry's company or in none, active or not", async () => {
+    const { service, prisma } = make();
+    await service.save(DTO);
+    const [sql, ...values] = prisma.$queryRaw.mock.calls.find(([q]) => q.join('?').includes('FROM public.employee_master')) as unknown as [string[], ...unknown[]];
+    expect(sql.join('?')).toContain('(emp_company_id IS NULL OR emp_company_id = ?::uuid)');
+    expect(sql.join('?')).not.toContain('emp_is_active');
+    expect(values).toEqual(['emp', CO]);
   });
 
   it.each([

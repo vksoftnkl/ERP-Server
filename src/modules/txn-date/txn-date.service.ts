@@ -64,7 +64,7 @@ interface Frame {
  *   6  on or before the books lock                                TXN_DATE_BOOKS_LOCKED
  *   7  before today without the tick                              TXN_DATE_NO_RIGHT
  *   8  before today − N                                           TXN_DATE_BEYOND_USER_DAYS
- *   9  kind TILL / MOBILE and that day's till is CLOSED           SALES_DAY_CLOSED
+ *   9  kind TILL / MOBILE and that day's till is CLOSED           SALES_DAY_CLOSED (skipped: noTill)
  *  10  e-invoice B2B bill, GT_10CR, older than EINV_REPORT_DAYS   SALES_EINV_DATE_TOO_OLD
  *
  * Which run, by kind and mode: NEW OTHER / TILL 1–9 (+10); SETUP 1–7; MOBILE 1–6, 9, 10 + max
@@ -530,7 +530,7 @@ export class TxnDateService {
     out: TxnDateRefusal[],
     change: boolean,
   ): Promise<void> {
-    if ((kind !== 'TILL' && kind !== 'MOBILE') || !c.branchId) {
+    if ((kind !== 'TILL' && kind !== 'MOBILE') || c.noTill || !c.branchId) {
       return;
     }
     if (!(await loadDayClosed(client as Prisma.TransactionClient, c.companyId, c.branchId, date))) {

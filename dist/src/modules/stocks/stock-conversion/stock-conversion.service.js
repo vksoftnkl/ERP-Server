@@ -91,20 +91,58 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
         work.problems.unshift(...extra, ...dates);
         return (0, stock_conversion_present_1.presentWork)(work, stored && !extra.length ? this.store.storedHeader(stored) : null, { problems: true });
     }
-    async save(dto) {
+    async save(dto, options = {}) {
+        const phone = options.phone === true;
         const actor = this.actor();
-        const doc = normalize(dto);
+        let doc = normalize(dto);
+        const newId = dto.header.scvId ? null : (dto.header.newScvId ?? null);
         let notes = [];
-        const id = await this.run(async (tx) => {
-            const saved = await this.saveIn(tx, doc, actor);
+        const made = newId ? await this.alreadyMade(newId, doc) : null;
+        if (made)
+            return made;
+        const work = async (tx) => {
+            const saved = await this.saveIn(tx, doc, actor, newId, phone);
             if (dto.header.post === true) {
-                notes = await this.postIn(tx, saved.scvId, saved.accYear, actor, { confirmAboveLoss: dto.header.confirmAboveLoss === true, confirmBelowCost: dto.header.confirmBelowCost === true }, saved.sent);
+                notes = await this.postIn(tx, saved.scvId, saved.accYear, actor, { confirmAboveLoss: dto.header.confirmAboveLoss === true, confirmBelowCost: dto.header.confirmBelowCost === true, confirmKgPerCount: dto.header.confirmKgPerCount === true }, saved.sent, phone);
             }
             return saved;
-        });
+        };
+        let id;
+        try {
+            id = await this.run(work);
+        }
+        catch (error) {
+            const other = newId ? await this.alreadyMade(newId, doc) : null;
+            if (other)
+                return other;
+            if (!newId || !(0, module_shared_utils_1.isUniqueConstraintError)(error))
+                throw error;
+            const drafted = await this.store.header(this.prisma, newId, doc.accYear);
+            if (drafted?.status !== 'DRAFT')
+                throw error;
+            doc = { ...normalize(dto), scvId: newId };
+            id = await this.run(work);
+        }
         return { document: await this.read(id.scvId, id.accYear), notes };
     }
-    async saveIn(tx, doc, actor) {
+    async postedMake(scvId, companyId, branchId) {
+        const accYear = await this.store.postedMakeYear(this.prisma, scvId, companyId, branchId);
+        return accYear ? this.read(scvId, accYear) : null;
+    }
+    async changesDraft(newId, accYear) {
+        return (await this.store.header(this.prisma, newId, accYear))?.status === 'DRAFT';
+    }
+    async alreadyMade(newId, doc) {
+        const h = await this.store.header(this.prisma, newId, doc.accYear);
+        if (!h)
+            return null;
+        if (h.status === 'POSTED' && sameScope(h, doc.companyId, doc.branchId) && h.mode === doc.mode) {
+            return { document: await this.read(newId, doc.accYear), notes: [] };
+        }
+        doc.scvId = newId;
+        return null;
+    }
+    async saveIn(tx, doc, actor, newId = null, phone = false) {
         let stored = null;
         if (doc.scvId) {
             stored = await this.store.header(tx, doc.scvId, doc.accYear, true);
@@ -125,8 +163,13 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
             docDate: doc.docDate,
             mode: 'NEW',
             userId: actor,
+            phone,
         });
         const before = stored ? await this.document(tx, stored.scvId, stored.accYear) : null;
+        for (const input of doc.inputs) {
+            if (input.count === undefined)
+                input.count = before?.inputs.find((r) => r.inputItemId === input.inputItemId)?.count ?? null;
+        }
         let refno = stored?.refno ?? null;
         if (!stored) {
             const n = await this.allocateNumber(tx, doc);
@@ -163,6 +206,7 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
         else {
             const created = await tx.stockConversion.create({
                 data: {
+                    ...(newId ? { scvId: newId } : {}),
                     scvAccYear: doc.accYear,
                     scvCompanyId: doc.companyId,
                     scvBranchId: doc.branchId,
@@ -232,17 +276,18 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
             notes = await this.postIn(tx, dto.scvId, dto.accYear, actor, {
                 confirmAboveLoss: dto.confirmAboveLoss === true,
                 confirmBelowCost: dto.confirmBelowCost === true,
+                confirmKgPerCount: dto.confirmKgPerCount === true,
             });
             return { scvId: dto.scvId, accYear: dto.accYear };
         });
         return { document: await this.read(dto.scvId, dto.accYear), notes };
     }
-    async postIn(tx, scvId, accYear, actor, confirm, sent) {
+    async postIn(tx, scvId, accYear, actor, confirm, sent, phone = false) {
         const named = (problems) => (sent ? (0, stock_conversion_worker_1.renameProblems)(problems, sent) : problems);
         const h = (await this.store.header(tx, scvId, accYear, true));
         if (h.status !== 'DRAFT')
             refuse([notDraft(h)], {});
-        await this.assertDate(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, docDate: h.docDate, mode: 'NEW', userId: actor });
+        await this.assertDate(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, docDate: h.docDate, mode: 'NEW', userId: actor, phone });
         const before = await this.document(tx, scvId, accYear);
         const c = await this.store.children(tx, scvId, accYear);
         const doc = this.store.toNormal(h, c, confirm);
@@ -591,7 +636,7 @@ let StockConversionService = StockConversionService_1 = class StockConversionSer
             docDate,
             field: exports.SCV_DATE_FIELD,
             userId: c.userId ?? this.actor(),
-            kind: 'OTHER',
+            ...(c.phone ? { kind: 'MOBILE', noTill: true } : { kind: 'OTHER' }),
             mode: c.mode,
             storedDate: c.mode === 'CANCEL' ? docDate : null,
         });
@@ -725,6 +770,7 @@ function normalize(dto) {
         remarks: h.remarks?.trim() || null,
         confirmAboveLoss: h.confirmAboveLoss === true,
         confirmBelowCost: h.confirmBelowCost === true,
+        confirmKgPerCount: h.confirmKgPerCount === true,
         items: (dto.items ?? []).map((i, k) => ({
             lineNo: k + 1,
             lineId: null,
@@ -739,7 +785,7 @@ function normalize(dto) {
             choices: (i.choices ?? []).map((c) => ({ recipeLineNo: c.recipeLineNo, inputItemId: c.inputItemId })),
             lotId: i.lotId ?? null,
         })),
-        inputs: (dto.inputs ?? []).map((r) => ({ inputItemId: r.inputItemId, fromGodownId: r.fromGodownId ?? null, actualUsed: dec(r.actualUsed) })),
+        inputs: (dto.inputs ?? []).map((r) => ({ inputItemId: r.inputItemId, fromGodownId: r.fromGodownId ?? null, actualUsed: dec(r.actualUsed), count: r.count })),
         scrap: (dto.scrap ?? []).map((s, k) => ({
             lineNo: k + 1,
             itemId: s.itemId,
@@ -789,7 +835,7 @@ function notDraft(h) {
     };
 }
 function refuse(problems, confirm) {
-    const live = problems.filter((p) => !(p.confirm === 'LOSS' && confirm.confirmAboveLoss) && !(p.confirm === 'COST' && confirm.confirmBelowCost));
+    const live = problems.filter((p) => !(p.confirm === 'LOSS' && confirm.confirmAboveLoss) && !(p.confirm === 'COST' && confirm.confirmBelowCost) && !(p.confirm === 'KG' && confirm.confirmKgPerCount));
     if (!live.length)
         return;
     const detail = (p) => ({

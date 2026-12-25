@@ -28,6 +28,8 @@ export interface NormalInput {
     inputItemId: string;
     fromGodownId: string | null;
     actualUsed: Dec | null;
+    count?: number | null;
+    perCount?: Dec | null;
 }
 export interface NormalScrap {
     lineNo: number;
@@ -66,6 +68,7 @@ export interface NormalDoc {
     remarks: string | null;
     confirmAboveLoss: boolean;
     confirmBelowCost: boolean;
+    confirmKgPerCount?: boolean;
     items: NormalItem[];
     inputs: NormalInput[];
     scrap: NormalScrap[];
@@ -84,7 +87,7 @@ export interface ScvProblem {
     rule?: string;
     status: 400 | 404 | 409 | 422;
     stage: ProblemStage;
-    confirm?: 'LOSS' | 'COST';
+    confirm?: 'LOSS' | 'COST' | 'KG';
 }
 export interface WorkUse {
     index: number;
@@ -155,6 +158,8 @@ export interface WorkInput {
     fromRule: 'SENT' | 'OWN_ROW' | 'BULK_GODOWN' | 'TO_GODOWN' | 'STORED';
     uses: WorkUse[];
     actualTyped: Dec | null;
+    count: number | null;
+    perCount: Dec | null;
     sameScrap: Dec;
     loss: LossCheck;
     inStock: Dec;
@@ -226,6 +231,7 @@ export declare class StockConversionWorker {
     private settings;
     private headerProblems;
     buildMake(client: Client, doc: NormalDoc): Promise<Work>;
+    private cleaning;
     recostMake(work: Work, out: ScvLedgerSplit[]): void;
     private costMake;
     buildBreak(client: Client, doc: NormalDoc): Promise<Work>;
@@ -244,5 +250,11 @@ export declare function usableBulkGodown(settingGodownId: string | null, godown:
     branchId: string;
     live: boolean;
 } | undefined, branchId: string): string | null;
+export declare function liveKg(count: number, perCount: Dec): Dec;
+export declare function isWeighed(r: {
+    count: number | null;
+    perCount: Dec | null;
+    actualTyped: Dec | null;
+}): boolean;
 export declare function dmy(iso: string | null | undefined): string;
 export {};

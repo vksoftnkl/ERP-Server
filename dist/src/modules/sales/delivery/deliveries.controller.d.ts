@@ -12,7 +12,7 @@ export declare class DeliveriesController {
             sbBillRefno: string | null;
             sbDeliveryMode: string;
             sbDeliveryModeBefore: string;
-            sbDeliveryStatus: "PART" | "NA" | "PENDING" | "OUT" | "DELIVERED" | "RETURNED";
+            sbDeliveryStatus: "PENDING" | "OUT" | "NA" | "RETURNED" | "PART" | "DELIVERED";
             changed: boolean;
         };
     }>;

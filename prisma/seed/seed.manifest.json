@@ -176,6 +176,10 @@
       "description": "fixed.grid_details + fixed.grid_columns for grid 260 (MAIN LIST - SALES AGENTS, menu 325) and the default agent group General; the same rows as migration 20261225130000_sales_agents_master; after Grid_Details.sql / Grid_Columns.sql, which do not carry it"
     },
     {
+      "file": "Coupons_Grids_261_262.sql",
+      "description": "fixed.grid_details + fixed.grid_columns for grids 261 (MAIN LIST - COUPONS) and 262 (COUPONS - NUMBERS), menu 326, and the print purpose COUPON; the same rows as migration 20261225233000_coupons_step2_screen; after Grid_Details.sql / Grid_Columns.sql, which do not carry them"
+    },
+    {
       "file": "Purchase_Bill_Read_Grid_249.sql",
       "description": "fixed.grid_details + fixed.grid_columns for grid 249 (MAIN LIST - SUPPLIER BILL LAYOUTS), the list of Supplier Bill Layouts (menu 318, Read bill of Purchase Entry); the same rows as migration 20261223130000_purchase_bill_read, pinned column ids; after Grid_Details.sql / Grid_Columns.sql, which do not carry it"
     },

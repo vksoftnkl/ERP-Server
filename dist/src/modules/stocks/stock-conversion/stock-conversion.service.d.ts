@@ -18,6 +18,9 @@ export interface ScvResult {
     document: ScvDocument;
     notes: ScvPriceNote[];
 }
+export interface ScvSaveOptions {
+    phone?: boolean;
+}
 export declare class StockConversionService {
     private readonly prisma;
     private readonly requestContext;
@@ -34,7 +37,10 @@ export declare class StockConversionService {
     constructor(prisma: PrismaService, requestContext: RequestContextService, worker: StockConversionWorker, gateway: StockConversionGateway, store: StockConversionStore, stockPosting: StockPostingService, voucherPosting: VoucherPostingService, cogs: StockCogsModeService, prices: StockConversionPrices, audit: AuditLogService, txnDate: TxnDateService);
     private actor;
     validate(dto: SaveStockConversionDto): Promise<ScvDocument>;
-    save(dto: SaveStockConversionDto): Promise<ScvResult>;
+    save(dto: SaveStockConversionDto, options?: ScvSaveOptions): Promise<ScvResult>;
+    postedMake(scvId: string, companyId: string, branchId: string): Promise<ScvDocument | null>;
+    changesDraft(newId: string, accYear: string): Promise<boolean>;
+    private alreadyMade;
     private saveIn;
     private allocateNumber;
     get(q: GetStockConversionQueryDto): Promise<ScvDocument>;
@@ -60,6 +66,7 @@ export declare function normalize(dto: SaveStockConversionDto): NormalDoc;
 export declare function refuse(problems: readonly ScvProblem[], confirm: {
     confirmAboveLoss?: boolean;
     confirmBelowCost?: boolean;
+    confirmKgPerCount?: boolean;
     at?: 'POST';
 }): void;
 export {};

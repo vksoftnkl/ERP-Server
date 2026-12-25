@@ -32,6 +32,10 @@ model LoyaltyCoupon {
   lcpPartyLedgerId    String?   @db.Uuid                                 @map("lcp_party_ledger_id")
 
   lcpIssuedOn         DateTime  @default(dbgenerated("CURRENT_DATE")) @db.Date @map("lcp_issued_on")
+  /// Running number for give / print / block from - to. Given on NULL with status MADE = printed, not given.
+  lcpSerialNo         Int?                                                             @map("lcp_serial_no")
+  lcpGivenOn          DateTime? @db.Date                                               @map("lcp_given_on")
+  lcpGivenBy          String?   @db.VarChar(50)                                        @map("lcp_given_by")
   lcpValidFrom        DateTime? @db.Date                                 @map("lcp_valid_from")
   lcpValidUpto        DateTime? @db.Date                                 @map("lcp_valid_upto")
 

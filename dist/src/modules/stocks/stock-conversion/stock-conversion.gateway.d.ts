@@ -21,6 +21,14 @@ export interface ScvItemFact {
     baseUnitName: string | null;
     bigFactor: Dec | null;
     recipeRowCount: number;
+    countWithWeight: boolean;
+    countMinKg: Dec | null;
+    countMaxKg: Dec | null;
+}
+export interface ScvArrival {
+    perCount: Dec;
+    refno: string;
+    docDate: string;
 }
 export interface ScvPolicy {
     issueStrategy: string;
@@ -94,6 +102,12 @@ export interface ScvSourceUse {
 }
 export declare class StockConversionGateway {
     items(client: Client, ids: readonly string[]): Promise<Map<string, ScvItemFact>>;
+    lastArrivals(client: Client, s: {
+        companyId: string;
+        branchId: string;
+        accYear: string;
+        onDate: string;
+    }, ids: readonly string[]): Promise<Map<string, ScvArrival>>;
     policies(client: Client, scope: {
         companyId: string;
         branchId: string;

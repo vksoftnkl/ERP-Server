@@ -25,6 +25,8 @@ export interface DocDateCheck {
   storedDate?: string | null;
   /** MOBILE: the document's own time (ISO with offset, e.g. sbBillDatetime); judged on its business day. */
   docTime?: string | null;
+  /** A stock document that takes no money: a closed till day does not refuse it (rule 9 is skipped). */
+  noTill?: boolean;
   /** Sales Bill (P2-4); absent = no e-invoice check. */
   einv?: {
     /** The bill is B2B. */

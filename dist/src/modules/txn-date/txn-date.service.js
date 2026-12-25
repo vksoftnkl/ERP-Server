@@ -355,7 +355,7 @@ let TxnDateService = class TxnDateService {
         });
     }
     async ruleDayClosed(client, c, kind, date, out, change) {
-        if ((kind !== 'TILL' && kind !== 'MOBILE') || !c.branchId) {
+        if ((kind !== 'TILL' && kind !== 'MOBILE') || c.noTill || !c.branchId) {
             return;
         }
         if (!(await (0, sales_guards_1.loadDayClosed)(client, c.companyId, c.branchId, date))) {

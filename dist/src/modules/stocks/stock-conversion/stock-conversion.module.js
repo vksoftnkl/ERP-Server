@@ -18,6 +18,8 @@ const stock_cogs_mode_service_1 = require("../posting/stock-cogs-mode.service");
 const stock_posting_module_1 = require("../posting/stock-posting.module");
 const selling_price_bulk_module_1 = require("../selling-price-bulk/selling-price-bulk.module");
 const stock_voucher_exception_filter_1 = require("../stock-voucher/stock-voucher-exception.filter");
+const stock_cleaning_controller_1 = require("./stock-cleaning.controller");
+const stock_cleaning_service_1 = require("./stock-cleaning.service");
 const stock_conversion_controller_1 = require("./stock-conversion.controller");
 const stock_conversion_gateway_1 = require("./stock-conversion.gateway");
 const stock_conversion_prices_1 = require("./stock-conversion.prices");
@@ -39,9 +41,10 @@ exports.StockConversionModule = StockConversionModule = __decorate([
             audit_log_module_1.AuditLogModule,
             txn_date_module_1.TxnDateModule,
         ],
-        controllers: [stock_conversion_controller_1.StockConversionController],
+        controllers: [stock_conversion_controller_1.StockConversionController, stock_cleaning_controller_1.StockCleaningController],
         providers: [
             stock_conversion_service_1.StockConversionService,
+            stock_cleaning_service_1.StockCleaningService,
             stock_conversion_worker_1.StockConversionWorker,
             stock_conversion_gateway_1.StockConversionGateway,
             stock_conversion_store_1.StockConversionStore,
@@ -49,7 +52,7 @@ exports.StockConversionModule = StockConversionModule = __decorate([
             stock_cogs_mode_service_1.StockCogsModeService,
             stock_voucher_exception_filter_1.StockVoucherExceptionFilter,
         ],
-        exports: [stock_conversion_service_1.StockConversionService],
+        exports: [stock_conversion_service_1.StockConversionService, stock_cleaning_service_1.StockCleaningService],
     })
 ], StockConversionModule);
 //# sourceMappingURL=stock-conversion.module.js.map

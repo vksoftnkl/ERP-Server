@@ -55,8 +55,11 @@ let PromotionSchemeService = class PromotionSchemeService {
         this.auditLogService = auditLogService;
         this.requestContextService = requestContextService;
     }
-    async saveScheme(dto) {
-        return dto.prm_id ? this.updateScheme(dto) : this.createScheme(dto);
+    async saveScheme(dto, tx) {
+        return dto.prm_id ? this.updateScheme(dto, tx) : this.createScheme(dto, tx);
+    }
+    inTransaction(tx, work) {
+        return tx ? work(tx) : this.prisma.$transaction(work);
     }
     async listSchemes(query) {
         const schemes = await this.prisma.promotionScheme.findMany({
@@ -71,8 +74,8 @@ let PromotionSchemeService = class PromotionSchemeService {
         });
         return schemes.map(promotion_scheme_utils_1.toSchemePayload);
     }
-    async getSchemeById(prmId) {
-        const scheme = await this.findSchemeWithChildren(this.prisma, prmId);
+    async getSchemeById(prmId, client = this.prisma) {
+        const scheme = await this.findSchemeWithChildren(client, prmId);
         if (!scheme) {
             this.throwNotFound('prm_id', prmId, 'Promotion scheme not found', promotion_scheme_error_codes_1.PromotionSchemeErrorCode.SCHEME_NOT_FOUND);
         }
@@ -151,8 +154,8 @@ let PromotionSchemeService = class PromotionSchemeService {
                 : `YES — via ${decider.prpKind}`,
         };
     }
-    async softDeleteScheme(prmId, modifiedBy) {
-        return this.prisma.$transaction(async (tx) => {
+    async softDeleteScheme(prmId, modifiedBy, outerTx) {
+        return this.inTransaction(outerTx, async (tx) => {
             const existing = await this.findSchemeWithChildren(tx, prmId);
             if (!existing) {
                 this.throwNotFound('prm_id', prmId, 'Promotion scheme not found', promotion_scheme_error_codes_1.PromotionSchemeErrorCode.SCHEME_NOT_FOUND);
@@ -210,7 +213,7 @@ let PromotionSchemeService = class PromotionSchemeService {
             return { deleted: true, prm_id: prmId };
         });
     }
-    async createScheme(dto) {
+    async createScheme(dto, outerTx) {
         const actor = this.resolveWriteActor(dto.prm_created_by);
         const data = {
             prmCompId: (0, promotion_scheme_utils_1.requireUuid)(dto.prm_comp_id, 'prm_comp_id'),
@@ -223,9 +226,8 @@ let PromotionSchemeService = class PromotionSchemeService {
         this.applySchemeFields(data, dto);
         const effective = this.effectiveScheme(null, data);
         this.assertSchemeInvariants(effective);
-        await this.assertCodeIsFree(this.prisma, data.prmCompId, effective.prmCode, null);
-        return this.prisma
-            .$transaction(async (tx) => {
+        await this.assertCodeIsFree(outerTx ?? this.prisma, data.prmCompId, effective.prmCode, null);
+        return this.inTransaction(outerTx, async (tx) => {
             const row = await tx.promotionScheme.create({ data });
             await this.audit(tx, 'insert', SCHEME_TABLE_NAME, row.prmId, row.prmName, null, (0, promotion_scheme_utils_1.toSchemePayload)({ ...row, branches: [], parties: [], items: [], slabs: [] }), 'Promotion scheme created');
             await this.syncChildren(tx, row, dto);
@@ -237,10 +239,9 @@ let PromotionSchemeService = class PromotionSchemeService {
             throw error;
         });
     }
-    async updateScheme(dto) {
+    async updateScheme(dto, outerTx) {
         const prmId = (0, promotion_scheme_utils_1.requireUuid)(dto.prm_id, 'prm_id');
-        return this.prisma
-            .$transaction(async (tx) => {
+        return this.inTransaction(outerTx, async (tx) => {
             const existing = await this.findSchemeWithChildren(tx, prmId);
             if (!existing) {
                 this.throwNotFound('prm_id', prmId, 'Promotion scheme not found', promotion_scheme_error_codes_1.PromotionSchemeErrorCode.SCHEME_NOT_FOUND);

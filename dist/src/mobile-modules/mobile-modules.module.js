@@ -10,6 +10,7 @@ exports.MobileModulesModule = void 0;
 const common_1 = require("@nestjs/common");
 const mobile_bank_module_1 = require("./bank/mobile-bank.module");
 const mobile_bill_module_1 = require("./bill/mobile-bill.module");
+const mobile_cleaning_module_1 = require("./cleaning/mobile-cleaning.module");
 const mobile_customer_module_1 = require("./customer/mobile-customer.module");
 const mobile_item_module_1 = require("./item/mobile-item.module");
 const mobile_me_module_1 = require("./me/mobile-me.module");
@@ -34,6 +35,7 @@ exports.MobileModulesModule = MobileModulesModule = __decorate([
             mobile_scheme_module_1.MobileSchemeModule,
             mobile_me_module_1.MobileMeModule,
             mobile_bank_module_1.MobileBankModule,
+            mobile_cleaning_module_1.MobileCleaningModule,
         ],
     })
 ], MobileModulesModule);

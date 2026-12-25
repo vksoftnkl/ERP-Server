@@ -148,6 +148,7 @@ const charge_detail_module_1 = require("./modules/master/charge-detail/charge-de
 const promotion_loyalty_points_module_1 = require("./modules/sales/loyalty/promotion-loyalty-points.module");
 const loyalty_members_module_1 = require("./modules/sales/loyalty/members/loyalty-members.module");
 const promotion_scheme_module_1 = require("./modules/sales/promotion-scheme/promotion-scheme.module");
+const coupon_module_1 = require("./modules/sales/coupon/coupon.module");
 const print_template_assignment_module_1 = require("./modules/settings/print-template-assignment/print-template-assignment.module");
 const print_render_module_1 = require("./modules/settings/print-render/print-render.module");
 const itemStockBalanceModule_1 = require("./modules/stocks/itemstockbalance/itemStockBalanceModule");
@@ -352,6 +353,7 @@ exports.AppModule = AppModule = __decorate([
             promotion_loyalty_points_module_1.PromotionLoyaltyPointsModule,
             loyalty_members_module_1.LoyaltyMembersModule,
             promotion_scheme_module_1.PromotionSchemeModule,
+            coupon_module_1.CouponModule,
             print_template_assignment_module_1.PrintTemplateAssignmentModule,
             print_render_module_1.PrintRenderModule,
             godowns_master_module_1.GodownsMasterModule,

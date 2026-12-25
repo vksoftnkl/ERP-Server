@@ -1231,6 +1231,12 @@ SELECT 172, 'purchase invoice', 'transaction', 'PURCHASE', true, NULL, NULL
  WHERE NOT EXISTS (SELECT 1 FROM audit.audit_screen s WHERE s.screen_name = 'purchase invoice')
 ON CONFLICT (screen_id) DO NOTHING;
 
+-- Coupons (menu 326, 20261225233000_coupons_step2_screen).
+INSERT INTO audit.audit_screen
+    (screen_id, screen_name, screen_type, screen_module, screen_status, screen_created_by, screen_audit_sql)
+VALUES (174, 'Coupons', 'master', 'SALES', true, NULL, NULL)
+ON CONFLICT (screen_id) DO NOTHING;
+
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from
 -- the UI does not collide with one of them.
 SELECT setval(

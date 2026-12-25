@@ -410,6 +410,19 @@ describe('TxnDateService.checkDocDate — kinds', () => {
       ),
     ).toEqual(['SALES_DAY_CLOSED']);
   });
+
+  it('MOBILE noTill (a stock document): a closed till day passes, the age limit and the lock stay', async () => {
+    dayClosed.mockResolvedValue(true);
+    const run = async (docDate: string, world: Partial<World> = {}) => {
+      const h = harness({ tick: false, ...world });
+      return codes(await h.service.checkDocDate(h.client, check({ kind: 'MOBILE', noTill: true, docDate })));
+    };
+    expect(await run('2026-11-27')).toEqual([]);
+    expect(await run('2026-11-26')).toEqual(['TXN_MOBILE_DATE_TOO_OLD']);
+    expect(await run('2026-12-05')).toEqual(['TXN_DATE_FUTURE']);
+    expect(await run('2026-12-03', { lock: '2026-12-03' })).toEqual(['TXN_DATE_BOOKS_LOCKED']);
+    expect(dayClosed).not.toHaveBeenCalled();
+  });
 });
 
 describe('TxnDateService.checkDocDate — amend / cancel (B1)', () => {

@@ -38,6 +38,32 @@ describe('StockConversionService.save — the same save again', () => {
     await expect(make([row({ branchId: 'other' }), row({ branchId: 'other' })], fail).save()).rejects.toThrow('not enough stock');
   });
 
+  it('postedMake answers the entry in the year it was posted, for its own company and branch only', async () => {
+    const service = Object.create(StockConversionService.prototype);
+    const postedMakeYear = jest.fn(async (_c: unknown, _id: string, _co: string, br: string) => (br === 'br' ? '2025-2026' : null));
+    const read = jest.fn(async (id: string) => ({ header: { scvId: id } }));
+    Object.assign(service, { store: { postedMakeYear }, read });
+    expect((await service.postedMake(ID, 'co', 'br')).header.scvId).toBe(ID);
+    expect(read).toHaveBeenCalledWith(ID, '2025-2026');
+    expect(await service.postedMake(ID, 'co', 'other')).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a cancelled entry sent again, and posts nothing', async () => {
+    const service = Object.create(StockConversionService.prototype);
+    const cancelled = { ...row({ status: 'CANCELLED', companyId: 'co', refno: 'SCV/1' }) };
+    const create = jest.fn();
+    Object.assign(service, {
+      store: { header: jest.fn(async () => cancelled) },
+      run: (fn: (tx: unknown) => unknown) => fn({ stockConversion: { create, update: create } }),
+      requestContext: { getUserId: () => 'u' },
+    });
+    const e = await service.save({ header, items: [], inputs: [] }, { phone: true }).catch((x: unknown) => x);
+    expect(e.getStatus()).toBe(409);
+    expect(JSON.stringify(e.getResponse())).toContain('SCV_NOT_DRAFT');
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('updates the draft the other save made at the same moment', async () => {
     let n = 0;
     const { run, save } = make([null, row({ status: 'DRAFT' }), row({ status: 'DRAFT' })], async () => {

@@ -37,7 +37,7 @@ export class MobileCleaningSaveDto {
   @RequiredUuid()
   branchId!: string;
 
-  @ApiProperty({ example: '2026-12-25', description: 'The day it was cleaned. Judged by the txn date rule of menu 43.' })
+  @ApiProperty({ example: '2026-12-25', description: 'The day it was cleaned. Up to system.mobile_doc_max_days (7) back; no Change date right needed.' })
   @TrimmedString(10)
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'docDate must be YYYY-MM-DD' })
   docDate!: string;

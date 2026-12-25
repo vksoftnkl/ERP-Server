@@ -140,6 +140,7 @@ import { ChargeDetailModule } from './modules/master/charge-detail/charge-detail
 import { PromotionLoyaltyPointsModule } from './modules/sales/loyalty/promotion-loyalty-points.module';
 import { LoyaltyMembersModule } from './modules/sales/loyalty/members/loyalty-members.module';
 import { PromotionSchemeModule } from './modules/sales/promotion-scheme/promotion-scheme.module';
+import { CouponModule } from './modules/sales/coupon/coupon.module';
 import { PrintTemplateAssignmentModule } from './modules/settings/print-template-assignment/print-template-assignment.module';
 import { PrintRenderModule } from './modules/settings/print-render/print-render.module';
 import { ItemStockBalanceModule } from './modules/stocks/itemstockbalance/itemStockBalanceModule';
@@ -364,6 +365,7 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     PromotionLoyaltyPointsModule,
     LoyaltyMembersModule,
     PromotionSchemeModule,
+    CouponModule,
     PrintTemplateAssignmentModule,
     PrintRenderModule,
     GodownsMasterModule,

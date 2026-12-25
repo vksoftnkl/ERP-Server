@@ -1,4 +1,5 @@
 import { HttpException } from '@nestjs/common';
+import { loadDayClosed } from 'src/modules/sales/posting/sales.guards';
 import type { ClockService } from 'src/modules/clock/clock.service';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
 import { StockConversionService } from './stock-conversion.service';
@@ -13,6 +14,8 @@ jest.mock('./stock-conversion.present', () => ({
   ...jest.requireActual('./stock-conversion.present'),
   presentWork: jest.fn((work: { problems: unknown[] }) => ({ problems: work.problems })),
 }));
+
+jest.mock('src/modules/sales/posting/sales.guards', () => ({ loadDayClosed: jest.fn() }));
 
 /**
  * Txn date rule on Stock Conversion, menu 43 (owner decision 15-12; plan txn-date-rule rev 2.1 §5.8 row 12, kind
@@ -40,9 +43,12 @@ interface World {
   yearStatus?: 'OPEN' | 'CLOSED' | 'LOCKED' | null;
   /** The stored entry /save (re-save), /post and /cancel read. */
   stored?: Partial<ScvHeaderRow> | null;
+  /** The till day is CLOSED at the branch. */
+  tillClosed?: boolean;
 }
 
 function harness(w: World = {}) {
+  (loadDayClosed as jest.Mock).mockReset().mockResolvedValue(w.tillClosed === true);
   const user = w.user ?? { tick: false, days: null };
   const q = jest.fn(async (a: unknown, ...values: unknown[]) => {
     const t = sqlText(a);
@@ -141,6 +147,29 @@ describe('Stock Conversion /save — the date judged NEW before the number is ta
       status: 409,
       tags: ['scvId:SCV_NOT_DRAFT'],
     });
+  });
+});
+
+describe("the shop app's save (ScvSaveOptions.phone) — judged MOBILE, without the till rule", () => {
+  const phone = { phone: true };
+  it('7 days back passes without the Change date tick, on a closed till day too; 8 days back → TXN_MOBILE_DATE_TOO_OLD', async () => {
+    expect(await err(harness({ tillClosed: true }).svc.save(body('2026-12-08'), phone))).toBe('PAST');
+    expect(await err(harness({ user: { tick: true, days: null } }).svc.save(body('2026-12-07'), phone))).toEqual({ status: 422, tags: ['header.docDate:TXN_MOBILE_DATE_TOO_OLD'] });
+  });
+  it('a future day, locked books and a closed year stay refused', async () => {
+    expect(await err(harness().svc.save(body('2026-12-16'), phone))).toEqual({ status: 422, tags: ['header.docDate:TXN_DATE_FUTURE'] });
+    expect(await err(harness({ lock: '2026-12-14' }).svc.save(body('2026-12-14'), phone))).toEqual({ status: 422, tags: ['header.docDate:TXN_DATE_BOOKS_LOCKED'] });
+    expect(await err(harness({ yearStatus: 'CLOSED' }).svc.save(body(TODAY), phone))).toEqual({ status: 422, tags: ['header.docDate:VCH_YEAR_CLOSED'] });
+  });
+  it('the post inside the same save is judged the same way', async () => {
+    const { svc, check } = harness({ stored: { docDate: '2026-12-14' } });
+    jest.spyOn(svc as never, 'saveIn' as never).mockResolvedValue({ scvId: SCV, accYear: '2026-2027' } as never);
+    expect(await err(svc.save(body('2026-12-14', { post: true }), phone))).toBe('PAST');
+    expect(check).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'MOBILE', noTill: true, docDate: '2026-12-14' }));
+  });
+  it('a request body cannot ask for it: the same words in the body leave the desktop rule', async () => {
+    const sent = { ...(body('2026-12-14', { phone: true, kind: 'MOBILE' }) as object), phone: true } as never;
+    expect(await err(harness().svc.save(sent))).toEqual({ status: 422, tags: ['header.docDate:TXN_DATE_NO_RIGHT'] });
   });
 });
 

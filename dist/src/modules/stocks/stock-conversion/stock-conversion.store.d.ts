@@ -50,11 +50,13 @@ export declare class StockConversionStore {
     private readonly gateway;
     constructor(gateway: StockConversionGateway);
     header(client: Client, scvId: string, accYear: string, lock?: boolean): Promise<ScvHeaderRow | null>;
+    postedMakeYear(client: Client, scvId: string, companyId: string, branchId: string): Promise<string | null>;
     children(client: Client, scvId: string, accYear: string): Promise<ScvChildren>;
     storedHeader(h: ScvHeaderRow): ScvStoredHeader;
     toNormal(h: ScvHeaderRow, c: ScvChildren, flags?: {
         confirmAboveLoss?: boolean;
         confirmBelowCost?: boolean;
+        confirmKgPerCount?: boolean;
     }): NormalDoc;
     postedWork(client: Client, h: ScvHeaderRow, c: ScvChildren): Promise<Work>;
     writeChildren(tx: Prisma.TransactionClient, work: Work, h: {

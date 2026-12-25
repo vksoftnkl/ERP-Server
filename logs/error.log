@@ -25314,3 +25314,25 @@ error: bind message supplies 1 parameters, but prepared statement "" requires 0
 2026-12-25T11:21:51.850Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
 2026-12-25T11:22:03.068Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
 2026-12-25T11:22:11.508Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-25T12:51:44.196Z ERROR [ModuleExceptionFilter] POST /api/v1/mobile/cleaning/save
+PrismaClientKnownRequestError: 
+Invalid `tx.stockConversion.create()` invocation in
+/home/vk/Dev/erp/ERP server/src/modules/stocks/stock-conversion/stock-conversion.service.ts:285:48
+
+  282     },
+  283   });
+  284 } else {
+→ 285   const created = await tx.stockConversion.create(
+Foreign key constraint violated on the constraint: `fk_scv_packed_by`
+    at ei.handleRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:228:13)
+    at ei.handleAndLogRequestError (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:174:12)
+    at ei.request (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/RequestHandler.ts:143:12)
+    at async a (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:833:24)
+    at async StockConversionService.saveIn (/home/vk/Dev/erp/ERP server/src/modules/stocks/stock-conversion/stock-conversion.service.ts:285:23)
+    at async work (/home/vk/Dev/erp/ERP server/src/modules/stocks/stock-conversion/stock-conversion.service.ts:171:21)
+    at async Proxy._transactionWithCallback (/home/vk/Dev/erp/ERP server/node_modules/@prisma/client/src/runtime/getPrismaClient.ts:722:18)
+    at async StockConversionService.run (/home/vk/Dev/erp/ERP server/src/modules/stocks/stock-conversion/stock-conversion.service.ts:836:14)
+    at async StockConversionService.save (/home/vk/Dev/erp/ERP server/src/modules/stocks/stock-conversion/stock-conversion.service.ts:188:12)
+    at async MobileCleaningService.save (/home/vk/Dev/erp/ERP server/src/mobile-modules/cleaning/mobile-cleaning.service.ts:144:26)
+    at async MobileCleaningController.save (/home/vk/Dev/erp/ERP server/src/mobile-modules/cleaning/mobile-cleaning.controller.ts:35:18)
+2026-12-25T12:51:44.197Z ERROR [HttpError] 500 POST /api/v1/mobile/cleaning/save code=INTERNAL_ERROR platform=mobile build=- version=1.0.0 device=- company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS

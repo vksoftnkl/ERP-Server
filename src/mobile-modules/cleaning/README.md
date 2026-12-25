@@ -8,7 +8,17 @@ what a phone cannot know: its device, company, branch and accounting year. Phone
   `branch: null` and `branches` of every active company to pick from ("Branch (Company)"), and sends its pick as `branchId`; the company's default branch is never guessed.
 - `POST /api/v1/mobile/cleaning/save` — saves and posts one cleaning. Create (Edit when `clientUuid` names a draft) and Post on
   menu 43. `clientUuid` is the entry's id, so the same save sent again answers the posted entry and writes nothing.
+  - **Already posted answers first**: after the login, before the phone, branch, rights, cleaner, bird and date checks. The entry
+    is found by id, company and branch in whatever accounting year it was posted, so no year has to be worked out for it. A
+    cancelled entry is refused (409 `SCV_NOT_DRAFT`), a draft is updated and posted.
+  - **It stays a cleaning**: `inputItemId` must be ticked "Count with weight" (422 `SCV_INPUT_NOT_COUNTED`) and be in `itemId`'s
+    active Made from (422 `SCV_CHOICE_NOT_LISTED`, rule `CLEANING`), else the desktop's rules would post a plain Make without the
+    birds. It is sent on as the picked input, for a meat whose Made from offers several birds.
+  - **Cleaner**: a person of the entry's company, or of no company; one who has left (inactive) is fine.
+  - **Date**: judged kind `MOBILE` through `ScvSaveOptions.phone`, which no request body can set: its own date up to
+    `system.mobile_doc_max_days` (7) back without the Change date right (422 `TXN_MOBILE_DATE_TOO_OLD`). A future day, locked books
+    and a closed year are refused. A closed till day does not refuse it (`noTill`): a cleaning takes no money.
   `companyId` / `branchId` are the ones `/open` gave when it was typed: a login of another branch since then does not move it.
 
 Refusals: `MOBILE_DEVICE_*`, `MOBILE_BRANCH_*`, `MOBILE_NO_FISCAL_YEAR`, `SCV_*` (409 `SCV_COUNT_KG_OUTSIDE`,
-`SCV_LOSS_ABOVE_ALLOWED`, `SCV_PRICE_BELOW_COST` can be confirmed), `TXN_DATE_*`, `STOCK_*`.
+`SCV_LOSS_ABOVE_ALLOWED`, `SCV_PRICE_BELOW_COST` can be confirmed), `TXN_DATE_*`, `TXN_MOBILE_DATE_TOO_OLD`, `STOCK_*`.

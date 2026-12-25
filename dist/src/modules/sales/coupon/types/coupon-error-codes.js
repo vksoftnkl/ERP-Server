@@ -1,0 +1,34 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.CouponErrorCode = void 0;
+var CouponErrorCode;
+(function (CouponErrorCode) {
+    CouponErrorCode["COMPANY_REQUIRED"] = "COUPON_COMPANY_REQUIRED";
+    CouponErrorCode["FIELD_REQUIRED"] = "COUPON_FIELD_REQUIRED";
+    CouponErrorCode["CODE_SHAPE"] = "COUPON_CODE_SHAPE";
+    CouponErrorCode["CODE_EXISTS"] = "COUPON_CODE_EXISTS";
+    CouponErrorCode["LOCKED_BY_NUMBERS"] = "COUPON_LOCKED_BY_NUMBERS";
+    CouponErrorCode["VALUE_NOT_ALLOWED"] = "COUPON_VALUE_NOT_ALLOWED";
+    CouponErrorCode["END_BEFORE_START"] = "COUPON_END_BEFORE_START";
+    CouponErrorCode["NO_DAY_LEFT"] = "COUPON_NO_DAY_LEFT";
+    CouponErrorCode["ROWS_OVERLAP"] = "COUPON_ROWS_OVERLAP";
+    CouponErrorCode["FIXED_PRICE_NEEDS_ITEMS"] = "COUPON_FIXED_PRICE_NEEDS_ITEMS";
+    CouponErrorCode["ITEMS_NEEDED"] = "COUPON_ITEMS_NEEDED";
+    CouponErrorCode["CUSTOMER_NEEDED"] = "COUPON_CUSTOMER_NEEDED";
+    CouponErrorCode["GIVE_AMOUNT_REQUIRED"] = "COUPON_GIVE_AMOUNT_REQUIRED";
+    CouponErrorCode["NOT_FOUND"] = "COUPON_NOT_FOUND";
+    CouponErrorCode["CHANGED_BY_OTHER"] = "COUPON_CHANGED_BY_OTHER";
+    CouponErrorCode["DELETE_HAS_GIVEN"] = "COUPON_DELETE_HAS_GIVEN";
+    CouponErrorCode["RANGE_INVALID"] = "COUPON_RANGE_INVALID";
+    CouponErrorCode["RANGE_TOO_BIG"] = "COUPON_RANGE_TOO_BIG";
+    CouponErrorCode["NUMBERS_EXIST"] = "COUPON_NUMBERS_EXIST";
+    CouponErrorCode["NUMBERS_MISSING"] = "COUPON_NUMBERS_MISSING";
+    CouponErrorCode["NUMBERS_NOT_FREE"] = "COUPON_NUMBERS_NOT_FREE";
+    CouponErrorCode["NUMBERS_TWO_BRANCHES"] = "COUPON_NUMBERS_TWO_BRANCHES";
+    CouponErrorCode["NUMBERS_NOT_BLOCKABLE"] = "COUPON_NUMBERS_NOT_BLOCKABLE";
+    CouponErrorCode["NOT_ACTIVE"] = "COUPON_NOT_ACTIVE";
+    CouponErrorCode["GIVE_DATE_CLOSED"] = "COUPON_GIVE_DATE_CLOSED";
+    CouponErrorCode["CUSTOMER_LIMIT"] = "COUPON_CUSTOMER_LIMIT";
+    CouponErrorCode["CUSTOMER_NOT_FOUND"] = "COUPON_CUSTOMER_NOT_FOUND";
+})(CouponErrorCode || (exports.CouponErrorCode = CouponErrorCode = {}));
+//# sourceMappingURL=coupon-error-codes.js.map

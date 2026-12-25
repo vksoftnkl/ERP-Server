@@ -1,6 +1,6 @@
 import { type UserWording } from "../../../common/error-wording/error-wording";
 import type { ScvMode, ScvStatus, ScvTitle } from './stock-conversion.constants';
-import type { ScvProblem, Work } from './stock-conversion.worker';
+import { type ScvProblem, type Work } from './stock-conversion.worker';
 export interface ScvHeaderOut {
     scvId: string | null;
     accYear: string;
@@ -110,6 +110,11 @@ export interface ScvInputOut {
     needed: number;
     actualUsed: number | null;
     actualUsedDefault: number | null;
+    countWithWeight: boolean;
+    count: number | null;
+    perCount: number | null;
+    weighed: boolean | null;
+    madePct: number | null;
     sameMaterialScrap: number;
     lossQty: number;
     lossPct: number;

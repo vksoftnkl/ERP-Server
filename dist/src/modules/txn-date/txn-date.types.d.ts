@@ -11,6 +11,7 @@ export interface DocDateCheck {
     mode?: TxnDateMode;
     storedDate?: string | null;
     docTime?: string | null;
+    noTill?: boolean;
     einv?: {
         b2b: boolean;
         applicable: boolean;

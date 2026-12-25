@@ -39,7 +39,9 @@ let StockConversionController = class StockConversionController {
         this.requestContext = requestContext;
     }
     async save(dto) {
-        await this.requireRight(dto.header.scvId ? 'edit' : 'create', dto.header.scvId ? 'edit a stock conversion' : 'create a stock conversion');
+        const { scvId, newScvId, accYear } = dto.header;
+        const edit = !!scvId || (!!newScvId && (await this.service.changesDraft(newScvId, accYear)));
+        await this.requireRight(edit ? 'edit' : 'create', edit ? 'edit a stock conversion' : 'create a stock conversion');
         if (dto.header.post === true) {
             await this.requireRight('post', 'post a stock conversion');
         }

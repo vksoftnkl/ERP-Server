@@ -89,6 +89,11 @@ var ScvErrorCode;
     ScvErrorCode["ITEM_INACTIVE"] = "SCV_ITEM_INACTIVE";
     ScvErrorCode["SCRAP_ABOVE_INPUT"] = "SCV_SCRAP_ABOVE_INPUT";
     ScvErrorCode["COMPANY_MISMATCH"] = "SCV_COMPANY_MISMATCH";
+    ScvErrorCode["COUNT_REQUIRED"] = "SCV_COUNT_REQUIRED";
+    ScvErrorCode["COUNT_KG_REQUIRED"] = "SCV_COUNT_KG_REQUIRED";
+    ScvErrorCode["COUNT_KG_OUTSIDE"] = "SCV_COUNT_KG_OUTSIDE";
+    ScvErrorCode["CLEANED_BY_REQUIRED"] = "SCV_CLEANED_BY_REQUIRED";
+    ScvErrorCode["INPUT_NOT_COUNTED"] = "SCV_INPUT_NOT_COUNTED";
 })(ScvErrorCode || (exports.ScvErrorCode = ScvErrorCode = {}));
 exports.APP_SETTING_EMPTY_BAG_ITEM_INVALID = 'APP_SETTING_EMPTY_BAG_ITEM_INVALID';
 //# sourceMappingURL=stock-conversion.constants.js.map

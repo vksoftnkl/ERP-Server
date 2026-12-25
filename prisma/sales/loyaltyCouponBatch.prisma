@@ -80,6 +80,25 @@ model LoyaltyCouponBatch {
   lcbRedeemTenderId   String?   @db.Uuid                                 @map("lcb_redeem_tender_id")
 
   lcbRemarks          String?   @db.VarChar(500)                         @map("lcb_remarks")
+  /// Coupon limits and how it is given (25-12-2026). Value type SCHEME = the worth is in the
+  /// promotion scheme bands (Min bill - Max bill). lcbGiveBy: HAND | BILL | BIRTHDAY | WEDDING | QUICK.
+  lcbSeason           String?   @db.VarChar(60)                                        @map("lcb_season")
+  lcbPrintingCost     Decimal   @default(0) @db.Decimal(18, 2)                         @map("lcb_printing_cost")
+  lcbMeasureOn        String    @default("BILL") @db.VarChar(10)                       @map("lcb_measure_on")
+  lcbAmountWithGst    Boolean   @default(true)                                         @map("lcb_amount_with_gst")
+  lcbMaxPercOfBill    Decimal   @default(0) @db.Decimal(6, 3)                          @map("lcb_max_perc_of_bill")
+  lcbMaxPerCustDay    Int       @default(0)                                            @map("lcb_max_per_cust_day")
+  lcbPaidBy           String    @default("ANY") @db.VarChar(10)                        @map("lcb_paid_by")
+  lcbBelowCost        String    @default("REFUSE") @db.VarChar(10)                     @map("lcb_below_cost")
+  lcbStartsAfterDays  Int       @default(0)                                            @map("lcb_starts_after_days")
+  lcbGiveBy           String    @default("HAND") @db.VarChar(10)                       @map("lcb_give_by")
+  lcbGiveBillAbove    Decimal   @default(0) @db.Decimal(18, 2)                         @map("lcb_give_bill_above")
+  lcbGiveEvery        Decimal   @default(0) @db.Decimal(18, 2)                         @map("lcb_give_every")
+  lcbGiveMaxPerBill   Int       @default(1)                                            @map("lcb_give_max_per_bill")
+  lcbGiveMaxPerCust   Int       @default(0)                                            @map("lcb_give_max_per_cust")
+  lcbGiveNeedCust     Boolean   @default(false)                                        @map("lcb_give_need_cust")
+  lcbGiveFrom         DateTime? @db.Date                                               @map("lcb_give_from")
+  lcbGiveUpto         DateTime? @db.Date                                               @map("lcb_give_upto")
   lcbIsActive         Boolean   @default(true)                           @map("lcb_is_active")
   lcbIsDeleted        Boolean   @default(false)                          @map("lcb_is_deleted")
 

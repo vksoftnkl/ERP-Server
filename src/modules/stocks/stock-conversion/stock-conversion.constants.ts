@@ -123,7 +123,7 @@ export enum ScvErrorCode {
   ITEM_NO_STOCK = 'SCV_ITEM_NO_STOCK',
   /** 422 — an item made on the entry also goes into it (Q10). params: item. */
   ITEM_IS_INPUT = 'SCV_ITEM_IS_INPUT',
-  /** 422 — an "or" pick not on the recipe. params: input, item. */
+  /** 422 — an "or" pick not on the recipe (rule=CLEANING: the shop app's bird is not in the meat's Made from). params: input, item. */
   CHOICE_NOT_LISTED = 'SCV_CHOICE_NOT_LISTED',
   /** 422 — a recipe with two rows for one line + choice (offline sync). params: item. */
   RECIPE_BROKEN = 'SCV_RECIPE_BROKEN',
@@ -206,6 +206,11 @@ export enum ScvErrorCode {
   COUNT_KG_OUTSIDE = 'SCV_COUNT_KG_OUTSIDE',
   /** 422 at the post — a cleaning must say who cleaned. Field header.packedByEmpId. */
   CLEANED_BY_REQUIRED = 'SCV_CLEANED_BY_REQUIRED',
+  /**
+   * 422, only /mobile/cleaning/save — the bird sent is not ticked "Count with weight" (any more), so the Make would lose
+   * its birds. Field inputItemId. params: input.
+   */
+  INPUT_NOT_COUNTED = 'SCV_INPUT_NOT_COUNTED',
 }
 
 /** App Settings: inventory.empty_bag_item names an item not ticked Scrap (N4). params: item. */

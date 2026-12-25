@@ -103,6 +103,9 @@ const customerRow = (overrides: Partial<Customer> = {}): Customer => ({
   cusCreatedOn: STAMP,
   cusCreatedBy: USER_ID,
   cusModifiedOn: STAMP,
+  cusWaOffers: false,
+  cusWaOffersOn: null,
+  cusWaOffersBy: null,
   cusModifiedBy: USER_ID,
   ...overrides,
 });
