@@ -47,6 +47,9 @@ export interface OpeningStockItemLookup {
    */
   trackSignature: string;
 
+  /** The item is bought by weight AND by number (live birds): the purchase line asks both. */
+  countWithWeight: boolean;
+
   /**
    * Lot IDENTITY, returned only because of it: a signature carrying M or S has
    * to resolve into a bucket, and these are what it resolves by. They are a

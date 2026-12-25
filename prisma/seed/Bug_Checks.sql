@@ -1,4 +1,4 @@
--- Seed: audit.bug_check -- the bug capture rules (Rules v1, 28 rules: T3 added 2026-12-16, M16 2026-12-23).
+-- Seed: audit.bug_check -- the bug capture rules (Rules v1, 29 rules: T3 added 2026-12-16, M16 2026-12-23, T4 2026-12-25).
 --
 -- Plan of record: Shared/Prathap/admin/bug-capture/plan-bug-capture-2026-12-03.md (P1, Rules v1
 -- with D4 / D5 handed over by the date rule P2-1 on 04-12). The table is migration
@@ -1268,6 +1268,28 @@ SELECT d.company_id,
                         '01a21113-b9a5-7da0-922a-6a41ef02c260'::uuid, '01a268ae-226d-7487-a29a-3c10b53a9438'::uuid,
                         '01a27d25-84e5-7e80-b6eb-65f74ddac531'::uuid)
    AND NOT (p.skip_test AND COALESCE(pl.led_name, '') ~* '^\s*(zt|e2e|zz)')$rule$)
+    -- T4 (meat shop step 2, 25-12-2026): a posted purchase bill with dead birds has ONE posted DAMAGE voucher of its own.
+    ,('T4', 'Dead birds on a purchase bill are not written off', 'TXN', 'BUG', 'PURCHASE_BILL', 130,
+$rule$SELECT i.pi_company_id AS company_id, i.pi_branch_id AS branch_id, 'PURCHASE_BILL'::text AS doc_type, i.pi_id::text AS doc_id,
+       i.pi_acc_year::text AS doc_acc_year, i.pi_refno::text AS doc_no,
+       CASE WHEN i.pi_created_by ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN i.pi_created_by::uuid END AS user_id,
+       'The bill has ' || x.dead || ' dead birds but ' || x.vouchers || ' stock write-off for them.' AS message,
+       jsonb_build_object('dead', x.dead, 'dead_kg', x.kg, 'vouchers', x.vouchers) AS detail
+  FROM purchase.pur_invoice i
+  JOIN purchase.suppliers s ON s.sup_id = i.pi_supplier_id
+ CROSS JOIN LATERAL (
+        SELECT (SELECT sum(l.pii_damaged_count) FROM purchase.pur_invoice_item l
+                 WHERE l.pii_pi_id = i.pi_id AND l.pii_acc_year = i.pi_acc_year AND NOT l.pii_is_deleted) AS dead,
+               (SELECT sum(l.pii_damaged_qty) FROM purchase.pur_invoice_item l
+                 WHERE l.pii_pi_id = i.pi_id AND l.pii_acc_year = i.pi_acc_year AND NOT l.pii_is_deleted AND l.pii_damaged_count > 0) AS kg,
+               (SELECT count(*) FROM stock.stock_voucher v
+                 WHERE v.svh_link_src_doc_type = 'PURCHASE_BILL' AND v.svh_link_src_doc_id = i.pi_id AND v.svh_acc_year = i.pi_acc_year
+                   AND v.svh_voucher_type = 'DAMAGE' AND v.svh_status = 'POSTED') AS vouchers) x
+ WHERE i.pi_status = 'POSTED' AND NOT i.pi_is_deleted
+   AND COALESCE(i.pi_modified_on, i.pi_created_on) >= $1::timestamptz
+   AND i.pi_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
+   AND x.dead > 0 AND x.vouchers <> 1
+   AND NOT ($2::boolean AND s.sup_name ~* '^(ZT|E2E|ZZ)')$rule$)
     ,('M1', 'Goods item with no HSN code', 'MASTER', 'BUG', 'ITEM', 210,
 $rule$WITH p AS (SELECT $1::timestamptz AS since, $2::boolean AS skip_test)
 SELECT i.item_company_id AS company_id,
@@ -1764,6 +1786,6 @@ ON CONFLICT (bc_code) DO UPDATE SET
         EXCLUDED.bc_sort, EXCLUDED.bc_sql);
 
 DELETE FROM audit.bug_check
- WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15', 'M16');
+ WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'T4', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15', 'M16');
 
 COMMIT;

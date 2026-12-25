@@ -581,6 +581,9 @@ export class OpeningStockItemLookupDto {
   })
   trackSignature!: string;
 
+  @ApiProperty({ description: 'The item is bought by weight and by number (live birds): the purchase line asks both.' })
+  countWithWeight!: boolean;
+
   @ApiProperty({
     example: 0,
     description:

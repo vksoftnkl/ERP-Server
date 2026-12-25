@@ -36,6 +36,7 @@ import { Prisma } from '@prisma/client';
  *             shortage % of received it is ABSORBED (no shortage row; its value
  *             stays in the cost of what came — B4). Beyond, the whole short qty is
  *             PENDING: its value → shortage receivable, its GST → pending.
+ *             A Count with weight item (live birds) is always wholly ABSORBED.
  *   COST      landed value (without recoverable GST) of what entered stock =
  *             taxable + landing charges (on- and off-bill, cash discount as a
  *             deduction — B2) + ineligible tax − the pending short's share;
@@ -80,6 +81,8 @@ export interface CalcLineIn {
   itcClass?: ItcClass | null;
   /** item_shortage_pct — normal transit loss absorbed into cost. */
   shortagePct?: Prisma.Decimal.Value | null;
+  /** Item ticked Count with weight (live birds): the whole short is our road loss, never the supplier's, whatever the %. */
+  countItem?: boolean | null;
 }
 
 export interface CalcChargeIn {
@@ -313,7 +316,7 @@ export function calcPurchase(input: CalcIn): CalcOut {
     // short: absorbed within the item's shortage %, else wholly pending
     const short = max0(b.billed.minus(b.received).minus(b.damaged));
     const allowance = b.received.times(D(b.l.shortagePct)).dividedBy(HUNDRED);
-    const absorbed = short.isZero() || short.greaterThan(allowance) ? ZERO : short;
+    const absorbed = b.l.countItem || !short.greaterThan(allowance) ? short : ZERO;
     const pending = short.minus(absorbed);
 
     // ITC: arrived → eligible; pending short → pending; blocked / absorbed loss → ineligible

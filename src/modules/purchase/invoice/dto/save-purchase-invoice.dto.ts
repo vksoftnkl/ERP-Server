@@ -104,6 +104,10 @@ export class PurchaseInvoiceLineDto {
   @ApiPropertyOptional({ description: 'Defaults to billed − damaged.' }) @IsOptional() @IsNumber() @Min(0) receivedQty?: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Min(0) damagedQty?: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Min(0) freeQty?: number;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'Meat shop step 2: birds on the supplier\'s bill. Read only for an item ticked Count with weight on a direct line (needed to Post).' })
+  @IsOptional() @IsInt() @Min(0) billedCount?: number | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'Birds that arrived alive. Defaults to billedCount − damagedCount.' }) @IsOptional() @IsInt() @Min(0) receivedCount?: number | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'Birds that arrived dead (their kg = damagedQty); Post writes them off.' }) @IsOptional() @IsInt() @Min(0) damagedCount?: number | null;
   @ApiProperty() @IsNumber() @Min(0) rate!: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() discPct?: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() discPerQty?: number;

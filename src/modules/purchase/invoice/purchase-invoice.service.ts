@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { applyValueSlabs } from '../common/purchase-value-slab';
 import { assertNoUnregisteredRcm } from '../common/purchase-rcm';
 import { recordSisterPull } from '../sister/purchase-sister';
-import { Prisma, type PurInvoiceItem, type PurItemAlloc } from '@prisma/client';
+import { Prisma, type PurInvoice, type PurInvoiceItem, type PurItemAlloc } from '@prisma/client';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
 import {
@@ -41,6 +41,8 @@ import type { SavePurchaseInvoiceDto, PurchaseInvoiceLineDto, CancelPurchaseInvo
 import { checkLines, priceLevelFacts, type LineCheck, type LineFact, type PurIssue } from './purchase-invoice-checks';
 import { cessShareOf, costInclOf, costWotUnitOf, gstBillState, piecesOf, solveTypedCostIncl } from './purchase-invoice-cost';
 import { savedMinPrice, shownMinPrice } from './purchase-invoice-msp';
+import { countIssueMessage, countView, judgeCountLine, LIVE_COUNT, type CountLineIn, type CountResult } from './purchase-invoice-count';
+import { STOCK_ADJUSTMENT_RULES } from 'src/modules/stocks/stock-adjustment/stock-adjustment.rules';
 import { approxProfit, billNoValueIssue, PI_AUDIT, poSourceOf, receivedByIssue, sellCellsShown } from './purchase-invoice-extras';
 import { AuditLogService } from 'src/modules/audit-log/audit-log.service';
 import { msmeDueDays } from '../lookup/purchase-lookup';
@@ -139,7 +141,10 @@ interface SupplierRow {
   sup_id: string; sup_name: string; sup_state_code: string | null; sup_gst_type: string | null; sup_gst_no: string | null; sup_credit_days: number | null;
   led_is_reverse_charge: boolean | null; msme_category: string | null; sup_msme_activity: string | null; sup_msme_agreement: boolean | null; sup_msme_agreed_days: number | null;
 }
-interface ItemRow { iuc_id: string; iuc_item_id: string; iuc_to_base_factor: Prisma.Decimal; base_iuc_id: string; item_default_tax_id: string | null; item_hsn_code: string | null; item_itc_class: string | null; item_shortage_pct: Prisma.Decimal | null; item_name: string | null }
+interface StoredCountItem { item_id: string; name: string; min_kg: Prisma.Decimal | null; max_kg: Prisma.Decimal | null; loss: Prisma.Decimal | null }
+interface ItemRow { iuc_id: string; iuc_item_id: string; iuc_to_base_factor: Prisma.Decimal; base_iuc_id: string; item_default_tax_id: string | null; item_hsn_code: string | null; item_itc_class: string | null; item_shortage_pct: Prisma.Decimal | null;
+  /** Meat shop — Count with weight (live birds) and its kg per bird limits. */
+  item_count_with_weight: boolean; item_count_min_kg: Prisma.Decimal | null; item_count_max_kg: Prisma.Decimal | null; item_name: string | null }
 interface TaxRow { tax_id: string; tax_rate_perc: Prisma.Decimal; tax_cess_perc: Prisma.Decimal | null; tax_cess_per_unit: Prisma.Decimal | null }
 type ChargeRow = PurchaseChargeMaster;
 
@@ -603,10 +608,78 @@ export class PurchaseInvoiceService {
       out.push({ code: 'PUR_RCM_NOT_SUPPORTED', level: 'REFUSE', lineNo: null, field: 'header.supplierId', needsRight: null,
         message: `${p.supplier.sup_name} is a reverse-charge party — phase 1 posts no reverse-charge GST. Enter it through Expense Voucher (RCM).` });
     }
+    // meat shop step 2 — birds, kg a bird and road loss of the live bird lines
+    const kgCheck = await this.kgPerBirdCheck(tx, h.companyId, h.branchId, dto.lines.some((l) => this.isCountLine(l, p.items.get(l.uomId)!)));
+    dto.lines.forEach((l, i) => {
+      const it = p.items.get(l.uomId)!;
+      if (!this.isCountLine(l, it)) return;
+      out.push(...this.countNotes(judgeCountLine(this.countLineOf(l, it, p.calc.lines[i].shortQty), kgCheck), i, l.lineNo, it.item_name ?? ''));
+    });
     const judged = await checkLines(tx, { companyId: h.companyId, branchId: h.branchId, docDate: h.docDate.slice(0, 10), piId: h.piId ?? null, tolerancePct: settings.rateTolerancePct },
                                     this.factsFromDto(dto, p));
     out.push(...judged.issues);
     return { issues: out, checks: judged.checks };
+  }
+
+  /** Live birds bought on this bill. A GRN line's stock came in on the GRN: it is billed in kg only, as before. */
+  private isCountLine(l: PurchaseInvoiceLineDto, it: ItemRow): boolean {
+    return it.item_count_with_weight && !l.grnItemId;
+  }
+
+  private countLineOf(l: PurchaseInvoiceLineDto, it: ItemRow, short: Prisma.Decimal) {
+    return { billed: D(l.billedQty), damaged: D(l.damagedQty), short, toBaseFactor: D(it.iuc_to_base_factor),
+             billedCount: l.billedCount, receivedCount: l.receivedCount, damagedCount: l.damagedCount,
+             minKg: it.item_count_min_kg, maxKg: it.item_count_max_kg, lossPct: it.item_shortage_pct };
+  }
+
+  private countNotes(r: CountResult, index: number, lineNo: number, itemName: string): PurIssue[] {
+    return r.issues.map((x) => ({ code: x.code, level: x.level, lineNo, field: `lines.${index}.${x.field}`, needsRight: null,
+                                  message: countIssueMessage(lineNo, itemName, x), params: { ...x.params, item: itemName } }));
+  }
+
+  /** meatshop.kg_per_bird_check: REFUSE, else WARN (also when empty). Not read when no line needs it. */
+  private async kgPerBirdCheck(tx: Tx, companyId: string, branchId: string, needed: boolean): Promise<'WARN' | 'REFUSE'> {
+    if (!needed) return 'WARN';
+    const [row] = await tx.$queryRaw<{ value: string | null }[]>`
+      SELECT out_effective_value AS value FROM public.fn_app_settings_effective(${companyId}::uuid, ${branchId}::uuid, NULL::uuid, NULL::uuid)
+       WHERE out_asd_key = 'meatshop.kg_per_bird_check'`;
+    return (row?.value ?? '').trim().toUpperCase() === 'REFUSE' ? 'REFUSE' : 'WARN';
+  }
+
+  /** The same rules over a saved bill, for a Post of a draft: its refusals. */
+  private async storedCountRefusals(tx: Tx, pi: { piCompanyId: string; piBranchId: string }, lines: PurInvoiceItem[]): Promise<PurIssue[]> {
+    const items = await this.countItemsOf(tx, lines);
+    if (!items.size) return [];
+    const kgCheck = await this.kgPerBirdCheck(tx, pi.piCompanyId, pi.piBranchId, true);
+    return lines.flatMap((l) => {
+      const it = items.get(l.piiItemId);
+      if (!it || l.piiSrcDocType === 'GRN') return [];
+      return this.countNotes(judgeCountLine(this.storedCountLine(l, it), kgCheck), l.piiLineNo - 1, l.piiLineNo, it.name);
+    }).filter((x) => x.level === 'REFUSE');
+  }
+
+  /** The items ticked Count with weight on the lines that are not a GRN's; `saved`: also those with numbers saved on the line. */
+  private async countItemsOf(db: Tx, lines: PurInvoiceItem[], saved = false): Promise<Map<string, StoredCountItem>> {
+    const ids = [...new Set(lines.filter((l) => l.piiSrcDocType !== 'GRN').map((l) => l.piiItemId))];
+    if (!ids.length) return new Map();
+    const counted = saved ? lines.filter((l) => l.piiBilledCount !== null).map((l) => l.piiItemId) : [];
+    return new Map((await db.$queryRaw<StoredCountItem[]>`
+      SELECT item_id, item_name_en AS name, item_count_min_kg AS min_kg, item_count_max_kg AS max_kg, item_shortage_pct AS loss
+        FROM inventory.item_master WHERE item_id = ANY(${ids}::uuid[]) AND (item_count_with_weight OR item_id = ANY(${counted}::uuid[]))`).map((r) => [r.item_id, r]));
+  }
+
+  private storedCountLine(l: PurInvoiceItem, it: StoredCountItem): CountLineIn {
+    // a line saved before the item was ticked has its short as the supplier's: both together are the road loss
+    return { billed: l.piiBilledQty, damaged: l.piiDamagedQty, short: l.piiAbsorbedShortQty.plus(l.piiShortQty), toBaseFactor: l.piiToBaseFactor,
+             billedCount: l.piiBilledCount, receivedCount: l.piiReceivedCount, damagedCount: l.piiDamagedCount, minKg: it.min_kg, maxKg: it.max_kg, lossPct: it.loss };
+  }
+
+  /** What a saved live bird line shows; null on any other line. A draft follows the item's tick today; a posted or cancelled
+   *  bill follows its own saved numbers, whatever was done to the item since. */
+  private storedCountShown(l: PurInvoiceItem, items: Map<string, StoredCountItem>, draft: boolean) {
+    const it = l.piiSrcDocType === 'GRN' ? undefined : items.get(l.piiItemId);
+    if (draft ? !it : l.piiBilledCount === null) return null;
+    return countView(this.storedCountLine(l, it ?? { item_id: l.piiItemId, name: '', min_kg: null, max_kg: null, loss: null }));
   }
 
   private factsFromDto(dto: SavePurchaseInvoiceDto, p: Prepared): LineFact[] {
@@ -722,6 +795,7 @@ export class PurchaseInvoiceService {
       db.$queryRaw<{ sup_name: string }[]>`SELECT sup_name FROM purchase.suppliers WHERE sup_id = ${header.piSupplierId}::uuid`,
     ]);
     const names = await unitNames(db, lines.map((l) => l.piiUomId));
+    const countItems = await this.countItemsOf(db, lines, header.piStatus !== 'DRAFT');
     const byLine = new Map<string, typeof allocs>();
     for (const a of allocs) byLine.set(a.piaLineId, [...(byLine.get(a.piaLineId) ?? []), a]);
     const [extra] = await db.$queryRaw<{ godown: string | null; agent: string | null; received_by: string | null; pos_name: string | null; branch_state: string | null }[]>`
@@ -772,7 +846,7 @@ export class PurchaseInvoiceService {
                 transport: band || header.piVehicleNo || header.piDriverName ? { vehicleNo: header.piVehicleNo ?? null, driverName: header.piDriverName ?? null, mode: band?.mode ?? null, transporterId: band?.transporterId ?? null, transporterName: band?.transporterName ?? null,
                                     transporterGstin: band?.transporterGstin ?? null, lrNo: band?.lrNo ?? null, lrDate: band?.lrDate ? String(band.lrDate).slice(0, 10) : null,
                                     distanceKm: band?.distanceKm ?? null, remarks: band?.remarks ?? null, from: band?.from ?? null, to: band?.to ?? null } : null },
-      lines: lines.map((l) => ({ ...l, ...names.get(l.piiUomId), allocs: byLine.get(l.piiId) ?? [],
+      lines: lines.map((l) => ({ ...l, ...names.get(l.piiUomId), count: this.storedCountShown(l, countItems, header.piStatus === 'DRAFT'), allocs: byLine.get(l.piiId) ?? [],
                                  // PI item card prices §5.3 / §5.5 — Cost w/o and Cost incl. per billed unit (piiPriceRows rides in the row)
                                  costWotUnit: costWotUnitOf(l.piiLandedCostWot, l.piiToBaseFactor).toFixed(6),
                                  costInclUnit: storedCostIncl(l).toFixed(2) })),
@@ -826,15 +900,17 @@ export class PurchaseInvoiceService {
       await assertShortagesUntouched(tx, dto.piId, cur.piRefno);
       const cancelledOn = new Date();
       const rules = this.stockRules();
-      const shadows = await tx.$queryRaw<{ svh_id: string }[]>`
-        SELECT svh_id FROM stock.stock_voucher
+      const shadows = await tx.$queryRaw<{ svh_id: string; svh_voucher_type: string }[]>`
+        SELECT svh_id, svh_voucher_type FROM stock.stock_voucher
          WHERE svh_link_src_module = ${SRC_MODULE} AND svh_link_src_doc_type = ${DOC_TYPE}
            AND svh_link_src_doc_id = ${dto.piId}::uuid AND svh_acc_year = ${dto.accYear}::bpchar
-           AND svh_status = 'POSTED' AND svh_is_deleted = false`;
+           AND svh_status = 'POSTED' AND svh_is_deleted = false
+         ORDER BY (svh_voucher_type = 'DAMAGE') DESC, svh_id`;   // the dead birds' write-off comes back before the receipt goes
       for (const s of shadows) {
         await this.stockPosting.cancel(
           tx,
-          new StockVoucherSource({ svhId: s.svh_id, accYear: dto.accYear, companyId: cur.piCompanyId, branchId: cur.piBranchId, rules }),
+          new StockVoucherSource({ svhId: s.svh_id, accYear: dto.accYear, companyId: cur.piCompanyId, branchId: cur.piBranchId,
+                                   rules: s.svh_voucher_type === 'DAMAGE' ? STOCK_ADJUSTMENT_RULES.DAMAGE : rules }),
           { actor, reason: dto.reason, cancelledOn: new Date() },
         );
       }
@@ -986,7 +1062,8 @@ export class PurchaseInvoiceService {
         await tx.$queryRaw<ItemRow[]>`
         SELECT iuc.iuc_id, iuc.iuc_item_id, iuc.iuc_to_base_factor,
                COALESCE(base.iuc_id, iuc.iuc_id) AS base_iuc_id,
-               im.item_default_tax_id, im.item_hsn_code, im.item_itc_class, im.item_shortage_pct, im.item_name_en AS item_name
+               im.item_default_tax_id, im.item_hsn_code, im.item_itc_class, im.item_shortage_pct, im.item_name_en AS item_name,
+               im.item_count_with_weight, im.item_count_min_kg, im.item_count_max_kg
           FROM inventory.item_unit_conversion iuc
           JOIN inventory.item_master im ON im.item_id = iuc.iuc_item_id
           LEFT JOIN LATERAL (SELECT b.iuc_id FROM inventory.item_unit_conversion b
@@ -1006,6 +1083,12 @@ export class PurchaseInvoiceService {
       if (billed.isZero() && D(l.freeQty).isZero()) problems.push({ field: `lines.${i}.billedQty`, code: PUR.QTY_INVALID, message: `Line ${l.lineNo}: no qty` });
       // a GRN line billed for less than was kept is allowed (WS6: the rest are free goods); a direct line enters its excess separately
       if (recd && !l.grnItemId && recd.plus(dmg).greaterThan(billed)) problems.push({ field: `lines.${i}.receivedQty`, code: PUR.QTY_INVALID, message: `Line ${l.lineNo}: received + damaged is more than billed — enter the excess separately` });
+      // live birds: impossible counts are refused on every save (ck_pii_count holds the same rule)
+      if (it && this.isCountLine(l, it)) {
+        for (const x of judgeCountLine(this.countLineOf(l, it, ZERO), 'WARN').issues.filter((c) => c.code === LIVE_COUNT.INVALID)) {
+          problems.push({ field: `lines.${i}.${x.field}`, code: x.code, message: countIssueMessage(l.lineNo, it.item_name ?? '', x), params: { ...x.params, item: it.item_name ?? '' } });
+        }
+      }
     });
     // a line without a tax id takes the item's default rate
     for (const l of dto.lines) if (!l.taxId) l.taxId = items.get(l.uomId)?.item_default_tax_id ?? undefined;
@@ -1063,6 +1146,7 @@ export class PurchaseInvoiceService {
           extraDiscAmt: l.extraDiscAmt, gstPct: tax?.tax_rate_perc ?? 0,
           cessPct: l.cessPct ?? tax?.tax_cess_perc ?? 0, cessPerUnit: l.cessPerUnit ?? tax?.tax_cess_per_unit ?? 0,
           weight: l.weight ?? 0, itcClass: (it.item_itc_class as ItcClass | null) ?? 'ELIGIBLE', shortagePct: it.item_shortage_pct ?? 0,
+          countItem: this.isCountLine(l, it),
         };
       });
     const calcIn: CalcIn = {
@@ -1492,6 +1576,13 @@ export class PurchaseInvoiceService {
     );
   }
 
+  /** What a live bird line shows; null on any other line. */
+  private countShown(l: PurchaseInvoiceLineDto, p: Prepared, i: number) {
+    const it = p.items.get(l.uomId)!;
+    if (!this.isCountLine(l, it)) return null;
+    return countView(this.countLineOf(l, it, p.calc.lines[i].shortQty));
+  }
+
   private calcPayload(p: Prepared, dto: SavePurchaseInvoiceDto, checks: Map<number, LineCheck>) {
     const c = p.calc;
     const h = dto.header;
@@ -1512,7 +1603,7 @@ export class PurchaseInvoiceService {
       // amount (P10) = total + the after-tax charge share, the PO's `amount` (Sale Entry's line Total); `total` stays taxable + tax
       lines: c.lines.map((l, i) => ({ lineNo: dto.lines[i].lineNo, ...decimals(l), amount: l.total.plus(l.chrgAfterTax).toFixed(2),
                                       rejectedQty: (p.grn.get(dto.lines[i].lineNo)?.rejected_billed ?? ZERO).toString(),
-                                      ...p.info[i], poRefno: p.po.get(dto.lines[i].lineNo)?.po_refno ?? null, check: checks.get(dto.lines[i].lineNo) ?? null })),
+                                      ...p.info[i], poRefno: p.po.get(dto.lines[i].lineNo)?.po_refno ?? null, count: this.countShown(dto.lines[i], p, i), check: checks.get(dto.lines[i].lineNo) ?? null })),
       charges: c.charges.map((ch, i) => ({ chgId: dto.charges![i].chgId, ...decimals(ch), payees: ch.payees.map((x) => ({ partyId: x.partyId, amount: x.amount.toFixed(2) })) })),
       totals: { ...decimals({ ...c, lines: undefined, charges: undefined }), ...this.panelTotals({ cgst: c.cgst, sgst: c.sgst, igst: c.igst, cess: c.cess, chargeTax: c.chargeTax,
                 netPayable: c.netPayable, printed: D(h.invoiceAmountPrinted), mode: h.mode ?? 'CREDIT', shortQty: c.lines.reduce((a, l) => a.plus(l.pendingShortQty), ZERO), shortLines: c.lines.filter((l) => l.pendingShortQty.greaterThan(0)).length, itcPending: c.itcPending }) },
@@ -1573,6 +1664,13 @@ export class PurchaseInvoiceService {
     }
   }
 
+  /** The three counts a line saves: all of them for a live bird line with a billed count, else none. */
+  private savedCounts(l: PurchaseInvoiceLineDto, it: ItemRow) {
+    if (!this.isCountLine(l, it) || !l.billedCount) return {};
+    const dead = l.damagedCount ?? 0;
+    return { piiBilledCount: l.billedCount, piiReceivedCount: l.receivedCount ?? l.billedCount - dead, piiDamagedCount: dead };
+  }
+
   private async writeDocument(tx: Tx, dto: SavePurchaseInvoiceDto, p: Prepared, id: string | null, slno: bigint, refno: string, actor: string,
                               deviceId: string): Promise<string> {
     const h = dto.header;
@@ -1630,6 +1728,7 @@ export class PurchaseInvoiceService {
           piiHsnCode: it.item_hsn_code, piiWeight: l.weight ?? null, piiSrcQty: p.info[i].srcQty, piiSrcRate: p.info[i].srcRate,
           piiBilledQty: D(l.billedQty), piiReceivedQty: l.grnItemId && l.receivedQty != null ? D(l.receivedQty) : D(l.billedQty).minus(D(l.damagedQty)).minus(o.shortQty), piiDamagedQty: D(l.damagedQty),   // a GRN line may have received more than billed (WS6)
           piiShortQty: o.pendingShortQty, piiAbsorbedShortQty: o.absorbedShortQty, piiFreeQty: D(l.freeQty),
+          ...this.savedCounts(l, it),
           piiRate: D(l.rate), piiDiscPct: D(l.discPct), piiDiscPerQty: D(l.discPerQty), piiDiscAmt: o.discAmt,
           piiSchPct: D(l.schPct), piiSchPerQty: D(l.schPerQty), piiSchAmt: o.schAmt, piiExtraDiscAmt: o.extraDiscAmt,
           piiChrgBeforeTax: o.chrgBeforeTax, piiChrgAfterTax: o.chrgAfterTax,
@@ -1742,6 +1841,56 @@ export class PurchaseInvoiceService {
     } as StockVoucherTypeRules;
   }
 
+  /**
+   * Meat shop step 2 — a DAMAGE voucher (reason DEAD) behind the bill for the birds that arrived dead: out of the
+   * DAMAGED bucket they were received into, at what the stock cost. Posted without a ledgerSource, so the stock
+   * engine writes its accounts pair (shortage ledger / stock) as for any damage write-off; Cancel takes it back first.
+   */
+  private async writeOffDeadBirds(tx: Tx, pi: PurInvoice, dead: PurItemAlloc[], lineById: Map<string, PurInvoiceItem>, actor: string, postedOn: Date): Promise<void> {
+    const accYear = pi.piAccYear;
+    const [reason] = await tx.$queryRaw<{ srm_id: string }[]>`
+      SELECT srm_id FROM stock.stock_reason_master
+       WHERE srm_code = 'DEAD' AND srm_is_active AND NOT srm_is_deleted AND (srm_company_id IS NULL OR srm_company_id = ${pi.piCompanyId}::uuid)
+       ORDER BY srm_company_id NULLS LAST LIMIT 1`;
+    if (!reason) purRefuse('The stock reason DEAD (Dead birds) is missing or switched off. Switch it on in Stock Reasons, then post again.', LIVE_COUNT.REASON_MISSING, 'lines');
+    const slno = await nextStockVoucherSlno(tx, { companyId: pi.piCompanyId, branchId: pi.piBranchId, accYear, voucherType: 'DAMAGE', deviceId: pi.piDeviceId });
+    const totalQty = dead.reduce((s, a) => s.plus(a.piaQty), ZERO);
+    const [hdr] = await tx.$queryRaw<{ svh_id: string }[]>`
+      INSERT INTO stock.stock_voucher (
+        svh_company_id, svh_branch_id, svh_acc_year, svh_device_id, svh_session_id,
+        svh_voucher_type, svh_slno, svh_refno, svh_usr_refno, svh_doc_date, svh_doc_datetime,
+        svh_from_godown_id, svh_reason_id,
+        svh_link_src_module, svh_link_src_doc_type, svh_link_src_doc_id, svh_link_src_acc_year,
+        svh_line_count, svh_total_qty, svh_status, svh_rate_source, svh_remarks, svh_created_on, svh_created_by)
+      VALUES (${pi.piCompanyId}::uuid, ${pi.piBranchId}::uuid, ${accYear}::bpchar, ${pi.piDeviceId}::uuid, ${pi.piSessionId}::uuid,
+        'DAMAGE', ${slno}::bigint, ${`${DOC_TYPE}/${pi.piRefno}/r${pi.piRevisionNo}/DEAD`}, ${pi.piSupplierInvNo}, ${isoDate(pi.piDocDate)}::date, ${postedOn},
+        ${pi.piGodownId}::uuid, ${reason.srm_id}::uuid,
+        ${SRC_MODULE}, ${DOC_TYPE}, ${pi.piId}::uuid, ${accYear}::bpchar,
+        ${dead.length}::int, ${totalQty}::numeric, 'DRAFT', 'AVG_COST', ${`Dead birds on purchase ${pi.piRefno}`}, ${postedOn}, ${actor})
+      RETURNING svh_id`;
+    const values = dead.map((a, k) => {
+      const l = lineById.get(a.piaLineId)!;
+      return Prisma.sql`(
+        ${hdr.svh_id}::uuid, ${pi.piCompanyId}::uuid, ${pi.piBranchId}::uuid, ${accYear}::bpchar, ${k + 1}::int, 1,
+        ${l.piiItemId}::uuid, ${l.piiUomId}::uuid, ${l.piiBaseUomId}::uuid, ${l.piiToBaseFactor}::numeric,
+        ${a.piaGodownId}::uuid, ${a.piaLotId}::uuid, 'DAMAGED', ${a.piaBatchNo}, ${a.piaMfgDate}::date, ${a.piaExpiryDate}::date,
+        ${a.piaMrp}::numeric, ${a.piaSalePrice}::numeric, ${a.piaSerialNo}, ${pi.piSupplierId}::uuid,
+        ${a.piaQty}::numeric, ${a.piaQty.times(l.piiToBaseFactor)}::numeric, ${l.piiLandedCostWot}::numeric, ${l.piiLandedCostWot}::numeric,
+        ${reason.srm_id}::uuid, -1, ${`${l.piiDamagedCount} dead on purchase ${pi.piRefno}`}, ${postedOn}, ${actor})`;
+    });
+    await tx.$executeRaw`
+      INSERT INTO stock.stock_voucher_item (
+        svi_voucher_id, svi_company_id, svi_branch_id, svi_acc_year, svi_line_no, svi_split_no,
+        svi_item_id, svi_uom_id, svi_base_uom_id, svi_to_base_factor,
+        svi_godown_id, svi_lot_id, svi_bucket, svi_batch_no, svi_mfg_date, svi_expiry_date,
+        svi_mrp, svi_sale_price, svi_serial_no, svi_supplier_id,
+        svi_qty, svi_base_qty, svi_cost_rate, svi_cost_rate_wot,
+        svi_reason_id, svi_direction, svi_remarks, svi_created_on, svi_created_by) VALUES ${Prisma.join(values)}`;
+    await this.stockPosting.post(tx,
+      new StockVoucherSource({ svhId: hdr.svh_id, accYear, companyId: pi.piCompanyId, branchId: pi.piBranchId, rules: STOCK_ADJUSTMENT_RULES.DAMAGE }),
+      { actor, postedOn });
+  }
+
   /** Posts the draft; returns what the screen should be told (prices kept / not written). */
   private async postInTx(tx: Tx, piId: string, accYear: string, actor: string,
                          opts: { override: boolean; reason: string | null } = { override: false, reason: null }): Promise<PostNote[]> {
@@ -1780,7 +1929,7 @@ export class PurchaseInvoiceService {
     const settingsNow = await loadPurchaseSettings(tx, pi.piCompanyId, pi.piBranchId);
     const judged = await checkLines(tx, { companyId: pi.piCompanyId, branchId: pi.piBranchId, docDate, piId, tolerancePct: settingsNow.rateTolerancePct },
                                     this.factsFromStored(lines, allocs, await this.itemNames(tx, lines.map((l) => l.piiItemId))));
-    const refused = judged.issues.filter((x) => x.level === 'REFUSE');
+    const refused = [...(await this.storedCountRefusals(tx, pi, lines)), ...judged.issues.filter((x) => x.level === 'REFUSE')];
     if (refused.length) purRefuseMany(refused[0].message, refused.map((x) => ({ field: x.field, code: x.code, message: x.message })));
     {
       const [rc] = await tx.$queryRaw<{ rc: boolean | null }[]>`SELECT led_is_reverse_charge AS rc FROM accounts.acc_ledger_master WHERE led_id = ${pi.piSupplierId}::uuid`;
@@ -1850,7 +1999,11 @@ export class PurchaseInvoiceService {
       for (const r of lots) {
         const a = stockAllocs[r.svi_line_no - 1];
         if (a) await tx.purItemAlloc.update({ where: { piaId_piaAccYear: { piaId: a.piaId, piaAccYear: accYear } }, data: { piaLotId: r.svi_lot_id, piaSviId: r.svi_id, piaSviAccYear: accYear, piaBatchNo: a.piaBatchNo } });
+        if (a) a.piaLotId = r.svi_lot_id;
       }
+      // the birds that came dead go out again at once, in this transaction
+      const dead = stockAllocs.filter((a) => a.piaBucket === 'DAMAGED' && a.piaQty.greaterThan(0) && (lineById.get(a.piaLineId)!.piiDamagedCount ?? 0) > 0);
+      if (dead.length) await this.writeOffDeadBirds(tx, pi, dead, lineById, actor, postedOn);
     }
 
     // ── 1b · lines billed off a GRN: re-check under the post, revalue what is still on hand (R2 / P13) ──

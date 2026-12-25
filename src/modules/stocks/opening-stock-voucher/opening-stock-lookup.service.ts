@@ -32,6 +32,7 @@ interface LookupRow {
   cessPerc: Prisma.Decimal;
   cessUnit: Prisma.Decimal;
   trackSignature: string;
+  countWithWeight: boolean;
   loadRate: Prisma.Decimal;
   unloadRate: Prisma.Decimal;
   alreadyOpened: boolean;
@@ -133,6 +134,7 @@ export class OpeningStockLookupService {
              -- Which identity columns the line must carry. 'N' when nothing
              -- matches at all is not a fallback, it is the rule: track nothing.
              COALESCE(stp.stp_track_signature, 'N')            AS "trackSignature",
+             i.item_count_with_weight                          AS "countWithWeight",
 
              -- Notes 153 — a transfer line's default loading / unloading rates,
              -- per unit of THIS keyed unit: the unit's own, for an item that
@@ -268,6 +270,7 @@ export class OpeningStockLookupService {
       cessPerc: toNumber(row.cessPerc),
       cessUnit: toNumber(row.cessUnit),
       trackSignature: row.trackSignature,
+      countWithWeight: row.countWithWeight,
       mrp: seed?.mrp ?? 0,
       salePrice: seed?.salePrice ?? 0,
       loadRate: toNumber(row.loadRate),

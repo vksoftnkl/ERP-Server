@@ -11938,6 +11938,10 @@ model PurInvoiceItem {
   piiSrcRate           Decimal?   @db.Decimal(18, 6) @map("pii_src_rate")
   /// The item card price rows the bill shows for this line (bought unit + the units that follow): Rule, R.Off, cost, every level's price / wot / profit, MRP, MIN. NULL = a line saved before 20261221140000 (the Sell A–D path).
   piiPriceRows         Json?      @map("pii_price_rows")
+  /// Live birds (item ticked Count with weight): birds billed / arrived alive / arrived dead. All three or none; short = billed − received − damaged. CHECK (DB-only): ck_pii_count.
+  piiBilledCount       Int?       @map("pii_billed_count")
+  piiReceivedCount     Int?       @map("pii_received_count")
+  piiDamagedCount      Int?       @map("pii_damaged_count")
   purInvoice           PurInvoice @relation(fields: [piiPiId, piiAccYear], references: [piId, piAccYear], map: "fk_pii_pi")
 
   // CHECK (DB-only): ck_pii_wastage — 0 <= pii_wastage_per_qty < 1 AND pii_wastage_qty >= 0 (20261104130000).
