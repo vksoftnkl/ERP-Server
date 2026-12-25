@@ -111,6 +111,7 @@ import { ErrorMessagesModule } from '../modules/error-messages/error-messages.mo
 import { MobileCustomerModule } from '../mobile-modules/customer/mobile-customer.module';
 import { MobileItemModule } from '../mobile-modules/item/mobile-item.module';
 import { MobileOrderModule } from '../mobile-modules/order/mobile-order.module';
+import { MobileCleaningModule } from '../mobile-modules/cleaning/mobile-cleaning.module';
 import { MobileVisitModule } from '../mobile-modules/visit/mobile-visit.module';
 import { MobileBillModule } from '../mobile-modules/bill/mobile-bill.module';
 import { MobileReceiptModule } from '../mobile-modules/receipt/mobile-receipt.module';
@@ -696,6 +697,14 @@ export const swaggerModuleDocuments = [
       'React Native app, /mobile/visits/create: a salesman check-in at a customer (reason ' +
       'code, remarks, GPS fix, visit time) into sales.customer_visit; safe to resend (cvClientUuid)',
     include: [MobileVisitModule],
+  },
+  {
+    path: 'mobile-cleaning',
+    title: 'Mobile Cleaning API',
+    description:
+      'Shop app, /mobile/cleaning/*: open (birds, staff, godowns and the day of the phone\'s ' +
+      'branch) and save (one cleaning, posted; safe to resend).',
+    include: [MobileCleaningModule],
   },
   {
     path: 'mobile-bills',

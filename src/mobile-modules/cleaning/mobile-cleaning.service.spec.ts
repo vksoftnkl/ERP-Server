@@ -1,0 +1,140 @@
+import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import type { MobileCleaningSaveDto } from './dto/mobile-cleaning.dto';
+import { MobileCleaningService } from './mobile-cleaning.service';
+
+const CO = '019a0000-0000-7000-8000-0000000000c0';
+const BR = '019a0000-0000-7000-8000-0000000000b0';
+const BR2 = '019a0000-0000-7000-8000-0000000000b2';
+const DEV = { devId: 'dev-1', devCode: 'D14', devCompanyId: CO, devBranchId: BR, devIsActive: true, devIsBlocked: false, devBlockReason: null };
+const ALL = { um_can_view: true, um_can_create: true, um_can_edit: true, um_can_post: true };
+
+const DTO: MobileCleaningSaveDto = {
+  deviceUid: 'VKSHOP-1',
+  clientUuid: '019a0000-0000-7000-8000-000000000001',
+  companyId: CO,
+  branchId: BR,
+  docDate: '2026-12-25',
+  itemId: 'meat',
+  inputItemId: 'bird',
+  empId: 'emp',
+  birds: 20,
+  cleanedKg: 26.3,
+  fromGodownId: 'g-live',
+  toGodownId: 'g-cut',
+};
+
+function make(o: { rights?: object; device?: object | null; branches?: object[]; userId?: string | null; draft?: boolean; named?: object[]; cleaner?: boolean } = {}) {
+  const prisma = {
+    $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
+      const sql = strings.join('?');
+      if (sql.includes('FROM fixed.device_master')) return o.device === null ? [] : [o.device ?? DEV];
+      if (sql.includes('FROM public.user_menus')) return [o.rights ?? ALL];
+      if (sql.includes('comp_name AS "company"')) return o.named ?? [{ id: BR, name: 'Main', companyId: CO, company: 'Acme' }, { id: BR2, name: 'Second', companyId: CO, company: 'Acme' }];
+      if (sql.includes('FROM public.companys')) return [{ compId: CO, compGstApplicable: true }];
+      if (sql.includes('FROM public.branch_master')) return o.branches ?? [{ brId: BR, preferred: true, isDefault: true }];
+      if (sql.includes('FROM public.employee_master')) return o.cleaner === false ? [] : [{ ok: 1 }];
+      if (sql.includes('CURRENT_DATE')) return [{ today: '2026-12-25' }];
+      if (sql.includes('FROM public.fiscal_years')) return [{ name: '2026-2027' }];
+      throw new Error(`unscripted read: ${sql}`);
+    }),
+  };
+  const cleaning = { setup: jest.fn(async () => ({ items: [], staff: [], godowns: [] })), day: jest.fn(async () => ({ docDate: '2026-12-25', rows: [], totals: [], byCleaner: [] })) };
+  const conversion = {
+    changesDraft: jest.fn(async () => o.draft === true),
+    save: jest.fn(async (_body: unknown) => ({
+      notes: [],
+      document: {
+        header: { refno: 'SCV/2026-2027/D14/00012', status: 'POSTED' },
+        items: [{ qty: 26.3 }],
+        inputs: [{ inputItemId: 'bird', count: 20, actualUsed: null, actualUsedDefault: 40.35, madePct: 65.2 }],
+      },
+    })),
+  };
+  const context = { getUserId: () => (o.userId === undefined ? 'user-1' : o.userId) };
+  return { service: new MobileCleaningService(prisma as never, context as never, cleaning as never, conversion as never), cleaning, conversion };
+}
+
+const code = async (p: Promise<unknown>): Promise<string> => {
+  const e = await p.then(() => null, (x: unknown) => x);
+  return JSON.stringify((e as ForbiddenException).getResponse());
+};
+
+describe('MobileCleaningService', () => {
+  it("open reads the phone's own branch on the server's day", async () => {
+    const { service, cleaning } = make();
+    const r = await service.open({ deviceUid: 'VKSHOP-1', branchId: BR2 });
+    expect(r).toMatchObject({ company: { id: CO, name: 'Acme' }, branch: { id: BR, name: 'Main' }, branches: [], today: '2026-12-25', accYear: '2026-2027', canSave: true });
+    expect(cleaning.day).toHaveBeenCalledWith({ companyId: CO, branchId: BR, accYear: '2026-2027', docDate: '2026-12-25' });
+  });
+
+  it('open says canSave false without Post, and refuses without View', async () => {
+    expect(await make({ rights: { ...ALL, um_can_post: false } }).service.open({ deviceUid: 'x' })).toMatchObject({ canSave: false });
+    expect(await code(make({ rights: {} }).service.open({ deviceUid: 'x' }))).toContain('SCV_RIGHT_VIEW');
+  });
+
+  it('a login with no branch of its own picks one; it is never guessed', async () => {
+    const device = { ...DEV, devBranchId: null };
+    const none = make({ device });
+    await expect(none.service.open({ deviceUid: 'x' })).resolves.toEqual({
+      branch: null, branches: [{ id: BR, name: 'Main' }, { id: BR2, name: 'Second' }],
+    });
+    expect(none.cleaning.day).not.toHaveBeenCalled();
+    await expect(make({ device }).service.open({ deviceUid: 'x', branchId: BR2 })).resolves.toMatchObject({ branch: { name: 'Second' }, branches: [{}, {}] });
+    await expect(make({ device }).service.open({ deviceUid: 'x', branchId: CO })).resolves.toMatchObject({ branch: null });
+    await expect(make({ device, named: [{ id: BR2, name: 'Only', companyId: CO, company: 'Acme' }] }).service.open({ deviceUid: 'x' })).resolves.toMatchObject({ branch: { name: 'Only' }, branches: [] });
+  });
+
+  it("a pick may be another company's branch, even on a phone with no company; everything is then read for that company", async () => {
+    const CO2 = '019a0000-0000-7000-8000-0000000000c2';
+    const named = [{ id: BR, name: 'Main', companyId: CO, company: 'Acme' }, { id: BR2, name: 'Mill', companyId: CO2, company: 'Saw' }];
+    const device = { ...DEV, devCompanyId: null, devBranchId: null };
+    await expect(make({ device, named }).service.open({ deviceUid: 'x' })).resolves.toEqual({
+      branch: null, branches: [{ id: BR, name: 'Main (Acme)' }, { id: BR2, name: 'Mill (Saw)' }],
+    });
+    const { service, cleaning } = make({ device, named });
+    await expect(service.open({ deviceUid: 'x', branchId: BR2 })).resolves.toMatchObject({ company: { id: CO2, name: 'Saw' }, branch: { id: BR2, name: 'Mill' } });
+    expect(cleaning.day).toHaveBeenCalledWith(expect.objectContaining({ companyId: CO2, branchId: BR2 }));
+  });
+
+  it('save makes and posts one Make: birds, cleaned kg, the cleaner, and the phone id as the double-save key', async () => {
+    const { service, conversion } = make();
+    await expect(service.save(DTO)).resolves.toEqual({
+      clientUuid: DTO.clientUuid, refno: 'SCV/2026-2027/D14/00012', status: 'POSTED', birds: 20, liveKg: 40.35, cleanedKg: 26.3, madePct: 65.2,
+    });
+    expect(conversion.save).toHaveBeenCalledWith({
+      header: expect.objectContaining({ newScvId: DTO.clientUuid, deviceId: 'dev-1', branchId: BR, mode: 'MAKE', post: true, packedByEmpId: 'emp', toGodownId: 'g-cut', confirmKgPerCount: false, confirmAboveLoss: false }),
+      items: [{ lineNo: 1, itemId: 'meat', qty: 26.3 }],
+      inputs: [{ inputItemId: 'bird', fromGodownId: 'g-live', count: 20, actualUsed: null }],
+    });
+  });
+
+  it('weighed birds and the answers to the questions go along', async () => {
+    const { service, conversion } = make();
+    await service.save({ ...DTO, liveKg: 41, confirmKgPerBird: true, confirmAboveLoss: true });
+    const body = conversion.save.mock.calls[0][0] as { header: object; inputs: Array<{ actualUsed: number }> };
+    expect(body.inputs[0].actualUsed).toBe(41);
+    expect(body.header).toMatchObject({ confirmKgPerCount: true, confirmAboveLoss: true, confirmBelowCost: false });
+  });
+
+  it.each([
+    ['Create', { ...ALL, um_can_create: false }, false, 'SCV_RIGHT_CREATE'],
+    ['Post', { ...ALL, um_can_post: false }, false, 'SCV_RIGHT_POST'],
+    ['Edit on a draft', { ...ALL, um_can_edit: false }, true, 'SCV_RIGHT_EDIT'],
+  ])('save without %s is refused and writes nothing', async (_w, rights, draft, expected) => {
+    const { service, conversion } = make({ rights, draft });
+    expect(await code(service.save(DTO))).toContain(expected);
+    expect(conversion.save).not.toHaveBeenCalled();
+  });
+
+  it('an unknown phone, a cleaner who is gone, a branch of another company and no login are refused before the save', async () => {
+    const a = make({ device: null });
+    expect(await code(a.service.save(DTO))).toContain('MOBILE_DEVICE_NOT_REGISTERED');
+    const b = make({ branches: [] });
+    expect(await code(b.service.save(DTO))).toContain('MOBILE_BRANCH_NOT_OF_COMPANY');
+    const c = make({ userId: null });
+    await expect(c.service.save(DTO)).rejects.toBeInstanceOf(UnauthorizedException);
+    const d = make({ cleaner: false });
+    expect(await code(d.service.save(DTO))).toContain('SCV_CLEANED_BY_REQUIRED');
+    for (const x of [a, b, c, d]) expect(x.conversion.save).not.toHaveBeenCalled();
+  });
+});

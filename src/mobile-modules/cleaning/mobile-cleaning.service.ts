@@ -1,0 +1,165 @@
+import { Injectable } from '@nestjs/common';
+import { assertMenuRight, loadRights, type MenuRight } from '../../common/posting/rights';
+import { RequestContextService } from '../../common/request-context/request-context.service';
+import { throwUnprocessable, type ModuleErrorDetail } from '../../common/utils/module-shared.utils';
+import { PrismaService } from '../../database/prisma/prisma.service';
+import type { SaveStockConversionDto } from '../../modules/stocks/stock-conversion/dto/save-stock-conversion.dto';
+import { StockCleaningService, type CleaningDay, type CleaningSetup } from '../../modules/stocks/stock-conversion/stock-cleaning.service';
+import { SCV_RIGHT_PREFIX, ScvErrorCode, STOCK_CONVERSION_MENU_ID } from '../../modules/stocks/stock-conversion/stock-conversion.constants';
+import { StockConversionService } from '../../modules/stocks/stock-conversion/stock-conversion.service';
+import { MobileErrorCode } from '../common/mobile-error-codes';
+import {
+  assertMobileCompany,
+  databaseToday,
+  requireMobileAccYear,
+  requireMobileBranchOfCompany,
+  requireMobileLogin,
+  resolveMobileDevice,
+} from '../common/mobile-scope';
+import type { MobileCleaningSaveDto } from './dto/mobile-cleaning.dto';
+
+interface Named {
+  id: string;
+  name: string;
+}
+
+/** The login has no branch of its own and none was picked yet: never guessed, a cleaning would land in the wrong shop. */
+export interface MobileCleaningPickBranch {
+  branch: null;
+  /** Every active company's branches, named "Branch (Company)" when there is more than one company. */
+  branches: Named[];
+}
+
+export interface MobileCleaningOpen {
+  company: Named;
+  branch: Named;
+  /** The branches this login may change to; empty = its own branch, fixed. */
+  branches: Named[];
+  /** The server's day: a phone with a wrong clock still shows and saves the right one. */
+  today: string;
+  accYear: string;
+  /** May this login save a cleaning (Create and Post on menu 43)? */
+  canSave: boolean;
+  setup: CleaningSetup;
+  day: CleaningDay;
+}
+
+export interface MobileCleaningSaved {
+  clientUuid: string;
+  refno: string;
+  status: string;
+  birds: number | null;
+  liveKg: number | null;
+  cleanedKg: number;
+  madePct: number | null;
+}
+
+/**
+ * The shop app's door to a cleaning (meat shop step 4). It holds no rule of its own: the reads are StockCleaningService,
+ * the save is StockConversionService's Make, with the rights of menu 43 as /stock/conversion asks them. It adds what a
+ * phone cannot know: its device, company, branch and accounting year.
+ */
+@Injectable()
+export class MobileCleaningService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly requestContext: RequestContextService,
+    private readonly cleaning: StockCleaningService,
+    private readonly conversion: StockConversionService,
+  ) {}
+
+  async open(sent: { deviceUid: string; branchId?: string }): Promise<MobileCleaningOpen | MobileCleaningPickBranch> {
+    const userId = requireMobileLogin(this.requestContext.getUserId());
+    await this.requireRight(userId, 'view', 'open the cleanings');
+    const device = await resolveMobileDevice(this.prisma, sent.deviceUid);
+    // every company, not only the phone's: the save already posts for the company it is given
+    const all = await this.prisma.$queryRaw<Array<Named & { companyId: string; company: string }>>`
+      SELECT b.br_id AS "id", b.br_name AS "name", c.comp_id AS "companyId", c.comp_name AS "company"
+        FROM public.branch_master b
+        JOIN public.companys c ON c.comp_id = b.br_comp_id
+       WHERE b.br_is_active AND NOT b.br_is_deleted AND c.comp_is_active AND NOT c.comp_is_deleted
+       ORDER BY c.comp_name, c.comp_id, b.br_name, b.br_id`;
+    // a login writes its user's branch on the phone (null when the user has none), so this is the login's own branch
+    const own = all.find((b) => b.id === device.devBranchId);
+    const manyCompanies = all.some((b) => b.companyId !== all[0].companyId);
+    const branches =
+      own || all.length < 2 ? [] : all.map((b) => ({ id: b.id, name: manyCompanies ? `${b.name} (${b.company})` : b.name }));
+    const picked = own ?? (all.length === 1 ? all[0] : all.find((b) => b.id === sent.branchId));
+    if (!picked) return { branch: null, branches };
+    const company = { id: picked.companyId, name: picked.company };
+    const branch = { id: picked.id, name: picked.name };
+    const companyId = company.id;
+    const branchId = branch.id;
+    const today = await databaseToday(this.prisma);
+    const accYear = await requireMobileAccYear(this.prisma, companyId, today, 'docDate');
+    const q = { companyId, branchId, accYear, docDate: today };
+    const [rights, setup, day] = await Promise.all([
+      loadRights(this.prisma, userId, STOCK_CONVERSION_MENU_ID),
+      this.cleaning.setup(q),
+      this.cleaning.day(q),
+    ]);
+    return {
+      company,
+      branch,
+      branches,
+      today,
+      accYear,
+      canSave: rights.create && rights.post,
+      setup,
+      day,
+    };
+  }
+
+  async save(dto: MobileCleaningSaveDto): Promise<MobileCleaningSaved> {
+    const userId = requireMobileLogin(this.requestContext.getUserId());
+    const device = await resolveMobileDevice(this.prisma, dto.deviceUid);
+    await assertMobileCompany(this.prisma, dto.companyId);
+    const branchId = await requireMobileBranchOfCompany(this.prisma, dto.companyId, dto.branchId, 'branchId');
+    const accYear = await requireMobileAccYear(this.prisma, dto.companyId, dto.docDate, 'docDate');
+    const edit = await this.conversion.changesDraft(dto.clientUuid, accYear);
+    await this.requireRight(userId, edit ? 'edit' : 'create', edit ? 'edit a stock conversion' : 'create a stock conversion');
+    await this.requireRight(userId, 'post', 'post a stock conversion');
+    // kept on the phone since an earlier day, the cleaner may be gone by now
+    const [cleaner] = await this.prisma.$queryRaw<Array<{ ok: number }>>`
+      SELECT 1 AS ok FROM public.employee_master WHERE emp_id = ${dto.empId}::uuid AND NOT emp_is_deleted`;
+    if (!cleaner) {
+      throwUnprocessable<ModuleErrorDetail>('Cleaner not found', [
+        { field: 'empId', message: 'Who cleaned is no longer in the staff list. Pick who cleaned.', code: ScvErrorCode.CLEANED_BY_REQUIRED },
+      ]);
+    }
+    const body: SaveStockConversionDto = {
+      header: {
+        newScvId: dto.clientUuid,
+        accYear,
+        companyId: dto.companyId,
+        branchId,
+        deviceId: device.devId,
+        mode: 'MAKE',
+        docDate: dto.docDate,
+        toGodownId: dto.toGodownId,
+        packedByEmpId: dto.empId,
+        post: true,
+        confirmKgPerCount: dto.confirmKgPerBird === true,
+        confirmAboveLoss: dto.confirmAboveLoss === true,
+        confirmBelowCost: dto.confirmBelowCost === true,
+      },
+      items: [{ lineNo: 1, itemId: dto.itemId, qty: dto.cleanedKg }],
+      inputs: [{ inputItemId: dto.inputItemId, fromGodownId: dto.fromGodownId, count: dto.birds, actualUsed: dto.liveKg ?? null }],
+    };
+    const { document } = await this.conversion.save(body);
+    const input = document.inputs.find((i) => i.inputItemId === dto.inputItemId);
+    return {
+      clientUuid: dto.clientUuid,
+      refno: document.header.refno ?? '',
+      status: document.header.status ?? 'DRAFT',
+      birds: input?.count ?? null,
+      liveKg: input ? (input.actualUsed ?? input.actualUsedDefault) : null,
+      cleanedKg: document.items[0]?.qty ?? dto.cleanedKg,
+      madePct: input?.madePct ?? null,
+    };
+  }
+
+  private async requireRight(userId: string, right: MenuRight, action: string): Promise<void> {
+    await assertMenuRight(this.prisma, { userId, menuId: STOCK_CONVERSION_MENU_ID, right, codePrefix: SCV_RIGHT_PREFIX, action });
+  }
+}

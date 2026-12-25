@@ -52,6 +52,7 @@ import { StockConversionWorker } from './stock-conversion.worker';
     StockCogsModeService,
     StockVoucherExceptionFilter,
   ],
-  exports: [StockConversionService],
+  // StockCleaningService: /mobile/cleaning (the shop app)
+  exports: [StockConversionService, StockCleaningService],
 })
 export class StockConversionModule {}
