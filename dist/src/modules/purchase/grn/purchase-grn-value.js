@@ -10,7 +10,7 @@ const D = (v) => new client_1.Prisma.Decimal(v ?? 0);
 const r2 = (v) => v.toDecimalPlaces(2, client_1.Prisma.Decimal.ROUND_HALF_UP);
 function grnRateIssues(lines) {
     return lines.filter((l) => {
-        const charged = D(l.received).plus(D(l.damaged));
+        const charged = l.charged != null ? D(l.charged) : D(l.received).plus(D(l.damaged));
         return charged.greaterThan(0) && !r2(charged.times(D(l.rate))).greaterThan(0);
     }).map((l) => ({
         code: purchase_errors_1.PUR.GRN_RATE_REQUIRED, level: 'REFUSE', lineNo: l.lineNo, field: `lines.${l.index}.rate`, needsRight: null, params: { line: l.lineNo },

@@ -78,6 +78,10 @@ export interface UnitRow {
     item_default_tax_id: string | null;
     item_hsn_code: string | null;
     item_name: string | null;
+    item_count_with_weight: boolean;
+    item_count_min_kg: Prisma.Decimal | null;
+    item_count_max_kg: Prisma.Decimal | null;
+    item_shortage_pct: Prisma.Decimal | null;
 }
 export declare function loadUnits(tx: Tx, uomIds: string[]): Promise<Map<string, UnitRow>>;
 export declare function loadTaxRates(tx: Tx, taxIds: (string | null | undefined)[]): Promise<Map<string, {

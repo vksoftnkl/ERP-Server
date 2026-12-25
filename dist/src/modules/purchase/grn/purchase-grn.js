@@ -40,6 +40,8 @@ const purchase_grn_challan_1 = require("./purchase-grn-challan");
 const purchase_grn_unknown_supplier_1 = require("./purchase-grn-unknown-supplier");
 const purchase_unknown_supplier_1 = require("../common/purchase-unknown-supplier");
 const purchase_savepoint_1 = require("../common/purchase-savepoint");
+const purchase_invoice_count_1 = require("../invoice/purchase-invoice-count");
+const purchase_live_birds_1 = require("../common/purchase-live-birds");
 const purchase_grn_value_1 = require("./purchase-grn-value");
 const txn_date_service_1 = require("../../txn-date/txn-date.service");
 const txn_date_errors_1 = require("../../txn-date/txn-date.errors");
@@ -63,6 +65,9 @@ class GrnLineDto {
     challanQty;
     receivedQty;
     damagedQty;
+    challanCount;
+    receivedCount;
+    damagedCount;
     damageReasonId;
     freeQty;
     excessQty;
@@ -127,6 +132,27 @@ __decorate([
     (0, class_validator_1.Min)(0),
     __metadata("design:type", Number)
 ], GrnLineDto.prototype, "damagedQty", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'Meat shop step 3: birds sent, from the slip. Read only for an item ticked Count with weight (needed to Post, with challanQty = the slip kg); such a line is valued on challanQty × rate, its short is road loss.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Object)
+], GrnLineDto.prototype, "challanCount", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'Birds that arrived alive. Defaults to challanCount − damagedCount.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Object)
+], GrnLineDto.prototype, "receivedCount", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ type: Number, nullable: true, description: 'Birds that arrived dead (their kg = damagedQty); Post writes them off.' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(0),
+    __metadata("design:type", Object)
+], GrnLineDto.prototype, "damagedCount", void 0);
 __decorate([
     (0, swagger_1.ApiPropertyOptional)(),
     (0, class_validator_1.IsOptional)(),
@@ -575,6 +601,11 @@ let PurchaseGrnService = class PurchaseGrnService {
                 problems.push({ field: `lines.${i}.uomId`, code: purchase_errors_1.PUR.UNIT_NOT_FOUND, message: `Line ${l.lineNo}: unit not found for the item` });
             if ((0, purchase_doc_helpers_1.D)(l.receivedQty).plus((0, purchase_doc_helpers_1.D)(l.damagedQty)).plus((0, purchase_doc_helpers_1.D)(l.freeQty)).isZero())
                 problems.push({ field: `lines.${i}.receivedQty`, code: purchase_errors_1.PUR.QTY_INVALID, message: `Line ${l.lineNo}: nothing received` });
+            if (u?.item_count_with_weight) {
+                for (const x of (0, purchase_invoice_count_1.judgeCountLine)(this.countLineOf(l, u), 'WARN').issues.filter((c) => c.code === purchase_invoice_count_1.LIVE_COUNT.INVALID)) {
+                    problems.push({ field: `lines.${i}.${x.field}`, code: x.code, message: (0, purchase_invoice_count_1.countIssueMessage)(l.lineNo, u.item_name ?? '', x), params: { ...x.params, item: u.item_name ?? '' } });
+                }
+            }
         });
         if (problems.length)
             return { problems, warnings, sup, units, excessOf: [], settings: null, priceAtGrn: false, calc: null, issues: [], checks: new Map(), underPlaceholder: false };
@@ -672,7 +703,7 @@ let PurchaseGrnService = class PurchaseGrnService {
         const chg = await this.loadCharges(db, dto.charges ?? []);
         const calc = (0, purchase_calc_1.calcPurchase)({
             interState: false, roundOffStep: 0, charges: chg,
-            lines: dto.lines.map((l) => ({ key: String(l.lineNo), billedQty: (0, purchase_doc_helpers_1.D)(l.receivedQty).plus((0, purchase_doc_helpers_1.D)(l.damagedQty)), damagedQty: l.damagedQty ?? 0,
+            lines: dto.lines.map((l, i) => ({ key: String(l.lineNo), billedQty: this.valuedQty(l, units.get(l.uomId), excessOf[i]), countItem: units.get(l.uomId).item_count_with_weight, damagedQty: l.damagedQty ?? 0,
                 receivedQty: l.receivedQty, freeQty: l.freeQty ?? 0, rate: l.rate, gstPct: 0, toBaseFactor: units.get(l.uomId).iuc_to_base_factor, weight: l.weight ?? 0 })),
         });
         const facts = dto.lines.map((l, i) => {
@@ -681,13 +712,67 @@ let PurchaseGrnService = class PurchaseGrnService {
                 : [{ bucket: 'SALEABLE', qty: (0, purchase_doc_helpers_1.D)(l.receivedQty).plus((0, purchase_doc_helpers_1.D)(l.freeQty)), mfgDate: null, expiryDate: null, serialNo: null },
                     { bucket: 'DAMAGED', qty: (0, purchase_doc_helpers_1.D)(l.damagedQty), mfgDate: null, expiryDate: null, serialNo: null }].filter((r) => r.qty.greaterThan(0));
             return { index: i, lineNo: l.lineNo, itemId: l.itemId, itemName: units.get(l.uomId)?.item_name ?? null,
-                challan: (0, purchase_doc_helpers_1.D)(l.challanQty ?? (0, purchase_doc_helpers_1.D)(l.receivedQty).plus((0, purchase_doc_helpers_1.D)(l.damagedQty))), received: (0, purchase_doc_helpers_1.D)(l.receivedQty), damaged: (0, purchase_doc_helpers_1.D)(l.damagedQty), free: (0, purchase_doc_helpers_1.D)(l.freeQty),
+                challan: this.challanOf(l, units.get(l.uomId)), received: (0, purchase_doc_helpers_1.D)(l.receivedQty), damaged: (0, purchase_doc_helpers_1.D)(l.damagedQty), free: (0, purchase_doc_helpers_1.D)(l.freeQty),
+                count: this.countShown(l, units.get(l.uomId), excessOf[i]),
                 damageReasonId: l.damageReasonId ?? null, excess: excessOf[i], excessAction: l.excessAction ?? null, rows,
                 rate: (0, purchase_doc_helpers_1.D)(l.rate), mrp: (0, purchase_grn_checks_1.lowestMrp)(l.mrp, (l.allocs ?? []).map((a) => a.mrp)) };
         });
         const { issues, checks } = await this.judge(db, h.companyId, h.branchId, h.docDate, settings, facts);
-        issues.push(...(0, purchase_grn_value_1.grnValueIssues)(dto.lines.map((l, i) => ({ index: i, lineNo: l.lineNo, received: l.receivedQty, damaged: l.damagedQty, rate: l.rate })), calc.lines.reduce((s, x) => s.plus(x.netGross), purchase_doc_helpers_1.ZERO), calc.offbillCharges));
+        issues.push(...(0, purchase_grn_value_1.grnValueIssues)(dto.lines.map((l, i) => ({ index: i, lineNo: l.lineNo, received: l.receivedQty, damaged: l.damagedQty, rate: l.rate, charged: this.valuedQty(l, units.get(l.uomId), excessOf[i]) })), calc.lines.reduce((s, x) => s.plus(x.netGross), purchase_doc_helpers_1.ZERO), calc.offbillCharges));
+        const kgCheck = await (0, purchase_live_birds_1.kgPerBirdCheck)(db, h.companyId, h.branchId, dto.lines.some((l) => units.get(l.uomId).item_count_with_weight));
+        issues.unshift(...dto.lines.flatMap((l, i) => {
+            const u = units.get(l.uomId);
+            return u.item_count_with_weight ? this.countIssues(this.countLineOf(l, u, excessOf[i]), this.challanOf(l, u), (0, purchase_doc_helpers_1.D)(l.receivedQty).plus((0, purchase_doc_helpers_1.D)(l.damagedQty)).plus(this.keptFree(l, excessOf[i])), kgCheck, i, l.lineNo, u.item_name ?? '') : [];
+        }));
         return { problems, warnings, sup, units, excessOf, settings, priceAtGrn, calc, issues, checks, underPlaceholder };
+    }
+    challanOf(l, u) {
+        return (0, purchase_doc_helpers_1.D)(l.challanQty ?? (u.item_count_with_weight ? 0 : (0, purchase_doc_helpers_1.D)(l.receivedQty).plus((0, purchase_doc_helpers_1.D)(l.damagedQty))));
+    }
+    keptFree(l, excess) {
+        return l.excessAction === 'KEEP_FREE' ? excess ?? purchase_doc_helpers_1.ZERO : purchase_doc_helpers_1.ZERO;
+    }
+    valuedQty(l, u, excess) {
+        return u.item_count_with_weight ? client_1.Prisma.Decimal.max(this.challanOf(l, u).minus(this.keptFree(l, excess)), 0) : (0, purchase_doc_helpers_1.D)(l.receivedQty).plus((0, purchase_doc_helpers_1.D)(l.damagedQty));
+    }
+    countLineOf(l, u, excess = purchase_doc_helpers_1.ZERO) {
+        const short = client_1.Prisma.Decimal.max(this.challanOf(l, u).minus(this.keptFree(l, excess)).minus((0, purchase_doc_helpers_1.D)(l.receivedQty)).minus((0, purchase_doc_helpers_1.D)(l.damagedQty)), 0);
+        return { billed: this.challanOf(l, u), damaged: (0, purchase_doc_helpers_1.D)(l.damagedQty), short, toBaseFactor: u.iuc_to_base_factor,
+            billedCount: l.challanCount, receivedCount: l.receivedCount, damagedCount: l.damagedCount, minKg: u.item_count_min_kg, maxKg: u.item_count_max_kg, lossPct: u.item_shortage_pct };
+    }
+    countShown(l, u, excess) {
+        return u.item_count_with_weight ? (0, purchase_invoice_count_1.countView)(this.countLineOf(l, u, excess)) : null;
+    }
+    countIssues(c, sent, arrived, kgCheck, index, lineNo, item) {
+        const out = (0, purchase_live_birds_1.countNotes)((0, purchase_invoice_count_1.judgeCountLine)(c, kgCheck), index, lineNo, item, 'challanCount');
+        if (sent.greaterThan(0) && !arrived.greaterThan(sent))
+            return out;
+        const params = { sent: sent.toString(), arrived: arrived.toString(), item };
+        return [...out.filter((x) => x.code !== purchase_invoice_count_1.LIVE_COUNT.KG_PER_COUNT), { code: purchase_invoice_count_1.LIVE_COUNT.SENT_KG, level: 'REFUSE', lineNo, field: `lines.${index}.challanQty`, needsRight: null, params,
+                message: `Line ${lineNo}, ${item}: ${sent.isZero() ? 'enter the kg sent (the slip) in Challan.' : `${params.arrived} came, but only ${params.sent} was sent. Check Challan, Received and Dmg.`}` }];
+    }
+    async storedCountItems(db, lines, draft) {
+        const ids = [...new Set(lines.filter((l) => draft || l.griChallanCount !== null).map((l) => l.griItemId))];
+        const saved = lines.filter((l) => l.griChallanCount !== null).map((l) => l.griItemId);
+        return new Map(ids.length ? (await db.$queryRaw `
+      SELECT item_id, item_name_en AS name, item_count_min_kg AS min_kg, item_count_max_kg AS max_kg, item_shortage_pct AS loss
+        FROM inventory.item_master WHERE item_id = ANY(${ids}::uuid[]) AND (item_count_with_weight OR item_id = ANY(${saved}::uuid[]))`).map((r) => [r.item_id, r]) : []);
+    }
+    storedKeptFree(l) { return l.griExcessAction === 'KEEP_FREE' ? l.griExcessQty : purchase_doc_helpers_1.ZERO; }
+    storedCountLine(l, it) {
+        return { billed: l.griChallanQty, damaged: l.griDamagedQty,
+            short: client_1.Prisma.Decimal.max(l.griChallanQty.minus(this.storedKeptFree(l)).minus(l.griReceivedQty).minus(l.griDamagedQty), 0), toBaseFactor: l.griToBaseFactor,
+            billedCount: l.griChallanCount, receivedCount: l.griReceivedCount, damagedCount: l.griDamagedCount, minKg: it.min_kg, maxKg: it.max_kg, lossPct: it.loss };
+    }
+    storedCountShown(l, items, draft) {
+        const it = items.get(l.griItemId);
+        return it && (draft || l.griChallanCount !== null) ? (0, purchase_invoice_count_1.countView)(this.storedCountLine(l, it)) : null;
+    }
+    savedCounts(l, u) {
+        if (!u.item_count_with_weight || !l.challanCount)
+            return {};
+        const dead = l.damagedCount ?? 0;
+        return { griChallanCount: l.challanCount, griReceivedCount: l.receivedCount ?? l.challanCount - dead, griDamagedCount: dead };
     }
     async judge(db, companyId, branchId, docDate, settings, facts) {
         const tx = db;
@@ -717,18 +802,21 @@ let PurchaseGrnService = class PurchaseGrnService {
         const c = p.calc;
         const lines = dto.lines.map((l, i) => ({
             lineNo: l.lineNo, receivedQty: String(l.receivedQty), freeQty: String(l.freeQty ?? 0), excessQty: (p.excessOf[i] ?? purchase_doc_helpers_1.ZERO).toString(), excessAction: l.excessAction ?? null,
+            count: p.units.get(l.uomId) ? this.countShown(l, p.units.get(l.uomId), p.excessOf[i] ?? purchase_doc_helpers_1.ZERO) : null,
             value: c ? c.lines[i].netGross.toFixed(2) : null, offbillShare: c ? c.lines[i].offbillShare.toFixed(2) : null, check: p.checks.get(l.lineNo) ?? null,
         }));
         const charges = c ? c.charges.map((ch, i) => ({ chgId: dto.charges[i].chgId, amount: ch.amount.abs().toFixed(2), payees: ch.payees.map((x) => ({ partyId: x.partyId, amount: x.amount.abs().toFixed(2) })) })) : [];
         return (0, purchase_doc_helpers_1.jsonSafe)({
             header: { supplierName: p.sup?.sup_name ?? null, godownName: godown[0]?.gdl_name ?? null, poRefs, transport: dto.header.transport ? this.bandInput(dto.header.transport, dto.header, p.sup?.sup_name ?? null) : null },
             lines, charges,
-            totals: c ? this.totalsOf(dto.lines.map((l, i) => ({ factor: p.units.get(l.uomId)?.iuc_to_base_factor ?? (0, purchase_doc_helpers_1.D)(1), challan: (0, purchase_doc_helpers_1.D)(l.challanQty ?? (0, purchase_doc_helpers_1.D)(l.receivedQty).plus((0, purchase_doc_helpers_1.D)(l.damagedQty))),
-                received: (0, purchase_doc_helpers_1.D)(l.receivedQty), damaged: (0, purchase_doc_helpers_1.D)(l.damagedQty), free: (0, purchase_doc_helpers_1.D)(l.freeQty), value: c.lines[i].netGross })), c.offbillCharges) : null,
+            totals: c ? this.totalsOf(dto.lines.map((l, i) => ({ factor: p.units.get(l.uomId)?.iuc_to_base_factor ?? (0, purchase_doc_helpers_1.D)(1), challan: this.challanOf(l, p.units.get(l.uomId)),
+                received: (0, purchase_doc_helpers_1.D)(l.receivedQty), damaged: (0, purchase_doc_helpers_1.D)(l.damagedQty), free: (0, purchase_doc_helpers_1.D)(l.freeQty), value: c.lines[i].netGross, count: this.countShown(l, p.units.get(l.uomId), p.excessOf[i]) })), c.offbillCharges) : null,
             warnings: issues.filter((x) => x.level === 'WARN'), refusals: issues.filter((x) => x.level === 'REFUSE'),
         });
     }
     totalsOf(rows, offbill) {
+        let road = purchase_doc_helpers_1.ZERO, anyBirds = false;
+        const birds = { received: 0, dead: 0 };
         let rec = purchase_doc_helpers_1.ZERO, dmg = purchase_doc_helpers_1.ZERO, free = purchase_doc_helpers_1.ZERO, short = purchase_doc_helpers_1.ZERO, val = purchase_doc_helpers_1.ZERO, shortLines = 0;
         for (const r of rows) {
             rec = rec.plus(r.received.times(r.factor));
@@ -736,12 +824,19 @@ let PurchaseGrnService = class PurchaseGrnService {
             free = free.plus(r.free.times(r.factor));
             val = val.plus(r.value);
             const s = r.challan.minus(r.received).minus(r.damaged);
+            if (r.count) {
+                anyBirds = true;
+                birds.received += r.count.received ?? 0;
+                birds.dead += r.count.damaged ?? 0;
+                road = road.plus((0, purchase_doc_helpers_1.D)(r.count.roadLossKg));
+                continue;
+            }
             if (s.greaterThan(0)) {
                 short = short.plus(s.times(r.factor));
                 shortLines++;
             }
         }
-        return { lines: rows.length, receivedBase: rec.toString(), damagedBase: dmg.toString(), freeBase: free.toString(), shortBase: short.toString(), shortLines,
+        return { lines: rows.length, receivedBase: rec.toString(), damagedBase: dmg.toString(), freeBase: free.toString(), shortBase: short.toString(), shortLines, roadLossBase: road.toString(), birds: anyBirds ? birds : null,
             offbillCharges: offbill.abs().toFixed(2), provisionalValue: val.toFixed(2), total: val.plus(offbill.abs()).toFixed(2) };
     }
     async poRefsOf(db, ids, kind) {
@@ -878,7 +973,7 @@ let PurchaseGrnService = class PurchaseGrnService {
                         griItemId: l.itemId, griUomId: l.uomId, griBaseUomId: u.base_iuc_id, griToBaseFactor: u.iuc_to_base_factor, griHsnCode: u.item_hsn_code, griWeight: l.weight ?? null,
                         griSrcDocType: l.poItemId ? 'PURCHASE_ORDER' : null, griSrcDocId: l.poItemId ? await this.poIdOf(tx, l.poItemId) : null,
                         griSrcDocYear: l.poItemId ? (l.poItemAccYear ?? h.accYear) : null, griSrcItemId: l.poItemId ?? null,
-                        griChallanQty: (0, purchase_doc_helpers_1.D)(l.challanQty ?? (0, purchase_doc_helpers_1.D)(l.receivedQty).plus((0, purchase_doc_helpers_1.D)(l.damagedQty))), griReceivedQty: (0, purchase_doc_helpers_1.D)(l.receivedQty), griDamagedQty: (0, purchase_doc_helpers_1.D)(l.damagedQty),
+                        ...this.savedCounts(l, u), griChallanQty: this.challanOf(l, u), griReceivedQty: (0, purchase_doc_helpers_1.D)(l.receivedQty), griDamagedQty: (0, purchase_doc_helpers_1.D)(l.damagedQty),
                         griDamageReasonId: l.damageReasonId ?? null, griFreeQty: (0, purchase_doc_helpers_1.D)(l.freeQty), griExcessQty: excessOf[i], griExcessAction: l.excessAction ?? null,
                         griProvisionalRate: (0, purchase_doc_helpers_1.D)(l.rate), griOffbillShare: o.offbillShare, griValue: o.netGross, griMrp: l.mrp ?? null, griSellA: l.sellA ?? null,
                         griSellB: l.sellB ?? null, griSellC: l.sellC ?? null, griSellD: l.sellD ?? null,
@@ -979,6 +1074,7 @@ let PurchaseGrnService = class PurchaseGrnService {
           JOIN purchase.pur_grn_item gri ON gri.gri_id = a.pia_line_id AND gri.gri_acc_year = a.pia_acc_year AND NOT gri.gri_is_deleted
          WHERE a.pia_doc_type = ${DOC} AND a.pia_doc_id = ${g.grnId}::uuid AND a.pia_acc_year = ${g.grnAccYear}::bpchar AND NOT a.pia_is_deleted
            AND a.pia_lot_id IS NOT NULL AND a.pia_qty + a.pia_free_qty > 0
+           AND NOT (a.pia_bucket = 'DAMAGED' AND COALESCE(gri.gri_damaged_count, 0) > 0)   -- dead birds: this GRN's own write-off took them out
       ), own AS (
         SELECT DISTINCT r.lot_id FROM r JOIN stock.stock_lot l ON l.slt_id = r.lot_id
          WHERE l.slt_track_signature <> 'N' AND l.slt_inward_src_doc_id IN (SELECT svh_id FROM sh)
@@ -1109,7 +1205,18 @@ let PurchaseGrnService = class PurchaseGrnService {
         if (!amend && g.grnStatus !== 'DRAFT')
             (0, purchase_errors_1.purConflict)(`${g.grnRefno} is ${g.grnStatus} — only a draft can be posted.`, purchase_errors_1.PUR.NOT_DRAFT, 'grnId');
         const lines = await tx.purGrnItem.findMany({ where: { griGrnId: grnId, griAccYear: accYear, griIsDeleted: false }, orderBy: { griLineNo: 'asc' } });
-        const valueIssues = (0, purchase_grn_value_1.grnValueIssues)(lines.map((l, i) => ({ index: i, lineNo: l.griLineNo, received: l.griReceivedQty, damaged: l.griDamagedQty, rate: l.griProvisionalRate })), g.grnProvisionalValue, g.grnOffbillCharges);
+        const countItems = await this.storedCountItems(tx, lines, true);
+        if (countItems.size) {
+            const kgCheck = await (0, purchase_live_birds_1.kgPerBirdCheck)(tx, g.grnCompanyId, g.grnBranchId, true);
+            const refused = lines.flatMap((l, i) => {
+                const it = countItems.get(l.griItemId);
+                return it ? this.countIssues(this.storedCountLine(l, it), l.griChallanQty, l.griReceivedQty.plus(l.griDamagedQty).plus(this.storedKeptFree(l)), kgCheck, i, l.griLineNo, it.name) : [];
+            }).filter((x) => x.level === 'REFUSE');
+            if (refused.length)
+                (0, purchase_errors_1.purRefuseMany)(refused[0].message, refused.map((x) => ({ field: x.field, code: x.code, message: x.message, params: x.params })));
+        }
+        const valueIssues = (0, purchase_grn_value_1.grnValueIssues)(lines.map((l, i) => ({ index: i, lineNo: l.griLineNo, received: l.griReceivedQty, damaged: l.griDamagedQty, rate: l.griProvisionalRate,
+            charged: l.griChallanCount != null ? l.griChallanQty.minus(this.storedKeptFree(l)) : null })), g.grnProvisionalValue, g.grnOffbillCharges);
         if (valueIssues.length)
             (0, purchase_errors_1.purRefuseMany)(valueIssues[0].message, valueIssues.map((x) => ({ field: x.field, code: x.code, message: x.message, ...(x.params ? { params: x.params } : {}) })));
         let supplierId = g.grnSupplierId;
@@ -1140,7 +1247,7 @@ let PurchaseGrnService = class PurchaseGrnService {
         const shelf = await (0, purchase_doc_helpers_1.shelfLifeIssues)(tx, settings.shelfLifeMode, settings.minShelfLifePct, docDate, allocs.map((a) => { const l = byLine.get(a.piaLineId); return { lineNo: l.griLineNo, index: l.griLineNo - 1, itemId: l.griItemId, bucket: a.piaBucket, mfgDate: a.piaMfgDate, expiryDate: a.piaExpiryDate }; }));
         if (shelf.length && settings.shelfLifeMode === 'REFUSE' && !ov.override)
             (0, purchase_errors_1.purRefuseMany)(shelf[0].message, shelf);
-        const facts = await this.factsOfSaved(tx, g.grnCompanyId, g.grnBranchId, lines, allocs);
+        const facts = await this.factsOfSaved(tx, g.grnCompanyId, g.grnBranchId, lines, allocs, countItems, true);
         const { issues } = await this.judge(tx, g.grnCompanyId, g.grnBranchId, docDate, settings, facts);
         const serialShort = issues.filter((x) => x.code === 'PUR_SERIAL_COUNT');
         if (serialShort.length)
@@ -1165,10 +1272,19 @@ let PurchaseGrnService = class PurchaseGrnService {
                 sizeId: a.piaSizeId, colourId: a.piaColourId, model: a.piaModel,
                 supplierId, qty: a.piaQty, freeQty: a.piaFreeQty, costRate: cost(l) };
         }), actor, postedOn, { keepBatches: amend?.keepBatches });
+        const dead = [];
         for (let i = 0; i < allocs.length; i++) {
+            const a = allocs[i], l = byLine.get(a.piaLineId);
+            if (a.piaBucket === 'DAMAGED' && a.piaQty.greaterThan(0) && (l.griDamagedCount ?? 0) > 0) {
+                dead.push({ itemId: l.griItemId, uomId: l.griUomId, baseUomId: l.griBaseUomId, factor: l.griToBaseFactor, godownId: a.piaGodownId, lotId: perRow[i]?.lotId ?? null,
+                    batchNo: perRow[i]?.batchNo ?? a.piaBatchNo, mfgDate: a.piaMfgDate, expiryDate: a.piaExpiryDate, mrp: a.piaMrp, salePrice: a.piaSalePrice, serialNo: a.piaSerialNo,
+                    qty: a.piaQty, costRate: cost(l), count: l.griDamagedCount });
+            }
             if (perRow[i]?.sviId)
                 await tx.purItemAlloc.update({ where: { piaId_piaAccYear: { piaId: allocs[i].piaId, piaAccYear: accYear } }, data: { piaLotId: perRow[i].lotId, piaSviId: perRow[i].sviId, piaSviAccYear: accYear, piaBatchNo: perRow[i].batchNo } });
         }
+        await (0, purchase_live_birds_1.writeOffDeadBirds)(tx, this.stockPosting, { docType: DOC, docId: grnId, refno: g.grnRefno, revision: g.grnRevisionNo, usrRefno: g.grnChallanNo, docDate: g.grnDocDate, companyId: g.grnCompanyId, branchId: g.grnBranchId,
+            accYear, deviceId: g.grnDeviceId, sessionId: g.grnSessionId, godownId: g.grnGodownId, supplierId, label: `GRN ${g.grnRefno}` }, dead, actor, postedOn);
         const vt = await (0, purchase_doc_helpers_1.voucherTypeId)(tx, 'GRN');
         const charges = await tx.$queryRaw `
       SELECT cd_amount, cd_party_id, cd_ledger_code, cd_chg_name FROM public.txn_charge_detail WHERE cd_doc_type = ${DOC} AND cd_doc_id = ${grnId}::uuid AND cd_acc_year = ${accYear}::bpchar AND NOT cd_is_deleted`;
@@ -1196,6 +1312,8 @@ let PurchaseGrnService = class PurchaseGrnService {
                 refno: g.grnRefno, refSuffix: `C${++k}`, docDate: g.grnDocDate, narration: `${c.cd_chg_name} — ${g.grnRefno}`, actor });
         }
         for (const l of lines) {
+            if (l.griChallanCount !== null)
+                continue;
             const short = l.griChallanQty.minus(l.griReceivedQty).minus(l.griDamagedQty);
             if (!short.greaterThan(0))
                 continue;
@@ -1212,7 +1330,7 @@ let PurchaseGrnService = class PurchaseGrnService {
         const aboveMrp = issues.filter((x) => x.code === purchase_errors_1.PUR.RATE_ABOVE_MRP).map((x) => ({ field: x.field, code: x.code, message: x.message }));
         return [...shelf, ...aboveMrp, ...notes];
     }
-    async factsOfSaved(db, _companyId, _branchId, lines, allocs) {
+    async factsOfSaved(db, _companyId, _branchId, lines, allocs, countItems, draft) {
         const names = lines.length ? await db.$queryRaw `
       SELECT item_id, item_name_en AS name FROM inventory.item_master WHERE item_id = ANY(${[...new Set(lines.map((l) => l.griItemId))]}::uuid[])` : [];
         const nameOf = new Map(names.map((n) => [n.item_id, n.name]));
@@ -1220,6 +1338,7 @@ let PurchaseGrnService = class PurchaseGrnService {
             index: i, lineNo: l.griLineNo, itemId: l.griItemId, itemName: nameOf.get(l.griItemId) ?? null, challan: l.griChallanQty, received: l.griReceivedQty,
             damaged: l.griDamagedQty, free: l.griFreeQty, damageReasonId: l.griDamageReasonId, excess: l.griExcessQty ?? purchase_doc_helpers_1.ZERO, excessAction: l.griExcessAction,
             rows: allocs.filter((a) => a.piaLineId === l.griId).map((a) => ({ bucket: a.piaBucket, qty: a.piaQty.plus(a.piaFreeQty), mfgDate: a.piaMfgDate, expiryDate: a.piaExpiryDate, serialNo: a.piaSerialNo })),
+            count: this.storedCountShown(l, countItems, draft),
             rate: l.griProvisionalRate, mrp: (0, purchase_grn_checks_1.lowestMrp)(l.griMrp, allocs.filter((a) => a.piaLineId === l.griId).map((a) => a.piaMrp)),
         }));
     }
@@ -1271,7 +1390,9 @@ let PurchaseGrnService = class PurchaseGrnService {
         }
         const band = await this.transportBand.read({ docType: 'GRN', docId: grnId, accYear });
         const settings = await (0, purchase_settings_1.loadPurchaseSettings)(this.prisma, header.grnCompanyId, header.grnBranchId);
-        const facts = await this.factsOfSaved(this.prisma, header.grnCompanyId, header.grnBranchId, lines, allocs);
+        const draft = header.grnStatus === 'DRAFT';
+        const countItems = await this.storedCountItems(this.prisma, lines, draft);
+        const facts = await this.factsOfSaved(this.prisma, header.grnCompanyId, header.grnBranchId, lines, allocs, countItems, draft);
         const { checks } = await this.judge(this.prisma, header.grnCompanyId, header.grnBranchId, (0, purchase_doc_helpers_1.isoDate)(header.grnDocDate), settings, facts);
         const amendBlock = header.grnStatus === 'POSTED' ? await this.amendBlockOf(this.prisma, header) : null;
         return (0, purchase_doc_helpers_1.jsonSafe)({
@@ -1286,10 +1407,11 @@ let PurchaseGrnService = class PurchaseGrnService {
                     distanceKm: band.distanceKm ?? null, remarks: band.remarks ?? null } : null },
             lines: lines.map((l) => ({ ...l, ...names.get(l.griUomId), poRefno: l.griSrcDocId ? poRef.get(l.griSrcDocId) ?? null : null,
                 damageReasonName: l.griDamageReasonId ? reasonName.get(l.griDamageReasonId) ?? null : null,
-                billed: billedBy.has(l.griId), billRefno: billedBy.get(l.griId) ?? null, check: checks.get(l.griLineNo) ?? null,
+                billed: billedBy.has(l.griId), billRefno: billedBy.get(l.griId) ?? null, count: this.storedCountShown(l, countItems, draft), check: checks.get(l.griLineNo) ?? null,
                 allocs: allocs.filter((a) => a.piaLineId === l.griId) })),
             charges: charges.map((c) => ({ ...c, amount: c.amount.toFixed(2) })),
-            totals: this.totalsOf(lines.map((l) => ({ factor: l.griToBaseFactor, challan: l.griChallanQty, received: l.griReceivedQty, damaged: l.griDamagedQty, free: l.griFreeQty, value: l.griValue })), header.grnOffbillCharges ?? purchase_doc_helpers_1.ZERO),
+            totals: this.totalsOf(lines.map((l) => ({ factor: l.griToBaseFactor, challan: l.griChallanQty, received: l.griReceivedQty, damaged: l.griDamagedQty, free: l.griFreeQty, value: l.griValue,
+                count: this.storedCountShown(l, countItems, draft) })), header.grnOffbillCharges ?? purchase_doc_helpers_1.ZERO),
         });
     }
     async cancel(dto) {

@@ -29,15 +29,17 @@ export interface PromotionApplied {
     couponId?: string | null;
     remarks?: string | null;
 }
-export interface PromotionCapReport {
+export interface PromotionCheckOptions {
+    prior?: {
+        applied: PromotionApplied[];
+        custId: string | null;
+    };
+    isWalkIn?: boolean;
+    lock?: boolean;
+}
+export interface PromotionIssue {
+    code: 'SALES_PROMO_NOT_LIVE' | 'SALES_PROMO_LIMIT';
     schemeId: string;
-    uses: number;
-    custUses: number;
-    given: number;
-    maxUses: number;
-    maxPerCust: number;
-    budget: number;
-    usesExceeded: boolean;
-    custUsesExceeded: boolean;
-    budgetExceeded: boolean;
+    name: string;
+    reason: string;
 }

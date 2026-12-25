@@ -25306,3 +25306,11 @@ error: bind message supplies 1 parameters, but prepared statement "" requires 0
 2026-12-25T05:23:06.125Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011
 2026-12-25T05:24:14.943Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011
 2026-12-25T05:37:27.408Z ERROR [NestApplication] Error: listen EADDRINUSE: address already in use 0.0.0.0:3011
+2026-12-25T11:21:37.408Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-25T11:21:39.515Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-25T11:21:43.914Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-25T11:21:46.787Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-25T11:21:48.443Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-25T11:21:51.850Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-25T11:22:03.068Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS
+2026-12-25T11:22:11.508Z ERROR [HttpError] 503 POST /api/v1/ai-report/ask/rerun code=AIR_NOT_SET_UP platform=desktop build=- version=1.0.0 device=01a2309b-c952-7517-ad68-91950a8bace2 company=019c8ea6-19e9-78a8-b15f-749e1cde7292 user=VKPOS

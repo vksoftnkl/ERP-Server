@@ -112,6 +112,50 @@ describe('rows follow the slope of the text', () => {
     expect(r.header.total.value).toBe(18900);
   });
   it('PDF text is left as it is', () => expect(pageRows(plain, 1).straighten).toEqual({ slope: 0, slopeChange: 0, lean: 0, fan: 0 }));
+  it('a photo of a sheet that is not flat (25-12, a real bill): its rows slope differently top, middle and foot, band by band', () => {
+    // one steady change of slope cannot follow a curl (that reading found no line at all)
+    const foot: [number, Cell[]][] = Array.from({ length: 16 }, (_, i) => [440 + i * 22, [['We', 30], ['declare', 50], ['that', 95], ['this', 120], ['invoice', 145], ['shows', 185], ['the', 220],
+      ['actual', 240], ['price', 275], ['of', 305], ['the', 320], ['goods', 340], ['described', 375], ['and', 425], ['that', 450], ['all', 475], ['particulars', 495], ['are', 555]]]);
+    const flatTop = page([...top, head,
+      ...Array.from({ length: 12 }, (_, i) => item(120 + i * 18, String(i + 1), [['Green', 55], ['Tea', 85], ['500', 105], ['g', 125]], '090240', '5', '6', 'NOS', '100.00', '600.00')),
+      ...tail(345, '7,200.00', '180.00', '0.00', '7,560.00'), ...foot]);
+    const curled: BrPage = { ...flatTop, source: 'OCR', words: flatTop.words.map((w) => {
+      const cx = w.x + w.w / 2, cy = w.y + w.h / 2, u = (cy - 400) / 400, s = -0.1 * u * u;   // level across the middle, curling at top and foot
+      return { ...w, y: cy + s * (cx - 300) - w.h / 2, c: 95 };
+    }) };
+    const r = parseBill([curled]);
+    expect(r.lines.map((l) => [l.slPrinted, l.cells.name?.value, l.cells.qty?.value, l.cells.rate?.value, l.cells.amount?.value])).toEqual(Array.from({ length: 12 }, (_, i) => [i + 1, 'Green Tea 500 g', 6, 100, 600]));
+    expect([r.header.billNo.value, r.header.total.value]).toEqual(['DA-77', 7560]);
+  });
+});
+
+describe('a head printed over two rows, quantities with their unit, charges as lines (25-12, real photo bills)', () => {
+  const twoRowHead: [number, Cell[]][] = [
+    [100, [['Sl', 30], ['Description', 55], ['of', 115], ['Goods', 130], ['HSN/SAC', 230], ['Quantity', 300], ['Rate', 370], ['Rate', 440], ['per', 480], ['Amount', 525]]],
+    [111, [['No.', 30], ['(Incl.', 360], ['of', 390], ['Tax)', 402]]],
+  ];
+  const bill = page([...top, ...twoRowHead,
+    [130, [['1', 30], ['Green', 55], ['Tea', 85], ['500', 105], ['g', 125], ['090240', 230], ['6NOS', 310], ['105.00', 365], ['100.00', 440], ['NOS', 480], ['600.00', 525]]],
+    [146, [['2', 30], ['Brown', 55], ['Bread', 85], ['090240', 230], ['10', 305], ['PKT.', 320], ['42.53', 370], ['40.50', 445], ['PKT', 480], ['405.00', 525]]],
+    [170, [['Packing', 55], ['&', 95], ['Forwarding', 105], ['Charges', 160], ['(GST)', 200], ['50.00', 530]]],   // as the real bill prints it
+    ...tail(200, '1,055.00', '26.38', '0.24', '1,108.00')]);
+  const r = parseBill([bill], { buyerGstin: US });
+  it('the head\'s second row ("No.", "(Incl. of Tax)") is no line, and the rate is the plain Rate, not the one incl. of tax', () => {
+    expect(r.lines.map((l) => [l.cells.name?.value, l.cells.qty?.value, l.cells.unit?.value, l.cells.rate?.value, l.cells.amount?.value])).toEqual([
+      ['Green Tea 500 g', 6, 'NOS', 100, 600], ['Brown Bread', 10, 'PKT', 40.5, 405], ['Packing & Forwarding Charges (GST)', null, null, null, 50]]);
+  });
+  it('the lines add up to the taxable value with the charge line', () => {
+    expect(r.checks.map((c) => c.code)).not.toContain(BR.LINES_TOTAL);
+  });
+  it('a quantity glued to its unit is split only for a unit word', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { unitWord, splitQtyUnit } = require('../bill-read.table') as typeof import('../bill-read.table');
+    expect(['NOS’', 'NO.', 'Nos.', 'NOS),', 'kgs', 'BOXES', 'X', 'NOSE'].map(unitWord)).toEqual(['NOS', 'NO', 'NOS', 'NOS', 'KGS', 'BOXES', null, null]);
+    const tok = (t: string, x: number) => ({ t, x0: x, x1: x + t.length * 5, cy: 0, h: 8, c: 90, page: 1, box: { x, y: 0, w: t.length * 5, h: 8 } });
+    const split = (...words: string[]) => { const l = { page: 1, rows: [], toks: { qty: words.map((w, i) => tok(w, i * 40)) } as Record<string, ReturnType<typeof tok>[]> }; splitQtyUnit(l as never); return [l.toks.qty.map((t) => t.t).join(' '), (l.toks.unit ?? []).map((t) => t.t).join(' ')]; };
+    expect([split('25NOS'), split('15', 'NOS’'), split('3', 'NO:', 'S/'), split('1NO.'), split('12', 'KGX'), split('2.5KG')]).toEqual([
+      ['25', 'NOS'], ['15', 'NOS'], ['3', 'NOS'], ['1', 'NO'], ['12 KGX', ''], ['2.5', 'KG']]);
+  });
 });
 
 describe('names on two lines', () => {

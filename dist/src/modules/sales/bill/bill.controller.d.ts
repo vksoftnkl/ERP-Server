@@ -24,6 +24,10 @@ export declare class BillController {
     private ok;
     save(dto: SaveBillDto): Promise<BillSuccessResponse<BillPayload>>;
     validate(dto: ValidateBillDto): Promise<BillSuccessResponse<Record<string, unknown>>>;
+    pointsPreview(dto: ValidateBillDto): Promise<BillSuccessResponse<{
+        enabled: boolean;
+        points: number;
+    }>>;
     workOutCharges(dto: BillAutoChargesDto): Promise<BillSuccessResponse<AutoChargesAnswer>>;
     post(dto: PostBillDto): Promise<BillSuccessResponse<BillPayload>>;
     cancel(dto: CancelBillDto): Promise<BillSuccessResponse<Record<string, unknown>>>;

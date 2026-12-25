@@ -14,6 +14,7 @@ const app_settings_module_1 = require("../../settings/appSettings/app-settings.m
 const charge_carry_service_1 = require("./charge-carry.service");
 const dc_fulfilment_service_1 = require("./dc-fulfilment.service");
 const gst_gateway_service_1 = require("./gst-gateway.service");
+const loyalty_expiry_scheduler_1 = require("./loyalty-expiry.scheduler");
 const loyalty_ledger_service_1 = require("./loyalty-ledger.service");
 const promotion_usage_service_1 = require("./promotion-usage.service");
 const sales_context_service_1 = require("./sales-context.service");
@@ -39,7 +40,7 @@ exports.SalesPostingModule = SalesPostingModule;
 exports.SalesPostingModule = SalesPostingModule = __decorate([
     (0, common_1.Module)({
         imports: [posting_module_1.CommonPostingModule, stock_posting_module_1.StockPostingModule, app_settings_module_1.AppSettingsModule],
-        providers: SERVICES,
+        providers: [...SERVICES, loyalty_expiry_scheduler_1.LoyaltyExpiryScheduler],
         exports: [...SERVICES, posting_module_1.CommonPostingModule, stock_posting_module_1.StockPostingModule],
     })
 ], SalesPostingModule);

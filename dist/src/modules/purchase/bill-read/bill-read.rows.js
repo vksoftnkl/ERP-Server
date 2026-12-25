@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.rowText = exports.BR_POOR_SHARE = exports.BR_ROW_WORDS = exports.BR_SLOPE_WORDS = void 0;
+exports.rowText = exports.BR_POOR_SHARE = exports.BR_BAND_WORDS = exports.BR_ROW_WORDS = exports.BR_SLOPE_WORDS = void 0;
 exports.pageRows = pageRows;
 exports.unionBox = unionBox;
 const bill_read_text_1 = require("./bill-read.text");
@@ -67,6 +67,53 @@ function rowSlope(pts, width, height, medH) {
         return { slope: 0, slopeChange: 0 };
     return { slope: best.s, slopeChange: best.d };
 }
+function bunching(values, bin) {
+    let total = 0;
+    for (let off = 0; off < 1; off += 0.5) {
+        const n = new Map();
+        for (const v of values) {
+            const k = floor(v / bin + off);
+            n.set(k, (n.get(k) ?? 0) + 1);
+        }
+        for (const c of n.values())
+            total += c * c;
+    }
+    return total;
+}
+exports.BR_BAND_WORDS = 40;
+function bandSlopes(pts, width, medH) {
+    if (pts.length < 3 * exports.BR_BAND_WORDS)
+        return null;
+    const X0 = width / 2, bin = Math.max(medH * 0.5, 1e-6);
+    const down = [...pts].sort((a, b) => a.cy - b.cy);
+    const n = Math.max(3, Math.min(6, Math.floor(down.length / (1.5 * exports.BR_BAND_WORDS))));
+    const size = Math.floor(down.length / n);
+    const bands = Array.from({ length: n }, (_, k) => down.slice(k * size, k === n - 1 ? down.length : (k + 1) * size)).map((band) => {
+        const lines = { main: Float64Array.from(band, (p) => p.cy), along: new Float64Array(band.length), across: Float64Array.from(band, (p) => p.cx - X0) };
+        let best = { s: 0, v: sharpness(lines, 0, 0, bin) };
+        for (const v of range(-0.12, 0.12, 0.004)) {
+            const sc = sharpness(lines, v, 0, bin);
+            if (sc > best.v)
+                best = { s: v, v: sc };
+        }
+        const s0 = best.s;
+        for (const v of range(s0 - 0.004, s0 + 0.004, 0.001)) {
+            const sc = sharpness(lines, v, 0, bin);
+            if (sc > best.v)
+                best = { s: v, v: sc };
+        }
+        return { y: (0, bill_read_text_1.brMedian)(band.map((p) => p.cy)), s: best.s };
+    });
+    return (cy) => {
+        if (cy <= bands[0].y)
+            return bands[0].s;
+        const k = bands.findIndex((b) => b.y >= cy);
+        if (k < 0)
+            return bands[bands.length - 1].s;
+        const a = bands[k - 1], b = bands[k];
+        return a.s + ((b.s - a.s) * (cy - a.y)) / Math.max(b.y - a.y, 1e-6);
+    };
+}
 function columnLean(edges, width, height, charW, slope) {
     const X0 = width / 2, Y0 = height / 2, bin = Math.max(charW * 0.5, 1e-6);
     const lines = { main: Float64Array.from(edges, (p) => p.x), along: Float64Array.from(edges, (p) => (p.x - X0) / X0), across: Float64Array.from(edges, (p) => p.y - Y0) };
@@ -109,10 +156,21 @@ function pageRows(page, pageNo) {
     let st = { slope: 0, slopeChange: 0, lean: 0, fan: 0 };
     const sure = words.filter((w) => w.c >= 30);
     const basis = slopeWords(sure.length >= 20 ? sure : words);
+    let slopeAt = null;
     if (page.source === 'OCR' && basis.length >= 8) {
-        const r = rowSlope(basis.map((w) => ({ cx: w.x + w.w / 2, cy: w.y + w.h / 2 })), width, height, medH);
+        const pts = basis.map((w) => ({ cx: w.x + w.w / 2, cy: w.y + w.h / 2 }));
+        const r = rowSlope(pts, width, height, medH);
         const X0 = width / 2, Y0 = height / 2;
-        const cyOf = (w) => { const cy = w.y + w.h / 2; return cy - (r.slope + (r.slopeChange * (cy - Y0)) / Y0) * (w.x + w.w / 2 - X0); };
+        slopeAt = (cy) => r.slope + (r.slopeChange * (cy - Y0)) / Y0;
+        const banded = bandSlopes(pts, width, medH);
+        if (banded) {
+            const bin = Math.max(medH * 0.5, 1e-6), steady = slopeAt;
+            const sharp = (at) => bunching(Float64Array.from(pts, (p) => p.cy - at(p.cy) * (p.cx - X0)), bin);
+            if (sharp(banded) > sharp(steady) * 1.05)
+                slopeAt = banded;
+        }
+        const at = slopeAt;
+        const cyOf = (w) => { const cy = w.y + w.h / 2; return cy - at(cy) * (w.x + w.w / 2 - X0); };
         const edges = basis.flatMap((w) => { const y = cyOf(w); return [{ x: w.x, y }, { x: w.x + w.w, y }]; });
         const c = columnLean(edges, width, height, charW, r.slope);
         st = { slope: r.slope, slopeChange: r.slopeChange, lean: c.lean, fan: c.fan };
@@ -120,7 +178,7 @@ function pageRows(page, pageNo) {
     const X0 = width / 2, Y0 = height / 2;
     const toks = words.map((w) => {
         const rawCy = w.y + w.h / 2;
-        const cy = rawCy - (st.slope + (st.slopeChange * (rawCy - Y0)) / Y0) * (w.x + w.w / 2 - X0);
+        const cy = rawCy - (slopeAt ? slopeAt(rawCy) : st.slope + (st.slopeChange * (rawCy - Y0)) / Y0) * (w.x + w.w / 2 - X0);
         const fx = (x) => x - (st.lean + (st.fan * (x - X0)) / X0) * (cy - Y0);
         return { t: w.t, c: w.c, page: pageNo, box: { x: w.x, y: w.y, w: w.w, h: w.h }, x0: fx(w.x), x1: fx(w.x + w.w), cy, h: w.h };
     });

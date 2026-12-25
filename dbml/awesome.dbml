@@ -6910,6 +6910,9 @@ below minimum.']
   umCanRetender Boolean [not null, default: false, note: 'May change how a POSTED bill was paid. Separate from umCanAmend: the
 sale is not being edited, only the tender — but it moves money between
 ledgers, so it is grantable on its own.']
+  umCanReadBill Boolean [not null, default: false, note: 'May use Read bill on Purchase Entry (menu 24 alone holds the READ_BILL verb): fill the
+entry from a supplier\'s PDF or picture. Ticked by the admin, implied by no other right.
+A user_menus save is a FULL REPLACE: a client that does not send it revokes it.']
   umVisibility Boolean [not null, default: true]
   umIsFavourite Boolean [not null, default: false]
   umIsPinned Boolean [not null, default: false]
@@ -7135,6 +7138,81 @@ Table pur_supplier_item {
   psiModifiedBy String
 
   Note: 'Supplier–item map (id = uuid v5 company+supplier+item). Last rate / bills are derived from posted bill lines.'
+}
+
+Table pur_bill_layout {
+  pblId String [pk]
+  pblCompanyId String [not null]
+  pblSupplierId String [not null]
+  pblKind String [not null, note: 'PDF | SCAN']
+  pblVersion Int [not null, default: 1]
+  pblLayout Json [not null, note: 'The Layout object of purchase/bill-read/parse']
+  pblIsActive Boolean [not null, default: true]
+  pblIsDeleted Boolean [not null, default: false]
+  pblSyncDate DateTime
+  pblCreatedOn DateTime [default: `now()`, not null]
+  pblCreatedBy String [not null]
+  pblModifiedOn DateTime
+  pblModifiedBy String
+
+  Note: 'Read bill (Purchase Entry OCR, 20261223130000_purchase_bill_read): the layout taught once
+for a supplier\'s bill, menu 318. ONE row per company + supplier + kind: pblId = uuid v5 over
+`company|supplier|kind` (the PurSupplierItem way), a save is an upsert with pblVersion + 1.
+DB-only: ck_pbl_kind (PDF | SCAN), ck_pbl_version, ck_pbl_layout (a json object),
+fk_pbl_supplier, the partial indexes ix_pbl_supplier and ix_sync_pending_pur_bill_layout.'
+}
+
+Table pur_supplier_item_name {
+  psnId String [pk]
+  psnCompanyId String [not null]
+  psnSupplierId String [not null]
+  psnNameNorm String [not null]
+  psnNamePrinted String [not null]
+  psnItemId String [not null]
+  psnUomId String
+  psnTimesUsed Int [not null, default: 1]
+  psnLastUsedOn DateTime
+  psnIsDeleted Boolean [not null, default: false]
+  psnSyncDate DateTime
+  psnCreatedOn DateTime [default: `now()`, not null]
+  psnCreatedBy String [not null]
+  psnModifiedOn DateTime
+  psnModifiedBy String
+
+  Note: 'Read bill: the name a supplier prints for our item, learned when a read bill is posted.
+ONE row per company + supplier + psnNameNorm: psnId = uuid v5 over
+`company|supplier|name_norm`. DB-only: ck_psn_name_norm, ck_psn_times_used, fk_psn_supplier,
+fk_psn_item, fk_psn_uom (item_unit_conversion), the partial indexes ix_psn_supplier,
+ix_psn_item and ix_sync_pending_pur_supplier_item_name.'
+}
+
+Table pur_bill_read_log {
+  pbrId String [pk]
+  pbrCompanyId String [not null]
+  pbrBranchId String [not null]
+  pbrSupplierId String
+  pbrFileSha256 String
+  pbrSource String [not null, note: 'PDF_TEXT | OCR | MIXED']
+  pbrPages Int [not null, default: 1]
+  pbrLayoutId String
+  pbrPiId String
+  pbrPiAccYear String
+  pbrFieldsFilled Int [not null, default: 0]
+  pbrCellsCorrected Int [not null, default: 0]
+  pbrCorrections Json
+  pbrUserId String
+  pbrIsDeleted Boolean [not null, default: false]
+  pbrSyncDate DateTime
+  pbrCreatedOn DateTime [default: `now()`, not null]
+  pbrCreatedBy String [not null]
+  pbrModifiedOn DateTime
+  pbrModifiedBy String
+
+  Note: 'Read bill: one row per posted Purchase Entry that was read from a file (written on post
+only). uuid v7 key, no UNIQUE, no foreign keys. DB-only: ck_pbr_source (PDF_TEXT | OCR |
+MIXED), ck_pbr_file_sha256 (64 lower-case hex), ck_pbr_counts, ck_pbr_pi (id and year both
+set or both NULL), ck_pbr_corrections (a json array), the partial indexes ix_pbr_layout,
+ix_pbr_pi, ix_pbr_file and ix_sync_pending_pur_bill_read_log.'
 }
 
 Table pur_agent {
@@ -7373,6 +7451,9 @@ Table pur_grn_item {
   griChallanQty Decimal [not null, default: 0]
   griReceivedQty Decimal [not null, default: 0]
   griDamagedQty Decimal [not null, default: 0]
+  griChallanCount Int
+  griReceivedCount Int
+  griDamagedCount Int
   griDamageReasonId String
   griFreeQty Decimal [not null, default: 0]
   griExcessQty Decimal [not null, default: 0]
@@ -7559,6 +7640,9 @@ Table pur_invoice_item {
   piiSrcQty Decimal [note: 'Source line qty snapshot at save (PO poi_qty · GRN received + damaged); null = direct line.']
   piiSrcRate Decimal [note: 'Source line rate snapshot at save (PO poi_rate · GRN its PO rate, else provisional); null = direct line.']
   piiPriceRows Json [note: 'The item card price rows the bill shows for this line (bought unit + the units that follow): Rule, R.Off, cost, every level\'s price / wot / profit, MRP, MIN. NULL = a line saved before 20261221140000 (the Sell A–D path).']
+  piiBilledCount Int [note: 'Live birds (item ticked Count with weight): birds billed / arrived alive / arrived dead. All three or none; short = billed − received − damaged. CHECK (DB-only): ck_pii_count.']
+  piiReceivedCount Int
+  piiDamagedCount Int
   purInvoice pur_invoice [not null]
 
   indexes {

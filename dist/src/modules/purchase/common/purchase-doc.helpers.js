@@ -34,6 +34,7 @@ const client_1 = require("@prisma/client");
 const txn_status_log_helper_1 = require("../../../common/txn-status-log/txn-status-log.helper");
 Object.defineProperty(exports, "TxnStatusDocType", { enumerable: true, get: function () { return txn_status_log_helper_1.TxnStatusDocType; } });
 Object.defineProperty(exports, "TxnStatusEvent", { enumerable: true, get: function () { return txn_status_log_helper_1.TxnStatusEvent; } });
+const stock_adjustment_rules_1 = require("../../stocks/stock-adjustment/stock-adjustment.rules");
 const stock_voucher_source_1 = require("../../stocks/posting/stock-voucher.source");
 const stock_voucher_numbering_helper_1 = require("../../stocks/stock-voucher/stock-voucher-numbering.helper");
 const stock_voucher_batch_numbering_helper_1 = require("../../stocks/stock-voucher/stock-voucher-batch-numbering.helper");
@@ -115,7 +116,8 @@ async function loadUnits(tx, uomIds) {
     const rows = ids.length
         ? await tx.$queryRaw `
         SELECT iuc.iuc_id, iuc.iuc_item_id, iuc.iuc_to_base_factor, COALESCE(base.iuc_id, iuc.iuc_id) AS base_iuc_id,
-               im.item_default_tax_id, im.item_hsn_code, im.item_name_en AS item_name
+               im.item_default_tax_id, im.item_hsn_code, im.item_name_en AS item_name,
+               im.item_count_with_weight, im.item_count_min_kg, im.item_count_max_kg, im.item_shortage_pct
           FROM inventory.item_unit_conversion iuc
           JOIN inventory.item_master im ON im.item_id = iuc.iuc_item_id
           LEFT JOIN LATERAL (SELECT b.iuc_id FROM inventory.item_unit_conversion b
@@ -276,10 +278,12 @@ async function writeTextileDetails(tx, a, rows, numbered) {
 }
 async function cancelShadowStock(tx, stockPosting, docType, docId, accYear, companyId, branchId, rules, actor, reason) {
     const shadows = await tx.$queryRaw `
-    SELECT svh_id FROM stock.stock_voucher WHERE svh_link_src_module = ${exports.SRC_MODULE} AND svh_link_src_doc_type = ${docType}
-       AND svh_link_src_doc_id = ${docId}::uuid AND svh_acc_year = ${accYear}::bpchar AND svh_status = 'POSTED' AND NOT svh_is_deleted`;
+    SELECT svh_id, svh_voucher_type FROM stock.stock_voucher WHERE svh_link_src_module = ${exports.SRC_MODULE} AND svh_link_src_doc_type = ${docType}
+       AND svh_link_src_doc_id = ${docId}::uuid AND svh_acc_year = ${accYear}::bpchar AND svh_status = 'POSTED' AND NOT svh_is_deleted
+     ORDER BY (svh_voucher_type = 'DAMAGE') DESC, svh_id`;
     for (const s of shadows) {
-        await stockPosting.cancel(tx, new stock_voucher_source_1.StockVoucherSource({ svhId: s.svh_id, accYear, companyId, branchId, rules }), { actor, reason, cancelledOn: new Date() });
+        await stockPosting.cancel(tx, new stock_voucher_source_1.StockVoucherSource({ svhId: s.svh_id, accYear, companyId, branchId,
+            rules: s.svh_voucher_type === 'DAMAGE' ? stock_adjustment_rules_1.STOCK_ADJUSTMENT_RULES.DAMAGE : rules }), { actor, reason, cancelledOn: new Date() });
     }
 }
 async function raiseBillRow(tx, a) {

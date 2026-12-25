@@ -12,6 +12,7 @@ exports.LIVE_COUNT = {
     KG_PER_COUNT: 'PUR_COUNT_KG_OUTSIDE',
     ROAD_LOSS: 'PUR_COUNT_ROAD_LOSS',
     MISSING: 'PUR_COUNT_MISSING',
+    SENT_KG: 'PUR_COUNT_SENT_KG',
     REASON_MISSING: 'PUR_COUNT_REASON_MISSING',
 };
 const whole = (n) => Number.isInteger(n) && n >= 0;
@@ -59,14 +60,14 @@ function countView(l) {
 function countIssueMessage(lineNo, item, i) {
     const p = i.params, at = `Line ${lineNo}, ${item}`;
     switch (i.code) {
-        case exports.LIVE_COUNT.REQUIRED: return `${at}: enter the number of birds billed.`;
-        case exports.LIVE_COUNT.INVALID: return `${at}: ${p.received} birds received + ${p.dead} dead is more than the ${p.billed} billed.`;
+        case exports.LIVE_COUNT.REQUIRED: return `${at}: enter the number of birds.`;
+        case exports.LIVE_COUNT.INVALID: return `${at}: ${p.received} birds received + ${p.dead} dead is more than the ${p.billed} birds sent.`;
         case exports.LIVE_COUNT.DEAD_MISMATCH:
             return i.field === 'damagedQty' ? `${at}: dead birds are entered but no kg in Dmg. Enter the dead kg.` : `${at}: kg is entered in Dmg but no dead birds. Enter the number of dead birds.`;
         case exports.LIVE_COUNT.KG_PER_COUNT:
             return `${at}: ${p.kg} kg a bird. The item allows ${p.limits}. Check the birds and the kg.`;
         case exports.LIVE_COUNT.ROAD_LOSS: return `${at}: road loss ${p.kg} kg is ${p.pct} %, more than the ${p.allowed} % allowed.`;
-        default: return `${at}: ${p.count} missing (billed, but neither received nor dead).`;
+        default: return `${at}: ${p.count} missing (neither received nor dead).`;
     }
 }
 //# sourceMappingURL=purchase-invoice-count.js.map

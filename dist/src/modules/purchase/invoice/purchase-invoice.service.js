@@ -44,6 +44,7 @@ const purchase_invoice_checks_1 = require("./purchase-invoice-checks");
 const purchase_invoice_cost_1 = require("./purchase-invoice-cost");
 const purchase_invoice_msp_1 = require("./purchase-invoice-msp");
 const purchase_invoice_count_1 = require("./purchase-invoice-count");
+const purchase_live_birds_1 = require("../common/purchase-live-birds");
 const stock_adjustment_rules_1 = require("../../stocks/stock-adjustment/stock-adjustment.rules");
 const purchase_invoice_extras_1 = require("./purchase-invoice-extras");
 const audit_log_service_1 = require("../../audit-log/audit-log.service");
@@ -386,12 +387,12 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             out.push({ code: 'PUR_RCM_NOT_SUPPORTED', level: 'REFUSE', lineNo: null, field: 'header.supplierId', needsRight: null,
                 message: `${p.supplier.sup_name} is a reverse-charge party — phase 1 posts no reverse-charge GST. Enter it through Expense Voucher (RCM).` });
         }
-        const kgCheck = await this.kgPerBirdCheck(tx, h.companyId, h.branchId, dto.lines.some((l) => this.isCountLine(l, p.items.get(l.uomId))));
+        const kgCheck = await (0, purchase_live_birds_1.kgPerBirdCheck)(tx, h.companyId, h.branchId, dto.lines.some((l) => this.isCountLine(l, p.items.get(l.uomId))));
         dto.lines.forEach((l, i) => {
             const it = p.items.get(l.uomId);
             if (!this.isCountLine(l, it))
                 return;
-            out.push(...this.countNotes((0, purchase_invoice_count_1.judgeCountLine)(this.countLineOf(l, it, p.calc.lines[i].shortQty), kgCheck), i, l.lineNo, it.item_name ?? ''));
+            out.push(...(0, purchase_live_birds_1.countNotes)((0, purchase_invoice_count_1.judgeCountLine)(this.countLineOf(l, it, p.calc.lines[i].shortQty), kgCheck), i, l.lineNo, it.item_name ?? ''));
         });
         const judged = await (0, purchase_invoice_checks_1.checkLines)(tx, { companyId: h.companyId, branchId: h.branchId, docDate: h.docDate.slice(0, 10), piId: h.piId ?? null, tolerancePct: settings.rateTolerancePct }, this.factsFromDto(dto, p));
         out.push(...judged.issues);
@@ -405,28 +406,16 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             billedCount: l.billedCount, receivedCount: l.receivedCount, damagedCount: l.damagedCount,
             minKg: it.item_count_min_kg, maxKg: it.item_count_max_kg, lossPct: it.item_shortage_pct };
     }
-    countNotes(r, index, lineNo, itemName) {
-        return r.issues.map((x) => ({ code: x.code, level: x.level, lineNo, field: `lines.${index}.${x.field}`, needsRight: null,
-            message: (0, purchase_invoice_count_1.countIssueMessage)(lineNo, itemName, x), params: { ...x.params, item: itemName } }));
-    }
-    async kgPerBirdCheck(tx, companyId, branchId, needed) {
-        if (!needed)
-            return 'WARN';
-        const [row] = await tx.$queryRaw `
-      SELECT out_effective_value AS value FROM public.fn_app_settings_effective(${companyId}::uuid, ${branchId}::uuid, NULL::uuid, NULL::uuid)
-       WHERE out_asd_key = 'meatshop.kg_per_bird_check'`;
-        return (row?.value ?? '').trim().toUpperCase() === 'REFUSE' ? 'REFUSE' : 'WARN';
-    }
     async storedCountRefusals(tx, pi, lines) {
         const items = await this.countItemsOf(tx, lines);
         if (!items.size)
             return [];
-        const kgCheck = await this.kgPerBirdCheck(tx, pi.piCompanyId, pi.piBranchId, true);
+        const kgCheck = await (0, purchase_live_birds_1.kgPerBirdCheck)(tx, pi.piCompanyId, pi.piBranchId, true);
         return lines.flatMap((l) => {
             const it = items.get(l.piiItemId);
             if (!it || l.piiSrcDocType === 'GRN')
                 return [];
-            return this.countNotes((0, purchase_invoice_count_1.judgeCountLine)(this.storedCountLine(l, it), kgCheck), l.piiLineNo - 1, l.piiLineNo, it.name);
+            return (0, purchase_live_birds_1.countNotes)((0, purchase_invoice_count_1.judgeCountLine)(this.storedCountLine(l, it), kgCheck), l.piiLineNo - 1, l.piiLineNo, it.name);
         }).filter((x) => x.level === 'REFUSE');
     }
     async countItemsOf(db, lines, saved = false) {
@@ -1132,6 +1121,8 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
                 return say(purchase_errors_1.PUR.GRN_MISMATCH, `${g.grn_refno} is another supplier's GRN`);
             if (g.grn_company_id !== h.companyId || g.grn_branch_id !== h.branchId)
                 return say(purchase_errors_1.PUR.GRN_MISMATCH, `${g.grn_refno} was received at another branch — bill it there`);
+            if (g.gri_challan_count !== null)
+                return say(purchase_errors_1.PUR.GRN_LIVE_BIRDS, `${g.grn_refno} line ${g.gri_line_no} is live birds received by number and weight. It can't be billed from the GRN yet`);
             if (g.billed_in)
                 return say(purchase_errors_1.PUR.GRN_LINE_BILLED, `${g.grn_refno} line ${g.gri_line_no} is already billed in ${g.billed_in}`);
             if (l.itemId !== g.gri_item_id || l.uomId !== g.gri_uom_id)
@@ -1159,7 +1150,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
     async grnFacts(db, griIds, exceptPiId) {
         return db.$queryRaw `
       SELECT gri.gri_id, gri.gri_acc_year, gri.gri_line_no, gri.gri_item_id, gri.gri_uom_id,
-             gri.gri_received_qty, gri.gri_damaged_qty, gri.gri_free_qty, gri.gri_challan_qty, gri.gri_to_base_factor, gri.gri_value, gri.gri_offbill_share, gri.gri_provisional_rate,
+             gri.gri_received_qty, gri.gri_damaged_qty, gri.gri_free_qty, gri.gri_challan_qty, gri.gri_challan_count, gri.gri_to_base_factor, gri.gri_value, gri.gri_offbill_share, gri.gri_provisional_rate,
              g.grn_id, g.grn_refno, g.grn_doc_date, g.grn_status, g.grn_company_id, g.grn_branch_id, g.grn_supplier_id,
              (SELECT p.pi_refno FROM purchase.pur_invoice_item x
                 JOIN purchase.pur_invoice p ON p.pi_id = x.pii_pi_id AND p.pi_acc_year = x.pii_acc_year
@@ -1500,48 +1491,14 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             allowsToBranch: false, postShape: 'SIMPLE', auditScreenName: 'Purchase', statusDocType: txn_status_log_helper_1.TxnStatusDocType.PURCHASE_BILL,
         };
     }
-    async writeOffDeadBirds(tx, pi, dead, lineById, actor, postedOn) {
-        const accYear = pi.piAccYear;
-        const [reason] = await tx.$queryRaw `
-      SELECT srm_id FROM stock.stock_reason_master
-       WHERE srm_code = 'DEAD' AND srm_is_active AND NOT srm_is_deleted AND (srm_company_id IS NULL OR srm_company_id = ${pi.piCompanyId}::uuid)
-       ORDER BY srm_company_id NULLS LAST LIMIT 1`;
-        if (!reason)
-            (0, purchase_errors_1.purRefuse)('The stock reason DEAD (Dead birds) is missing or switched off. Switch it on in Stock Reasons, then post again.', purchase_invoice_count_1.LIVE_COUNT.REASON_MISSING, 'lines');
-        const slno = await (0, stock_voucher_numbering_helper_1.nextStockVoucherSlno)(tx, { companyId: pi.piCompanyId, branchId: pi.piBranchId, accYear, voucherType: 'DAMAGE', deviceId: pi.piDeviceId });
-        const totalQty = dead.reduce((s, a) => s.plus(a.piaQty), ZERO);
-        const [hdr] = await tx.$queryRaw `
-      INSERT INTO stock.stock_voucher (
-        svh_company_id, svh_branch_id, svh_acc_year, svh_device_id, svh_session_id,
-        svh_voucher_type, svh_slno, svh_refno, svh_usr_refno, svh_doc_date, svh_doc_datetime,
-        svh_from_godown_id, svh_reason_id,
-        svh_link_src_module, svh_link_src_doc_type, svh_link_src_doc_id, svh_link_src_acc_year,
-        svh_line_count, svh_total_qty, svh_status, svh_rate_source, svh_remarks, svh_created_on, svh_created_by)
-      VALUES (${pi.piCompanyId}::uuid, ${pi.piBranchId}::uuid, ${accYear}::bpchar, ${pi.piDeviceId}::uuid, ${pi.piSessionId}::uuid,
-        'DAMAGE', ${slno}::bigint, ${`${DOC_TYPE}/${pi.piRefno}/r${pi.piRevisionNo}/DEAD`}, ${pi.piSupplierInvNo}, ${isoDate(pi.piDocDate)}::date, ${postedOn},
-        ${pi.piGodownId}::uuid, ${reason.srm_id}::uuid,
-        ${SRC_MODULE}, ${DOC_TYPE}, ${pi.piId}::uuid, ${accYear}::bpchar,
-        ${dead.length}::int, ${totalQty}::numeric, 'DRAFT', 'AVG_COST', ${`Dead birds on purchase ${pi.piRefno}`}, ${postedOn}, ${actor})
-      RETURNING svh_id`;
-        const values = dead.map((a, k) => {
+    writeOffDead(tx, pi, dead, lineById, actor, postedOn) {
+        return (0, purchase_live_birds_1.writeOffDeadBirds)(tx, this.stockPosting, { docType: DOC_TYPE, docId: pi.piId, refno: pi.piRefno, revision: pi.piRevisionNo, usrRefno: pi.piSupplierInvNo, docDate: pi.piDocDate, companyId: pi.piCompanyId, branchId: pi.piBranchId,
+            accYear: pi.piAccYear, deviceId: pi.piDeviceId, sessionId: pi.piSessionId, godownId: pi.piGodownId, supplierId: pi.piSupplierId, label: `purchase ${pi.piRefno}` }, dead.map((a) => {
             const l = lineById.get(a.piaLineId);
-            return client_1.Prisma.sql `(
-        ${hdr.svh_id}::uuid, ${pi.piCompanyId}::uuid, ${pi.piBranchId}::uuid, ${accYear}::bpchar, ${k + 1}::int, 1,
-        ${l.piiItemId}::uuid, ${l.piiUomId}::uuid, ${l.piiBaseUomId}::uuid, ${l.piiToBaseFactor}::numeric,
-        ${a.piaGodownId}::uuid, ${a.piaLotId}::uuid, 'DAMAGED', ${a.piaBatchNo}, ${a.piaMfgDate}::date, ${a.piaExpiryDate}::date,
-        ${a.piaMrp}::numeric, ${a.piaSalePrice}::numeric, ${a.piaSerialNo}, ${pi.piSupplierId}::uuid,
-        ${a.piaQty}::numeric, ${a.piaQty.times(l.piiToBaseFactor)}::numeric, ${l.piiLandedCostWot}::numeric, ${l.piiLandedCostWot}::numeric,
-        ${reason.srm_id}::uuid, -1, ${`${l.piiDamagedCount} dead on purchase ${pi.piRefno}`}, ${postedOn}, ${actor})`;
-        });
-        await tx.$executeRaw `
-      INSERT INTO stock.stock_voucher_item (
-        svi_voucher_id, svi_company_id, svi_branch_id, svi_acc_year, svi_line_no, svi_split_no,
-        svi_item_id, svi_uom_id, svi_base_uom_id, svi_to_base_factor,
-        svi_godown_id, svi_lot_id, svi_bucket, svi_batch_no, svi_mfg_date, svi_expiry_date,
-        svi_mrp, svi_sale_price, svi_serial_no, svi_supplier_id,
-        svi_qty, svi_base_qty, svi_cost_rate, svi_cost_rate_wot,
-        svi_reason_id, svi_direction, svi_remarks, svi_created_on, svi_created_by) VALUES ${client_1.Prisma.join(values)}`;
-        await this.stockPosting.post(tx, new stock_voucher_source_1.StockVoucherSource({ svhId: hdr.svh_id, accYear, companyId: pi.piCompanyId, branchId: pi.piBranchId, rules: stock_adjustment_rules_1.STOCK_ADJUSTMENT_RULES.DAMAGE }), { actor, postedOn });
+            return { itemId: l.piiItemId, uomId: l.piiUomId, baseUomId: l.piiBaseUomId, factor: l.piiToBaseFactor, godownId: a.piaGodownId, lotId: a.piaLotId, batchNo: a.piaBatchNo,
+                mfgDate: a.piaMfgDate, expiryDate: a.piaExpiryDate, mrp: a.piaMrp, salePrice: a.piaSalePrice, serialNo: a.piaSerialNo, qty: a.piaQty,
+                costRate: l.piiLandedCostWot, count: l.piiDamagedCount };
+        }), actor, postedOn);
     }
     async postInTx(tx, piId, accYear, actor, opts = { override: false, reason: null }) {
         const notes = [];
@@ -1647,7 +1604,7 @@ let PurchaseInvoiceService = class PurchaseInvoiceService {
             }
             const dead = stockAllocs.filter((a) => a.piaBucket === 'DAMAGED' && a.piaQty.greaterThan(0) && (lineById.get(a.piaLineId).piiDamagedCount ?? 0) > 0);
             if (dead.length)
-                await this.writeOffDeadBirds(tx, pi, dead, lineById, actor, postedOn);
+                await this.writeOffDead(tx, pi, dead, lineById, actor, postedOn);
         }
         let grniDr = ZERO, variance = ZERO;
         const grnOf = new Map();

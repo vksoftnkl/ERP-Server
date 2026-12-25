@@ -59,13 +59,13 @@ function judgeGrnLines(facts, shelf, shelfMode, tracked) {
         const name = f.itemName ? ` ${f.itemName}` : '';
         const chips = [];
         const short = f.challan.minus(f.received).minus(f.damaged);
-        if (short.greaterThan(0)) {
+        if (short.greaterThan(0) && !f.count) {
             chips.push({ code: 'SHORT', text: `SHORT ${short.toString()}` });
             issues.push({ code: 'PUR_SHORT_VS_CHALLAN', level: 'WARN', lineNo: f.lineNo, field: `lines.${f.index}.receivedQty`, needsRight: null,
                 message: `Line ${f.lineNo}${name}: the challan says ${f.challan.toString()}, ${f.received.plus(f.damaged).toString()} arrived — ${short.toString()} short goes to the shortage register.` });
         }
-        const noReason = f.damaged.greaterThan(0) && !f.damageReasonId;
-        if (f.damaged.greaterThan(0))
+        const noReason = f.damaged.greaterThan(0) && !f.damageReasonId && !f.count;
+        if (f.damaged.greaterThan(0) && !f.count)
             chips.push({ code: 'DAMAGED', text: `${f.damaged.toString()} DAMAGED` });
         if (noReason) {
             issues.push({ code: 'PUR_GRN_DAMAGE_NO_REASON', level: 'WARN', lineNo: f.lineNo, field: `lines.${f.index}.damageReasonId`, needsRight: null,
@@ -101,7 +101,7 @@ function judgeGrnLines(facts, shelf, shelfMode, tracked) {
         if (!chips.some((c) => c.code !== 'SERIALS') && (!serials || (0, purchase_doc_helpers_1.D)(serials.have).equals((0, purchase_doc_helpers_1.D)(serials.need))))
             chips.unshift({ code: 'OK', text: 'OK' });
         checks.set(f.lineNo, {
-            shortQty: (short.isNegative() ? purchase_doc_helpers_1.ZERO : short).toString(), damagedQty: f.damaged.toString(), damageReasonMissing: noReason,
+            shortQty: (short.isNegative() || f.count ? purchase_doc_helpers_1.ZERO : short).toString(), damagedQty: f.damaged.toString(), damageReasonMissing: noReason,
             excessQty: f.excess.toString(), excessAction: f.excessAction, shelfLifePct: sl?.pct ?? null, minShelfLifePct: sl?.min ?? null,
             serials, chips,
         });

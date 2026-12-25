@@ -1223,6 +1223,18 @@ let LoyaltyLedgerService = LoyaltyLedgerService_1 = class LoyaltyLedgerService {
     async expiryRun(companyId, accYear, on = today(), createdBy = 'SYSTEM') {
         const runId = deterministicUuid(`${companyId}|${on}`);
         return this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw `
+        SELECT m.lmb_id
+          FROM sales.loyalty_member m
+         WHERE m.lmb_comp_id = ${companyId}::uuid
+           AND EXISTS (
+                 SELECT 1 FROM sales.loyalty_ledger l
+                  WHERE l.lld_member_id   = m.lmb_id
+                    AND l.lld_is_deleted  = false
+                    AND l.lld_lot_balance > 0
+                    AND l.lld_expires_on  < ${on}::date)
+         ORDER BY m.lmb_id
+           FOR UPDATE`;
             const lapsed = await tx.$queryRaw `
         SELECT lld_id, lld_acc_year, lld_comp_id, lld_branch_id, lld_member_id, lld_cust_id,
                lld_txn_type, lld_points, lld_lot_balance, lld_lot_id, lld_lot_acc_year,
@@ -1239,6 +1251,8 @@ let LoyaltyLedgerService = LoyaltyLedgerService_1 = class LoyaltyLedgerService {
             if (lapsed.length === 0) {
                 return 0;
             }
+            const doc = { docId: runId, accYear, docType: 'EXPIRY_RUN' };
+            const used = (await this.maxRowNos(tx, doc)).get('EXPIRE') ?? 0;
             const rows = lapsed.map((lot, i) => ({
                 compId: lot.lld_comp_id,
                 branchId: lot.lld_branch_id,
@@ -1247,7 +1261,7 @@ let LoyaltyLedgerService = LoyaltyLedgerService_1 = class LoyaltyLedgerService {
                 custId: lot.lld_cust_id,
                 lscId: lot.lld_lsc_id,
                 txnType: 'EXPIRE',
-                rowNo: i + 1,
+                rowNo: used + i + 1,
                 points: -Number(lot.lld_lot_balance ?? 0),
                 txnDate: on,
                 lotId: lot.lld_id,
@@ -1261,7 +1275,7 @@ let LoyaltyLedgerService = LoyaltyLedgerService_1 = class LoyaltyLedgerService {
             }));
             await this.writeLedgerRows(tx, rows);
             return rows.length;
-        });
+        }, { timeout: 120_000 });
     }
     async couponExpiryRun(companyId, accYear, on = today(), createdBy = 'SYSTEM') {
         const runId = deterministicUuid(`${companyId}|coupon|${on}`);

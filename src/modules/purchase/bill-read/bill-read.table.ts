@@ -135,14 +135,21 @@ export function stopKind(row: BrRow, fuzzy: boolean): BrStop | null {
 export interface BrCol { meaning: BrMeaning; x0: number; x1: number; head: string | null; pct: boolean; /** named by its heading (false = by what it holds) */ byHead: boolean }
 export interface BrBodyRow { row: BrRow; cells: BrTok[][] }
 
-const JUNK = /^[|_—–\-.:,'‘’"~=*°·•]+$/;
+const JUNK = /^[|_—–\-.:,'‘’"~=*°·•{}[\]()\\/!]+$/;   // a ruled line or a box edge read as a speck
 export const UNIT_WORDS = new Set(['PCS', 'PC', 'NOS', 'NO', 'PKT', 'PKTS', 'PAC', 'PACK', 'KG', 'KGS', 'G', 'GM', 'GMS', 'GRM', 'L', 'LTR', 'LTRS', 'LIT', 'ML', 'BOX', 'BOXES', 'BAG', 'BAGS', 'DOZ', 'DZ', 'DZN',
   'BTL', 'BOTTLE', 'CASE', 'CS', 'CASES', 'JAR', 'TIN', 'EA', 'EACH', 'BDL', 'BUNDLE', 'ROLL', 'SET', 'PAIR', 'MTR', 'M', 'UNT', 'UNIT', 'CTN', 'CAR', 'CARTON', 'STRIP', 'TUBE', 'CAN', 'PKG', 'POUCH', 'SACHET', 'QTL', 'TON', 'MT']);
 const GST_RATES = new Set([0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40]);
 export const isGstRate = (n: number): boolean => GST_RATES.has(n);
 
 const cellText = (toks: BrTok[]): string => toks.map((t) => t.t).join(' ');
-const hasNumber = (toks: BrTok[]): boolean => { if (!toks.length) return false; const r = readNumber(toks.map((t) => t.t)); return r.value !== null || r.alts.length > 0; };
+/** A figure's words without a unit word printed with it ("25NOS", "1 Nos.", "8,983.05 Nos"): what the arithmetic reads. */
+function stripUnit(toks: BrTok[]): BrTok[] {
+  if (!toks.length) return toks;
+  const out = toks.map((t) => { const g = /^(\d[\d.,]*)([A-Za-z].*)$/.exec(t.t); return g && unitWord(g[2]) ? { ...t, t: g[1] } : t; });
+  for (let k = 1; k < out.length; k++) if (/\d/.test(out[k - 1].t) && unitWord(out.slice(k).map((t) => t.t).join(''))) return out.slice(0, k);
+  return out;
+}
+const hasNumber = (toks: BrTok[]): boolean => { if (!toks.length) return false; const r = readNumber(stripUnit(toks).map((t) => t.t)); return r.value !== null || r.alts.length > 0; };
 const overlap = (a0: number, a1: number, b0: number, b1: number): number => Math.min(a1, b1) - Math.max(a0, b0);
 
 interface Seg { x0: number; x1: number; toks: BrTok[] }
@@ -261,7 +268,7 @@ export function lineAdds(qty: number, rate: number, amount: number, discPct: num
   return false;
 }
 
-const numbersOf = (toks: BrTok[]): number[] => { const r = readNumber(toks.map((t) => t.t)); return r.value !== null ? [r.value] : r.alts.map((a) => a.value); };
+const numbersOf = (toks: BrTok[]): number[] => { const r = readNumber(stripUnit(toks).map((t) => t.t)); return r.value !== null ? [r.value] : r.alts.map((a) => a.value); };
 
 /**
  * How many rows satisfy qty x rate = amount, for every choice of one column from each list (a lost decimal point counts when
@@ -431,6 +438,8 @@ export function assembleLines(cols: BrCol[], rows: BrBodyRow[], pr: BrPageRows, 
     // an item row: two figures, or (a scan that lost some) one figure with another filled column, or three filled columns beside the name
     const beside = r.cells.filter((c, i) => c.length && !nameCols.has(i)).length;
     if (figures >= 2 || (amount && figureCols.length <= 2) || (figures >= 1 && beside >= 2) || beside >= 3) return ocr && conf < 30 ? 'SKIP' : 'ITEM';
+    // a charge printed as a line, a name and its amount only ("Packing & Forwarding Charges  50.00"): an item line of its own
+    if (amount && figures === 1 && iName >= 0 && r.cells[iName].filter((t) => /[A-Za-z]{2}/.test(t.t)).length >= 2 && r.cells[iAmount].some((t) => /\d[.,]\d{2}$/.test(t.t))) return ocr && conf < 40 ? 'SKIP' : 'ITEM';
     if (ocr && conf < 40) return 'SKIP';                                   // a ruled line read as letters
     const nameToks = (iName >= 0 ? r.cells[iName].length : 0) + (iCode >= 0 ? r.cells[iCode].length : 0) + (iSl >= 0 ? r.cells[iSl].length : 0);
     return nameToks > 0 && nameToks >= toks.length - 1 ? 'NAME' : 'SKIP';
@@ -472,6 +481,33 @@ export function assembleLines(cols: BrCol[], rows: BrBodyRow[], pr: BrPageRows, 
   });
 }
 
+/** A unit word as a photo reads it: "NOS’", "NO.", "Nos.", "NOS),", "NO: S/" → NOS / NO; null when it is no unit. */
+export function unitWord(text: string): string | null {
+  const w = text.toUpperCase().replace(/[^A-Z]/g, '');
+  return w && UNIT_WORDS.has(w) ? w : null;
+}
+
+/**
+ * A quantity printed with its unit in the Qty column ("25NOS", "1NO.", "15 NOS’"): the figure is the quantity and the word goes to
+ * the unit (when the line has none of its own). Only a known unit word is split off; anything else stays as read.
+ */
+export function splitQtyUnit(line: BrRawLine): boolean {
+  const q = line.toks.qty;
+  if (!q?.length) return false;
+  const at = q.findIndex((t) => /^\d/.test(t.t));
+  if (at < 0) return false;
+  const t = q[at];
+  const glued = /^(\d+(?:[.,]\d+)?)([A-Za-z].*)$/.exec(t.t);
+  let qty: BrTok[], unit: BrTok[];
+  if (glued && unitWord(glued[2])) { qty = [...q.slice(0, at), { ...t, t: glued[1] }]; unit = [{ ...t, t: unitWord(glued[2])! }, ...q.slice(at + 1)]; }
+  else if (at < q.length - 1 && unitWord(q.slice(at + 1).map((u) => u.t).join(''))) { qty = q.slice(0, at + 1); unit = q.slice(at + 1); }
+  else return false;
+  unit = [{ ...unit[0], t: unitWord(unit.map((u) => u.t).join('')) ?? unit[0].t }];   // the unit word as the list has it
+  line.toks.qty = qty;
+  if (!line.toks.unit?.length) line.toks.unit = unit;
+  return true;
+}
+
 // ── one page ─────────────────────────────────────────────────────────────
 export interface BrPageTable { page: number; headIndex: number; cols: BrCol[]; lines: BrRawLine[]; stop: BrStop | null; stopIndex: number; bodyRows: BrRow[]; headRow: BrRow | null }
 
@@ -485,17 +521,57 @@ function bodyOf(pr: BrPageRows, from: number): { body: BrRow[]; stop: BrStop | n
   return { body: pr.rows.slice(from), stop: null, stopIndex: pr.rows.length };
 }
 
+const INCL_TAX = /incl|inclusive|tax/i;
+/** Words a head's second printed row is made of ("Sl / No.", "Rate / (Incl. of Tax)", "Description of / Goods and Services"). */
+const HEAD_MORE = new Set(['no', 'nos', 'of', 'incl', 'inclusive', 'including', 'excl', 'exclusive', 'tax', 'taxes', 'goods', 'and', 'services', 'service', 'value', 'rs', 'inr',
+  'rupees', 'per', 'unit', 'units', 'amount', 'amt', 'rate', 'qty', 'gst', 'percent', 'pct', 'code', 'paise', 'ps', 'mrp', 'price', 'details', 'name', 'description', 'hsn', 'sac', 'hsnsac', 'disc']);
+
+/**
+ * The head printed over two rows: the row(s) right under it that hold no figure and are made of head words join the head (their
+ * words go to the column they stand under) and are never an item line. Then, of two Rate columns, the one "incl. of tax" is not
+ * the rate (a bill with only such a column keeps it as its rate).
+ */
+export function headMore(pr: BrPageRows, head: { index: number; cols: BrHeadCol[] }): { next: number; cols: BrHeadCol[] } {
+  const cols = head.cols.map((c) => ({ ...c }));
+  let next = head.index + 1, lastY = pr.rows[head.index].y;
+  for (let k = 0; k < 3 && next < pr.rows.length; k++) {
+    const row = pr.rows[next];
+    const toks = row.toks.filter((t) => !JUNK.test(t.t));
+    if (row.y - lastY > Math.max(pr.medH, row.h) * 2.4) break;
+    if (!toks.length) { next++; continue; }                                    // a ruled line read as a speck
+    const keys = toks.map((t) => brKey(t.t)).filter((key) => key !== '');
+    if (toks.some((t) => /\d/.test(t.t)) || !keys.some((key) => HEAD_MORE.has(key) || HEADING_OF.has(key)) || stopKind(row, pr.source === 'OCR')) break;
+    for (const t of toks) {
+      const c = cols.map((col) => ({ col, o: overlap(t.x0, t.x1, col.x0, col.x1) })).filter((x) => x.o > 0).sort((a, b) => b.o - a.o)[0]?.col;
+      if (c) c.text += ` ${t.t}`;
+    }
+    lastY = row.y;
+    next++;
+  }
+  const rates = cols.filter((c) => c.meaning === 'rate');
+  for (const c of rates) {
+    if (!INCL_TAX.test(c.text)) continue;
+    if (rates.some((r) => r !== c && !INCL_TAX.test(r.text))) c.meaning = 'other';
+    else if (cols.some((o) => o.meaning === null && o.x0 > c.x1)) c.meaning = null;   // a Rate beside it whose heading was misread: the arithmetic tells
+  }
+  return { next, cols };
+}
+
 /** The table of a page by the general reading. `carry` = the columns of the page before, for a page that repeats no head. */
 export function* readPageTable(pr: BrPageRows, carry: BrCol[] | null): Generator<void, BrPageTable | null> {
-  const head = findHead(pr);
+  const found = findHead(pr);
   yield;
-  if (head) {
-    const { body, stop, stopIndex } = bodyOf(pr, head.index + 1);
+  if (found) {
+    const more = headMore(pr, found);
+    const head = { index: found.index, cols: more.cols };
+    const { body, stop, stopIndex } = bodyOf(pr, more.next);
     const cols = buildColumns(head.cols, body, pr);
     if (!cols) return null;
     const filled = fillRows(cols, body);
     yield;
     yield* nameColumns(cols, filled);
+    // the "Rate (Incl. of Tax)" left to the arithmetic, which found no other rate: it is the rate after all
+    if (!cols.some((c) => c.meaning === 'rate')) { const back = cols.find((c) => c.head !== null && /^\W*rate/i.test(c.head) && INCL_TAX.test(c.head) && c.meaning === 'other'); if (back) back.meaning = 'rate'; }
     return { page: pr.page, headIndex: head.index, cols, lines: assembleLines(cols, filled, pr), stop, stopIndex, bodyRows: body, headRow: pr.rows[head.index] };
   }
   if (!carry) return null;

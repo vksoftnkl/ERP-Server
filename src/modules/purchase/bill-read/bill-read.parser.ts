@@ -2,7 +2,7 @@ import type { BrCell, BrCheck, BrHeader, BrLayout, BrLayoutSpot, BrLine, BrLineC
 import { BR_LINE_KEYS } from './bill-read.types';
 import { pageRows, unionBox, type BrPageRows, type BrRow, type BrTok } from './bill-read.rows';
 import { brKey, parseBillDate, parseExpiry, parsePercent, readNumber, type BrNumberRead } from './bill-read.text';
-import { readPageTable, readPageTableByLayout, UNIT_WORDS, type BrCol, type BrPageTable, type BrRawLine } from './bill-read.table';
+import { readPageTable, readPageTableByLayout, splitQtyUnit, UNIT_WORDS, type BrCol, type BrPageTable, type BrRawLine } from './bill-read.table';
 import { amountInWords, BR_CONF_OK, cellOf, decodeEInvoiceQr, emptyCell, findAckNo, findBillNoAndDate, findGstins, findIrn, findSupplierName, readSpot, readTotals, srcOf, type BrSrc, type BrTotalRead } from './bill-read.header';
 import { applyQr, BR, checkGstin, checkLineArithmetic, checkSerials, checkTotals, closeTotals, type BrTotalsWork, type BrWorkLine } from './bill-read.checks';
 import { runSteps, runStepsAsync } from './bill-read.yield';
@@ -136,6 +136,7 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
     const sl = (raw.toks.sl ?? []).map((t) => t.t.replace(/\D/g, '')).join('');
     work.push({ line: { lineNo: work.length + 1, page: raw.page, slPrinted: /^\d{1,4}$/.test(sl) ? parseInt(sl, 10) : null, cells }, nums, ocr: src.ocr, discPct: discPct || (raw.toks.disc ?? []).some((t) => t.t.includes('%')) });
   };
+  for (const t of tables) for (const raw of t.lines) splitQtyUnit(raw);   // "25NOS" in the Qty column
   const has = new Set<string>([...tables.flatMap((t) => t.cols.map((c) => c.meaning as string)), ...tables.flatMap((t) => t.lines.flatMap((l) => Object.keys(l.toks)))]);
   const found = tables.reduce((n, t) => n + t.lines.length, 0);
   for (const t of tables) {

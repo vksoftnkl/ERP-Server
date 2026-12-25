@@ -70,6 +70,10 @@ export declare class BillLifecycleService {
     private readonly logger;
     constructor(prisma: PrismaService, bills: BillService, salesContext: SalesContextService, statutory: StatutoryService, legs: VoucherPostingService, register: DocRegisterService, stock: SalesStockService, reservations: StockReservationService, loyalty: LoyaltyLedgerService, promo: PromotionUsageService, chargeCarry: ChargeCarryService, dcFulfilment: DcFulfilmentService, saleOrders: SaleOrderService, transportBand: TransportBandService, docBlocks: SalesDocBlocksService, gst: GstGatewayService, audit: AuditLogService, till: TillSessionService, config: ConfigService, deliveryStatus: DeliveryStatusService, deliveryPending: DeliveryPendingService, autoCharges: BillAutoChargesService);
     validate(dto: ValidateBillDto): Promise<Record<string, unknown>>;
+    pointsPreview(dto: ValidateBillDto): Promise<{
+        enabled: boolean;
+        points: number;
+    }>;
     private postedBillOf;
     post(dto: PostBillDto): Promise<BillPayload>;
     private withGodownSlips;
@@ -119,6 +123,7 @@ export declare class BillLifecycleService {
     private registerDoc;
     private writeBalanceRow;
     private promoDoc;
+    private priorOffers;
     private promoApplied;
     private loyaltyLines;
     private loyaltyParty;

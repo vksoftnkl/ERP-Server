@@ -25,6 +25,9 @@ export declare class GrnLineDto {
     challanQty?: number;
     receivedQty: number;
     damagedQty?: number;
+    challanCount?: number | null;
+    receivedCount?: number | null;
+    damagedCount?: number | null;
     damageReasonId?: string;
     freeQty?: number;
     excessQty?: number;
@@ -105,6 +108,17 @@ export declare class PurchaseGrnService {
     private actor;
     private rules;
     private prepare;
+    private challanOf;
+    private keptFree;
+    private valuedQty;
+    private countLineOf;
+    private countShown;
+    private countIssues;
+    private storedCountItems;
+    private storedKeptFree;
+    private storedCountLine;
+    private storedCountShown;
+    private savedCounts;
     private judge;
     validate(dto: SaveGrnDto): Promise<{
         header: {
@@ -123,6 +137,19 @@ export declare class PurchaseGrnService {
             freeQty: string;
             excessQty: string;
             excessAction: string | null;
+            count: {
+                billed: number | null;
+                received: number | null;
+                damaged: number | null;
+                missing: number;
+                kgPerCount: string | null;
+                kgOutside: boolean;
+                arrivedKgPerCount: string | null;
+                roadLossKg: string;
+                roadLossPct: string;
+                allowedPct: string;
+                lossAbove: boolean;
+            } | null;
             value: string | null;
             offbillShare: string | null;
             check: GrnLineCheck | null;
@@ -142,6 +169,11 @@ export declare class PurchaseGrnService {
             freeBase: string;
             shortBase: string;
             shortLines: number;
+            roadLossBase: string;
+            birds: {
+                received: number;
+                dead: number;
+            } | null;
             offbillCharges: string;
             provisionalValue: string;
             total: string;
@@ -229,6 +261,19 @@ export declare class PurchaseGrnService {
             damageReasonName: string | null;
             billed: boolean;
             billRefno: string | null;
+            count: {
+                billed: number | null;
+                received: number | null;
+                damaged: number | null;
+                missing: number;
+                kgPerCount: string | null;
+                kgOutside: boolean;
+                arrivedKgPerCount: string | null;
+                roadLossKg: string;
+                roadLossPct: string;
+                allowedPct: string;
+                lossAbove: boolean;
+            } | null;
             check: GrnLineCheck | null;
             allocs: {
                 piaId: string;
@@ -288,6 +333,9 @@ export declare class PurchaseGrnService {
             griChallanQty: Prisma.Decimal;
             griReceivedQty: Prisma.Decimal;
             griDamagedQty: Prisma.Decimal;
+            griChallanCount: number | null;
+            griReceivedCount: number | null;
+            griDamagedCount: number | null;
             griDamageReasonId: string | null;
             griFreeQty: Prisma.Decimal;
             griExcessQty: Prisma.Decimal;
@@ -330,6 +378,11 @@ export declare class PurchaseGrnService {
             freeBase: string;
             shortBase: string;
             shortLines: number;
+            roadLossBase: string;
+            birds: {
+                received: number;
+                dead: number;
+            } | null;
             offbillCharges: string;
             provisionalValue: string;
             total: string;
@@ -421,6 +474,19 @@ export declare class PurchaseGrnService {
             damageReasonName: string | null;
             billed: boolean;
             billRefno: string | null;
+            count: {
+                billed: number | null;
+                received: number | null;
+                damaged: number | null;
+                missing: number;
+                kgPerCount: string | null;
+                kgOutside: boolean;
+                arrivedKgPerCount: string | null;
+                roadLossKg: string;
+                roadLossPct: string;
+                allowedPct: string;
+                lossAbove: boolean;
+            } | null;
             check: GrnLineCheck | null;
             allocs: {
                 piaId: string;
@@ -480,6 +546,9 @@ export declare class PurchaseGrnService {
             griChallanQty: Prisma.Decimal;
             griReceivedQty: Prisma.Decimal;
             griDamagedQty: Prisma.Decimal;
+            griChallanCount: number | null;
+            griReceivedCount: number | null;
+            griDamagedCount: number | null;
             griDamageReasonId: string | null;
             griFreeQty: Prisma.Decimal;
             griExcessQty: Prisma.Decimal;
@@ -522,6 +591,11 @@ export declare class PurchaseGrnService {
             freeBase: string;
             shortBase: string;
             shortLines: number;
+            roadLossBase: string;
+            birds: {
+                received: number;
+                dead: number;
+            } | null;
             offbillCharges: string;
             provisionalValue: string;
             total: string;
@@ -604,6 +678,19 @@ export declare class PurchaseGrnService {
             damageReasonName: string | null;
             billed: boolean;
             billRefno: string | null;
+            count: {
+                billed: number | null;
+                received: number | null;
+                damaged: number | null;
+                missing: number;
+                kgPerCount: string | null;
+                kgOutside: boolean;
+                arrivedKgPerCount: string | null;
+                roadLossKg: string;
+                roadLossPct: string;
+                allowedPct: string;
+                lossAbove: boolean;
+            } | null;
             check: GrnLineCheck | null;
             allocs: {
                 piaId: string;
@@ -663,6 +750,9 @@ export declare class PurchaseGrnService {
             griChallanQty: Prisma.Decimal;
             griReceivedQty: Prisma.Decimal;
             griDamagedQty: Prisma.Decimal;
+            griChallanCount: number | null;
+            griReceivedCount: number | null;
+            griDamagedCount: number | null;
             griDamageReasonId: string | null;
             griFreeQty: Prisma.Decimal;
             griExcessQty: Prisma.Decimal;
@@ -705,6 +795,11 @@ export declare class PurchaseGrnService {
             freeBase: string;
             shortBase: string;
             shortLines: number;
+            roadLossBase: string;
+            birds: {
+                received: number;
+                dead: number;
+            } | null;
             offbillCharges: string;
             provisionalValue: string;
             total: string;
@@ -784,6 +879,19 @@ export declare class PurchaseGrnService {
             damageReasonName: string | null;
             billed: boolean;
             billRefno: string | null;
+            count: {
+                billed: number | null;
+                received: number | null;
+                damaged: number | null;
+                missing: number;
+                kgPerCount: string | null;
+                kgOutside: boolean;
+                arrivedKgPerCount: string | null;
+                roadLossKg: string;
+                roadLossPct: string;
+                allowedPct: string;
+                lossAbove: boolean;
+            } | null;
             check: GrnLineCheck | null;
             allocs: {
                 piaId: string;
@@ -843,6 +951,9 @@ export declare class PurchaseGrnService {
             griChallanQty: Prisma.Decimal;
             griReceivedQty: Prisma.Decimal;
             griDamagedQty: Prisma.Decimal;
+            griChallanCount: number | null;
+            griReceivedCount: number | null;
+            griDamagedCount: number | null;
             griDamageReasonId: string | null;
             griFreeQty: Prisma.Decimal;
             griExcessQty: Prisma.Decimal;
@@ -885,6 +996,11 @@ export declare class PurchaseGrnService {
             freeBase: string;
             shortBase: string;
             shortLines: number;
+            roadLossBase: string;
+            birds: {
+                received: number;
+                dead: number;
+            } | null;
             offbillCharges: string;
             provisionalValue: string;
             total: string;
@@ -987,6 +1103,19 @@ export declare class PurchaseGrnController {
                 damageReasonName: string | null;
                 billed: boolean;
                 billRefno: string | null;
+                count: {
+                    billed: number | null;
+                    received: number | null;
+                    damaged: number | null;
+                    missing: number;
+                    kgPerCount: string | null;
+                    kgOutside: boolean;
+                    arrivedKgPerCount: string | null;
+                    roadLossKg: string;
+                    roadLossPct: string;
+                    allowedPct: string;
+                    lossAbove: boolean;
+                } | null;
                 check: GrnLineCheck | null;
                 allocs: {
                     piaId: string;
@@ -1046,6 +1175,9 @@ export declare class PurchaseGrnController {
                 griChallanQty: Prisma.Decimal;
                 griReceivedQty: Prisma.Decimal;
                 griDamagedQty: Prisma.Decimal;
+                griChallanCount: number | null;
+                griReceivedCount: number | null;
+                griDamagedCount: number | null;
                 griDamageReasonId: string | null;
                 griFreeQty: Prisma.Decimal;
                 griExcessQty: Prisma.Decimal;
@@ -1088,6 +1220,11 @@ export declare class PurchaseGrnController {
                 freeBase: string;
                 shortBase: string;
                 shortLines: number;
+                roadLossBase: string;
+                birds: {
+                    received: number;
+                    dead: number;
+                } | null;
                 offbillCharges: string;
                 provisionalValue: string;
                 total: string;
@@ -1114,6 +1251,19 @@ export declare class PurchaseGrnController {
                 freeQty: string;
                 excessQty: string;
                 excessAction: string | null;
+                count: {
+                    billed: number | null;
+                    received: number | null;
+                    damaged: number | null;
+                    missing: number;
+                    kgPerCount: string | null;
+                    kgOutside: boolean;
+                    arrivedKgPerCount: string | null;
+                    roadLossKg: string;
+                    roadLossPct: string;
+                    allowedPct: string;
+                    lossAbove: boolean;
+                } | null;
                 value: string | null;
                 offbillShare: string | null;
                 check: GrnLineCheck | null;
@@ -1133,6 +1283,11 @@ export declare class PurchaseGrnController {
                 freeBase: string;
                 shortBase: string;
                 shortLines: number;
+                roadLossBase: string;
+                birds: {
+                    received: number;
+                    dead: number;
+                } | null;
                 offbillCharges: string;
                 provisionalValue: string;
                 total: string;
@@ -1219,6 +1374,19 @@ export declare class PurchaseGrnController {
                 damageReasonName: string | null;
                 billed: boolean;
                 billRefno: string | null;
+                count: {
+                    billed: number | null;
+                    received: number | null;
+                    damaged: number | null;
+                    missing: number;
+                    kgPerCount: string | null;
+                    kgOutside: boolean;
+                    arrivedKgPerCount: string | null;
+                    roadLossKg: string;
+                    roadLossPct: string;
+                    allowedPct: string;
+                    lossAbove: boolean;
+                } | null;
                 check: GrnLineCheck | null;
                 allocs: {
                     piaId: string;
@@ -1278,6 +1446,9 @@ export declare class PurchaseGrnController {
                 griChallanQty: Prisma.Decimal;
                 griReceivedQty: Prisma.Decimal;
                 griDamagedQty: Prisma.Decimal;
+                griChallanCount: number | null;
+                griReceivedCount: number | null;
+                griDamagedCount: number | null;
                 griDamageReasonId: string | null;
                 griFreeQty: Prisma.Decimal;
                 griExcessQty: Prisma.Decimal;
@@ -1320,6 +1491,11 @@ export declare class PurchaseGrnController {
                 freeBase: string;
                 shortBase: string;
                 shortLines: number;
+                roadLossBase: string;
+                birds: {
+                    received: number;
+                    dead: number;
+                } | null;
                 offbillCharges: string;
                 provisionalValue: string;
                 total: string;
@@ -1403,6 +1579,19 @@ export declare class PurchaseGrnController {
                 damageReasonName: string | null;
                 billed: boolean;
                 billRefno: string | null;
+                count: {
+                    billed: number | null;
+                    received: number | null;
+                    damaged: number | null;
+                    missing: number;
+                    kgPerCount: string | null;
+                    kgOutside: boolean;
+                    arrivedKgPerCount: string | null;
+                    roadLossKg: string;
+                    roadLossPct: string;
+                    allowedPct: string;
+                    lossAbove: boolean;
+                } | null;
                 check: GrnLineCheck | null;
                 allocs: {
                     piaId: string;
@@ -1462,6 +1651,9 @@ export declare class PurchaseGrnController {
                 griChallanQty: Prisma.Decimal;
                 griReceivedQty: Prisma.Decimal;
                 griDamagedQty: Prisma.Decimal;
+                griChallanCount: number | null;
+                griReceivedCount: number | null;
+                griDamagedCount: number | null;
                 griDamageReasonId: string | null;
                 griFreeQty: Prisma.Decimal;
                 griExcessQty: Prisma.Decimal;
@@ -1504,6 +1696,11 @@ export declare class PurchaseGrnController {
                 freeBase: string;
                 shortBase: string;
                 shortLines: number;
+                roadLossBase: string;
+                birds: {
+                    received: number;
+                    dead: number;
+                } | null;
                 offbillCharges: string;
                 provisionalValue: string;
                 total: string;
@@ -1587,6 +1784,19 @@ export declare class PurchaseGrnController {
                 damageReasonName: string | null;
                 billed: boolean;
                 billRefno: string | null;
+                count: {
+                    billed: number | null;
+                    received: number | null;
+                    damaged: number | null;
+                    missing: number;
+                    kgPerCount: string | null;
+                    kgOutside: boolean;
+                    arrivedKgPerCount: string | null;
+                    roadLossKg: string;
+                    roadLossPct: string;
+                    allowedPct: string;
+                    lossAbove: boolean;
+                } | null;
                 check: GrnLineCheck | null;
                 allocs: {
                     piaId: string;
@@ -1646,6 +1856,9 @@ export declare class PurchaseGrnController {
                 griChallanQty: Prisma.Decimal;
                 griReceivedQty: Prisma.Decimal;
                 griDamagedQty: Prisma.Decimal;
+                griChallanCount: number | null;
+                griReceivedCount: number | null;
+                griDamagedCount: number | null;
                 griDamageReasonId: string | null;
                 griFreeQty: Prisma.Decimal;
                 griExcessQty: Prisma.Decimal;
@@ -1688,6 +1901,11 @@ export declare class PurchaseGrnController {
                 freeBase: string;
                 shortBase: string;
                 shortLines: number;
+                roadLossBase: string;
+                birds: {
+                    received: number;
+                    dead: number;
+                } | null;
                 offbillCharges: string;
                 provisionalValue: string;
                 total: string;

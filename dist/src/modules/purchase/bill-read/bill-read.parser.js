@@ -154,6 +154,9 @@ function* parseSteps(pages, opts) {
         const sl = (raw.toks.sl ?? []).map((t) => t.t.replace(/\D/g, '')).join('');
         work.push({ line: { lineNo: work.length + 1, page: raw.page, slPrinted: /^\d{1,4}$/.test(sl) ? parseInt(sl, 10) : null, cells }, nums, ocr: src.ocr, discPct: discPct || (raw.toks.disc ?? []).some((t) => t.t.includes('%')) });
     };
+    for (const t of tables)
+        for (const raw of t.lines)
+            (0, bill_read_table_1.splitQtyUnit)(raw);
     const has = new Set([...tables.flatMap((t) => t.cols.map((c) => c.meaning)), ...tables.flatMap((t) => t.lines.flatMap((l) => Object.keys(l.toks)))]);
     const found = tables.reduce((n, t) => n + t.lines.length, 0);
     for (const t of tables) {

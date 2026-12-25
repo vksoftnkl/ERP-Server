@@ -151,6 +151,38 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             proposals,
         };
     }
+    async pointsPreview(dto) {
+        const ctx = await this.salesContext.resolve({ companyId: dto.sbCompanyId, branchId: dto.sbBranchId, deviceId: dto.sbDeviceId }, sales_doc_utils_1.SALES_MENU_ID.SALE_BILL);
+        if (!ctx.rights.view) {
+            await (0, sales_guards_1.assertRight)(this.prisma, ctx.userId, sales_doc_utils_1.SALES_MENU_ID.SALE_BILL, 'view');
+        }
+        if (!ctx.settings.loyaltyEnabled) {
+            return { enabled: false, points: 0 };
+        }
+        const none = { enabled: true, points: 0 };
+        const masters = await this.tenderMasters(this.prisma, (dto.tenders ?? []).map((t) => t.tdTenderId));
+        const chargeTypes = await this.bills.chargeTypesOf(this.prisma, dto.charges);
+        const snap = (0, bill_snapshot_1.snapshotFromDto)(dto, masters, chargeTypes, ctx.businessToday);
+        const isWalkIn = snap.custId === ctx.settings.defaultCustomerId;
+        if (!snap.custId || snap.items.length === 0 || (isWalkIn && !snap.loyaltyMemberId)) {
+            return none;
+        }
+        return this.prisma.$transaction(async (tx) => {
+            const party = await this.loyaltyParty(tx, snap, true);
+            if (party.off) {
+                return none;
+            }
+            const source = this.loyaltySource(snap, await this.loyaltyLines(tx, snap), snap.loyaltyMemberId, party.custGroupId);
+            const memberId = snap.loyaltyMemberId ??
+                (await this.loyalty.resolveMember(tx, source, { autoEnrol: false, isWalkIn })) ??
+                (ctx.settings.loyaltyAutoEnrol ? source.custId : null);
+            if (!memberId) {
+                return none;
+            }
+            const earn = await this.loyalty.earn(tx, { ...source, memberId }, { memberId, dryRun: true });
+            return { enabled: true, points: earn.points };
+        });
+    }
     async postedBillOf(tx, dto) {
         const bill = dto.sbId
             ? await tx.saleBill.findFirst({
@@ -669,6 +701,27 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             priorCustId: opts.priorCustId,
             stillPosted: opts.stillPosted,
         });
+        const offers = this.promoApplied(snap);
+        if (offers.length > 0) {
+            const issues = await this.promo.check(tx, this.promoDoc(snap), offers, {
+                lock: !g.dryRun,
+                isWalkIn: snap.custId !== null && snap.custId === s.defaultCustomerId,
+                prior: opts.priorItems
+                    ? { applied: this.priorOffers(opts.priorItems), custId: opts.priorCustId ?? null }
+                    : undefined,
+            });
+            for (const issue of issues) {
+                const line = snap.items.find((i) => i.schemeId === issue.schemeId)?.lineNo;
+                const msg = `Offer ${issue.name} ${issue.reason}`;
+                const note = { field: 'sbiSchemeId', line, params: { offer: issue.name, reason: issue.reason } };
+                if ((0, offline_site_1.isOfflineSite)(this.config)) {
+                    (0, sales_guards_1.info)(g, issue.code, msg, note);
+                }
+                else {
+                    (0, sales_guards_1.refuse)(g, issue.code, msg, note);
+                }
+            }
+        }
         const loyaltyTenders = snap.tenders.filter((t) => t.tenderTypeId === sales_doc_utils_1.TENDER_TYPE.LOYALTY);
         if (loyaltyTenders.length > 0) {
             const memberId = snap.loyaltyMemberId;
@@ -1826,6 +1879,19 @@ let BillLifecycleService = BillLifecycleService_1 = class BillLifecycleService {
             userId: isUuid(snap.userId) ? snap.userId : null,
             deviceId: snap.deviceId,
         };
+    }
+    priorOffers(items) {
+        return this.promoApplied({
+            items: items.map((i) => ({
+                schemeId: i.sbiSchemeId,
+                taxableAmt: (0, sales_doc_utils_1.num)(i.sbiTaxableAmt),
+                qty: (0, sales_doc_utils_1.num)(i.sbiBillQty),
+                schDiscAmt: (0, sales_doc_utils_1.num)(i.sbiSchDiscAmt),
+                billSchAmt: (0, sales_doc_utils_1.num)(i.sbiBillSchAmt),
+                isFree: i.sbiIsFree,
+                freeType: i.sbiFreeType,
+            })),
+        });
     }
     promoApplied(snap) {
         const by = new Map();

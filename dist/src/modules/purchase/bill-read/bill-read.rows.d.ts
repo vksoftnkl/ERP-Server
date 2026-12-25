@@ -34,6 +34,7 @@ export interface BrPageRows {
 }
 export declare const BR_SLOPE_WORDS = 450;
 export declare const BR_ROW_WORDS = 250;
+export declare const BR_BAND_WORDS = 40;
 export declare const BR_POOR_SHARE = 0.08;
 export declare function pageRows(page: BrPage, pageNo: number): BrPageRows;
 export declare function unionBox(toks: BrTok[]): BrBox | null;

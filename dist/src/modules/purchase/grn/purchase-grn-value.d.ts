@@ -6,6 +6,7 @@ export interface GrnValueLine {
     received: Prisma.Decimal.Value;
     damaged: Prisma.Decimal.Value | null | undefined;
     rate: Prisma.Decimal.Value;
+    charged?: Prisma.Decimal.Value | null;
 }
 export declare function grnRateIssues(lines: readonly GrnValueLine[]): PurIssue[];
 export declare function grnNoValueIssue(provisional: Prisma.Decimal.Value, offbill: Prisma.Decimal.Value | null | undefined): PurIssue | null;

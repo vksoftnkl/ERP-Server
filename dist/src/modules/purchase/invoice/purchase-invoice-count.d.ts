@@ -6,6 +6,7 @@ export declare const LIVE_COUNT: {
     readonly KG_PER_COUNT: "PUR_COUNT_KG_OUTSIDE";
     readonly ROAD_LOSS: "PUR_COUNT_ROAD_LOSS";
     readonly MISSING: "PUR_COUNT_MISSING";
+    readonly SENT_KG: "PUR_COUNT_SENT_KG";
     readonly REASON_MISSING: "PUR_COUNT_REASON_MISSING";
 };
 export interface CountLineIn {

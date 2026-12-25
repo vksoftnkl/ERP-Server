@@ -10,6 +10,9 @@ exports.lineAdds = lineAdds;
 exports.nameColumns = nameColumns;
 exports.splitTagged = splitTagged;
 exports.assembleLines = assembleLines;
+exports.unitWord = unitWord;
+exports.splitQtyUnit = splitQtyUnit;
+exports.headMore = headMore;
 exports.readPageTable = readPageTable;
 exports.readPageTableByLayout = readPageTableByLayout;
 const client_1 = require("@prisma/client");
@@ -139,15 +142,24 @@ function stopKind(row, fuzzy) {
     }
     return null;
 }
-const JUNK = /^[|_—–\-.:,'‘’"~=*°·•]+$/;
+const JUNK = /^[|_—–\-.:,'‘’"~=*°·•{}[\]()\\/!]+$/;
 exports.UNIT_WORDS = new Set(['PCS', 'PC', 'NOS', 'NO', 'PKT', 'PKTS', 'PAC', 'PACK', 'KG', 'KGS', 'G', 'GM', 'GMS', 'GRM', 'L', 'LTR', 'LTRS', 'LIT', 'ML', 'BOX', 'BOXES', 'BAG', 'BAGS', 'DOZ', 'DZ', 'DZN',
     'BTL', 'BOTTLE', 'CASE', 'CS', 'CASES', 'JAR', 'TIN', 'EA', 'EACH', 'BDL', 'BUNDLE', 'ROLL', 'SET', 'PAIR', 'MTR', 'M', 'UNT', 'UNIT', 'CTN', 'CAR', 'CARTON', 'STRIP', 'TUBE', 'CAN', 'PKG', 'POUCH', 'SACHET', 'QTL', 'TON', 'MT']);
 const GST_RATES = new Set([0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40]);
 const isGstRate = (n) => GST_RATES.has(n);
 exports.isGstRate = isGstRate;
 const cellText = (toks) => toks.map((t) => t.t).join(' ');
+function stripUnit(toks) {
+    if (!toks.length)
+        return toks;
+    const out = toks.map((t) => { const g = /^(\d[\d.,]*)([A-Za-z].*)$/.exec(t.t); return g && unitWord(g[2]) ? { ...t, t: g[1] } : t; });
+    for (let k = 1; k < out.length; k++)
+        if (/\d/.test(out[k - 1].t) && unitWord(out.slice(k).map((t) => t.t).join('')))
+            return out.slice(0, k);
+    return out;
+}
 const hasNumber = (toks) => { if (!toks.length)
-    return false; const r = (0, bill_read_text_1.readNumber)(toks.map((t) => t.t)); return r.value !== null || r.alts.length > 0; };
+    return false; const r = (0, bill_read_text_1.readNumber)(stripUnit(toks).map((t) => t.t)); return r.value !== null || r.alts.length > 0; };
 const overlap = (a0, a1, b0, b1) => Math.min(a1, b1) - Math.max(a0, b0);
 function segments(toks, minGap) {
     const sorted = [...toks].sort((a, b) => a.x0 - b.x0);
@@ -282,7 +294,7 @@ function lineAdds(qty, rate, amount, discPct, gstPct) {
         return true;
     return false;
 }
-const numbersOf = (toks) => { const r = (0, bill_read_text_1.readNumber)(toks.map((t) => t.t)); return r.value !== null ? [r.value] : r.alts.map((a) => a.value); };
+const numbersOf = (toks) => { const r = (0, bill_read_text_1.readNumber)(stripUnit(toks).map((t) => t.t)); return r.value !== null ? [r.value] : r.alts.map((a) => a.value); };
 function* addsCounts(rows, qs, rs, as, disc, gst, rateFirst) {
     const counts = new Int32Array(qs.length * rs.length * as.length), seen = new Int32Array(counts.length);
     const need = [...new Set([...qs, ...rs, ...as])];
@@ -463,6 +475,8 @@ function assembleLines(cols, rows, pr, opts = {}) {
         const beside = r.cells.filter((c, i) => c.length && !nameCols.has(i)).length;
         if (figures >= 2 || (amount && figureCols.length <= 2) || (figures >= 1 && beside >= 2) || beside >= 3)
             return ocr && conf < 30 ? 'SKIP' : 'ITEM';
+        if (amount && figures === 1 && iName >= 0 && r.cells[iName].filter((t) => /[A-Za-z]{2}/.test(t.t)).length >= 2 && r.cells[iAmount].some((t) => /\d[.,]\d{2}$/.test(t.t)))
+            return ocr && conf < 40 ? 'SKIP' : 'ITEM';
         if (ocr && conf < 40)
             return 'SKIP';
         const nameToks = (iName >= 0 ? r.cells[iName].length : 0) + (iCode >= 0 ? r.cells[iCode].length : 0) + (iSl >= 0 ? r.cells[iSl].length : 0);
@@ -530,6 +544,36 @@ function assembleLines(cols, rows, pr, opts = {}) {
         return { page: pr.page, rows: mine.map((i) => rows[i].row), toks };
     });
 }
+function unitWord(text) {
+    const w = text.toUpperCase().replace(/[^A-Z]/g, '');
+    return w && exports.UNIT_WORDS.has(w) ? w : null;
+}
+function splitQtyUnit(line) {
+    const q = line.toks.qty;
+    if (!q?.length)
+        return false;
+    const at = q.findIndex((t) => /^\d/.test(t.t));
+    if (at < 0)
+        return false;
+    const t = q[at];
+    const glued = /^(\d+(?:[.,]\d+)?)([A-Za-z].*)$/.exec(t.t);
+    let qty, unit;
+    if (glued && unitWord(glued[2])) {
+        qty = [...q.slice(0, at), { ...t, t: glued[1] }];
+        unit = [{ ...t, t: unitWord(glued[2]) }, ...q.slice(at + 1)];
+    }
+    else if (at < q.length - 1 && unitWord(q.slice(at + 1).map((u) => u.t).join(''))) {
+        qty = q.slice(0, at + 1);
+        unit = q.slice(at + 1);
+    }
+    else
+        return false;
+    unit = [{ ...unit[0], t: unitWord(unit.map((u) => u.t).join('')) ?? unit[0].t }];
+    line.toks.qty = qty;
+    if (!line.toks.unit?.length)
+        line.toks.unit = unit;
+    return true;
+}
 function bodyOf(pr, from) {
     const fuzzy = pr.source === 'OCR';
     for (let i = from; i < pr.rows.length; i++) {
@@ -539,17 +583,61 @@ function bodyOf(pr, from) {
     }
     return { body: pr.rows.slice(from), stop: null, stopIndex: pr.rows.length };
 }
+const INCL_TAX = /incl|inclusive|tax/i;
+const HEAD_MORE = new Set(['no', 'nos', 'of', 'incl', 'inclusive', 'including', 'excl', 'exclusive', 'tax', 'taxes', 'goods', 'and', 'services', 'service', 'value', 'rs', 'inr',
+    'rupees', 'per', 'unit', 'units', 'amount', 'amt', 'rate', 'qty', 'gst', 'percent', 'pct', 'code', 'paise', 'ps', 'mrp', 'price', 'details', 'name', 'description', 'hsn', 'sac', 'hsnsac', 'disc']);
+function headMore(pr, head) {
+    const cols = head.cols.map((c) => ({ ...c }));
+    let next = head.index + 1, lastY = pr.rows[head.index].y;
+    for (let k = 0; k < 3 && next < pr.rows.length; k++) {
+        const row = pr.rows[next];
+        const toks = row.toks.filter((t) => !JUNK.test(t.t));
+        if (row.y - lastY > Math.max(pr.medH, row.h) * 2.4)
+            break;
+        if (!toks.length) {
+            next++;
+            continue;
+        }
+        const keys = toks.map((t) => (0, bill_read_text_1.brKey)(t.t)).filter((key) => key !== '');
+        if (toks.some((t) => /\d/.test(t.t)) || !keys.some((key) => HEAD_MORE.has(key) || HEADING_OF.has(key)) || stopKind(row, pr.source === 'OCR'))
+            break;
+        for (const t of toks) {
+            const c = cols.map((col) => ({ col, o: overlap(t.x0, t.x1, col.x0, col.x1) })).filter((x) => x.o > 0).sort((a, b) => b.o - a.o)[0]?.col;
+            if (c)
+                c.text += ` ${t.t}`;
+        }
+        lastY = row.y;
+        next++;
+    }
+    const rates = cols.filter((c) => c.meaning === 'rate');
+    for (const c of rates) {
+        if (!INCL_TAX.test(c.text))
+            continue;
+        if (rates.some((r) => r !== c && !INCL_TAX.test(r.text)))
+            c.meaning = 'other';
+        else if (cols.some((o) => o.meaning === null && o.x0 > c.x1))
+            c.meaning = null;
+    }
+    return { next, cols };
+}
 function* readPageTable(pr, carry) {
-    const head = findHead(pr);
+    const found = findHead(pr);
     yield;
-    if (head) {
-        const { body, stop, stopIndex } = bodyOf(pr, head.index + 1);
+    if (found) {
+        const more = headMore(pr, found);
+        const head = { index: found.index, cols: more.cols };
+        const { body, stop, stopIndex } = bodyOf(pr, more.next);
         const cols = buildColumns(head.cols, body, pr);
         if (!cols)
             return null;
         const filled = fillRows(cols, body);
         yield;
         yield* nameColumns(cols, filled);
+        if (!cols.some((c) => c.meaning === 'rate')) {
+            const back = cols.find((c) => c.head !== null && /^\W*rate/i.test(c.head) && INCL_TAX.test(c.head) && c.meaning === 'other');
+            if (back)
+                back.meaning = 'rate';
+        }
         return { page: pr.page, headIndex: head.index, cols, lines: assembleLines(cols, filled, pr), stop, stopIndex, bodyRows: body, headRow: pr.rows[head.index] };
     }
     if (!carry)

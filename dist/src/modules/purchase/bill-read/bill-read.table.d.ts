@@ -45,6 +45,8 @@ export declare function splitTagged(cell: BrTok[]): {
 export declare function assembleLines(cols: BrCol[], rows: BrBodyRow[], pr: BrPageRows, opts?: {
     headless?: boolean;
 }): BrRawLine[];
+export declare function unitWord(text: string): string | null;
+export declare function splitQtyUnit(line: BrRawLine): boolean;
 export interface BrPageTable {
     page: number;
     headIndex: number;
@@ -55,5 +57,12 @@ export interface BrPageTable {
     bodyRows: BrRow[];
     headRow: BrRow | null;
 }
+export declare function headMore(pr: BrPageRows, head: {
+    index: number;
+    cols: BrHeadCol[];
+}): {
+    next: number;
+    cols: BrHeadCol[];
+};
 export declare function readPageTable(pr: BrPageRows, carry: BrCol[] | null): Generator<void, BrPageTable | null>;
 export declare function readPageTableByLayout(pr: BrPageRows, layout: BrLayout): Generator<void, BrPageTable | null>;

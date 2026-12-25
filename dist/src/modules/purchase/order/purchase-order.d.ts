@@ -86,8 +86,8 @@ export declare function poLineStatus(qty: Prisma.Decimal, received: Prisma.Decim
     received: Prisma.Decimal;
     pending: Prisma.Decimal;
     closedByReason: boolean;
-}): "PART" | "DONE" | "SHORT_CLOSED" | "OPEN";
-export declare function poDocStatus(status: string, approval: string, lineStatuses: string[]): "DRAFT" | "CANCELLED" | "AWAITING_APPROVAL" | "NOT_APPROVED" | "RECEIVED" | "CLOSED" | "PART_RECEIVED" | "CONFIRMED";
+}): "PART" | "OPEN" | "DONE" | "SHORT_CLOSED";
+export declare function poDocStatus(status: string, approval: string, lineStatuses: string[]): "CLOSED" | "DRAFT" | "CANCELLED" | "AWAITING_APPROVAL" | "NOT_APPROVED" | "RECEIVED" | "PART_RECEIVED" | "CONFIRMED";
 export declare function poApprovalStatus(a: {
     limit: Prisma.Decimal;
     goods: {

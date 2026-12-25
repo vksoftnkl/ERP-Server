@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { type Tx } from '../common/purchase-doc.helpers';
+import type { countView } from '../invoice/purchase-invoice-count';
 import type { PurIssue } from '../invoice/purchase-invoice-checks';
 export interface GrnLineFact {
     index: number;
@@ -22,6 +23,7 @@ export interface GrnLineFact {
     }[];
     rate?: Prisma.Decimal | null;
     mrp?: Prisma.Decimal | null;
+    count?: ReturnType<typeof countView> | null;
 }
 export declare function lowestMrp(lineMrp: Prisma.Decimal.Value | null | undefined, rowMrps: (Prisma.Decimal.Value | null | undefined)[]): Prisma.Decimal | null;
 export interface GrnChip {

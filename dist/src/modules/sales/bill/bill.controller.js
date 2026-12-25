@@ -70,6 +70,9 @@ let BillController = class BillController {
     async validate(dto) {
         return this.ok('Bill validated', await this.lifecycle.validate(dto));
     }
+    async pointsPreview(dto) {
+        return this.ok('Points worked out', await this.lifecycle.pointsPreview(dto));
+    }
     async workOutCharges(dto) {
         return this.ok('Charges worked out', await this.autoCharges.answer(dto));
     }
@@ -173,6 +176,20 @@ __decorate([
     __metadata("design:paramtypes", [bill_lifecycle_dto_1.ValidateBillDto]),
     __metadata("design:returntype", Promise)
 ], BillController.prototype, "validate", null);
+__decorate([
+    (0, common_2.Post)('points-preview'),
+    (0, common_2.Version)(api_version_1.API_VERSION),
+    (0, swagger_1.ApiOperation)({
+        summary: 'The points this bill will earn, by the same sums as the post. Writes nothing.',
+        description: 'The whole bill payload, as /bills/validate. enabled false = loyalty is off for the ' +
+            'company: no use asking again. Right: View on Sales Bill, else 403 SALES_RIGHT_VIEW.',
+    }),
+    (0, swagger_1.ApiCreatedResponse)({ description: '{ enabled, points }' }),
+    __param(0, (0, common_2.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [bill_lifecycle_dto_1.ValidateBillDto]),
+    __metadata("design:returntype", Promise)
+], BillController.prototype, "pointsPreview", null);
 __decorate([
     (0, common_2.Post)('auto-charges'),
     (0, common_2.Version)(api_version_1.API_VERSION),

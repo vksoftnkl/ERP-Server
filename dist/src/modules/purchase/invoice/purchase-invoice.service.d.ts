@@ -1032,8 +1032,6 @@ export declare class PurchaseInvoiceService {
     private collectIssues;
     private isCountLine;
     private countLineOf;
-    private countNotes;
-    private kgPerBirdCheck;
     private storedCountRefusals;
     private countItemsOf;
     private storedCountLine;
@@ -1670,7 +1668,7 @@ export declare class PurchaseInvoiceService {
     private bandInput;
     private writeTransport;
     private stockRules;
-    private writeOffDeadBirds;
+    private writeOffDead;
     private postInTx;
     private rejectedMoney;
     private writeRejectedDebitNote;
