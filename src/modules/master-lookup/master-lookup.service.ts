@@ -169,12 +169,17 @@ export class MasterLookupService {
   /**
    * Legacy `iflag = 9`: the active freight-charge slabs whose km range covers the
    * given distance (distance BETWEEN fr_from_km AND fr_to_km).
+   *
+   * Only the old per-bag weight slabs (Sales Order, Quotation): the ₹-a-kg bands
+   * (fr_rate_per_kg) are the Sales Bill's and are read by /bills/auto-charges
+   * (Sales Bill R3, A2-19).
    */
   async getFreightChargesForDistance(distance: number): Promise<FreightChargeOption[]> {
     const rows = await this.prisma.saleFreightCharge.findMany({
       where: {
         frIsDeleted: false,
         frIsActive: true,
+        frRatePerKg: null,
         frFromKm: { lte: distance },
         frToKm: { gte: distance },
       },

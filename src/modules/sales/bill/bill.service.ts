@@ -82,12 +82,30 @@ import {
 import { SaveBillAdjustmentDto } from './dto/save-bill-adjustment.dto';
 import { SalesContextService } from '../posting/sales-context.service';
 import { SalesDocBlocksService } from '../posting/sales-doc-blocks.service';
-import { TransportBandService, type TransportBandInput } from '../posting/transport-band.service';
+import { TransportBandService } from '../posting/transport-band.service';
+import { BillAutoChargesService, dropZeroCharges } from './bill-auto-charges.service';
+import { flatTransportOf } from './bill-transport-input';
 import { throwSalesLocked, throwSalesRefusals } from '../posting/sales.errors';
 import { billLineGodownRefusals } from './bill-line-godown.rule';
 import { billLineNotForSaleRefusals, priorLinesOf } from './bill-line-sale-item.rule';
 import { SALES_ERROR_CODES, type SalesRefusal } from '../posting/types/posting.types';
 import { SaleBillErrorCode } from './types/sale-bill-error-codes';
+import {
+  billCarriedRowRefusals,
+  carriedRowRefusals,
+  heldBeforeOf,
+  NOTHING_HELD,
+  readBillCarriedRows,
+  readBillOrderIds,
+  readCarriedSources,
+  type HeldBefore,
+} from './bill-carried-rows';
+import { readChargeRoles } from './bill-auto-charges.reader';
+import {
+  chargeRoleText,
+  overCarriedText,
+  type ChargeCarryService,
+} from '../posting/charge-carry.service';
 import {
   billNoAttemptOf,
   isBillNoClash,
@@ -276,8 +294,8 @@ const BILL_OPTIONAL_FIELDS = [
   'sbDeliveryTerms',
   'sbTermsConditions',
   'sbRemarks',
-  'sbFreightCalcType',
-  'sbLoadingCalcType',
+  // sbFreightCalcType / sbLoadingCalcType are NOT here: server-owned (Sales Bill R3, A2-9),
+  // stamped from the company settings at the first save and never changed after it.
   'sbDiscAlterBase',
   'sbRoundOffStep',
   'sbBillMode',
@@ -529,6 +547,8 @@ export class BillService {
     // CLOUD_SYNC_ENABLED: an offline site bills Sales Bill (3) only (Voucher
     // Types decision 64, isOfflineSite).
     private readonly config: ConfigService,
+    // Sales Bill R3: the freight / loading / unloading work-out and its save check.
+    private readonly autoCharges: BillAutoChargesService,
   ) {}
   /**
    * `POST /bills/create` — the DRAFT (HANDOVER §2.1).
@@ -940,6 +960,13 @@ export class BillService {
     // P6 N6: the lines' sources resolved before the two-challan rule reads them.
     await this.resolveLineSources(tx, saveBillDto);
     this.applyOptionalFields(data, saveBillDto);
+    // R3 (A2-9): the calc types of the day, and the mark of an R3 bill.
+    Object.assign(
+      data,
+      await this.autoCharges.stampFor(saveBillDto.sbCompanyId, saveBillDto.sbBranchId),
+    );
+    // A2-12: a 0.00 charge row is not saved.
+    saveBillDto.charges = dropZeroCharges(saveBillDto.charges);
     data.sbCustName = normalizedCustName;
     data.sbBillDate = billDate;
     // Delivery tracking §8.4 item 1: the mode is settled at the first save.
@@ -978,6 +1005,8 @@ export class BillService {
       createdBy,
       BILL_CHARGE_AUDIT,
     );
+    // Before the lock below, which trusts a carried row: what each carried row may name.
+    await this.assertCarriedRows(tx, created, items, NOTHING_HELD);
     // Review step 6 (U6): the acting user's rate / discount lock, on what was just written.
     // A refusal rolls the whole create back (no number consumed).
     await this.assertRateDiscountLock(tx, await this.rateLockUserOf(tx), created, items, null);
@@ -995,6 +1024,9 @@ export class BillService {
     // totals are kept in sbAdvanceAmt / sbNoteAdjAmt; /bills/post writes the rows.
     await this.validateDraftAdjustments(tx, created, saveBillDto.adjustments);
     await this.writeTransportBand(tx, created, saveBillDto, createdBy, now);
+    // R3 (S4, A2-25): the charges as written are the work-out's, then the kept figures.
+    // A refusal rolls the whole create back.
+    const stood = await this.checkCharges(tx, created, items, null, saveBillDto.sbShipAddrId);
     // Draws nothing off the order yet — only a POSTED bill counts — but the
     // recompute is idempotent and keeps the refs validated.
     await this.saleOrderService.syncOrderFulfilment(
@@ -1011,9 +1043,9 @@ export class BillService {
     );
     await this.logStatusChange(tx, created, null, createdBy, now, null);
     const payload = this.toPayload({
-      ...created,
+      ...stood.bill,
       sbDraftCheques: draftCheques,
-      items,
+      items: stood.items,
       charges,
       tenders,
     });
@@ -1032,7 +1064,7 @@ export class BillService {
       },
       tx,
     );
-    return created;
+    return stood.bill;
   }
   private async updateBill(saveBillDto: SaveBillDto): Promise<SaleBill> {
     try {
@@ -1096,13 +1128,25 @@ export class BillService {
     saveBillDto: SaveBillDto,
     modifiedBy: string,
     now: Date,
-    opts: { notes?: string } = {},
+    // `amend`: the bill was POSTED until /bills/amend unwound it in this transaction.
+    opts: { notes?: string; amend?: boolean } = {},
   ): Promise<{ updated: SaleBill; items: SaleBillItem[] }> {
     // Decision 64: an offline site saves Sales Bill (3) bills only; then Q5,
     // the type was fixed at the first save, with the number.
     assertBillTypeAtSite(existing, { offlineSite: isOfflineSite(this.config) });
     assertBillTypeUnchanged(existing, saveBillDto.sbVchrTypeId);
     const settings = await this.salesContext.settings(existing.sbCompanyId, existing.sbBranchId);
+    // R3 (A2-26): the bill's kept rates, read before this save writes anything. A bill from
+    // before R3 is not judged, and its 0.00 charge rows stay (A2-28).
+    const chargesBefore = existing.sbChargesStamped
+      ? await this.autoCharges.readBefore(tx, {
+          sbId: existing.sbId,
+          sbAccYear: existing.sbAccYear,
+        })
+      : null;
+    if (existing.sbChargesStamped) {
+      saveBillDto.charges = dropZeroCharges(saveBillDto.charges);
+    }
     const data: Prisma.SaleBillUncheckedUpdateInput = {
       sbModifiedOn: now,
       sbModifiedBy: modifiedBy,
@@ -1139,6 +1183,8 @@ export class BillService {
     // charges as they stood before it (read only for a user the lock applies to).
     const lockUser = await this.rateLockUserOf(tx);
     const priorCharges = lockUser ? await this.storedCharges(tx, existing.sbId) : [];
+    // What the bill held of its orders' charge rows before this save (an amend: as POSTED).
+    const heldCarry = heldBeforeOf(await readBillCarriedRows(tx, existing.sbId));
     const items = await this.syncItems(tx, scope, saveBillDto.items, modifiedBy);
     // R2 C8 (b): a draft edit (and an amend, which saves through here) must fix
     // a line on another branch's godown, sent or stored (owner answer 5).
@@ -1154,6 +1200,8 @@ export class BillService {
       modifiedBy,
       BILL_CHARGE_AUDIT,
     );
+    // Before the lock below, which trusts a carried row: what each carried row may name.
+    await this.assertCarriedRows(tx, updated, items, heldCarry);
     await this.assertRateDiscountLock(tx, lockUser, updated, items, {
       items: priorItems,
       charges: priorCharges,
@@ -1170,6 +1218,14 @@ export class BillService {
     const draftCheques = await this.saveDraftCheques(tx, updated, saveBillDto.tenders, tenders);
     await this.validateDraftAdjustments(tx, updated, saveBillDto.adjustments);
     await this.writeTransportBand(tx, updated, saveBillDto, modifiedBy, now);
+    const stood = await this.checkCharges(
+      tx,
+      updated,
+      items,
+      chargesBefore,
+      saveBillDto.sbShipAddrId,
+      opts.amend,
+    );
     await this.saleOrderService.syncOrderFulfilment(
       tx,
       {
@@ -1190,9 +1246,9 @@ export class BillService {
       now,
     );
     const payload = this.toPayload({
-      ...updated,
+      ...stood.bill,
       sbDraftCheques: draftCheques,
-      items,
+      items: stood.items,
       charges,
       tenders,
     });
@@ -1215,8 +1271,44 @@ export class BillService {
     // update above ran before saveDraftCheques wrote sb_draft_cheques — handing
     // back the stale copy registered the amend's cheques with no drawer /
     // branch / IFSC / MICR (notes 48, bil00721).
-    return { updated: { ...updated, sbDraftCheques: draftCheques }, items };
+    return {
+      updated: { ...stood.bill, sbDraftCheques: draftCheques },
+      items: stood.items,
+    };
   }
+
+  /**
+   * Sales Bill R3: the save check of freight / loading / unloading on the bill as just
+   * written, and the rows handed back with the figures it kept (km, Rs a kg, kg a unit).
+   */
+  private async checkCharges(
+    tx: Prisma.TransactionClient,
+    bill: SaleBill,
+    items: SaleBillItem[],
+    before: Awaited<ReturnType<BillAutoChargesService['readBefore']>>,
+    sentShipAddrId: string | null | undefined,
+    amend = false,
+  ): Promise<{ bill: SaleBill; items: SaleBillItem[] }> {
+    if (!bill.sbChargesStamped) {
+      return { bill, items };
+    }
+    const kept = await this.autoCharges.checkAndKeep(
+      tx,
+      { sbId: bill.sbId, sbAccYear: bill.sbAccYear },
+      before,
+      sentShipAddrId,
+      amend,
+    );
+    if (!kept) {
+      return { bill, items };
+    }
+    const { sbFreightKm, sbFreightRatePerKg, kgByLine } = kept;
+    return {
+      bill: { ...bill, sbFreightKm, sbFreightRatePerKg },
+      items: items.map((i) => ({ ...i, sbiKgPerUnit: kgByLine.get(i.sbiId) ?? null })),
+    };
+  }
+
   /**
    * Review step 6 (U6, D7-D12): the acting user — the access token's, never a body key — when
    * the Sale Bill rate / discount lock applies to them, else null (the right and no limit:
@@ -1276,6 +1368,155 @@ export class BillService {
       this.lockOptions(),
     );
     throwRateDiscountRefusals(refusals);
+  }
+
+  /**
+   * 422 SALE_BILL_CHARGE_ROW_WRONG (bill-carried-rows.ts): a carried charge row of the bill as
+   * just written names no live charge row, of the same charge, of an order on this bill. `held`:
+   * what the bill itself held of each source before this save.
+   */
+  private async assertCarriedRows(
+    tx: Prisma.TransactionClient,
+    bill: SaleBill,
+    items: SaleBillItem[],
+    held: HeldBefore,
+  ): Promise<void> {
+    const refusals = await billCarriedRowRefusals(
+      tx,
+      bill.sbId,
+      {
+        srcDocType: bill.sbSrcDocType,
+        srcDocId: bill.sbSrcDocId,
+        lines: items.map((i) => ({
+          srcDocType: i.sbiSrcDocType,
+          srcDocId: i.sbiSrcDocId,
+          srcItemId: i.sbiSrcItemId,
+        })),
+      },
+      { held: held.amounts, stood: held.amounts, heldTypes: held.types },
+    );
+    if (refusals.length > 0) {
+      throwSalesRefusals('Bill cannot be saved', refusals);
+    }
+  }
+
+  /**
+   * /bills/validate: what the save AND the post would refuse on the body's carried charge rows
+   * (assertCarriedRows; BillLifecycleService.assertCarriedSources), read only. What the body
+   * leaves out is the stored bill's. A DRAFT's own stored row is not held: its post would refuse
+   * a row the order has dropped since, and the screen must hear of it before (its save passes).
+   */
+  async carriedRowsDryRun(
+    tx: Prisma.TransactionClient,
+    dto: SaveBillDto,
+    chargeTypes: ReadonlyMap<string, string> = new Map(),
+    /** The post's own over-carry test, passed in by /validate; absent when the user may override it. */
+    overCarried?: ChargeCarryService['overCarried'],
+  ): Promise<SalesRefusal[]> {
+    const existing = dto.sbId
+      ? await tx.saleBill.findFirst({ where: { sbId: dto.sbId, sbIsDeleted: false } })
+      : null;
+    const stored = existing ? await this.storedCharges(tx, existing.sbId) : [];
+    const was = new Map(stored.map((c) => [c.cdId, c]));
+    const sent =
+      dto.charges === undefined
+        ? stored.map((c) => ({
+            type: c.cdType as string | null,
+            role: c.cdRole as string | null,
+            srcCdId: c.cdSrcCdId,
+            chgId: c.cdChgId,
+            name: c.cdChgName,
+            amount: c.cdAmount,
+          }))
+        : dto.charges
+            .filter((c) => c.cdIsActive !== false)
+            .map((c) => {
+              const prior = c.cdId ? was.get(c.cdId) : undefined;
+              return {
+                // The type the save will store: sent, else the charge master's (fillChargeTypes),
+                // else the stored row's.
+                type:
+                  c.cdType ||
+                  (c.cdChgId ? chargeTypes.get(c.cdChgId) : undefined) ||
+                  prior?.cdType ||
+                  null,
+                role: c.cdRole !== undefined ? c.cdRole : (prior?.cdRole ?? null),
+                srcCdId: c.cdSrcCdId !== undefined ? c.cdSrcCdId : (prior?.cdSrcCdId ?? null),
+                chgId: c.cdChgId ?? prior?.cdChgId ?? null,
+                name: c.cdChgName ?? prior?.cdChgName ?? null,
+                amount: c.cdAmount !== undefined ? c.cdAmount : (prior?.cdAmount ?? 0),
+              };
+            });
+    const rows = sent
+      .map((c) => ({ ...c, amount: new Prisma.Decimal(c.amount ?? 0).abs() }))
+      .filter((c): c is typeof c & { srcCdId: string } => !!c.srcCdId && !c.amount.isZero());
+    if (rows.length === 0) {
+      return [];
+    }
+    const masterRoles = await readChargeRoles(
+      tx,
+      rows.map((r) => r.chgId).filter((id): id is string => !!id),
+    );
+    const before = heldBeforeOf(
+      stored.map((c) => ({ srcCdId: c.cdSrcCdId, amount: c.cdAmount, type: c.cdType })),
+    );
+    const stood = before.amounts;
+    // As the post judges it: only a POSTED bill's own rows are held (their size and their type).
+    const posted = existing?.sbStatus === BILL_STATUS_POSTED;
+    const lines =
+      dto.items !== undefined
+        ? dto.items.map((i) => ({
+            srcDocType: i.sbiSrcDocType ?? null,
+            srcDocId: i.sbiSrcDocId ?? null,
+            srcItemId: i.sbiSrcItemId ?? null,
+          }))
+        : existing
+          ? (
+              await tx.saleBillItem.findMany({
+                where: { sbiBillId: existing.sbId, sbiIsDeleted: false },
+              })
+            ).map((i) => ({
+              srcDocType: i.sbiSrcDocType,
+              srcDocId: i.sbiSrcDocId,
+              srcItemId: i.sbiSrcItemId,
+            }))
+          : [];
+    const refusals = carriedRowRefusals({
+      rows: rows.map((r) => ({
+        ...r,
+        role: chargeRoleText(r.chgId ? masterRoles.get(r.chgId) : null, r.role),
+      })),
+      sources: await readCarriedSources(
+        tx,
+        rows.map((r) => r.srcCdId),
+      ),
+      orderIds: await readBillOrderIds(tx, {
+        srcDocType: dto.sbSrcDocType !== undefined ? dto.sbSrcDocType : existing?.sbSrcDocType,
+        srcDocId: dto.sbSrcDocId !== undefined ? dto.sbSrcDocId : existing?.sbSrcDocId,
+        lines,
+      }),
+      held: posted ? stood : undefined,
+      stood,
+      heldTypes: posted ? before.types : undefined,
+    });
+    if (refusals.length > 0 || !overCarried) {
+      return refusals;
+    }
+    // Then what the post tests as it takes the charges: more than the order row has left.
+    const over = await overCarried(
+      tx,
+      rows.map((r) => ({ srcChargeId: r.srcCdId, srcAccYear: null, amount: r.amount.toNumber() })),
+      { held: posted ? stood : undefined, postedBillId: posted ? existing?.sbId : undefined },
+    );
+    return over.map((o) => {
+      const charge = rows.find((r) => r.srcCdId === o.srcChargeId)?.name?.trim() || 'charge';
+      return {
+        code: SALES_ERROR_CODES.CHARGE_OVER_CARRY,
+        message: `${charge} ${overCarriedText(o)}`,
+        field: 'charges',
+        params: { charge },
+      };
+    });
   }
 
   /**
@@ -1600,6 +1841,15 @@ export class BillService {
             `No active bill line found with id ${inputItem.sbiId} on this bill`,
             SALES_ERROR_CODES.LINE_NOT_FOUND,
           );
+        }
+        if (keptIds.has(inputItem.sbiId)) {
+          throwSalesConflict<BillErrorDetail, BillErrorResponse>('The same bill line is sent twice', [
+            {
+              field: 'sbiId',
+              message: `Two rows of this save name the same bill line ${inputItem.sbiId}`,
+              code: SALES_ERROR_CODES.LINE_NO_DUPLICATE,
+            },
+          ]);
         }
         keptIds.add(inputItem.sbiId);
       }
@@ -2475,32 +2725,4 @@ function stripServerOwned(dto: SaveBillDto): void {
   for (const item of dto.items ?? []) {
     delete (item as unknown as Record<string, unknown>).sbiCogsAmt;
   }
-}
-
-/** The flat §2.1 fields → one OUTWARD band. */
-export function flatTransportOf(dto: SaveBillDto): TransportBandInput {
-  return {
-    direction: 'OUTWARD',
-    from: {
-      godownId: dto.sbDispatchGodownId ?? null,
-      branchId: dto.sbDispatchBranchId ?? null,
-    },
-    to: {
-      addrId: dto.sbShipAddrId ?? null,
-      name: dto.sbShipName ?? null,
-      addr: dto.sbShipAddr ?? null,
-      place: dto.sbShipPlace ?? null,
-      pin: dto.sbShipPin ?? null,
-      phone: dto.sbShipPhone ?? null,
-      stcd: dto.sbShipStcd ?? null,
-      gstin: dto.sbShipGstin ?? null,
-    },
-    mode: dto.sbTransportMode ?? null,
-    transporterId: dto.sbTransporterId ?? null,
-    transporterName: dto.sbTransporterName ?? null,
-    transporterGstin: dto.sbTransporterGstin ?? null,
-    lrNo: dto.sbLrNo ?? null,
-    lrDate: dto.sbLrDate ?? null,
-    distanceKm: dto.sbDistanceKm ?? null,
-  };
 }

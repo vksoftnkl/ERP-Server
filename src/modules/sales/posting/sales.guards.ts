@@ -416,6 +416,11 @@ export interface SourceOrder {
   status: string;
   hold: boolean;
   holdReason: string | null;
+  /** so_company_id (null only where a caller's test double leaves it out). */
+  companyId: string | null;
+  /** so_cust_id (undefined only where a caller's test double leaves it out). */
+  custId?: string | null;
+  custName?: string | null;
 }
 
 /**
@@ -450,9 +455,13 @@ export async function lockSourceOrders(
       so_status: string;
       so_delivery_hold: boolean;
       so_delivery_hold_reason: string | null;
+      so_company_id: string | null;
+      so_cust_id?: string | null;
+      so_cust_name?: string | null;
     }[]
   >`
-    SELECT h.so_id, h.so_order_refno, h.so_status, h.so_delivery_hold, h.so_delivery_hold_reason
+    SELECT h.so_id, h.so_order_refno, h.so_status, h.so_delivery_hold, h.so_delivery_hold_reason,
+           h.so_company_id, h.so_cust_id, h.so_cust_name
       FROM sales.sale_order h
      WHERE h.so_is_deleted = false
        AND h.so_id IN (SELECT unnest(${[...orderIds]}::uuid[])
@@ -467,6 +476,9 @@ export async function lockSourceOrders(
     status: r.so_status,
     hold: r.so_delivery_hold === true,
     holdReason: r.so_delivery_hold_reason,
+    companyId: r.so_company_id ?? null,
+    custId: r.so_cust_id,
+    custName: r.so_cust_name ?? null,
   }));
 }
 

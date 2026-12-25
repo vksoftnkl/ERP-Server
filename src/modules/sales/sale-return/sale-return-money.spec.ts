@@ -22,6 +22,7 @@ import {
   type LineMoney,
   type LineParts,
   type PriorBack,
+  returnCostRate,
 } from './sale-return-money';
 
 /**
@@ -684,5 +685,18 @@ describe('review 11-14 B1 — a return worth nothing takes no bill round off', (
       });
       expect([S(t.roundOff), S(t.creditNote), t.takesBillRoundOff]).toEqual(['0', '0', false]);
     }
+  });
+});
+
+describe('returnCostRate: the cost per base unit on the return stock row', () => {
+  const d = (v: string) => new Prisma.Decimal(v);
+
+  it("is the bill's own rate when it makes the line's paise", () => {
+    // 3 × 79.979 = 239.937, booked 239.94: the rate stays 79.979, not 79.98.
+    expect(returnCostRate(d('79.979'), d('239.94'), d('3')).toString()).toBe('79.979');
+  });
+
+  it('is what the paise make when the last return takes what is left', () => {
+    expect(returnCostRate(d('33.333333'), d('33.34'), d('1')).toString()).toBe('33.34');
   });
 });

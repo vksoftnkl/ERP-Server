@@ -1143,6 +1143,15 @@ export class QuotationService {
             SALES_ERROR_CODES.LINE_NOT_FOUND,
           );
         }
+        if (keptIds.has(inputItem.sqiId)) {
+          throwSalesConflict<QuotationErrorDetail, QuotationErrorResponse>('The same quotation line is sent twice', [
+            {
+              field: 'sqiId',
+              message: `Two rows of this save name the same quotation line ${inputItem.sqiId}`,
+              code: SALES_ERROR_CODES.LINE_NO_DUPLICATE,
+            },
+          ]);
+        }
         keptIds.add(inputItem.sqiId);
       }
     }

@@ -62,6 +62,7 @@ of the former `freight-charges` module; distance-based freight rates now live in
   `ilcIsDeleted = true` / `ilcIsActive = false` and stamps `ilcModifiedOn` / `ilcModifiedBy`, via a
   guarded `updateMany` inside a transaction; a missing or already-deleted row raises a `404`
   "Sale loading charge not found" (`throwSalesNotFound`).
+- **Rights** — View / Create / Edit / Delete on menu 177, else `403 LOADING_RIGHT_<RIGHT>`.
 - **Reads exclude deleted rows** — `getById` and the delete/update lookups filter on
   `ilcIsDeleted: false`.
 - **Slabs may not overlap** — the DB constraint `excl_ilc_slab_overlap` (a GiST exclusion

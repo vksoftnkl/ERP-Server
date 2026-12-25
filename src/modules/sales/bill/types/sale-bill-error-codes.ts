@@ -61,4 +61,30 @@ export enum SaleBillErrorCode {
   SETTLED_IN_ACCOUNTS = 'SALE_BILL_SETTLED_IN_ACCOUNTS',
   /** Changing a bill's amount to below what is already settled against it. */
   AMOUNT_BELOW_SETTLED = 'SALE_BILL_AMOUNT_BELOW_SETTLED',
+  /**
+   * Sales Bill rework R3 (addendum 2 S4 rule 1): a worked-out freight / loading /
+   * unloading figure (a line's, the role row's or the header's) is not what the server
+   * works out. 422 via throwSalesRefusals; field = the key (sbiFreightAmt, charges,
+   * sbFreightAmt …), line n for a line figure; params { charge, expected, sent, lineText }.
+   */
+  CHARGE_CHANGED = 'SALE_BILL_CHARGE_CHANGED',
+  /**
+   * R3 S4 rules 2 / 4: a typed (FIXED) freight / loading / unloading row in auto or
+   * item_basis mode, or a carried row on basis MANUAL, by a user without "Allow rate /
+   * discount change" (usr_edit_rate). 422, field charges, params { charge }.
+   */
+  CHARGE_TYPED_NOT_ALLOWED = 'SALE_BILL_CHARGE_TYPED_NOT_ALLOWED',
+  /**
+   * R3 S4 rules 3 / 4: the freight / loading / unloading row's shape is wrong (after tax,
+   * two rows, a figure with the tick off, lines carrying a typed / carried charge, header
+   * not the row, a carried row naming no order row of this bill, a line's before-tax
+   * charges below its role figures). 422, params { charge }.
+   */
+  CHARGE_ROW_WRONG = 'SALE_BILL_CHARGE_ROW_WRONG',
+  /**
+   * A charge row carried from a Sales Order's charge (cd_src_cd_id) that the order no longer
+   * has: dropped since the bill was drafted, or a moment before its post (bill-carried-rows.ts).
+   * The user removes the row from the bill. 422, field charges, params { charge }.
+   */
+  CHARGE_ORDER_DROPPED = 'SALE_BILL_CHARGE_ORDER_DROPPED',
 }

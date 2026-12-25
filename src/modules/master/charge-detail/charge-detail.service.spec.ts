@@ -423,4 +423,110 @@ describe('ChargeDetailService', () => {
       await expect(service.softDelete(CD_ID)).rejects.toBeInstanceOf(NotFoundException);
     });
   });
+
+  // Owner 23-12: whoever writes an order's charge rows, a charge that posted bills
+  // have taken from may not go below that.
+  describe('an order charge already billed', () => {
+    const orderRow = () => makeCharge({ cdDocType: 'ORDER' });
+    let billed: boolean;
+    let role: string;
+    let queryRaw: jest.Mock;
+    beforeEach(() => {
+      billed = true;
+      role = 'CASH_DISC';
+      queryRaw = jest.fn(async (strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        if (!sql.includes('cd_carried_amt > 0') || !billed) return [];
+        return [
+          {
+            cd_id: CD_ID,
+            cd_chg_id: CHARGE_ID,
+            chg_role: role,
+            cd_role: role,
+            cd_type: 'ADD',
+            cd_amount: new Prisma.Decimal(500),
+            cd_carried_amt: new Prisma.Decimal(500),
+            cd_is_active: true,
+          },
+        ];
+      });
+      Object.assign(prisma, { $queryRaw: queryRaw });
+      prisma.transactionChargeDetail.findFirst.mockResolvedValue(orderRow());
+      prisma.transactionChargeDetail.findMany.mockResolvedValue([orderRow()]);
+    });
+    const scope: ChargeDocumentScope = {
+      cdDocType: ChargeDocType.ORDER,
+      cdDocId: DOC_ID,
+      cdCompId: COMPANY_ID,
+      cdBranchId: BRANCH_ID,
+      cdAccYear: ACC_YEAR,
+      cdVoucherNo: null,
+    };
+    const paths: [string, () => Promise<unknown>][] = [
+      [
+        'the order saved without it',
+        () => service.syncDocumentCharges(prisma as never, scope, [], USER_ID),
+      ],
+      [
+        'the order saved with a new row in its place',
+        () =>
+          service.syncDocumentCharges(
+            prisma as never,
+            scope,
+            [{ cdChgId: CHARGE_ID, cdLedgerCode: LEDGER_ID, cdAmount: 500 }],
+            USER_ID,
+          ),
+      ],
+      [
+        'the order deleted',
+        () =>
+          service.softDeleteDocumentCharges(prisma as never, ChargeDocType.ORDER, DOC_ID, USER_ID),
+      ],
+      ['/charge-details: lowered', () => service.save({ cdId: CD_ID, cdAmount: 499 })],
+      ['/charge-details: deleted', () => service.softDelete(CD_ID)],
+    ];
+
+    it.each(paths)('%s: 409, and nothing is written', async (_name, run) => {
+      await expect(run()).rejects.toMatchObject({
+        status: 409,
+        response: { errors: [{ code: 'SALE_ORDER_CHARGE_BILLED' }] },
+      });
+      for (const write of ['create', 'update', 'updateMany'] as const) {
+        expect(prisma.transactionChargeDetail[write]).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each(paths)('%s: allowed once the bill is cancelled', async (_name, run) => {
+      billed = false;
+      await expect(run()).resolves.not.toThrow();
+    });
+
+    // Owner 23-12 (as 3.0): the bill takes these from the order LINES' rates, not from the row.
+    it.each(paths)('%s: allowed for freight, loading and unloading', async (_name, run) => {
+      for (role of ['FREIGHT', 'LOADING', 'UNLOADING']) {
+        await expect(run()).resolves.not.toThrow();
+      }
+    });
+
+    it('re-saved unchanged keeps its row, so what was taken stays on it', async () => {
+      const [kept] = await service.syncDocumentCharges(
+        prisma as never,
+        scope,
+        [{ cdId: CD_ID, cdAmount: 500 }],
+        USER_ID,
+      );
+      expect(kept.cdId).toBe(CD_ID);
+      expect(prisma.transactionChargeDetail.create).not.toHaveBeenCalled();
+      const { data } = prisma.transactionChargeDetail.update.mock.calls[0][0];
+      expect(data).not.toHaveProperty('cdCarriedAmt');
+      expect(data).not.toHaveProperty('cdIsDeleted');
+    });
+
+    it('asks nothing for another document', async () => {
+      prisma.transactionChargeDetail.findFirst.mockResolvedValue(makeCharge());
+      await service.softDelete(CD_ID);
+      await service.save({ cdId: CD_ID, cdAmount: 1 });
+      expect(queryRaw).not.toHaveBeenCalled();
+    });
+  });
 });

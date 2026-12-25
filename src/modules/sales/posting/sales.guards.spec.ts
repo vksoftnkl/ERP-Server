@@ -567,6 +567,9 @@ describe('sales.guards', () => {
               so_status: 'CONFIRMED',
               so_delivery_hold: false,
               so_delivery_hold_reason: null,
+              so_company_id: 'co-1',
+              so_cust_id: 'cust-1',
+              so_cust_name: 'Ravi Stores',
             },
           ],
         ],
@@ -578,8 +581,20 @@ describe('sales.guards', () => {
       expect(sql).toContain('ORDER BY h.so_id');
       expect(sql).not.toContain('FOR SHARE');
       expect(rows).toEqual([
-        { soId: 'o1', refno: 'SO/1', status: 'CONFIRMED', hold: false, holdReason: null },
+        {
+          soId: 'o1',
+          refno: 'SO/1',
+          status: 'CONFIRMED',
+          hold: false,
+          holdReason: null,
+          // Read under the same lock: the bill refuses an order of another company.
+          companyId: 'co-1',
+          // And one of another customer, unless the setting allows it.
+          custId: 'cust-1',
+          custName: 'Ravi Stores',
+        },
       ]);
+      expect(sql).toContain('h.so_company_id, h.so_cust_id, h.so_cust_name');
     });
 
     it('ordersDrawnMore: compares line by line in base units, a line with no order line by its order', () => {

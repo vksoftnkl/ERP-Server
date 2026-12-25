@@ -15,8 +15,8 @@ import { AI_VIEWS } from './catalogue/catalogue';
  * for every user. These pins fail on ANY change on purpose — when the change is meant, update
  * the hash and length here, and bump AI_CATALOGUE_VERSION if a view changed.
  */
-const PINNED_SHA256 = '6dbe232be433a26cf1679ce291d3fb6cd760ac8c42c930db4a02294cc246325e';
-const PINNED_LENGTH = 26812;
+const PINNED_SHA256 = '98e57d0a9edb478537dcc439ed55a803f22090faa349c58c4d14a26cbbf0bd3f';
+const PINNED_LENGTH = 26990;
 
 describe('FIXED_PREFIX', () => {
   it('is byte-stable (pinned hash and length)', () => {

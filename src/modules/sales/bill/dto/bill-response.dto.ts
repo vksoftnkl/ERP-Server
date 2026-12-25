@@ -301,6 +301,11 @@ export class BillItemPayloadDto {
   sbiUnloadQty!: number;
   @ApiProperty()
   sbiUnloadAmt!: number;
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'R3: the kg a unit the line was worked out with; null = not worked out',
+  })
+  sbiKgPerUnit!: number | null;
   @ApiProperty()
   sbiRoundOff!: number;
   @ApiProperty()
@@ -548,16 +553,24 @@ export class BillPayloadDto {
   sbRemarks!: string | null;
   @ApiPropertyOptional({
     nullable: true,
-    example: 'fixed',
-    description: 'How the freight charge is computed, lower case',
+    example: 'auto',
+    description: 'How freight is worked out: auto / item_basis / manual (R3 bills)',
   })
   sbFreightCalcType!: string | null;
   @ApiPropertyOptional({
     nullable: true,
-    example: 'fixed',
-    description: 'How the loading charge is computed, lower case',
+    example: 'auto',
+    description: 'How loading is worked out: auto / item_basis / manual (R3 bills)',
   })
   sbLoadingCalcType!: string | null;
+  @ApiProperty({
+    description: 'false = a bill from before R3: its freight / loading / unloading are not judged',
+  })
+  sbChargesStamped!: boolean;
+  @ApiPropertyOptional({ nullable: true, description: 'R3: the km auto freight was worked out with' })
+  sbFreightKm!: number | null;
+  @ApiPropertyOptional({ nullable: true, description: 'R3: the Rs a kg this bill keeps' })
+  sbFreightRatePerKg!: number | null;
   @ApiPropertyOptional({
     nullable: true,
     description: 'true = discounts change the basis the charges are computed on',

@@ -1,3 +1,4 @@
+import { BillAutoChargesService } from './bill-auto-charges.service';
 import { BillController } from './bill.controller';
 import type { BillVoucherTypeService } from './bill-voucher-type.service';
 import type { BillService } from './bill.service';
@@ -31,6 +32,7 @@ describe('BillController', () => {
   let band: { updateRemarks: jest.Mock; transport: jest.Mock };
   let retender: { retender: jest.Mock };
   let controller: BillController;
+  let autoCharges: { answer: jest.Mock };
 
   beforeEach(() => {
     bills = {
@@ -59,6 +61,7 @@ describe('BillController', () => {
       transport: jest.fn().mockResolvedValue({ lrNo: 'LR1' }),
     };
     retender = { retender: jest.fn().mockResolvedValue(PAYLOAD) };
+    autoCharges = { answer: jest.fn().mockResolvedValue({ chargesStamped: true }) };
     controller = new BillController(
       bills as unknown as BillService,
       lifecycle as unknown as BillLifecycleService,
@@ -67,6 +70,7 @@ describe('BillController', () => {
       band as unknown as BillBandService,
       retender as unknown as BillRetenderService,
       {} as unknown as BillVoucherTypeService,
+      autoCharges as unknown as BillAutoChargesService,
     );
   });
 
@@ -123,6 +127,16 @@ describe('BillController', () => {
 
     expect(lifecycle[method]).toHaveBeenCalledWith(KEYS);
     expect(result).toMatchObject({ success: true, message });
+  });
+
+  it('works the charges out without writing', async () => {
+    const dto = { sbCompanyId: COMPANY_ID, items: [] };
+    await expect(controller.workOutCharges(dto as never)).resolves.toEqual({
+      success: true,
+      message: 'Charges worked out',
+      data: { chargesStamped: true },
+    });
+    expect(autoCharges.answer).toHaveBeenCalledWith(dto);
   });
 
   it('voids through the void service and answers the void check', async () => {

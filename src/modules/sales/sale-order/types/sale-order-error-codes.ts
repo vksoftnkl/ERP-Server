@@ -58,4 +58,15 @@ export enum SaleOrderErrorCode {
   ADVANCE_RECEIPT_CANCELLED = 'SALE_ORDER_ADVANCE_RECEIPT_CANCELLED',
   /** The advance is already settled against in accounts, so it cannot be removed or reduced below that. */
   ADVANCE_SETTLED = 'SALE_ORDER_ADVANCE_SETTLED',
+
+  // ─── order charges already on a bill (order-charge-billed.guard) ─────────
+  /**
+   * A charge or discount row of the order is removed, replaced, switched off or lowered
+   * below what posted bills took of it (owner 23-12). 409, field charges, params { charge,
+   * amount, taken, bill }. Also from /charge-details on an ORDER row.
+   */
+  CHARGE_BILLED = 'SALE_ORDER_CHARGE_BILLED',
+
+  /** soPriceLevel or a line's soiPriceLevel is no row of item_price_levels. 409. */
+  PRICE_LEVEL_NOT_FOUND = 'SALE_ORDER_PRICE_LEVEL_NOT_FOUND',
 }

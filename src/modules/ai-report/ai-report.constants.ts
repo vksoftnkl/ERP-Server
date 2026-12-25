@@ -27,6 +27,11 @@ export const AI_EFFORTS: readonly AiEffort[] = ['low', 'medium', 'high'];
 export const AI_DEFAULT_EFFORT: AiEffort = 'medium';
 
 export const AI_DEFAULT_MODEL = 'claude-opus-5-5';
+/** AI_ENGINE=OLLAMA: a local model names one ready-made report (plan-ask-nexerp-ollama-2026-12-24). */
+export const OLLAMA_DEFAULT_URL = 'http://127.0.0.1:11434';
+export const OLLAMA_DEFAULT_MODEL = 'qwen3.5:4b';
+/** How long Ollama keeps the model loaded after a question (loading it takes some seconds). */
+export const OLLAMA_KEEP_ALIVE = '10m';
 export const AI_DEFAULT_TIMEOUT_MS = 60_000;
 /** Non-streaming request: kept at 16k so one call stays inside the SDK's HTTP timeout. */
 export const AI_MAX_TOKENS = 16_000;

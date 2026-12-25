@@ -31,6 +31,7 @@ import type {
 } from './dto/sale-order-lifecycle.dto';
 import type { SaveSaleOrderDto } from './dto/save-sale-order.dto';
 import { keepTakenOrderLines } from './order-line-taken.guard';
+import { assertOrderNotChanged } from './order-save.guards';
 import { ORDER_TX_OPTIONS } from './sale-order-tx.options';
 import {
   SALE_ORDER_STATUS_SRC_DOC_TYPE,
@@ -226,7 +227,8 @@ export class SaleOrderLifecycleService {
    * figures capped before the save, the update WITHOUT its own revision, the
    * order's holds released and its pending lines re-reserved, then the save's
    * ONE revision ('Order updated'), so its `after` shows what the lines hold.
-   * Unlike /amend: no baseRevision, no revision-number bump, no AMENDED step.
+   * Unlike /amend: no baseRevision (soBaseModifiedOn instead, assertOrderNotChanged), no
+   * revision-number bump, no AMENDED step.
    * The Amend right is still judged inside the update (403 SALES_RIGHT_AMEND).
    * `warnings` are the re-reserve's shortfalls (SALES_RESERVE_SHORT), as a
    * fresh confirm reports them.
@@ -247,6 +249,7 @@ export class SaleOrderLifecycleService {
     const lines = await tx.saleOrderItem.findMany({
       where: { soiOrderId: stored.soId, soiAccYear: stored.soAccYear, soiIsDeleted: false },
     });
+    assertOrderNotChanged(stored, dto);
     // First, so a taken line sent without its id is known by it below.
     await keepTakenOrderLines(tx, stored, dto.items);
     capReservedQty(dto, lines);

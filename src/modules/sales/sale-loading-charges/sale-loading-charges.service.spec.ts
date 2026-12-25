@@ -2,7 +2,6 @@ import { HttpException } from '@nestjs/common';
 import { Prisma, SaleLoadingCharge } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { PrismaService } from '../../../database/prisma/prisma.service';
-import { DEFAULT_ACTOR } from '../../../common/utils/module-shared.utils';
 import { SaveSaleLoadingChargeDto } from './dto/save-sale-loading-charges.dto';
 import { SaleLoadingChargeService } from './sale-loading-charges.service';
 import { SaleLoadingChargeErrorCode } from './types/sale-loading-charges-error-codes';
@@ -55,6 +54,14 @@ const overlapError = () =>
       'ConnectorError(... code: "23P01", message: "conflicting key value violates exclusion constraint \\"excl_ilc_slab_overlap\\"")',
   );
 
+/** The user's flags on the menu, as assertMenuRight reads them. */
+const ALL_RIGHTS = {
+  um_can_view: true,
+  um_can_create: true,
+  um_can_edit: true,
+  um_can_delete: true,
+};
+
 type PrismaMock = {
   saleLoadingCharge: {
     findFirst: jest.Mock;
@@ -62,6 +69,7 @@ type PrismaMock = {
     update: jest.Mock;
     updateMany: jest.Mock;
   };
+  $queryRaw: jest.Mock;
   $transaction: jest.Mock;
 };
 
@@ -91,6 +99,7 @@ describe('SaleLoadingChargeService', () => {
         ),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $queryRaw: jest.fn().mockResolvedValue([ALL_RIGHTS]),
       $transaction: jest.fn(async (callback: (tx: PrismaMock) => unknown) => callback(prisma)),
     };
     audit = { logEntityChange: jest.fn().mockResolvedValue(undefined) };
@@ -217,7 +226,13 @@ describe('SaleLoadingChargeService', () => {
         status: 409,
         body: {
           message: 'Overlapping sale loading charge slab',
-          errors: [{ field: 'ilcFromWeight', code: SaleLoadingChargeErrorCode.RANGE_OVERLAPS }],
+          errors: [
+            {
+              field: 'ilcFromWeight',
+              code: SaleLoadingChargeErrorCode.RANGE_OVERLAPS,
+              params: { from: 150, to: 250 },
+            },
+          ],
         },
       });
     });
@@ -250,12 +265,13 @@ describe('SaleLoadingChargeService', () => {
       expect(createdData()).toMatchObject({ ilcCreatedBy: USER_ID, ilcToWeight: 50 });
     });
 
-    it('creates under the default actor when nobody is logged in', async () => {
+    it('refuses to create when nobody is logged in: no user, no rights', async () => {
       context.getUserId.mockReturnValue(null);
 
-      await service.save({});
-
-      expect(createdData().ilcCreatedBy).toBe(DEFAULT_ACTOR);
+      await expect(refusalOf(service.save({}))).resolves.toMatchObject({
+        status: 403,
+        body: { errors: [{ code: 'LOADING_RIGHT_CREATE' }] },
+      });
     });
 
     it('refuses to update an id with no live slab', async () => {
@@ -329,18 +345,13 @@ describe('SaleLoadingChargeService', () => {
       }
     });
 
-    it('stamps the default actor on an update when nobody is named or logged in', async () => {
+    it('refuses to edit when nobody is logged in: no user, no rights', async () => {
       context.getUserId.mockReturnValue(null);
-      prisma.saleLoadingCharge.findFirst.mockResolvedValue(loadingRow());
 
-      await service.save({ ilcId: ILC_ID, ilcLoadChrg: 40 });
-
-      expect(prisma.saleLoadingCharge.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ ilcModifiedBy: DEFAULT_ACTOR }) as object,
-        }),
-      );
-      expect(auditEntry().userId).toBe(DEFAULT_ACTOR);
+      await expect(refusalOf(service.save({ ilcId: ILC_ID, ilcLoadChrg: 40 }))).resolves.toMatchObject({
+        status: 403,
+        body: { errors: [{ code: 'LOADING_RIGHT_EDIT' }] },
+      });
     });
 
     it('answers a unique-index clash on update with the same 409', async () => {
@@ -491,6 +502,26 @@ describe('SaleLoadingChargeService', () => {
       await service.softDelete(ILC_ID);
 
       expect(auditEntry().displayName).toBe('ILC--');
+    });
+  });
+
+  describe('rights (menu 177)', () => {
+    it.each([
+      ['VIEW', () => service.getById(ILC_ID)],
+      ['CREATE', () => service.save({})],
+      ['EDIT', () => service.save({ ilcId: ILC_ID })],
+      ['DELETE', () => service.softDelete(ILC_ID)],
+    ] as const)('refuses without the %s right before reading the row', async (right, call) => {
+      prisma.$queryRaw.mockResolvedValue([
+        { ...ALL_RIGHTS, [`um_can_${right.toLowerCase()}`]: false },
+      ]);
+
+      await expect(refusalOf(call())).resolves.toMatchObject({
+        status: 403,
+        body: { errors: [{ code: `LOADING_RIGHT_${right}` }] },
+      });
+      expect(prisma.saleLoadingCharge.findFirst).not.toHaveBeenCalled();
+      expect(prisma.saleLoadingCharge.create).not.toHaveBeenCalled();
     });
   });
 });

@@ -37,6 +37,7 @@ async function refusalOf(promise: Promise<unknown>): Promise<{ status: number; b
 describe('PriceLevelMasterService', () => {
   let prisma: {
     priceLevel: { findMany: jest.Mock; update: jest.Mock };
+    itemPriceLevel: { updateMany: jest.Mock };
     $transaction: jest.Mock;
   };
   let context: { getUserId: jest.Mock };
@@ -50,6 +51,7 @@ describe('PriceLevelMasterService', () => {
           priceLevelRow({ ...where, ...data }),
         ),
       },
+      itemPriceLevel: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       // The service hands $transaction the array of pending updates.
       $transaction: jest.fn(async (operations: Promise<unknown>[]) => Promise.all(operations)),
     };
@@ -144,6 +146,42 @@ describe('PriceLevelMasterService', () => {
       });
       expect(result.map((row) => row.priceLvlId)).toEqual([1, 2]);
       expect(result[0].priceLvlName).toBe('Retail Plus');
+    });
+
+    it('gives the second list the names always, Active and Admin only when this save changes them', async () => {
+      prisma.priceLevel.findMany.mockResolvedValue([
+        { priceLvlId: 1, priceLvlIsActive: true, priceLvlIsAdmin: false },
+        { priceLvlId: 6, priceLvlIsActive: false, priceLvlIsAdmin: true },
+      ]);
+
+      const result = await service.update({
+        priceLevels: [
+          {
+            priceLvlId: 1,
+            priceLvlName: 'Whole Sale',
+            priceLvlShort: 'WS',
+            priceLvlIsActive: false,
+          },
+          {
+            priceLvlId: 6,
+            priceLvlName: 'Min.Price Sale',
+            priceLvlShort: '',
+            priceLvlIsActive: false,
+            priceLvlIsAdmin: true,
+          },
+        ],
+      });
+
+      const stamp = { iplModifiedOn: expect.any(Date) as Date, iplModifiedBy: USER_ID };
+      expect(prisma.itemPriceLevel.updateMany.mock.calls.map(([args]) => args as object)).toEqual([
+        {
+          where: { iplId: 1 },
+          data: { ...stamp, iplName: 'Whole Sale', iplUname: 'WS', iplStatus: false },
+        },
+        { where: { iplId: 6 }, data: { ...stamp, iplName: 'Min.Price Sale' } },
+      ]);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(result.map((row) => row.priceLvlId)).toEqual([1, 6]);
     });
 
     it('stamps the default actor when no user is logged in', async () => {

@@ -658,7 +658,7 @@ SELECT v.* FROM (VALUES
     ,('019f9363-55e3-74a2-93db-c3c668470cdc', 81 , 12, 'Active'             , 'chg_is_active'             , 'Text'          , 8.00  , 12.00, 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     -- ============ POPUP - CHARGE MASTER (id 82) ============
     ,('019fa1dd-b87f-792d-a89f-668cc4316648', 82 , 1 , '#'                 , 'chg_id'                   , 'Text'         , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('019fa1dd-b880-7f00-abe1-04b356debf42', 82 , 2 , 'Charge'            , 'chg_name'                 , 'Text'         , 34.00 , 2.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('019fa1dd-b880-7f00-abe1-04b356debf42', 82 , 2 , 'Charge'            , 'chg_name'                 , 'Text'         , 34.00 , 2.00 , 'Left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a1b2c0-0820-7000-8000-000000008203', 82 , 3 , 'Add / Less'        , 'chg_add_less'             , 'Text'         , 10.00 , 3.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a1b2c0-0820-7000-8000-000000008204', 82 , 4 , 'How'               , 'chg_how'                  , 'Text'         , 18.00 , 4.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a1b2c0-0820-7000-8000-000000008205', 82 , 5 , 'Taxed'             , 'chg_taxed'                , 'Text'         , 26.00 , 5.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
@@ -1121,8 +1121,8 @@ SELECT v.* FROM (VALUES
     ,('01a0853b-1a73-71d0-9da7-a0ef085a1f84', 101, 20, 'Created On'         , 'svh_created_on'            , NULL            , 9.00  , 20.00, 'Center', false, false, false, false, NULL, NULL, NULL, NULL                   , true , 'system')
     -- ============ POPUP - STOCK REASONS (id 102) ============
     ,('01a08609-3948-721b-af2c-9f6307718214', 102, 1 , '#'                  , 'srm_id'                    , NULL            , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('01a08609-3948-7ffd-9786-6f45ae8be46a', 102, 2 , 'Reason'             , 'srm_name'                  , NULL            , 50.00 , 2.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
-    ,('01a08609-3949-792d-be3d-de544b3f34bd', 102, 3 , 'Code'               , 'srm_code'                  , NULL            , 22.00 , 3.00 , 'Left'  , true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a08609-3948-7ffd-9786-6f45ae8be46a', 102, 2 , 'Reason'             , 'srm_name'                  , NULL            , 50.00 , 2.00 , 'Left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
+    ,('01a08609-3949-792d-be3d-de544b3f34bd', 102, 3 , 'Code'               , 'srm_code'                  , NULL            , 22.00 , 3.00 , 'Left'  , true , true , false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     ,('01a08609-394a-723c-9d58-ac27ee15cf07', 102, 4 , 'Effect'             , 'srm_direction'             , NULL            , 18.00 , 4.00 , 'Center', true , false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')
     -- ============ MAIN LIST - GST RATES (id 103) ============
     ,('01a090f5-3b47-7ca3-a74d-3f7a8809bf3a', 103, 1 , '#'                  , 'tax_id'                    , 'Text'          , 10.00 , 1.00 , 'Left'  , false, false, false, false, NULL, NULL, NULL, NULL                   , false, 'system')

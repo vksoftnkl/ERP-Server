@@ -2124,6 +2124,7 @@ describe('LoyaltyLedgerService', () => {
         rate: 0.5,
         minPoints: 10,
         maxPoints: 500,
+        maxRedeemPerc: 20,
         maxRedeemAmount: 60,
         multiple: 5,
         earnPreview: 25,
@@ -2132,6 +2133,49 @@ describe('LoyaltyLedgerService', () => {
         allowPointRedeem: true,
       });
       expect(ledgerRows(queryRaw)).toEqual([]);
+    });
+
+    it('reads the DB defaults (max points 0, 100 %) as no limit', async () => {
+      const { client } = fakeDb({
+        balance: 300,
+        redeemable: 300,
+        schemes: [
+          {
+            lsc_id: SCHEME_ID,
+            lsc_code: 'PLAIN',
+            lsc_name: 'Plain',
+            lsc_type: 'BOTH',
+            lsc_allow_point_redeem: true,
+            lsc_redeem_value_per_point: new Prisma.Decimal(1),
+            lsc_max_redeem_points: new Prisma.Decimal(0),
+            lsc_start_date: null,
+            lsc_end_date: null,
+            lsc_max_redeem_perc: new Prisma.Decimal(100),
+          },
+        ],
+      });
+
+      await expect(
+        service.preview(bill({ chargesAmt: 0, lines: [billLine(1, { netAmt: 250 })] }), client),
+      ).resolves.toMatchObject({ maxPoints: null, maxRedeemPerc: 100, maxRedeemAmount: null });
+    });
+
+    it('takes the redemption terms from a REDEEM-only program beside the earning one', async () => {
+      const { client } = fakeDb({ balance: 50, redeemable: 50 });
+      const resolve = jest
+        .spyOn(service, 'resolveScheme')
+        .mockImplementation(async (_tx, _bill, opts) =>
+          opts?.forRedeem
+            ? scheme({ lscId: 'spend', type: 'REDEEM', redeemValuePerPoint: 2 })
+            : scheme({ type: 'EARN', allowPointRedeem: false, redeemValuePerPoint: 0 }),
+        );
+
+      await expect(service.preview(bill(), client)).resolves.toMatchObject({
+        rate: 2,
+        allowPointRedeem: true,
+        schemeId: SCHEME_ID,
+      });
+      resolve.mockRestore();
     });
 
     it('answers an empty block for no member and no scheme', async () => {
@@ -2144,6 +2188,7 @@ describe('LoyaltyLedgerService', () => {
         rate: 0,
         minPoints: 0,
         maxPoints: null,
+        maxRedeemPerc: null,
         maxRedeemAmount: null,
         multiple: null,
         earnPreview: 0,

@@ -482,7 +482,7 @@ export class SaveBillDto {
     nullable: true,
     example: 'fixed',
     description:
-      'How the freight charge is computed (snapshot of the charge master method), stored lower case',
+      'Ignored — server-owned (Sales Bill R3): the company setting sales.freight_calc_type, stamped at the first save',
   })
   @NullableLowerMaxString(12)
   sbFreightCalcType?: string | null;
@@ -490,7 +490,7 @@ export class SaveBillDto {
     nullable: true,
     example: 'fixed',
     description:
-      'How the loading charge is computed (snapshot of the charge master method), stored lower case',
+      'Ignored — server-owned (Sales Bill R3): the company setting sales.loading_calc_type, stamped at the first save',
   })
   @NullableLowerMaxString(12)
   sbLoadingCalcType?: string | null;

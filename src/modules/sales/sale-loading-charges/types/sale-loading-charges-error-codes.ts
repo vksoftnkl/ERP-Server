@@ -14,3 +14,8 @@ export enum SaleLoadingChargeErrorCode {
   /** A foreign key refused the write: the company or branch it names is gone. */
   REFERENCE_NOT_FOUND = 'LOADING_REFERENCE_NOT_FOUND',
 }
+
+/** Loading Charges in fixed.menu_master. */
+export const LOADING_MENU_ID = 177;
+/** assertMenuRight's code prefix: LOADING_RIGHT_<RIGHT>. */
+export const LOADING_RIGHT_PREFIX = 'LOADING';

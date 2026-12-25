@@ -456,6 +456,81 @@ describe('StockReservationService', () => {
         expect(refreshReserved).toHaveBeenCalledTimes(1);
       });
 
+      it('names what a RELEASED row gave back, for rehold; a line off the order names nothing', async () => {
+        const row = () => reservation({ id: 'old', reserved: 10, consumed: 4, released: 6 });
+        const back = await service.consume(
+          consumeTx([row()]).tx,
+          { docId: ORDER_ID, lineNo: 1 },
+          -4,
+          'a',
+          NOW,
+        );
+        expect(back.map((g) => [g.docId, g.lineNo, g.srvId, g.qty.toNumber()])).toEqual([
+          [ORDER_ID, 1, 'old', 4],
+        ]);
+        await expect(
+          service.consume(
+            consumeTx([row()]).tx,
+            { docId: ORDER_ID, lineNo: 1, droppedItemId: 'item-1' },
+            -4,
+            'a',
+            NOW,
+          ),
+        ).resolves.toEqual([]);
+      });
+
+      describe('rehold (owner 24-12-2026)', () => {
+        const given = (qty: number) => ({
+          docId: ORDER_ID,
+          lineNo: 1,
+          srvId: 'old',
+          accYear: '2026-2027',
+          qty: new Prisma.Decimal(qty),
+        });
+        const reholdTx = (room: number | null, live = false) => {
+          const queryRaw = jest.fn((strings: TemplateStringsArray) =>
+            Promise.resolve(
+              strings.join('?').includes('AS room')
+                ? room === null
+                  ? []
+                  : [{ room: new Prisma.Decimal(room) }]
+                : live
+                  ? [{ srv_id: 'live', srv_acc_year: '2026-2027' }]
+                  : [],
+            ),
+          );
+          const executeRaw = jest.fn().mockResolvedValue(1);
+          return {
+            queryRaw,
+            executeRaw,
+            tx: {
+              $queryRaw: queryRaw,
+              $executeRaw: executeRaw,
+            } as unknown as Prisma.TransactionClient,
+          };
+        };
+        const written = (executeRaw: jest.Mock) =>
+          executeRaw.mock.calls.map(([sql, qty]: [TemplateStringsArray, Prisma.Decimal]) => [
+            sql.join('?').includes('srv_reserved_qty = srv_reserved_qty +')
+              ? 'live row'
+              : 'reopened',
+            Number(qty),
+          ]);
+
+        it.each([
+          ['all of it', 4, false, [['reopened', 4]]],
+          ['only what is pending and not held', 3, false, [['reopened', 3]]],
+          ['on the live row of its lot', 4, true, [['live row', 4]]],
+          ['nothing when all pending is held', 0, false, []],
+          ['nothing on an order or line that is closed', null, false, []],
+        ])('holds %s', async (_what, room, live, want) => {
+          const t = reholdTx(room, live);
+          await service.rehold(t.tx, [given(4)], 'a', NOW);
+          expect(written(t.executeRaw)).toEqual(want);
+          expect(refreshReserved).toHaveBeenCalledTimes(want.length);
+        });
+      });
+
       it('records part of a give-back on a RELEASED row, which keeps the rest consumed', async () => {
         const { tx, executeRaw } = consumeTx([
           reservation({ id: 'old', reserved: 10, consumed: 4, released: 6 }),
@@ -554,23 +629,39 @@ describe('StockReservationService', () => {
     const SO = '019c6f6c-be87-7a11-8905-36092c46ffa1';
     const run = async (rows: unknown[], lineNos = [1, 2]) => {
       const svc = new StockReservationService({} as PrismaService);
-      const consume = jest.spyOn(svc, 'consume').mockResolvedValue(undefined);
+      const consume = jest.spyOn(svc, 'consume').mockResolvedValue([]);
       const tx = { $queryRaw: jest.fn(async () => rows) };
-      await svc.rederiveOrderLines(tx as never, SO, lineNos, 'actor', new Date('2026-11-17T05:00:00Z'));
+      await svc.rederiveOrderLines(
+        tx as never,
+        SO,
+        lineNos,
+        'actor',
+        new Date('2026-11-17T05:00:00Z'),
+      );
       return { consume, tx };
     };
 
     it('takes what the documents drew beyond what is consumed, and gives back what they no longer draw', async () => {
       const { consume, tx } = await run([
-        { line_no: 1, target: new Prisma.Decimal('5.0000'), consumed: new Prisma.Decimal('3.0000') },
+        {
+          line_no: 1,
+          target: new Prisma.Decimal('5.0000'),
+          consumed: new Prisma.Decimal('3.0000'),
+        },
         { line_no: 2, target: new Prisma.Decimal('1'), consumed: new Prisma.Decimal('4') },
       ]);
 
-      expect(consume.mock.calls.map(([, order, qty]) => [order, (qty as Prisma.Decimal).toString()])).toEqual([
+      expect(
+        consume.mock.calls.map(([, order, qty]) => [order, (qty as Prisma.Decimal).toString()]),
+      ).toEqual([
         [{ docId: SO, lineNo: 1 }, '2'],
         [{ docId: SO, lineNo: 2 }, '-3'],
       ]);
-      const [strings, so, nos] = tx.$queryRaw.mock.calls[0] as unknown as [string[], string, number[]];
+      const [strings, so, nos] = tx.$queryRaw.mock.calls[0] as unknown as [
+        string[],
+        string,
+        number[],
+      ];
       const sql = strings.join('?');
       expect([so, nos]).toEqual([SO, [1, 2]]);
       // bills straight from the order (both grains), challans, less returns: POSTED only

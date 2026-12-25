@@ -35,6 +35,16 @@ export const r4 = (v: Dec): Dec => v.toDecimalPlaces(4, HALF_UP);
 export const r6 = (v: Dec): Dec => v.toDecimalPlaces(6, HALF_UP);
 
 /**
+ * The stock row's cost per base unit: the bill's own, as long as it makes the very paise the line
+ * takes back. Only a line whose share was rounded another way (the last return of a bill line
+ * takes what is left) books the rate its paise make.
+ */
+export function returnCostRate(billRate: Dec, cogsAmt: Dec, qtyBase: Dec): Dec {
+  const own = r6(billRate);
+  return r2(own.times(qtyBase)).equals(cogsAmt) ? own : r6(cogsAmt.dividedBy(qtyBase));
+}
+
+/**
  * D68 — the factor a quantity turns into base units by: the line's own
  * `to_base_factor` when > 0, else the unit conversion's, else 1 (175 bill
  * lines carry 0 today; `sales-stock.service.ts` reads it the same way).

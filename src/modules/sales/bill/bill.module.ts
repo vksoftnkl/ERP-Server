@@ -11,6 +11,7 @@ import { BillBandService } from './bill-band.service';
 import { BillRetenderService } from './bill-retender.service';
 import { BillVoidService } from './bill-void.service';
 import { BillVoucherTypeService } from './bill-voucher-type.service';
+import { BillAutoChargesService } from './bill-auto-charges.service';
 import { SaleOrderModule } from '../sale-order/sale-order.module';
 import { QuotationModule } from '../quotation/quotation.module';
 import { SalesPostingModule } from '../posting/posting.module';
@@ -59,6 +60,8 @@ import { DeliveryCoreModule } from '../delivery/core/delivery-core.module';
     BillVoidService,
     // Voucher Types plan §7.1: /bills/voucher-type-choices.
     BillVoucherTypeService,
+    // Sales Bill R3: /bills/auto-charges and the charge check of save / validate / post.
+    BillAutoChargesService,
     BillExceptionFilter,
   ],
   // BillLifecycleService: the mobile bill upload (src/mobile-modules/bill) saves

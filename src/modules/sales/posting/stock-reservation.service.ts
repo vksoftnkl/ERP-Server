@@ -233,7 +233,7 @@ export class StockReservationService {
    * A RELEASED row (an amend released the unbilled part of a PARTIAL row, or
    * a desk close / cancel released the order) is only read on a give-back,
    * AFTER every other row, so live and CONSUMED rows take a give-back first.
-   * It is never reopened: with a live row on its key it hands its consumed
+   * consume() never reopens it (rehold does, for an open order): with a live row on its key it hands its consumed
    * quantity over as above; with none, the give-back is only recorded on it
    * (consumed −= give, released += give; still RELEASED, open 0, closed_on
    * kept), so its consumed figure follows the bill and no hold comes back
@@ -252,15 +252,16 @@ export class StockReservationService {
     baseQty: number | Prisma.Decimal,
     actor: string,
     now: Date,
-  ): Promise<void> {
+  ): Promise<GivenBack[]> {
+    const unheld: GivenBack[] = [];
     let left = new Prisma.Decimal(baseQty).toDecimalPlaces(4);
     if (left.isZero()) {
-      return;
+      return unheld;
     }
     const giveBack = left.isNegative();
     const dropped = order.droppedItemId ?? null;
     if (dropped && !giveBack) {
-      return;
+      return unheld;
     }
     const found = await tx.$queryRaw<ConsumeRow[]>`
       SELECT r.srv_id, r.srv_acc_year, r.srv_src_module, r.srv_lot_id, r.srv_godown_id, r.srv_bucket,
@@ -321,9 +322,18 @@ export class StockReservationService {
       }
       if (dropped || r.status === 'RELEASED') {
         // Released by an amend, a desk close or a cancel, and no live hold on
-        // its lot now: the hold does not come back (user, 2026-11-11), but the
-        // record follows the bill, so consumed − give and released + give.
-        // Open stays 0, so no stock is held and the lot figure is unchanged.
+        // its lot now: the record follows the bill, so consumed − give and
+        // released + give, open 0. Whether the order may hold it again is not
+        // known yet (its lines are re-derived after this): rehold() decides.
+        if (!dropped) {
+          unheld.push({
+            docId: order.docId,
+            lineNo: order.lineNo,
+            srvId: r.id,
+            accYear: r.accYear,
+            qty: give,
+          });
+        }
         left = left.plus(give);
         await this.releaseGiveBack(tx, r, give, RELEASED_GIVE_BACK_REASON, actor, now);
         continue;
@@ -333,6 +343,72 @@ export class StockReservationService {
     }
     if (rows.length > 0) {
       await refreshReserved(tx, reservationHoldingsOf('SALES_ORDER', order.docId), actor, now);
+    }
+    return unheld;
+  }
+
+  /**
+   * Owner 24-12-2026 (changes the 11-11 rule): what a cancelled or lowered bill, challan or a
+   * challan return gave back on a RELEASED row is held again, so stock of an open order is not
+   * free for others. Only on a CONFIRMED / PARTIAL order, never on a line with a cancelled
+   * (desk-closed) quantity, and never more than the line has pending and not held. Call it AFTER
+   * the order's fulfilment is re-derived: pending and status are read here.
+   */
+  async rehold(
+    tx: Prisma.TransactionClient,
+    givenBack: readonly GivenBack[],
+    actor: string,
+    now: Date,
+  ): Promise<void> {
+    const touched = new Set<string>();
+    for (const g of givenBack) {
+      const [line] = await tx.$queryRaw<{ room: Prisma.Decimal | null }[]>`
+        SELECT i.soi_pending_qty * u.iuc_to_base_factor
+               - COALESCE((SELECT SUM(s.srv_open_qty) FROM stock.stock_reservation s
+                            WHERE s.srv_src_doc_type = 'SALES_ORDER' AND s.srv_src_doc_id = i.soi_order_id
+                              AND s.srv_line_no = i.soi_line_no AND s.srv_is_deleted = false
+                              AND s.srv_status IN ('OPEN', 'PARTIAL')), 0) AS room
+          FROM sales.sale_order_item i
+          JOIN sales.sale_order o ON o.so_id = i.soi_order_id AND o.so_acc_year = i.soi_acc_year
+          JOIN inventory.item_unit_conversion u ON u.iuc_id = i.soi_item_unit_id
+         WHERE i.soi_order_id = ${g.docId}::uuid AND i.soi_line_no = ${g.lineNo}
+           AND i.soi_is_deleted = false AND COALESCE(i.soi_cancelled_qty, 0) = 0
+           AND o.so_is_deleted = false AND o.so_status IN ('CONFIRMED', 'PARTIAL')`;
+      const qty = Prisma.Decimal.min(g.qty, line?.room ?? 0).toDecimalPlaces(4);
+      if (qty.lte(0)) {
+        continue;
+      }
+      // One live row a key (ux_srv_source): a row reopened a moment ago takes the rest of its lot.
+      const [live] = await tx.$queryRaw<{ srv_id: string; srv_acc_year: string }[]>`
+        SELECT l.srv_id, l.srv_acc_year
+          FROM stock.stock_reservation l
+          JOIN stock.stock_reservation r
+            ON r.srv_id = ${g.srvId}::uuid AND r.srv_acc_year = ${g.accYear}::char(9)
+           AND l.srv_acc_year = r.srv_acc_year AND l.srv_src_module = r.srv_src_module
+           AND l.srv_src_doc_type = r.srv_src_doc_type AND l.srv_src_doc_id = r.srv_src_doc_id
+           AND l.srv_line_no = r.srv_line_no AND l.srv_lot_id = r.srv_lot_id
+           AND l.srv_godown_id = r.srv_godown_id AND l.srv_bucket = r.srv_bucket
+         WHERE l.srv_status IN ('OPEN', 'PARTIAL') AND l.srv_is_deleted = false
+         FOR UPDATE OF l`;
+      if (live) {
+        await tx.$executeRaw`
+          UPDATE stock.stock_reservation
+             SET srv_reserved_qty = srv_reserved_qty + ${qty}::numeric,
+                 srv_modified_on = ${now}, srv_modified_by = ${actor}
+           WHERE srv_id = ${live.srv_id}::uuid AND srv_acc_year = ${live.srv_acc_year}::char(9)`;
+      } else {
+        await tx.$executeRaw`
+          UPDATE stock.stock_reservation
+             SET srv_released_qty = srv_released_qty - ${qty}::numeric,
+                 srv_status = CASE WHEN srv_consumed_qty > 0 THEN 'PARTIAL' ELSE 'OPEN' END,
+                 srv_closed_on = NULL, srv_close_reason = NULL,
+                 srv_modified_on = ${now}, srv_modified_by = ${actor}
+           WHERE srv_id = ${g.srvId}::uuid AND srv_acc_year = ${g.accYear}::char(9)`;
+      }
+      touched.add(g.docId);
+    }
+    for (const docId of touched) {
+      await refreshReserved(tx, reservationHoldingsOf('SALES_ORDER', docId), actor, now);
     }
   }
 
@@ -382,10 +458,11 @@ export class StockReservationService {
     lineNos: readonly number[],
     actor: string,
     now: Date,
-  ): Promise<void> {
+  ): Promise<GivenBack[]> {
+    const unheld: GivenBack[] = [];
     const nos = [...new Set(lineNos.filter((n) => Number.isInteger(n)))];
     if (nos.length === 0) {
-      return;
+      return unheld;
     }
     const rows = await tx.$queryRaw<
       { line_no: number; target: Prisma.Decimal | null; consumed: Prisma.Decimal | null }[]
@@ -434,9 +511,13 @@ export class StockReservationService {
         .toDecimalPlaces(4)
         .minus(new Prisma.Decimal(r.consumed ?? 0).toDecimalPlaces(4));
       if (!delta.isZero()) {
-        await this.consume(tx, { docId: soId, lineNo: r.line_no }, delta, actor, now);
+        unheld.push(
+          ...((await this.consume(tx, { docId: soId, lineNo: r.line_no }, delta, actor, now)) ??
+            []),
+        );
       }
     }
+    return unheld;
   }
 
   /** One row's consumed quantity moves (a take, or a give-back on the row itself). */
@@ -518,6 +599,16 @@ interface ConsumeRow {
   srv_reserved_qty: Prisma.Decimal;
   srv_consumed_qty: Prisma.Decimal;
   srv_released_qty: Prisma.Decimal;
+}
+
+/** A quantity recorded as given back on a RELEASED row and held by nothing (rehold). */
+export interface GivenBack {
+  docId: string;
+  lineNo: number;
+  srvId: string;
+  accYear: string;
+  /** Base units. */
+  qty: Prisma.Decimal;
 }
 
 interface HeldRow {

@@ -178,6 +178,7 @@ const codesOf = (body: unknown) =>
 
 type PrismaMock = {
   saleOrder: { create: jest.Mock; update: jest.Mock; findFirst: jest.Mock; updateMany: jest.Mock };
+  itemPriceLevel: { findMany: jest.Mock };
   saleOrderItem: {
     findMany: jest.Mock;
     create: jest.Mock;
@@ -239,6 +240,7 @@ describe('SaleOrderService — save, delete and read paths the older suite skips
         findFirst: jest.fn(() => Promise.resolve(orderRow())),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      itemPriceLevel: { findMany: jest.fn().mockResolvedValue([1, 2, 3].map((iplId) => ({ iplId }))) },
       saleOrderItem: {
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn(({ data }: { data: Partial<SaleOrderItem> }) =>

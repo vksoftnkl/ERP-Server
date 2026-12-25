@@ -4,6 +4,7 @@ import { AiAskRegistry } from './ai-ask.registry';
 import { AiAskService } from './ai-ask.service';
 import { AiClaudeClient } from './ai-claude.client';
 import { AiFakeClient } from './ai-fake.client';
+import { AiOllamaClient } from './ai-ollama.client';
 import { AiQueryRunner } from './ai-query.runner';
 import { AiReportExceptionFilter } from './ai-report-exception.filter';
 import { AiReportController } from './ai-report.controller';
@@ -22,6 +23,7 @@ import { AiSqlAccess } from './ai-sql-access';
   providers: [
     AiClaudeClient,
     AiFakeClient,
+    AiOllamaClient,
     AiSqlAccess,
     AiQueryRunner,
     AiAskRegistry,

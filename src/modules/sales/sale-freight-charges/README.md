@@ -52,6 +52,12 @@ former `freight-charges` module; loading/unloading charges now live in the separ
   `frIsDeleted = true` / `frIsActive = false` and stamps `frModifiedOn` / `frModifiedBy`, via a
   guarded `updateMany` inside a transaction; a missing or already-deleted row raises a `404`
   "Sale freight charge not found" (`throwSalesNotFound`).
+- **₹-a-kg bands (Sales Bill R3)** — every new row needs `frRatePerKg` (≥ 0) and is a km band of the
+  Sales Bill: its weights and `frFreightChrg` are stored 0. `frToKm` must be more than `frFromKm`
+  (`422 FREIGHT_RANGE_INVALID`) and the band may share no km with another live one of the same
+  company and branch (`422 FREIGHT_BAND_OVERLAPS`, params `from`/`to`/`otherFrom`/`otherTo`). A row
+  with `frRatePerKg` null is an old per-bag weight slab, still read by the Sales Order's lookup.
+- **Rights** — View / Create / Edit / Delete on menu 130, else `403 FREIGHT_RIGHT_<RIGHT>`.
 - **Reads exclude deleted rows** — `getById` and the delete/update lookups filter on
   `frIsDeleted: false`.
 - **Decimal fields are normalized** in responses: `frFreightChrg`, `frFromWeight`, and `frToWeight`

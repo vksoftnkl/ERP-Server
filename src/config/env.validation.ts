@@ -129,6 +129,12 @@ export const envValidationSchema = Joi.object({
   CLOCK_INTERNET_URL: Joi.string().allow('').optional(),
   // Ask NexERP — all optional; no key = asking is "not set up".
   ANTHROPIC_API_KEY: Joi.string().allow('').optional(),
+  AI_ENGINE: Joi.string().trim().uppercase().valid('CLAUDE', 'OLLAMA').empty('').optional(),
+  OLLAMA_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .empty('')
+    .optional(),
+  OLLAMA_MODEL: Joi.string().allow('').optional(),
   AI_MODEL: Joi.string().allow('').optional(),
   AI_TIMEOUT_MS: Joi.number().integer().min(5000).max(600000).empty('').optional(),
   AI_ALLOW_FAKE: Joi.boolean().empty('').optional(),

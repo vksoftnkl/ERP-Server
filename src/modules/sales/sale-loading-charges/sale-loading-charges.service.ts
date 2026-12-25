@@ -8,7 +8,12 @@ import {
   SaleLoadingChargeErrorResponse,
   SaleLoadingChargePayload,
 } from './types/sale-loading-charges-api.types';
-import { SaleLoadingChargeErrorCode } from './types/sale-loading-charges-error-codes';
+import {
+  LOADING_MENU_ID,
+  LOADING_RIGHT_PREFIX,
+  SaleLoadingChargeErrorCode,
+} from './types/sale-loading-charges-error-codes';
+import { assertMenuRight, type MenuRight } from '../../../common/posting/rights';
 import {
   DEFAULT_ACTOR,
   applyPresentFields,
@@ -70,6 +75,7 @@ export class SaleLoadingChargeService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await this.assertRight(tx, 'create', 'make loading charges');
         const data: Prisma.SaleLoadingChargeUncheckedCreateInput = {
           ilcCompId: dto.ilcCompId ?? null,
           ilcBranchId: dto.ilcBranchId ?? null,
@@ -107,12 +113,13 @@ export class SaleLoadingChargeService {
         return payload;
       });
     } catch (error: unknown) {
-      this.handleWriteError(error);
+      this.handleWriteError(error, { from: dto.ilcFromWeight ?? 0, to: dto.ilcToWeight ?? 0 });
       throw error;
     }
   }
 
   async getById(ilcId: string): Promise<SaleLoadingChargePayload> {
+    await this.assertRight(this.prisma, 'view', 'open loading charges');
     const record = await this.prisma.saleLoadingCharge.findFirst({
       where: {
         ilcId,
@@ -135,6 +142,7 @@ export class SaleLoadingChargeService {
 
   async softDelete(ilcId: string): Promise<{ ilcId: string; deleted: true }> {
     return this.prisma.$transaction(async (tx) => {
+      await this.assertRight(tx, 'delete', 'delete loading charges');
       const existing = await tx.saleLoadingCharge.findFirst({
         where: {
           ilcId,
@@ -210,9 +218,11 @@ export class SaleLoadingChargeService {
     dto: SaveSaleLoadingChargeDto,
   ): Promise<SaleLoadingChargePayload> {
     const ilcId = dto.ilcId!;
+    let range = { from: dto.ilcFromWeight ?? 0, to: dto.ilcToWeight ?? 0 };
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await this.assertRight(tx, 'edit', 'change loading charges');
         const existing = await tx.saleLoadingCharge.findFirst({
           where: {
             ilcId,
@@ -235,6 +245,10 @@ export class SaleLoadingChargeService {
         };
 
         this.applyOptionalFields(data, dto);
+        range = {
+          from: Number(dto.ilcFromWeight !== undefined ? dto.ilcFromWeight : existing.ilcFromWeight),
+          to: Number(dto.ilcToWeight !== undefined ? dto.ilcToWeight : existing.ilcToWeight),
+        };
 
         const updated = await tx.saleLoadingCharge.update({
           where: { ilcId },
@@ -262,12 +276,26 @@ export class SaleLoadingChargeService {
         return payload;
       });
     } catch (error: unknown) {
-      this.handleWriteError(error);
+      this.handleWriteError(error, range);
       throw error;
     }
   }
 
-  private handleWriteError(error: unknown): void {
+  private assertRight(
+    client: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    right: MenuRight,
+    action: string,
+  ): Promise<unknown> {
+    return assertMenuRight(client, {
+      userId: this.requestContextService.getUserId() ?? null,
+      menuId: LOADING_MENU_ID,
+      right,
+      codePrefix: LOADING_RIGHT_PREFIX,
+      action,
+    });
+  }
+
+  private handleWriteError(error: unknown, range: { from: number; to: number }): void {
     throwOnUniqueConstraintError<SaleLoadingChargeErrorDetail, SaleLoadingChargeErrorResponse>(
       error,
       'Sale loading charge already exists',
@@ -291,6 +319,7 @@ export class SaleLoadingChargeService {
             message:
               'Weight range overlaps an existing slab for this company/branch. Slabs may touch at a boundary (0-100, 100-200) but not overlap.',
             code: SaleLoadingChargeErrorCode.RANGE_OVERLAPS,
+            params: range,
           },
         ],
       );

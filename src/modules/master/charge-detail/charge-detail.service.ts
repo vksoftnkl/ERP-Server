@@ -34,6 +34,7 @@ import {
   throwMasterConflict,
   throwMasterNotFound,
 } from 'src/common/utils/module-service.utils';
+import { assertOrderChargesNotBilled } from '../../sales/sale-order/order-charge-billed.guard';
 import { assertTaxRateRefs } from '../../Inventory/tax-rate-master/utils/tax-rate-reference.helper';
 const CHARGE_DETAIL_TABLE_NAME = 'sale charge detail';
 const CHARGE_DETAIL_AUDIT_SCREEN_NAME = 'Charge Detail';
@@ -186,6 +187,9 @@ export class ChargeDetailService {
       if (!existing) {
         this.throwNotFound(cdId);
       }
+      if (existing.cdDocType === (ChargeDocType.ORDER as string)) {
+        await assertOrderChargesNotBilled(tx, existing.cdDocId, [], cdId);
+      }
       const actor = this.requestContextService.getUserId() ?? DEFAULT_ACTOR;
       const modifiedOn = new Date();
       const result = await tx.transactionChargeDetail.updateMany({
@@ -250,6 +254,9 @@ export class ChargeDetailService {
     const existing = await this.findDocumentCharges(tx, scope.cdDocType, scope.cdDocId);
     if (inputCharges === undefined) {
       return existing.map((record) => this.toPayload(record));
+    }
+    if (existing.length > 0 && scope.cdDocType === ChargeDocType.ORDER) {
+      await assertOrderChargesNotBilled(tx, scope.cdDocId, inputCharges);
     }
     const existingMap = new Map(existing.map((charge) => [charge.cdId, charge]));
     const keptIds = new Set<string>();
@@ -324,6 +331,9 @@ export class ChargeDetailService {
     actorId: string,
     modifiedOn: Date = new Date(),
   ): Promise<void> {
+    if (cdDocType === ChargeDocType.ORDER) {
+      await assertOrderChargesNotBilled(tx, cdDocId, []);
+    }
     await tx.transactionChargeDetail.updateMany({
       where: { cdDocType, cdDocId, cdIsDeleted: false },
       data: {
@@ -395,6 +405,9 @@ export class ChargeDetailService {
           existing,
           existing.cdDocType as ChargeDocType,
         );
+        if (existing.cdDocType === (ChargeDocType.ORDER as string)) {
+          await assertOrderChargesNotBilled(tx, existing.cdDocId, [saveChargeDetailDto], cdId);
+        }
         const slno =
           saveChargeDetailDto.cdSlno === undefined
             ? existing.cdSlno

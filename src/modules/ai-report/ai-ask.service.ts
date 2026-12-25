@@ -10,6 +10,7 @@ import type { AiAskResult, AiClient } from './ai-client.types';
 import type { AiCost } from './ai-cost';
 import { AiFakeClient, useFakeFor } from './ai-fake.client';
 import { buildRetryTurn, buildVolatileTurn, type FollowUpStep } from './ai-prompt';
+import { AiOllamaClient } from './ai-ollama.client';
 import { AiQueryRunner, istDateTime, type AiRunResult, type AiRunScope } from './ai-query.runner';
 import {
   AI_ASK_AI_BUDGET_MS,
@@ -79,6 +80,7 @@ interface AskJob {
   settings: AiSettings;
   scope: AiRunScope;
   turn: string;
+  branchNames: readonly string[];
   timeoutMs: number;
   startedAt: number;
   /** Stop (the user's): aborted only by POST ask/stop or a shutdown. */
@@ -155,7 +157,13 @@ export class AiAskService {
     private readonly claude: AiClaudeClient,
     private readonly fake: AiFakeClient,
     private readonly access: AiSqlAccess,
+    private readonly ollama: AiOllamaClient,
   ) {}
+
+  /** The AI this server asks (AI_ENGINE in .env): Claude, or a local Ollama. */
+  private get engine(): AiClaudeClient | AiOllamaClient {
+    return this.config.get<string>('ai.engine') === 'OLLAMA' ? this.ollama : this.claude;
+  }
 
   /** One ask's AI wall-clock (finding 11); a spec shortens it. */
   protected aiBudgetMs = AI_ASK_AI_BUDGET_MS;
@@ -169,7 +177,7 @@ export class AiAskService {
     await this.core.closeStale({ ailCompanyId: c.companyId });
     const u = await this.core.usageToday(c);
 
-    const fakeOnly = !this.claude.isConfigured() && this.fakeAllowed();
+    const fakeOnly = !this.engine.isConfigured() && this.fakeAllowed();
     // Owner D2: a shop server only (SERVER_ROLE=SITE). D1: AI SQL needs its own safe DB login.
     const site = this.access.siteOnly() === null;
     let state: AiStatusState = 'READY';
@@ -181,7 +189,7 @@ export class AiAskService {
     } else if (!s.askEnabled) {
       state = 'OFF';
       reasonCode = AIR_ERR.OFF;
-    } else if (!this.claude.isConfigured() && !fakeOnly) {
+    } else if (!this.engine.isConfigured() && !fakeOnly) {
       state = 'NOT_SET_UP';
       reasonCode = AIR_ERR.NOT_SET_UP;
     } else if (!(await this.access.state()).ready) {
@@ -212,7 +220,7 @@ export class AiAskService {
     return {
       state,
       reasonCode,
-      model: fakeOnly ? AI_FAKE_MODEL : this.claude.model,
+      model: fakeOnly ? AI_FAKE_MODEL : this.engine.model,
       effort: s.effort,
       catalogueVersion: AI_CATALOGUE_VERSION,
       companyToday: u.companyToday,
@@ -236,7 +244,7 @@ export class AiAskService {
   /** null = reachable; the AIR_ code the probe failed with otherwise. */
   private async probe(): Promise<AirCode | null> {
     try {
-      await this.claude.probe(this.claude.model);
+      await this.engine.probe(this.engine.model);
       return null;
     } catch (e) {
       const code = isAiReportError(e) ? e.code : AIR_ERR.AI_BUSY;
@@ -281,11 +289,15 @@ export class AiAskService {
       );
     }
     const useFake = useFakeFor(question, process.env.NODE_ENV, this.fakeAllowed());
-    const client: AiClient = useFake ? this.fake : this.claude;
+    const client: AiClient = useFake ? this.fake : this.engine;
     if (!client.isConfigured()) {
-      throw new AiReportError(AIR_ERR.NOT_SET_UP, 'This server has no AI key (ANTHROPIC_API_KEY).', {
-        extra: { setup: 'AI_KEY' },
-      });
+      throw new AiReportError(
+        AIR_ERR.NOT_SET_UP,
+        'This server has no AI key (ANTHROPIC_API_KEY).',
+        {
+          extra: { setup: 'AI_KEY' },
+        },
+      );
     }
     // Owner D1: the answer's SQL could not run here — refuse before the AI is paid for.
     await this.access.assertReady();
@@ -293,7 +305,7 @@ export class AiAskService {
 
     await this.core.closeStale({ ailUserId: c.userId });
     const todayIso = istDay();
-    const model = useFake ? AI_FAKE_MODEL : this.claude.model;
+    const model = useFake ? AI_FAKE_MODEL : this.engine.model;
     // Everything the work needs is read before the row goes in: nothing after it may fail.
     const branches = await this.core.branchScope(c, s);
     const turn = buildVolatileTurn({
@@ -357,7 +369,8 @@ export class AiAskService {
       settings: s,
       scope: this.core.runScope(c, branches, todayIso),
       turn,
-      timeoutMs: this.claude.timeoutMs,
+      branchNames: branches.branchNames,
+      timeoutMs: this.engine.timeoutMs,
       startedAt: Date.now(),
       signal: this.registry.start(row.ailId),
     };
@@ -423,6 +436,8 @@ export class AiAskService {
       const first = await job.client.ask({
         question: job.question,
         turn: job.turn,
+        todayIso: job.scope.todayIso,
+        branchNames: job.branchNames,
         attempt: 1,
         followUps: job.followUps,
         model: job.model,
@@ -438,11 +453,15 @@ export class AiAskService {
         try {
           run = await this.run(job, answer.sql);
         } catch (e) {
+          // A ready-made query would only come back the same.
+          if (job.client.kind === 'OLLAMA') throw e;
           if (!isAiReportError(e) || !RETRY_CODES.has(e.code) || job.signal.aborted) throw e;
           retried = true;
           const second = await job.client.ask({
             question: job.question,
             turn: buildRetryTurn(job.turn, answer.sql, this.retryReason(e, job.settings)),
+            todayIso: job.scope.todayIso,
+            branchNames: job.branchNames,
             attempt: 2,
             followUps: job.followUps,
             model: job.model,

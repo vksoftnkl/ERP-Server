@@ -14,7 +14,7 @@ import { STOCK_NOW_VIEW } from './stock-now.view';
  * lacks, answers 422 AIR_REPORT_NEEDS_UPDATE. The order is fixed (the prompt prefix is
  * byte-stable).
  */
-export const AI_CATALOGUE_VERSION = 'ai-cat-2';
+export const AI_CATALOGUE_VERSION = 'ai-cat-3';
 
 export const AI_VIEWS: readonly AiView[] = Object.freeze([
   SALES_BILL_VIEW,

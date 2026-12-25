@@ -1,5 +1,9 @@
 import { billGodownSlips, oldPendingDeliveries } from './bill-delivery-read';
-import { DEFAULT_OLD_DAYS, DELIVERY_ERROR_CODES, DELIVERY_SETTING_KEYS } from '../delivery/core/delivery.constants';
+import {
+  DEFAULT_OLD_DAYS,
+  DELIVERY_ERROR_CODES,
+  DELIVERY_SETTING_KEYS,
+} from '../delivery/core/delivery.constants';
 import {
   assertAmendKeepsDelivery,
   assertNothingGiven,
@@ -36,6 +40,7 @@ import { buildBillLegs } from '../posting/sales-leg.sources';
 import { VoucherPostingService } from '../../../common/posting/voucher-posting.service';
 import { SalesStockService } from '../posting/sales-stock.service';
 import {
+  type GivenBack,
   netOrderLineMoves,
   StockReservationService,
   type OrderLineQty,
@@ -63,6 +68,12 @@ import {
   // warn, — the bill's warnings are commented out below; restore with them.
 } from '../posting/sales.guards';
 import { throwSalesLocked, throwSalesRefusals, throwSalesRight } from '../posting/sales.errors';
+import {
+  billCarriedRowRefusals,
+  heldBeforeOf,
+  readBillCarriedRows,
+  type HeldBefore,
+} from './bill-carried-rows';
 import { billLineGodownRefusals } from './bill-line-godown.rule';
 import {
   billLineNotForSaleRefusals,
@@ -91,6 +102,15 @@ import {
   round2,
   supplyNatureOf,
 } from '../posting/sales-doc.utils';
+import { AUTO_ROLES } from './bill-auto-charges';
+import {
+  ownCarried,
+  postedZeroRoles,
+  readCarryOrders,
+  readChallanLineIds,
+  readStoredBill,
+} from './bill-auto-charges.reader';
+import { BillAutoChargesService } from './bill-auto-charges.service';
 import { BillService } from './bill.service';
 import { assertBooksReconcile } from '../../accountsModule/reconcile/books-reconcile.guard';
 import { readDraftCheques } from './bill-cheque-details';
@@ -210,6 +230,8 @@ export class BillLifecycleService {
     // the billed-not-delivered readers behind the D6 guards.
     private readonly deliveryStatus: DeliveryStatusService,
     private readonly deliveryPending: DeliveryPendingService,
+    // Sales Bill R3: the freight / loading / unloading save check.
+    private readonly autoCharges: BillAutoChargesService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -262,9 +284,25 @@ export class BillLifecycleService {
           { offlineSite: isOfflineSite(this.config) },
         )),
       );
-      await this.runGuards(tx, snap, ctx, guard, { adjustments: dto.adjustments });
+      // A POSTED bill is validated for its AMEND: judged with the lines and the customer it
+      // was posted with, as the amend judges it.
+      const posted = await this.postedBillOf(tx, dto);
+      await this.runGuards(tx, snap, ctx, guard, { adjustments: dto.adjustments, ...posted });
+      // What each carried charge row may name, as the save checks it before that lock.
+      guard.refusals.push(
+        ...(await this.bills.carriedRowsDryRun(
+          tx,
+          dto,
+          chargeTypes,
+          ctx.rights.override
+            ? undefined
+            : (client, rows, opts) => this.chargeCarry.overCarried(client, rows, opts),
+        )),
+      );
       // Review step 6 (U6): the acting user's rate / discount lock, as the save judges it.
       guard.refusals.push(...(await this.bills.rateDiscountDryRun(tx, dto, chargeTypes)));
+      // Sales Bill R3 (S4): freight / loading / unloading, as the save checks them.
+      guard.refusals.push(...(await this.autoCharges.dryRun(tx, dto)));
       // Delivery tracking Q8 (§8.4 item 1): the customer's oldest bill with
       // goods still in the godown past sales.delivery_old_days. A warning
       // only, never a block — so it is never routed through warn(), which
@@ -281,6 +319,31 @@ export class BillLifecycleService {
       rights: ctx.rights,
       proposals,
     };
+  }
+
+  /** The stored bill behind a /validate when it is POSTED; {} for a new bill or a draft. */
+  private async postedBillOf(
+    tx: Prisma.TransactionClient,
+    dto: ValidateBillDto,
+  ): Promise<{ priorItems?: SaleBillItem[]; priorCustId?: string | null; stillPosted?: boolean }> {
+    const bill = dto.sbId
+      ? await tx.saleBill.findFirst({
+          where: {
+            sbId: dto.sbId,
+            sbCompanyId: dto.sbCompanyId,
+            sbBranchId: dto.sbBranchId,
+            sbStatus: BILL_STATUS_POSTED,
+            sbIsDeleted: false,
+          },
+        })
+      : null;
+    if (!bill) {
+      return {};
+    }
+    const priorItems = await tx.saleBillItem.findMany({
+      where: { sbiBillId: bill.sbId, sbiAccYear: bill.sbAccYear, sbiIsDeleted: false },
+    });
+    return { priorItems, priorCustId: bill.sbCustId ?? null, stillPosted: true };
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -432,7 +495,7 @@ export class BillLifecycleService {
     const posted = await this.postDraftInTx(
       tx,
       bill,
-      { overrides, adjustments: saveDto.adjustments },
+      { overrides, adjustments: saveDto.adjustments, chargesChecked: true },
       now,
     );
     return { keys, posted };
@@ -452,7 +515,12 @@ export class BillLifecycleService {
   private async postDraftInTx(
     tx: Prisma.TransactionClient,
     bill: SaleBill,
-    opts: { overrides?: string[]; adjustments?: SaveBillAdjustmentDto[] },
+    opts: {
+      overrides?: string[];
+      adjustments?: SaveBillAdjustmentDto[];
+      /** The save in this same transaction has just checked freight / loading / unloading. */
+      chargesChecked?: boolean;
+    },
     now: Date,
   ): Promise<PostResult | null> {
     if (bill.sbStatus === BILL_STATUS_POSTED) {
@@ -499,6 +567,12 @@ export class BillLifecycleService {
       throwOnRefusal: false,
     });
     await this.runGuards(tx, snap, ctx, guard, { adjustments: opts.adjustments });
+    // Sales Bill R3 (S4): a stored draft is judged with its own kept rates (A2-27). Not again
+    // after its own save in save-and-post: since 23-12-2026 the three charges of an order bill
+    // come from the order LINES' rates, which no other bill can use up.
+    if (bill.sbChargesStamped && !opts.chargesChecked) {
+      guard.refusals.push(...(await this.autoCharges.postRefusals(tx, bill)));
+    }
     if (guard.refusals.length > 0) {
       throwSalesRefusals('Bill cannot be posted', guard.refusals);
     }
@@ -627,13 +701,13 @@ export class BillLifecycleService {
   ): Promise<{ reversalRefno: string | null; reversalVoucherId: string | null }> {
     const action = opts.action ?? 'cancel';
     await this.assertUnwindable(tx, bill, ctx, reason, 'cancel');
-    await assertSaleBillNotPulled(tx, bill.sbId);   // P19: in a sister company purchase
+    await assertSaleBillNotPulled(tx, bill.sbId); // P19: in a sister company purchase
     const items = await tx.saleBillItem.findMany({
       where: { sbiBillId: bill.sbId, sbiAccYear: bill.sbAccYear, sbiIsDeleted: false },
     });
     // The source orders first, before the unwind's stock writes (lock order:
     // sale_order, then stock — lockSourceOrders).
-    await lockBillOrders(tx, [bill], items);
+    await lockBillOrders(tx, [bill], [items]);
     const reversal = await this.unwind(tx, bill, items, ctx, reason, now);
     const cancelled = await tx.saleBill.update({
       where: { sbId_sbAccYear: { sbId: bill.sbId, sbAccYear: bill.sbAccYear } },
@@ -737,7 +811,7 @@ export class BillLifecycleService {
           'sbId',
         );
       }
-      await assertSaleBillNotPulled(tx, bill.sbId);   // P19: in a sister company purchase
+      await assertSaleBillNotPulled(tx, bill.sbId); // P19: in a sister company purchase
       const ctx = await this.salesContext.resolve(
         { companyId: bill.sbCompanyId, branchId: bill.sbBranchId, deviceId: bill.sbDeviceId },
         SALES_MENU_ID.SALE_BILL,
@@ -785,7 +859,10 @@ export class BillLifecycleService {
         BILL_SOURCE_KEYS,
         ['SALES_ORDER', 'DELIVERY_CHALLAN'],
       );
-      await lockBillOrders(tx, [bill, dto], [...priorItems, ...(dto.items ?? [])]);
+      await lockBillOrders(tx, [bill, dto], [priorItems, dto.items ?? priorItems]);
+      // What the bill, as POSTED, holds of its orders' charge rows: its re-post may take that
+      // much again though the order has since dropped the row (bill-carried-rows.ts).
+      const heldCarry = heldBeforeOf(await readBillCarriedRows(tx, bill.sbId));
 
       // 1 · unwind — the old money leaves, the old goods come back, DRAFT again.
       //     The voucher is not mirrored: it is restated in place at step 3.
@@ -846,6 +923,7 @@ export class BillLifecycleService {
         now,
         {
           notes: `Bill amended (revision ${bill.sbRevisionNo} → ${bill.sbRevisionNo + 1}): ${dto.editRemark}`,
+          amend: true,
         },
       );
 
@@ -857,7 +935,11 @@ export class BillLifecycleService {
         canOverride: ctx.rights.override,
         throwOnRefusal: false,
       });
-      await this.runGuards(tx, snap, ctx, guard, { adjustments: dto.adjustments, priorItems });
+      await this.runGuards(tx, snap, ctx, guard, {
+        adjustments: dto.adjustments,
+        priorItems,
+        priorCustId: bill.sbCustId ?? null,
+      });
       if (guard.refusals.length > 0) {
         throwSalesRefusals('Bill cannot be amended', guard.refusals);
       }
@@ -870,6 +952,7 @@ export class BillLifecycleService {
         // The unwind gave nothing back to the orders' reservations: the
         // re-post moves them by new − old (afterStatusChange).
         priorItems,
+        heldCarry,
       });
       await this.audit.logEntityChange(
         {
@@ -911,6 +994,13 @@ export class BillLifecycleService {
       adjustments?: SaveBillAdjustmentDto[];
       /** Amend: the lines as they were posted (the delivery hold allows less, not more). */
       priorItems?: SaleBillItem[];
+      /** Amend: the customer the bill was posted for (null = none; undefined = not an amend). */
+      priorCustId?: string | null;
+      /**
+       * /validate of a POSTED bill: nothing is unwound, so its orders still count its own
+       * quantity as delivered. An amend has already given that back.
+       */
+      stillPosted?: boolean;
     },
   ): Promise<void> {
     const s = ctx.settings;
@@ -1219,7 +1309,11 @@ export class BillLifecycleService {
     // }
 
     // 9 · the sources — an order line and a challan line may not be over-taken.
-    await this.guardSources(tx, snap, g, s.allowBillOverOrderQty, opts.priorItems);
+    await this.guardSources(tx, snap, g, s.allowBillOverOrderQty, opts.priorItems, {
+      allowChange: s.allowCustomerChangeOnImport,
+      priorCustId: opts.priorCustId,
+      stillPosted: opts.stillPosted,
+    });
 
     // 10 · promotions live?
     // const schemeIds = [
@@ -1238,7 +1332,10 @@ export class BillLifecycleService {
     const loyaltyTenders = snap.tenders.filter((t) => t.tenderTypeId === TENDER_TYPE.LOYALTY);
     if (loyaltyTenders.length > 0) {
       const memberId = snap.loyaltyMemberId;
-      if (!memberId) {
+      const party = await this.loyaltyParty(tx, snap, s.loyaltyEnabled);
+      if (party.off) {
+        refuse(g, SALES_ERROR_CODES.LOYALTY_CAP, party.off, { field: 'tenders' });
+      } else if (!memberId) {
         refuse(
           g,
           SALES_ERROR_CODES.LOYALTY_CAP,
@@ -1246,7 +1343,15 @@ export class BillLifecycleService {
           { field: 'sbLoyaltyMemberId' },
         );
       } else {
-        const preview = await this.loyalty.preview(this.loyaltySource(snap, [], memberId), tx);
+        const lines = await this.loyaltyLines(tx, snap);
+        const preview = await this.loyalty.preview(
+          this.loyaltySource(snap, lines, memberId, party.custGroupId),
+          tx,
+        );
+        // /validate of a POSTED bill: nothing is unwound, so the points this bill itself spent
+        // are still out of the wallet. Its amend gives them back before it checks.
+        const redeemable =
+          preview.redeemable + (opts.stillPosted ? await this.ownRedeemed(tx, snap) : 0);
         const points = loyaltyTenders.reduce((t, x) => t + x.unitsUsed, 0);
         const amount = loyaltyTenders.reduce((t, x) => t + x.amount, 0);
         if (!preview.allowPointRedeem) {
@@ -1254,11 +1359,11 @@ export class BillLifecycleService {
             field: 'tenders',
           });
         }
-        if (points > preview.redeemable + 0.0001) {
+        if (points > redeemable + 0.0001) {
           refuse(
             g,
             SALES_ERROR_CODES.LOYALTY_CAP,
-            `Redeeming ${points} points but only ${preview.redeemable} are redeemable today`,
+            `Redeeming ${points} points but only ${redeemable} are redeemable today`,
             { field: 'tenders' },
           );
         }
@@ -1423,6 +1528,10 @@ export class BillLifecycleService {
     g: SalesGuardContext,
     allowOverOrder: boolean,
     priorItems?: SaleBillItem[],
+    /** sales.allow_customer_change_on_import, and at an amend the customer the bill was posted for. */
+    party: { allowChange: boolean; priorCustId?: string | null; stillPosted?: boolean } = {
+      allowChange: false,
+    },
   ): Promise<void> {
     const orderLines = snap.items.filter((i) => i.srcDocType === 'SALES_ORDER' && i.srcItemId);
     const dcLines = snap.items.filter((i) => i.srcDocType === 'DELIVERY_CHALLAN' && i.srcItemId);
@@ -1442,10 +1551,12 @@ export class BillLifecycleService {
     // P6 S1 (decision 36: orders → challan headers → challan lines → stock):
     // the orders the bill's CHALLANS came from are locked in the same so_id
     // order as its own, before any challan row (the bill re-derives them late,
-    // in afterStatusChange; a challan cancel / return holds them first).
+    // in afterStatusChange; a challan cancel / return holds them first). A
+    // challan named without its line has its orders locked too: its bill's
+    // freight / loading / unloading are judged on them (Sales Bill R3).
     const viaChallans = await dcSourceOrdersOfLines(
       tx,
-      dcLines.map((l) => l.srcItemId),
+      await readChallanLineIds(tx, snap.srcDocType, snap.srcDocId, snap.items),
     );
     if (viaChallans.orderIds.length > 0 || viaChallans.orderLineIds.length > 0) {
       await lockSourceOrders(
@@ -1469,10 +1580,15 @@ export class BillLifecycleService {
     const was = priorItems ? await ordersOfBillItems(tx, priorItems) : new Set<string>();
     const stands = await orderLineStandings(
       tx,
-      (priorItems ?? []).filter((i) => i.sbiSrcDocType === 'SALES_ORDER').map((i) => i.sbiSrcItemId),
+      (priorItems ?? [])
+        .filter((i) => i.sbiSrcDocType === 'SALES_ORDER')
+        .map((i) => i.sbiSrcItemId),
     );
     const nowId = (soiId: string | null) => (soiId ? (stands.get(soiId)?.soiId ?? soiId) : null);
-    const priorDraws = billItemDraws(priorItems ?? []).map((d) => ({ ...d, soiId: nowId(d.soiId) }));
+    const priorDraws = billItemDraws(priorItems ?? []).map((d) => ({
+      ...d,
+      soiId: nowId(d.soiId),
+    }));
     if (orderIds.length > 0) {
       const byId = new Map(sources.map((o) => [o.soId, o]));
       // An order closed since (cancelled with the billed line already deleted, 23-12-2026) does
@@ -1492,7 +1608,12 @@ export class BillLifecycleService {
       );
       for (const id of orderIds) {
         const o = byId.get(id);
-        if (o && was.has(id) && !closedMore.has(id)) {
+        if (
+          o &&
+          was.has(id) &&
+          // The bill itself completed the order: its amend reopens it first.
+          (!closedMore.has(id) || (party.stillPosted && o.status === 'COMPLETED'))
+        ) {
           continue;
         }
         if (!o || !['CONFIRMED', 'PARTIAL'].includes(o.status)) {
@@ -1507,6 +1628,47 @@ export class BillLifecycleService {
         }
       }
     }
+    // An order of ANOTHER COMPANY is not billed (review 23-12): its lines, rates and charges are
+    // not this company's to take. Every order locked for the bill, named by id or by a line.
+    // An AMEND of a bill that was POSTED on such an order still goes through for that order
+    // (old bills must amend); a new one cannot be added.
+    const foreign = sources.filter((o) => o.companyId && o.companyId !== snap.companyId);
+    // An order of ANOTHER CUSTOMER (owner 23-12-2026, as the desktop's customer lock and 3.0's
+    // setting 45): refused while sales.allow_customer_change_on_import is off. With it on the
+    // order may be billed to another account, as before. A bill that was POSTED on the order
+    // still amends whatever the setting says now, as long as its customer stays the one it was
+    // posted for: changing the customer of an order bill is what the lock forbids.
+    const otherParty = party.allowChange
+      ? []
+      : sources.filter(
+          (o) => o.custId !== undefined && (o.custId ?? null) !== (snap.custId ?? null),
+        );
+    if (foreign.length > 0 || otherParty.length > 0) {
+      for (const o of foreign.filter((x) => !was.has(x.soId))) {
+        refuse(g, SALES_ERROR_CODES.ORDER_NOT_OPEN, `Order ${o.refno} belongs to another company`, {
+          field: 'items',
+        });
+      }
+      const customerKept =
+        party.priorCustId !== undefined && (party.priorCustId ?? null) === (snap.custId ?? null);
+      for (const o of otherParty) {
+        const posted = was.has(o.soId);
+        if (posted && customerKept) {
+          continue;
+        }
+        const who = o.custName?.trim() || 'another customer';
+        refuse(
+          g,
+          SALES_ERROR_CODES.BILL_ORDER_OTHER_CUSTOMER,
+          `Order ${o.refno} is for ${who}, not this bill's customer`,
+          {
+            // An amend that changed the customer: the customer is what must go back.
+            field: posted ? 'sbCustId' : 'items',
+            params: { order: o.refno, party: who },
+          },
+        );
+      }
+    }
     // An order on delivery hold (Sales Order Management, D18) is not billed:
     // /validate lists it, /post refuses it (422), with no override. A draft
     // may still be saved. Reached by the order id or by a line's order-line
@@ -1517,9 +1679,7 @@ export class BillLifecycleService {
     const held = heldAmong(sources);
     refuseHeldOrders(
       g,
-      priorItems
-        ? await heldOrdersDrawnMore(tx, held, snapshotDraws(snap), priorDraws)
-        : held,
+      priorItems ? await heldOrdersDrawnMore(tx, held, snapshotDraws(snap), priorDraws) : held,
     );
     if (orderLines.length > 0) {
       const rows = await tx.$queryRaw<
@@ -1549,19 +1709,20 @@ export class BillLifecycleService {
       for (const l of orderLines) {
         taken.set(l.srcItemId!, (taken.get(l.srcItemId!) ?? 0) + l.qty);
       }
-      // What the bill, as POSTED, took of each line.
-      const own = new Map<string, number>();
+      // What the bill, as POSTED, took of each line: as billed, and as the order counts it.
+      const own = new Map<string, { qty: number; net: number }>();
       for (const i of priorItems ?? []) {
         const id = i.sbiSrcDocType === 'SALES_ORDER' ? nowId(i.sbiSrcItemId) : null;
         if (id) {
-          own.set(id, (own.get(id) ?? 0) + num(i.sbiBillQty));
+          const o = own.get(id) ?? { qty: 0, net: 0 };
+          own.set(id, { qty: o.qty + num(i.sbiBillQty), net: o.net + num(i.sbiNetQty) });
         }
       }
       for (const [soiId, qty] of taken) {
         const r = by.get(soiId);
         const mine = own.get(soiId);
         // An amend that takes no more of the line than the bill already had.
-        if (r && mine !== undefined && qty <= mine + 0.0005) {
+        if (r && mine && qty <= mine.qty + 0.0005) {
           continue;
         }
         if (!r || r.soi_is_deleted === true) {
@@ -1575,8 +1736,9 @@ export class BillLifecycleService {
           );
           continue;
         }
-        if (qty > num(r.soi_pending_qty) + 0.0005) {
-          const msg = `Order line has ${num(r.soi_pending_qty)} pending; this bill takes ${qty}`;
+        const pending = num(r.soi_pending_qty) + (party.stillPosted ? (mine?.net ?? 0) : 0);
+        if (qty > pending + 0.0005) {
+          const msg = `Order line has ${pending} pending; this bill takes ${qty}`;
           if (allowOverOrder) {
             // warn(g, SALES_ERROR_CODES.ORDER_LINE_OVER, msg, { field: 'items' });
           } else {
@@ -1748,7 +1910,12 @@ export class BillLifecycleService {
             g,
             SALES_ERROR_CODES.BILL_DC_MISMATCH,
             `Challan ${dc} carries GST No ${dcGstin}; this bill has ${billGstin}`,
-            { field: 'sbCustGstin', line, rule: 'GSTIN', params: { dc, gstin: dcGstin, billGstin } },
+            {
+              field: 'sbCustGstin',
+              line,
+              rule: 'GSTIN',
+              params: { dc, gstin: dcGstin, billGstin },
+            },
           );
         }
         const dcPos = blank(r.sdc_pos_stcd);
@@ -1856,6 +2023,8 @@ export class BillLifecycleService {
        * on top of what the posted bill already consumed.
        */
       priorItems?: SaleBillItem[];
+      /** Amend: what the bill held of each order charge row as it was POSTED. */
+      heldCarry?: HeldBefore;
     },
   ): Promise<PostResult> {
     const { now } = opts;
@@ -1974,38 +2143,48 @@ export class BillLifecycleService {
       })),
       cogsAmount: cogsAmt,
     });
-    const voucher = await this.legs.postLegs(tx, {
-      header: {
-        companyId: bill.sbCompanyId,
-        branchId: bill.sbBranchId,
-        tenantId: bill.sbTenantId,
-        accYear: bill.sbAccYear,
-        // Voucher Types plan §7.4: the bill's own type (3, or a child of 3), so
-        // two children's bill no. 1 are two keys of ux_avh_voucher_no.
-        voucherTypeId: billVoucherTypeOf(bill),
-        voucherDate: snap.billDate,
-        srcModule: 'SALES',
-        srcDocType: 'SALE_BILL',
-        srcDocId: bill.sbId,
-        docRefno: refno,
-        docDate: snap.billDate,
-        usrRefno: snap.usrRefno,
-        docAmount: snap.billAmt,
-        roundOff: snap.roundOff,
-        partyId,
-        userId: isUuid(snap.userId) ? snap.userId : actor,
-        sessionId: snap.sessionId,
-        deviceType: snap.deviceType,
-        deviceId: isUuid(snap.deviceId) ? snap.deviceId : null,
-        remarks: snap.remarks,
-        deviceCode: snap.billMode === 'POS' ? snap.deviceId : null,
-        createdBy: actor,
-        presetRefno: bill.sbBillRefno,
-        presetNo: bill.sbBillSlno,
-        restateVoucherId: opts.restateVoucherId ?? null,
-      },
-      legs,
-    });
+    // A 0.00 bill (free goods only) moves stock and COGS, as Sale Return's 0.00 note does: no
+    // register row, no receivable, nothing to settle. Without a COGS pair either (PERIODIC, or
+    // goods with no cost) there is no leg at all, and it posts with no voucher.
+    const zeroBill = round2(snap.billAmt) === 0;
+    const hasLegs = legs.some((l) => Math.round(Math.abs(l.amount) * 100) !== 0);
+    if (!hasLegs && opts.restateVoucherId) {
+      await this.legs.dropRetired(tx, opts.restateVoucherId, bill.sbAccYear, actor);
+    }
+    const voucher = !hasLegs
+      ? null
+      : await this.legs.postLegs(tx, {
+          header: {
+            companyId: bill.sbCompanyId,
+            branchId: bill.sbBranchId,
+            tenantId: bill.sbTenantId,
+            accYear: bill.sbAccYear,
+            // Voucher Types plan §7.4: the bill's own type (3, or a child of 3), so
+            // two children's bill no. 1 are two keys of ux_avh_voucher_no.
+            voucherTypeId: billVoucherTypeOf(bill),
+            voucherDate: snap.billDate,
+            srcModule: 'SALES',
+            srcDocType: 'SALE_BILL',
+            srcDocId: bill.sbId,
+            docRefno: refno,
+            docDate: snap.billDate,
+            usrRefno: snap.usrRefno,
+            docAmount: snap.billAmt,
+            roundOff: snap.roundOff,
+            partyId,
+            userId: isUuid(snap.userId) ? snap.userId : actor,
+            sessionId: snap.sessionId,
+            deviceType: snap.deviceType,
+            deviceId: isUuid(snap.deviceId) ? snap.deviceId : null,
+            remarks: snap.remarks,
+            deviceCode: snap.billMode === 'POS' ? snap.deviceId : null,
+            createdBy: actor,
+            presetRefno: bill.sbBillRefno,
+            presetNo: bill.sbBillSlno,
+            restateVoucherId: opts.restateVoucherId ?? null,
+          },
+          legs,
+        });
 
     // 3b · the cheques. A CHEQUE tender posted DR Cheques In Hand above, but
     //      the money is still paper: the register row is what lets it be
@@ -2014,7 +2193,7 @@ export class BillLifecycleService {
     await syncBillPdcRegister(
       tx,
       bill,
-      { voucherId: voucher.voucherId, accYear: bill.sbAccYear },
+      voucher ? { voucherId: voucher.voucherId, accYear: bill.sbAccYear } : null,
       actor,
       now,
       // notes (48): drawer / branch / IFSC / MICR the draft kept for /post.
@@ -2022,28 +2201,41 @@ export class BillLifecycleService {
     );
 
     // 4 · the GST view.
-    const reg = await this.register.write(
-      tx,
-      this.registerDoc(bill, snap, voucher.voucherId, voucher.voucherLastNo, supplyNature, actor),
-      {
-        companyEinvoiceFlag: company?.comp_einvoice_applicable ?? false,
-        interState: supplyNature === 'INTER',
-      },
-    );
+    const reg =
+      zeroBill || !voucher
+        ? { gdrId: null, einvoiceApplicable: false, ewaybillApplicable: false }
+        : await this.register.write(
+            tx,
+            this.registerDoc(
+              bill,
+              snap,
+              voucher.voucherId,
+              voucher.voucherLastNo,
+              supplyNature,
+              actor,
+            ),
+            {
+              companyEinvoiceFlag: company?.comp_einvoice_applicable ?? false,
+              interState: supplyNature === 'INTER',
+            },
+          );
 
     // 5 · the receivable.
     const settled = settledByTenders(snap);
-    const ablId = await this.writeBalanceRow(
-      tx,
-      bill,
-      snap,
-      partyId,
-      voucher.voucherId,
-      voucher.voucherLastNo,
-      settled,
-      actor,
-      now,
-    );
+    const ablId =
+      zeroBill || !voucher
+        ? null
+        : await this.writeBalanceRow(
+            tx,
+            bill,
+            snap,
+            partyId,
+            voucher.voucherId,
+            voucher.voucherLastNo,
+            settled,
+            actor,
+            now,
+          );
 
     // 5b · what was paid at the counter, as ALLOCATION rows on the receivable
     //      (notes 49 item 2): the recompute every receipt runs counts only
@@ -2051,18 +2243,20 @@ export class BillLifecycleService {
     //      dropped by the first receipt. Before the set-offs, and capped at
     //      what the set-offs leave — the same figure writeBalanceRow seeded.
     const setOffTotal = adjustments.reduce((t, a) => t + num(a.amount), 0);
-    await syncCounterAllocations(tx, {
-      bill,
-      abl: { ablId, ablAccYear: bill.sbAccYear },
-      partyId,
-      voucherFor: () => ({ voucherId: voucher.voucherId, accYear: bill.sbAccYear }),
-      cap: decimal(Math.max(0, round2(snap.billAmt - setOffTotal))),
-      actor,
-      now,
-    });
+    if (ablId && voucher) {
+      await syncCounterAllocations(tx, {
+        bill,
+        abl: { ablId, ablAccYear: bill.sbAccYear },
+        partyId,
+        voucherFor: () => ({ voucherId: voucher.voucherId, accYear: bill.sbAccYear }),
+        cap: decimal(Math.max(0, round2(snap.billAmt - setOffTotal))),
+        actor,
+        now,
+      });
+    }
 
     // 6 · the set-offs, now that the invoice row exists.
-    if (adjustments.length > 0) {
+    if (ablId && adjustments.length > 0) {
       await syncBillAdjustments(
         tx,
         {
@@ -2089,6 +2283,9 @@ export class BillLifecycleService {
     for (const t of snap.tenders.filter(
       (x) => x.tenderTypeId === TENDER_TYPE.TEMP_CREDIT && x.tempCredit,
     )) {
+      if (!ablId) {
+        break; // a 0.00 bill leaves nothing to give on credit
+      }
       const tc = t.tempCredit!;
       const dueOn = addDays(snap.billDate, tc.days);
       const credit = await tx.accTempCredit.create({
@@ -2185,9 +2382,15 @@ export class BillLifecycleService {
     let redeemed = 0;
     let redeemPoints = 0;
     let lscId: string | null = null;
-    if (partyId !== ctx.settings.defaultCustomerId || snap.loyaltyMemberId) {
+    const loyaltyParty = await this.loyaltyParty(tx, snap, ctx.settings.loyaltyEnabled);
+    if (!loyaltyParty.off && (partyId !== ctx.settings.defaultCustomerId || snap.loyaltyMemberId)) {
       const lines = await this.loyaltyLines(tx, snap);
-      const source = this.loyaltySource(snap, lines, snap.loyaltyMemberId);
+      const source = this.loyaltySource(
+        snap,
+        lines,
+        snap.loyaltyMemberId,
+        loyaltyParty.custGroupId,
+      );
       const memberId = await this.loyalty.resolveMember(tx, source, {
         autoEnrol: ctx.settings.loyaltyAutoEnrol,
         isWalkIn: partyId === ctx.settings.defaultCustomerId,
@@ -2242,18 +2445,8 @@ export class BillLifecycleService {
     if (applied.length > 0) {
       await this.promo.record(tx, this.promoDoc(snap, refno), applied);
     }
-    await this.chargeCarry.consume(
-      tx,
-      snap.charges.map((c) => ({
-        srcChargeId: c.srcChargeId,
-        srcAccYear: c.srcAccYear,
-        // The carry compares against the order row's stored cd_amount, which
-        // is a magnitude whatever its cd_type — so the magnitude, not the sign.
-        amount: Math.abs(c.amount),
-        basis: (c.carryBasis ?? undefined) as never,
-      })),
-      { canOverride: ctx.rights.override },
-    );
+    await this.assertCarriedSources(tx, bill.sbId, snap, opts.heldCarry);
+    await this.takeOrderCharges(tx, snap, ctx.rights.override, opts.heldCarry?.amounts);
 
     // 10 · the header, status LAST.
     const paid = round2(settled + advanceAdjusted + noteAdjusted);
@@ -2263,7 +2456,7 @@ export class BillLifecycleService {
       where: { sbId_sbAccYear: { sbId: bill.sbId, sbAccYear: bill.sbAccYear } },
       data: {
         sbStatus: BILL_STATUS_POSTED,
-        sbPostedVoucherId: voucher.voucherId,
+        sbPostedVoucherId: voucher?.voucherId ?? null,
         sbDocRegisterId: reg.gdrId,
         sbCogsAmt: decimal(cogsAmt),
         sbTotalCost: decimal(stock.cogsTotal),
@@ -2325,12 +2518,14 @@ export class BillLifecycleService {
         originalRecord: { sbStatus: opts.fromStatus },
         modifiedRecord: {
           sbStatus: BILL_STATUS_POSTED,
-          sbPostedVoucherId: voucher.voucherId,
+          sbPostedVoucherId: voucher?.voucherId ?? null,
           sbDocRegisterId: reg.gdrId,
           sbCogsAmt: cogsAmt,
         },
         userId: actor,
-        notes: `Bill posted (voucher ${voucher.voucherRefno})`,
+        notes: voucher
+          ? `Bill posted (voucher ${voucher.voucherRefno})`
+          : 'Bill posted (0.00: no voucher)',
       },
       tx,
     );
@@ -2341,7 +2536,7 @@ export class BillLifecycleService {
       companyId: bill.sbCompanyId,
       accYear: bill.sbAccYear,
       ledgerIds: [partyId],
-      vouchers: [{ voucherId: voucher.voucherId, accYear: bill.sbAccYear }],
+      vouchers: voucher ? [{ voucherId: voucher.voucherId, accYear: bill.sbAccYear }] : [],
     });
 
     return {
@@ -2463,7 +2658,10 @@ export class BillLifecycleService {
         { billId: bill.sbId, billAccYear: bill.sbAccYear },
       ]);
       const evented = lines.filter((l) => !l.settledQty.isZero() || !l.givenQty.isZero());
-      const names = await deliveryLineNames(tx, evented.map((l) => l.billItemId));
+      const names = await deliveryLineNames(
+        tx,
+        evented.map((l) => l.billItemId),
+      );
       assertAmendKeepsDelivery(
         { sbDeliveryMode: bill.sbDeliveryMode, sbBillRefno: bill.sbBillRefno },
         requested,
@@ -2720,14 +2918,16 @@ export class BillLifecycleService {
       ...orderLineQtys(items, sign, stands),
       ...orderLineQtys(priorItems, -1, stands),
     ]);
+    const givenBack: GivenBack[] = [];
     for (const m of moves) {
-      await this.reservations.consume(
+      const back = await this.reservations.consume(
         tx,
         { docId: m.docId, lineNo: m.lineNo, droppedItemId: m.droppedItemId },
         m.baseQty,
         actor,
         now,
       );
+      givenBack.push(...(back ?? []));
     }
     // User 2026-11-17 — then re-derived from the documents (bills, challans,
     // returns): a no-op when the moves above landed whole; it heals a line a
@@ -2741,7 +2941,8 @@ export class BillLifecycleService {
       direct.set(q.docId, [...(direct.get(q.docId) ?? []), q.lineNo]);
     }
     for (const [soId, lineNos] of direct) {
-      await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+      const back = await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+      givenBack.push(...(back ?? []));
     }
     // A bill of a challan bills the challan's order line (user 2026-11-17):
     // those orders are re-derived too, now and before an amend.
@@ -2772,6 +2973,10 @@ export class BillLifecycleService {
       actor,
       now,
     );
+    // Owner 24-12-2026: with the order's pending now right, an open order holds it again.
+    if (givenBack.length > 0) {
+      await this.reservations.rehold(tx, givenBack, actor, now);
+    }
     const dcs = await this.dcFulfilment.dcRefsOfBill(tx, bill.sbId, bill.sbAccYear);
     // An amend may have dropped a challan line: that challan is re-derived too.
     const priorDcLines = priorItems
@@ -3076,10 +3281,50 @@ export class BillLifecycleService {
     });
   }
 
+  /**
+   * May this bill touch points at all, and the customer's group for a program scoped to one.
+   * `off` says why not: the master switch, the customer's Allow loyalty, the bill's Loyalty tick.
+   */
+  private async loyaltyParty(
+    tx: Prisma.TransactionClient,
+    snap: BillSnapshot,
+    enabled: boolean,
+  ): Promise<{ off: string | null; custGroupId: string | null }> {
+    if (!enabled) {
+      return { off: 'Loyalty points are switched off for this company', custGroupId: null };
+    }
+    if (!snap.hasLoyalty) {
+      return { off: 'The Loyalty tick is off on this bill', custGroupId: null };
+    }
+    const [cus] = snap.custId
+      ? await tx.$queryRaw<{ cus_group_id: string | null; cus_allow_loyalty: boolean }[]>`
+          SELECT cus_group_id, cus_allow_loyalty
+            FROM sales.customers
+           WHERE cus_id = ${snap.custId}::uuid`
+      : [];
+    return {
+      off: cus?.cus_allow_loyalty ? null : 'This customer is not allowed loyalty points',
+      custGroupId: cus?.cus_group_id ?? null,
+    };
+  }
+
+  /** The points this POSTED bill itself holds as redeemed, net of what was given back. */
+  private async ownRedeemed(tx: Prisma.TransactionClient, snap: BillSnapshot): Promise<number> {
+    const [r] = await tx.$queryRaw<{ points: Prisma.Decimal | null }[]>`
+      SELECT -SUM(lld_points) AS points
+        FROM sales.loyalty_ledger
+       WHERE lld_src_doc_type = 'SALE_BILL' AND lld_src_doc_id = ${snap.sbId}::uuid
+         AND lld_src_acc_year = ${snap.accYear}::char(9)
+         AND lld_member_id = ${snap.loyaltyMemberId}::uuid
+         AND lld_txn_type = 'REDEEM' AND lld_is_deleted = false`;
+    return Math.max(0, num(r?.points));
+  }
+
   private loyaltySource(
     snap: BillSnapshot,
     lines: LoyaltyBillSource['lines'],
     memberId: string | null,
+    custGroupId: string | null,
   ): LoyaltyBillSource {
     return {
       docId: snap.sbId ?? '00000000-0000-0000-0000-000000000000',
@@ -3092,6 +3337,7 @@ export class BillLifecycleService {
       docType: 'SALE_BILL',
       billType: snap.billType,
       memberId,
+      custGroupId,
       chargesAmt: round2(snap.charges.reduce((t, c) => t + c.amount, 0)),
       redeemedAmount: round2(
         snap.tenders
@@ -3102,22 +3348,61 @@ export class BillLifecycleService {
     };
   }
 
-  /** What this bill, when POSTED, has itself taken of each order charge: free again on its amend. */
-  private async ownCarried(
+  /**
+   * Post / amend (live run 23-12-2026, faults 5 and 6): each carried charge row names a LIVE
+   * charge row, of the same charge, of an order on this bill, read with the source rows locked.
+   * The lock order is take()'s own: the orders are held already (guardSources, by so_id), then
+   * these rows in cd_id order FOR NO KEY UPDATE. A Sales Order save holds its order's lock before
+   * it touches a charge row, so it has either committed (the row is read as it left it) or waits.
+   */
+  private async assertCarriedSources(
     tx: Prisma.TransactionClient,
-    sbId: string | null,
-  ): Promise<Map<string, Prisma.Decimal>> {
-    if (!sbId) {
-      return new Map();
+    sbId: string,
+    snap: Pick<BillSnapshot, 'srcDocType' | 'srcDocId' | 'items' | 'charges'>,
+    held?: HeldBefore,
+  ): Promise<void> {
+    if (!snap.charges.some((c) => c.srcChargeId && c.amount !== 0)) {
+      return;
     }
-    const rows = await tx.$queryRaw<{ cd_src_cd_id: string; taken: Prisma.Decimal }[]>`
-      SELECT c.cd_src_cd_id, SUM(ABS(c.cd_amount)) AS taken
-        FROM public.txn_charge_detail c
-        JOIN sales.sale_bill b ON b.sb_id = c.cd_doc_id AND b.sb_acc_year = c.cd_acc_year
-       WHERE c.cd_doc_type = 'INVOICE' AND c.cd_doc_id = ${sbId}::uuid
-         AND c.cd_is_deleted = false AND c.cd_src_cd_id IS NOT NULL AND b.sb_status = 'POSTED'
-       GROUP BY c.cd_src_cd_id`;
-    return new Map(rows.map((r) => [r.cd_src_cd_id, r.taken]));
+    const refusals = await billCarriedRowRefusals(
+      tx,
+      sbId,
+      {
+        srcDocType: snap.srcDocType,
+        srcDocId: snap.srcDocId,
+        lines: snap.items.map((i) => ({
+          srcDocType: i.srcDocType ?? null,
+          srcDocId: i.srcDocId ?? null,
+          srcItemId: i.srcItemId ?? null,
+        })),
+      },
+      { held: held?.amounts, heldTypes: held?.types, lock: true },
+    );
+    if (refusals.length > 0) {
+      throwSalesRefusals('Bill cannot be posted', refusals);
+    }
+  }
+
+  /** Marks on each order charge what this bill, as it is posted, carries of it. */
+  private async takeOrderCharges(
+    tx: Prisma.TransactionClient,
+    snap: Pick<BillSnapshot, 'charges'>,
+    canOverride: boolean,
+    /** An amend: what the bill held of each order charge row as it was POSTED. */
+    held?: ReadonlyMap<string, Prisma.Decimal>,
+  ): Promise<void> {
+    await this.chargeCarry.consume(
+      tx,
+      snap.charges.map((c) => ({
+        srcChargeId: c.srcChargeId,
+        srcAccYear: c.srcAccYear,
+        // The carry compares against the order row's stored cd_amount, which
+        // is a magnitude whatever its cd_type — so the magnitude, not the sign.
+        amount: Math.abs(c.amount),
+        basis: (c.carryBasis ?? undefined) as never,
+      })),
+      { canOverride, held },
+    );
   }
 
   private async prismaChargesOf(tx: Prisma.TransactionClient, bill: SaleBill) {
@@ -3193,26 +3478,48 @@ export class BillLifecycleService {
       tempCredit: { openOnMobile: [] },
     };
     await this.prisma.$transaction(async (tx) => {
-      if (snap.srcDocType === 'SALES_ORDER' && snap.srcDocId && snap.srcDocYear) {
-        const props = await this.chargeCarry.propose(
-          tx,
-          { orderId: snap.srcDocId, accYear: snap.srcDocYear },
-          snap.items
-            .filter((i) => i.srcItemId)
-            .map((i) => ({ srcLineId: i.srcItemId!, taxableAmt: i.taxableAmt })),
-          { own: await this.ownCarried(tx, snap.sbId) },
+      const orders = await readCarryOrders(tx, snap);
+      // A POSTED bill (its amend) is offered what it took itself again.
+      const stored =
+        orders.length > 0 && snap.sbId ? await readStoredBill(tx, { sbId: snap.sbId }) : null;
+      const own = ownCarried(stored);
+      // Owner 23-12: a charge it was posted without stays zero on its amend.
+      const zero = postedZeroRoles(stored?.status === BILL_STATUS_POSTED ? stored : null);
+      const offered = (role: string | null, amount: number) =>
+        [...zero].some((r) => r === role) ? 0 : amount;
+      // Owner 23-12 (as 3.0): freight, loading and unloading come from the order LINES' rates
+      // (/bills/auto-charges), no longer from the order's charge rows. Such a row is offered only
+      // to a bill that already holds it (saved before that change), so its amend reads as before.
+      const held = new Set((stored?.charges ?? []).map((c) => c.srcCdId).filter(Boolean));
+      const isAuto = (role: string | null) => AUTO_ROLES.some((r) => r === role);
+      const charges: Record<string, unknown>[] = [];
+      for (const order of orders) {
+        const props = await this.chargeCarry.propose(tx, order, order.lines, {
+          own,
+          ownBillId: stored?.status === BILL_STATUS_POSTED ? snap.sbId : null,
+        });
+        charges.push(
+          ...props
+            // The header's order brings its other charges (cash discount, …) as ever; a further
+            // order and a challan's order bring none of those.
+            .filter((p) => (isAuto(p.role) ? held.has(p.srcChargeId) : order.isHeader))
+            .map((p) => ({
+              cdSrcCdId: p.srcChargeId,
+              cdSrcAccYear: p.srcAccYear,
+              cdChgId: p.chargeId,
+              chgName: p.chargeName,
+              cdRole: p.role,
+              orderId: order.orderId,
+              orderRefno: order.refno,
+              orderAmount: p.amount,
+              carriedSoFar: p.alreadyCarried,
+              proposed: offered(p.role, p.proposed),
+              basis: p.basis,
+              isFinalBill: p.completesOrder,
+            })),
         );
-        out.charges = props.map((p) => ({
-          cdSrcCdId: p.srcChargeId,
-          cdSrcAccYear: p.srcAccYear,
-          chgName: p.chargeName,
-          orderAmount: p.amount,
-          carriedSoFar: p.alreadyCarried,
-          proposed: p.proposed,
-          basis: p.basis,
-          isFinalBill: p.completesOrder,
-        }));
       }
+      out.charges = charges;
       if (snap.custId) {
         const credits = await tx.$queryRaw<
           {
@@ -3258,9 +3565,13 @@ export class BillLifecycleService {
               proposed: round2(proposed),
             };
           });
-        if (snap.loyaltyMemberId || snap.custId !== ctx.settings.defaultCustomerId) {
+        const party = await this.loyaltyParty(tx, snap, ctx.settings.loyaltyEnabled);
+        if (
+          !party.off &&
+          (snap.loyaltyMemberId || snap.custId !== ctx.settings.defaultCustomerId)
+        ) {
           const lines = await this.loyaltyLines(tx, snap);
-          const source = this.loyaltySource(snap, lines, snap.loyaltyMemberId);
+          const source = this.loyaltySource(snap, lines, snap.loyaltyMemberId, party.custGroupId);
           const memberId =
             snap.loyaltyMemberId ??
             (await this.loyalty.resolveMember(tx, source, {
@@ -3276,6 +3587,7 @@ export class BillLifecycleService {
               rate: p.rate,
               minPoints: p.minPoints,
               maxPoints: p.maxPoints,
+              maxRedeemPerc: p.maxRedeemPerc,
               maxRedeemAmount: p.maxRedeemAmount,
               multiple: p.multiple,
               earnPreview: p.earnPreview,
@@ -3428,16 +3740,21 @@ async function ordersOfBillItems(
 /**
  * Locks the sales orders a bill names — on its header(s) and on its lines,
  * by order id and by order-line id — before any stock write (lockSourceOrders).
+ * `lineSets`: one per version of the bill (an amend's old and new lines). Each header is read
+ * beside each of them, so all that guardSources locks later is already held.
  */
 async function lockBillOrders(
   tx: Prisma.TransactionClient,
   headers: Array<{ sbSrcDocType?: string | null; sbSrcDocId?: string | null }>,
-  lines: Array<{
-    sbiSrcDocType?: string | null;
-    sbiSrcDocId?: string | null;
-    sbiSrcItemId?: string | null;
-  }>,
+  lineSets: Array<
+    Array<{
+      sbiSrcDocType?: string | null;
+      sbiSrcDocId?: string | null;
+      sbiSrcItemId?: string | null;
+    }>
+  >,
 ): Promise<void> {
+  const lines = lineSets.flat();
   const ids = new Set<string>();
   const lineIds = new Set<string>();
   for (const h of headers) {
@@ -3461,7 +3778,21 @@ async function lockBillOrders(
     .map((l) => l.sbiSrcItemId as string);
   // P6 S1 (decision 36: orders → challan headers → challan lines → stock): the
   // orders its challans came from join the bill's own in ONE so_id-ordered lock.
-  const viaChallans = await dcSourceOrdersOfLines(tx, dcLineIds);
+  // So do those of a challan named without its line (Sales Bill R3).
+  const viaLineIds = new Set<string>();
+  for (const h of headers) {
+    for (const set of lineSets) {
+      const from = set.map((l) => ({
+        srcDocType: l.sbiSrcDocType ?? null,
+        srcDocId: l.sbiSrcDocId ?? null,
+        srcItemId: l.sbiSrcItemId ?? null,
+      }));
+      for (const id of await readChallanLineIds(tx, h.sbSrcDocType, h.sbSrcDocId, from)) {
+        viaLineIds.add(id);
+      }
+    }
+  }
+  const viaChallans = await dcSourceOrdersOfLines(tx, [...viaLineIds]);
   await lockSourceOrders(
     tx,
     [...ids, ...viaChallans.orderIds],

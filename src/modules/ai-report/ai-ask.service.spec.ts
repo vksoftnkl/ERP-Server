@@ -51,6 +51,8 @@ function setup(
     notSite?: string;
     /** Owner D1: the AI's DB login is not ready. */
     dbNotReady?: boolean;
+    /** AI_ENGINE of this server. */
+    engine?: 'OLLAMA';
   } = {},
 ) {
   const updates: Array<{ where: unknown; data: Record<string, unknown> }> = [];
@@ -118,7 +120,19 @@ function setup(
     isConfigured: () => true,
     ask: jest.fn<Promise<AiAskResult>, [AiAskRequest]>(),
   };
-  const config = { get: jest.fn((k: string) => (k === 'ai.allowFake' ? true : undefined)) };
+  const ollama = {
+    kind: 'OLLAMA',
+    isConfigured: () => true,
+    model: 'qwen3.5:4b',
+    timeoutMs: 60_000,
+    probe: jest.fn(async () => undefined),
+    ask: jest.fn<Promise<AiAskResult>, [AiAskRequest]>(),
+  };
+  const config = {
+    get: jest.fn((k: string) =>
+      k === 'ai.allowFake' ? true : k === 'ai.engine' ? opts.engine : undefined,
+    ),
+  };
   const access = {
     siteOnly: jest.fn(() => opts.notSite ?? null),
     assertSite: jest.fn(() => {
@@ -144,12 +158,15 @@ function setup(
     claude as never,
     fake as never,
     access as never,
+    ollama as never,
   );
   const settle = async () => {
-    for (let i = 0; i < 200 && registry.holds('a1'); i++) await new Promise((r) => setTimeout(r, 1));
+    for (let i = 0; i < 200 && registry.holds('a1'); i++)
+      await new Promise((r) => setTimeout(r, 1));
   };
   return {
     service,
+    ollama,
     fake,
     runner,
     registry,
@@ -340,7 +357,7 @@ describe('AiAskService.ask', () => {
       data: { askId: 'a0' },
     });
   });
-  it("finding 4: the AI service refusing OUR request is AIR_NOT_SET_UP to the user and one Bug Log row", async () => {
+  it('finding 4: the AI service refusing OUR request is AIR_NOT_SET_UP to the user and one Bug Log row', async () => {
     const reports: ServerErrorReport[] = [];
     setServerErrorSink({ record: (r) => reports.push(r) });
     try {
@@ -348,12 +365,16 @@ describe('AiAskService.ask', () => {
       t.fake.ask.mockRejectedValueOnce(
         new AiReportError(AIR_ERR.NOT_SET_UP, 'refused (NotFoundError, HTTP 404)', {
           extra: { setup: 'AI_REQUEST' },
-          bugReport: "Ask NexERP: the AI service refused this server's request (NotFoundError, HTTP 404)",
+          bugReport:
+            "Ask NexERP: the AI service refused this server's request (NotFoundError, HTTP 404)",
         }),
       );
       await t.service.ask(ASK);
       await t.settle();
-      expect(t.updates[0].data).toMatchObject({ ailState: 'FAILED', ailErrorCode: 'AIR_NOT_SET_UP' });
+      expect(t.updates[0].data).toMatchObject({
+        ailState: 'FAILED',
+        ailErrorCode: 'AIR_NOT_SET_UP',
+      });
       expect(reports).toHaveLength(1);
       expect(reports[0]).toMatchObject({
         statusCode: 503,
@@ -438,8 +459,50 @@ describe('AiAskService.get', () => {
     const t = setup();
     t.prisma.aiAskLog.findFirst.mockResolvedValueOnce(null);
     await expect(
-      t.service.get({ companyId: 'c1', branchId: 'b1', askId: '0190aaaa-0000-7000-8000-000000000001' }),
+      t.service.get({
+        companyId: 'c1',
+        branchId: 'b1',
+        askId: '0190aaaa-0000-7000-8000-000000000001',
+      }),
     ).rejects.toMatchObject({ code: 'AIR_ASK_NOT_FOUND' });
     expect(t.core.closeStale).not.toHaveBeenCalled();
+  });
+});
+
+describe('AI_ENGINE=OLLAMA', () => {
+  const REAL = { ...ASK, question: 'total sales last month' };
+
+  it('sends the question, the day and the branches to the local AI', async () => {
+    const t = setup({ engine: 'OLLAMA' });
+    t.ollama.ask.mockResolvedValueOnce(result(answer()));
+    await t.service.ask(REAL);
+    await t.settle();
+    expect(t.ollama.ask).toHaveBeenCalledTimes(1);
+    expect(t.ollama.ask.mock.calls[0][0]).toMatchObject({
+      question: 'total sales last month',
+      model: 'qwen3.5:4b',
+      todayIso: '2026-12-13',
+      branchNames: ['Main'],
+    });
+    expect(t.updates[0].data).toMatchObject({ ailState: 'DONE', ailOutcome: 'ANSWER' });
+  });
+
+  it('does not ask again when a ready-made query fails', async () => {
+    const t = setup({ engine: 'OLLAMA' });
+    t.ollama.ask.mockResolvedValueOnce(result(answer()));
+    t.runner.run.mockRejectedValueOnce(new AiReportError(AIR_ERR.QUERY_FAILED, 'failed'));
+    await t.service.ask(REAL);
+    await t.settle();
+    expect(t.ollama.ask).toHaveBeenCalledTimes(1);
+    expect(t.updates[0].data).toMatchObject({
+      ailState: 'FAILED',
+      ailErrorCode: AIR_ERR.QUERY_FAILED,
+    });
+  });
+
+  it('without it the question still goes to Claude, which here has no key', async () => {
+    const t = setup();
+    await expect(t.service.ask(REAL)).rejects.toMatchObject({ code: AIR_ERR.NOT_SET_UP });
+    expect(t.ollama.ask).not.toHaveBeenCalled();
   });
 });

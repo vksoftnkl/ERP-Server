@@ -267,6 +267,112 @@ describe('BillLifecycleService.guardSources — the delivery hold', () => {
     expect(first).toContain('h.so_delivery_hold');
   });
 
+  describe('an order of another company (review 23-12)', () => {
+    const OPEN = { ...HELD, so_delivery_hold: false, so_delivery_hold_reason: null };
+    const of = (company: string) => sources([{ ...OPEN, so_company_id: company }]);
+    const billOf = (company: string, qty = 4) => ({ ...(snap(qty) as object), companyId: company });
+
+    it('is refused at validate and post; the bill’s own company passes', async () => {
+      expect(await run(of('co-1').tx, billOf('co-1'))).toEqual([]);
+      const g = createGuardContext({ throwOnRefusal: false });
+      const svc = Object.create(BillLifecycleService.prototype) as {
+        guardSources: (...a: unknown[]) => Promise<void>;
+      };
+      await svc.guardSources(of('co-2').tx, billOf('co-1'), g, false);
+      expect(g.refusals).toEqual([
+        expect.objectContaining({
+          code: SALES_ERROR_CODES.ORDER_NOT_OPEN,
+          message: 'Order SO/7 belongs to another company',
+          field: 'items',
+        }),
+      ]);
+    });
+
+    it('an amend of a bill that was POSTED on that order still goes through', async () => {
+      expect(await run(of('co-2').tx, billOf('co-1'), [prior(4)])).toEqual([]);
+      // A bill posted without it cannot take it on at its amend.
+      const plain = { sbiSrcDocType: null, sbiSrcDocId: null, sbiSrcItemId: null };
+      expect(await run(of('co-2').tx, billOf('co-1'), [plain as unknown as SaleBillItem])).toEqual(
+        [SALES_ERROR_CODES.ORDER_NOT_OPEN],
+      );
+    });
+  });
+
+  describe('an order of another customer (owner 23-12: sales.allow_customer_change_on_import)', () => {
+    const order = sources([
+      {
+        ...HELD,
+        so_delivery_hold: false,
+        so_delivery_hold_reason: null,
+        so_company_id: 'co-1',
+        so_cust_id: 'cust-A',
+        so_cust_name: 'Ravi Stores',
+      },
+    ]);
+    const billFor = (custId: string | null) => ({
+      ...(snap(4) as object),
+      companyId: 'co-1',
+      custId,
+    });
+    const judge = async (
+      custId: string | null,
+      party?: { allowChange: boolean; priorCustId?: string | null },
+      before?: SaleBillItem[],
+    ) => {
+      const g = createGuardContext({ throwOnRefusal: false });
+      const svc = Object.create(BillLifecycleService.prototype) as {
+        guardSources: (...a: unknown[]) => Promise<void>;
+      };
+      await svc.guardSources(order.tx, billFor(custId), g, false, before, party);
+      return g.refusals;
+    };
+    const OFF = { allowChange: false };
+    const plain = { sbiSrcDocType: null, sbiSrcDocId: null, sbiSrcItemId: null };
+
+    it('setting off: refused at validate and post, in plain words; the order’s own customer passes', async () => {
+      expect(await judge('cust-A', OFF)).toEqual([]);
+      expect(await judge('cust-B', OFF)).toEqual([
+        expect.objectContaining({
+          code: 'SALES_BILL_ORDER_OTHER_CUSTOMER',
+          message: "Order SO/7 is for Ravi Stores, not this bill's customer",
+          field: 'items',
+          params: { order: 'SO/7', party: 'Ravi Stores' },
+        }),
+      ]);
+      // A bill with no customer is not the order's customer either; off is also the default.
+      expect((await judge(null, OFF)).map((r) => r.code)).toEqual([
+        'SALES_BILL_ORDER_OTHER_CUSTOMER',
+      ]);
+      expect(await judge('cust-B')).toHaveLength(1);
+    });
+
+    it('setting on: allowed, as before and as in 3.0', async () => {
+      expect(await judge('cust-B', { allowChange: true })).toEqual([]);
+      expect(await judge('cust-B', { allowChange: true, priorCustId: 'cust-A' }, [prior(4)])).toEqual(
+        [],
+      );
+    });
+
+    it('a bill POSTED on that order still amends with the setting off, for the same customer', async () => {
+      expect(await judge('cust-B', { ...OFF, priorCustId: 'cust-B' }, [prior(4)])).toEqual([]);
+      // A bill posted without the order cannot take it on at its amend.
+      expect(
+        await judge('cust-B', { ...OFF, priorCustId: 'cust-B' }, [plain as unknown as SaleBillItem]),
+      ).toEqual([expect.objectContaining({ code: 'SALES_BILL_ORDER_OTHER_CUSTOMER', field: 'items' })]);
+    });
+
+    it('an amend that CHANGES the customer of an order bill is refused with the setting off (the customer lock)', async () => {
+      // Posted for the order's customer, amended to another.
+      expect(await judge('cust-B', { ...OFF, priorCustId: 'cust-A' }, [prior(4)])).toEqual([
+        expect.objectContaining({ code: 'SALES_BILL_ORDER_OTHER_CUSTOMER', field: 'sbCustId' }),
+      ]);
+      // Posted for another customer (the setting was on then), amended to a third.
+      expect(await judge('cust-C', { ...OFF, priorCustId: 'cust-B' }, [prior(4)])).toHaveLength(1);
+      // Put back to the order's own customer: nothing to refuse.
+      expect(await judge('cust-A', { ...OFF, priorCustId: 'cust-B' }, [prior(4)])).toEqual([]);
+    });
+  });
+
   it('refuses a new post on a held order', async () => {
     const { tx } = sources([HELD]);
 
@@ -375,6 +481,34 @@ describe('BillLifecycleService.guardSources — the delivery hold', () => {
         }),
       ]);
     });
+  });
+
+  it('validate of a POSTED bill counts the quantity the bill itself holds', async () => {
+    // 10 ordered, 4 on this bill, 6 pending: its amend may go to 10.
+    const queryRaw = jest.fn(async (strings: TemplateStringsArray) => {
+      const sql = strings.join('?');
+      if (sql.includes('FOR UPDATE OF h')) return [{ ...HELD, so_delivery_hold: false }];
+      if (sql.includes('soi_stands_as')) return [];
+      if (sql.includes('SELECT soi_id, soi_order_id'))
+        return [{ soi_id: LINE, soi_order_id: SO_A }];
+      if (sql.includes('soi_pending_qty'))
+        return [{ soi_id: LINE, soi_pending_qty: new Prisma.Decimal(6), so_status: 'CONFIRMED' }];
+      return [];
+    });
+    const before = { ...(prior(4) as object), sbiNetQty: new Prisma.Decimal(4) };
+    const judge = async (qty: number) => {
+      const g = createGuardContext({ throwOnRefusal: false });
+      const svc = Object.create(BillLifecycleService.prototype) as {
+        guardSources: (...a: unknown[]) => Promise<void>;
+      };
+      await svc.guardSources({ $queryRaw: queryRaw }, snap(qty), g, false, [before], {
+        allowChange: true,
+        stillPosted: true,
+      });
+      return g.refusals.map((r) => r.code);
+    };
+    expect(await judge(10)).toEqual([]);
+    expect(await judge(11)).toEqual([SALES_ERROR_CODES.ORDER_LINE_OVER]);
   });
 
   it('still refuses an order that is not open, read under the same lock', async () => {

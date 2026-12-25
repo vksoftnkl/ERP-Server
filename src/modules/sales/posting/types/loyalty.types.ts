@@ -132,7 +132,11 @@ export interface LoyaltyPreview {
   redeemable: number;
   rate: number;
   minPoints: number;
+  /** null = no limit (the program's 0). */
   maxPoints: number | null;
+  /** The program's share of a bill that points may pay; null = no limit. */
+  maxRedeemPerc: number | null;
+  /** That share in rupees, on the lines and charges given. */
   maxRedeemAmount: number | null;
   multiple: number | null;
   earnPreview: number;

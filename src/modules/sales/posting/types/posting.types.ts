@@ -109,6 +109,12 @@ export const SALES_ERROR_CODES = {
    * picks the wording; params dc, party, gstin, billGstin, pos, billPos.
    */
   BILL_DC_MISMATCH: 'SALES_BILL_DC_MISMATCH',
+  /**
+   * A bill names a Sales Order of another customer while sales.allow_customer_change_on_import
+   * is off (owner 23-12-2026). 422 on validate, post, save-and-post and amend; a draft may be
+   * saved. field items (sbCustId when an amend changed the customer); params { order, party }.
+   */
+  BILL_ORDER_OTHER_CUSTOMER: 'SALES_BILL_ORDER_OTHER_CUSTOMER',
   /** INFO — goods come back DAMAGED / EXPIRED / SCRAP: value back, not for sale (params qty, unit, condition). */
   DCR_DAMAGED_BUCKET: 'SALES_DCR_DAMAGED_BUCKET',
 

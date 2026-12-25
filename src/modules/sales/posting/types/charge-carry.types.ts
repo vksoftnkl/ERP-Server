@@ -7,6 +7,8 @@ export interface ChargeCarryProposal {
   srcAccYear: string;
   chargeId: string | null;
   chargeName: string | null;
+  /** The order row's role (FREIGHT / LOADING / UNLOADING / …), else its charge master's. */
+  role: string | null;
   /** The order charge in full. */
   amount: number;
   /** What earlier bills have already taken. */

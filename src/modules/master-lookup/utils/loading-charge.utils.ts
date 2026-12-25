@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { LoadingSlabRow } from '../types/master-lookup-internal.types';
+import { pickScopedRow } from './scoped-row.utils';
 
 /**
  * Weight the `auto` slab match runs against.
@@ -44,14 +45,8 @@ export function selectLoadingSlab<T extends LoadingSlabRow>(
   companyId: string,
   branchId: string,
 ): T | null {
-  let best: T | null = null;
-  let bestScore = -1;
-  for (const slab of slabs) {
-    const score = (slab.ilcCompId === companyId ? 2 : 0) + (slab.ilcBranchId === branchId ? 1 : 0);
-    if (score > bestScore) {
-      best = slab;
-      bestScore = score;
-    }
-  }
-  return best;
+  return pickScopedRow(slabs, companyId, branchId, {
+    companyId: (slab) => slab.ilcCompId,
+    branchId: (slab) => slab.ilcBranchId,
+  });
 }

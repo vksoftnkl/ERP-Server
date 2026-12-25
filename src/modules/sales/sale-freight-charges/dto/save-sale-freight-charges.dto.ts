@@ -1,4 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
+import { IsNumber, Min, ValidateIf } from 'class-validator';
+import { toNullableNumberStrict } from 'src/common/dto/DtoTransforms';
 import {
   NullableNumber,
   NullableUuid,
@@ -34,6 +37,22 @@ export class SaveSaleFreightChargeDto {
   @ApiPropertyOptional({ nullable: true, default: 0 })
   @NullableNumber()
   frFreightChrg?: number | null;
+  /** Required on a new row (every new row is a ₹-a-kg band); on an edit, left out or null = kept. */
+  @ApiPropertyOptional({
+    minimum: 0,
+    example: 0.5,
+    description:
+      'Rs a kg. Required on a new row; the weights and frFreightChrg of such a row are stored 0. ' +
+      'On an edit, left out or null = unchanged (an old per-bag row stays one)',
+  })
+  @Transform(({ value }) => toNullableNumberStrict(value))
+  @ValidateIf(
+    (dto: SaveSaleFreightChargeDto, value: unknown) =>
+      !dto.frId || (value !== undefined && value !== null),
+  )
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  frRatePerKg?: number | null;
   @ApiPropertyOptional({ default: true })
   @OptionalBoolean()
   frIsActive?: boolean;

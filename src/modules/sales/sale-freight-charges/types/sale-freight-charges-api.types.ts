@@ -4,6 +4,8 @@ import type { SaleFreightChargeErrorCode } from './sale-freight-charges-error-co
 /** Notes 119: every refusal names its code — see sale-freight-charges-error-codes.ts. */
 export interface SaleFreightChargeErrorDetail extends SalesErrorDetail {
   code: SaleFreightChargeErrorCode;
+  /** The figures the catalogue wording names. */
+  params?: Record<string, number>;
 }
 export type SaleFreightChargeErrorResponse = SalesErrorResponse<SaleFreightChargeErrorDetail>;
 export type { SalesSuccessResponse as SaleFreightChargeSuccessResponse } from 'src/common/types/module-api.types';
@@ -18,6 +20,8 @@ export interface SaleFreightChargePayload {
   frFromWeight: number | null;
   frToWeight: number | null;
   frFreightChrg: number | null;
+  /** ₹ a kg of a Sales Bill band; null = an old per-bag weight slab. */
+  frRatePerKg: number | null;
   frIsActive: boolean;
   frIsDeleted: boolean;
   frSyncDate: string | null;

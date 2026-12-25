@@ -218,7 +218,11 @@ export class DeliveryChallanService {
       items.map((i) => dcOrderLineOf(i)),
     );
     for (const [soId, lineNos] of keys) {
-      await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+      const back = await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+      // The order is re-derived already (syncOrders runs first): an open one holds it again.
+      if (back?.length) {
+        await this.reservations.rehold(tx, back, actor, now);
+      }
     }
   }
 

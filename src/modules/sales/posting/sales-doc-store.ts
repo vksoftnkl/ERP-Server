@@ -524,6 +524,16 @@ export class SalesDocStore {
             SALES_ERROR_CODES.LINE_NOT_FOUND,
           );
         }
+        if (keep.has(id)) {
+          throwSalesBadRequest<SalesCodedErrorDetail>('The same line is sent twice', [
+            {
+              field: this.fi('Id'),
+              code: SALES_ERROR_CODES.LINE_NO_DUPLICATE,
+              line: lineNo,
+              message: `Line ${lineNo} names a line that is already in this save`,
+            },
+          ]);
+        }
         keep.add(id);
       }
     }

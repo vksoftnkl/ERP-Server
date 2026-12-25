@@ -7,6 +7,9 @@ import type { AiEffort } from './ai-report.constants';
 export interface AiAskRequest {
   /** The user's question as typed (the fake client answers by it). */
   question: string;
+  /** Today in India (YYYY-MM-DD) and the live branches the question may cover. */
+  todayIso: string;
+  branchNames: readonly string[];
   /** The user message actually sent: buildVolatileTurn(…) or buildRetryTurn(…). */
   turn: string;
   attempt: 1 | 2;
@@ -30,12 +33,12 @@ export interface AiAskResult {
 }
 
 /**
- * The Claude client and the fake share this shape. Every failure is thrown as an
+ * The Claude client, the local Ollama client and the fake share this shape. Every failure is thrown as an
  * AiReportError with its AIR_ code (KEY_INVALID, ACCOUNT_LIMIT, AI_BUSY, OFFLINE, AI_DECLINED,
  * AI_ANSWER_BAD, STOPPED, NOT_SET_UP).
  */
 export interface AiClient {
-  readonly kind: 'CLAUDE' | 'FAKE';
+  readonly kind: 'CLAUDE' | 'OLLAMA' | 'FAKE';
   /** A key is present (the key itself is never exposed). */
   isConfigured(): boolean;
   ask(req: AiAskRequest): Promise<AiAskResult>;

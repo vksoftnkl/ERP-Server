@@ -10,7 +10,27 @@ import type {
 } from './types/charge-carry.types';
 
 /**
+ * The role a charge row plays, upper case ('' = none): the charge master's (chg_role), else the
+ * row's own cd_role. ONE reading for the proposal, the save check and the order's taken-so-far:
+ * cd_role is what a client sent, so a row that disagrees with its master could otherwise be
+ * offered as one charge and judged as another.
+ */
+export function chargeRoleText(
+  masterRole: string | null | undefined,
+  rowRole: string | null | undefined,
+): string {
+  return ((masterRole ?? '').trim() || (rowRole ?? '').trim()).toUpperCase();
+}
+
+/** The charges a bill takes from its order's LINES (qty × the line's rate), not from a charge row. */
+export const LINE_RATED_ROLES: readonly string[] = ['FREIGHT', 'LOADING', 'UNLOADING'];
+
+/**
  * §3.8 / flow §7 — one order charge, split across the bills that deliver it.
+ *
+ * Owner 23-12-2026: NOT freight, loading or unloading any more (LINE_RATED_ROLES). The bill
+ * works those out from the order lines' own rates; the callers offer and accept such a carried
+ * row only on a bill that already holds one.
  *
  * The order holds its charge rows (`cd_doc_type = 'ORDER'`). When a bill takes
  * SOME of the order's lines, each order charge is offered to that bill with a
@@ -52,7 +72,7 @@ export class ChargeCarryService {
   async propose(
     tx: Prisma.TransactionClient,
     order: { orderId: string; accYear: string },
-    billLines: { srcLineId: string; taxableAmt: number }[],
+    billLines: { srcLineId: string; taxableAmt: number; qty: number }[],
     opts: {
       defaultBasis?: ChargeCarryBasis;
       /**
@@ -60,6 +80,8 @@ export class ChargeCarryService {
        * back before it takes again, so it is offered as free.
        */
       own?: ReadonlyMap<string, Prisma.Decimal>;
+      /** This same bill's id when it is POSTED: its amend gives the order its quantity back too. */
+      ownBillId?: string | null;
     } = {},
   ): Promise<ChargeCarryProposal[]> {
     const charges = await tx.$queryRaw<
@@ -71,11 +93,14 @@ export class ChargeCarryService {
         cd_amount: Prisma.Decimal;
         cd_carried_amt: Prisma.Decimal | null;
         cd_carry_basis: string | null;
+        chg_role: string | null;
+        cd_role: string | null;
       }[]
     >`
       SELECT cd_id, cd_acc_year, cd_chg_id, cd_chg_name,
-             cd_amount, cd_carried_amt, cd_carry_basis
+             cd_amount, cd_carried_amt, cd_carry_basis, chg_role, cd_role
         FROM public.txn_charge_detail
+        LEFT JOIN public.charge_master ON chg_id = cd_chg_id
        WHERE cd_doc_type  = 'ORDER'
          AND cd_doc_id    = ${order.orderId}::uuid
          AND cd_acc_year  = ${order.accYear}::char(9)
@@ -97,14 +122,26 @@ export class ChargeCarryService {
 
     // Does this bill finish the order? If it does, PRORATA hands it the
     // remainder rather than its arithmetic share.
-    const takenLineIds = billLines.map((l) => l.srcLineId);
+    // It does when no other line is left on the order AND it takes all that is still pending of
+    // its own lines (24-12-2026: a part bill of a one-line order was offered the whole discount).
+    // An amend adds back what this same bill, POSTED, already drew.
     const [open] = await tx.$queryRaw<{ n: bigint }[]>`
       SELECT COUNT(*) AS n
-        FROM sales.sale_order_item
-       WHERE soi_order_id   = ${order.orderId}::uuid
-         AND soi_acc_year   = ${order.accYear}::char(9)
-         AND soi_is_deleted = false
-         AND NOT (soi_id = ANY(${takenLineIds}::uuid[]))`;
+        FROM sales.sale_order_item i
+        LEFT JOIN (SELECT l.id, SUM(l.qty) AS qty
+                     FROM unnest(${billLines.map((l) => l.srcLineId)}::uuid[],
+                                 ${billLines.map((l) => String(l.qty))}::numeric[]) AS l(id, qty)
+                    GROUP BY l.id) t ON t.id = i.soi_id -- a line this bill does not take
+       WHERE i.soi_order_id   = ${order.orderId}::uuid
+         AND i.soi_acc_year   = ${order.accYear}::char(9)
+         AND i.soi_is_deleted = false
+         AND (t.id IS NULL
+              OR COALESCE(i.soi_pending_qty, 0)
+                 + COALESCE((SELECT SUM(b.sbi_net_qty) FROM sales.sale_bill_item b
+                              WHERE b.sbi_bill_id = ${opts.ownBillId ?? null}::uuid
+                                AND b.sbi_src_item_id = i.soi_id
+                                AND b.sbi_src_doc_type = 'SALES_ORDER'
+                                AND b.sbi_is_deleted = false), 0) > t.qty)`;
     const completesOrder = Number(open?.n ?? 0) === 0;
 
     return charges.map((c) => {
@@ -139,6 +176,7 @@ export class ChargeCarryService {
         srcAccYear: c.cd_acc_year,
         chargeId: c.cd_chg_id,
         chargeName: c.cd_chg_name,
+        role: chargeRoleText(c.chg_role, c.cd_role) || null,
         amount,
         alreadyCarried: carried,
         remaining,
@@ -160,13 +198,17 @@ export class ChargeCarryService {
   async consume(
     tx: Prisma.TransactionClient,
     rows: ChargeCarryRow[],
-    opts: { canOverride?: boolean } = {},
+    opts: {
+      canOverride?: boolean;
+      /** An amend: what this bill, as it was POSTED, held of each source row (cd_id → amount). */
+      held?: ReadonlyMap<string, Prisma.Decimal>;
+    } = {},
   ): Promise<number> {
     const carrying = rows.filter((r) => r.srcChargeId && r.amount !== 0);
     if (carrying.length === 0) {
       return 0;
     }
-    return this.take(tx, carrying, opts.canOverride ?? false);
+    return this.take(tx, carrying, opts.canOverride ?? false, opts.held ?? new Map());
   }
 
   /**
@@ -197,15 +239,7 @@ export class ChargeCarryService {
     await tx.$queryRaw`
       SELECT cd_id FROM public.txn_charge_detail
        WHERE cd_id = ANY(${ids}::uuid[]) ORDER BY cd_id FOR NO KEY UPDATE`;
-    const others = await tx.$queryRaw<{ cd_src_cd_id: string; taken: Prisma.Decimal }[]>`
-      SELECT c.cd_src_cd_id, SUM(ABS(c.cd_amount)) AS taken
-        FROM public.txn_charge_detail c
-        JOIN sales.sale_bill b ON b.sb_id = c.cd_doc_id AND b.sb_acc_year = c.cd_acc_year
-       WHERE c.cd_src_cd_id = ANY(${ids}::uuid[]) AND c.cd_doc_type = 'INVOICE'
-         AND c.cd_is_deleted = false
-         AND b.sb_status = 'POSTED' AND b.sb_is_deleted = false AND b.sb_id <> ${billId}::uuid
-       GROUP BY c.cd_src_cd_id`;
-    const takenBy = new Map(others.map((o) => [o.cd_src_cd_id, o.taken]));
+    const takenBy = await takenByOtherBills(tx, ids, billId);
     let touched = 0;
     for (const id of ids) {
       const taken = new Prisma.Decimal(takenBy.get(id) ?? 0).toFixed(2);
@@ -217,47 +251,116 @@ export class ChargeCarryService {
     return touched;
   }
 
+  /**
+   * /bills/validate: the order charges of which the bill, posted as it stands, would take more
+   * than is left — what consume() refuses (422 SALES_CHARGE_OVER_CARRY). Read only.
+   * `postedBillId`: the bill is POSTED and this is its amend, which first gives its own share
+   * back (release), so the order row is counted without it.
+   */
+  async overCarried(
+    tx: Prisma.TransactionClient,
+    rows: ChargeCarryRow[],
+    opts: { held?: ReadonlyMap<string, Prisma.Decimal>; postedBillId?: string } = {},
+  ): Promise<OverCarried[]> {
+    const delta = netByCharge(rows);
+    const ids = [...delta.keys()].sort();
+    if (ids.length === 0) {
+      return [];
+    }
+    const sources = await tx.$queryRaw<SourceRow[]>`
+      SELECT cd_id, cd_amount, cd_carried_amt FROM public.txn_charge_detail
+       WHERE cd_id = ANY(${ids}::uuid[])`;
+    if (opts.postedBillId) {
+      const others = await takenByOtherBills(tx, ids, opts.postedBillId);
+      sources.forEach((s) => (s.cd_carried_amt = others.get(s.cd_id) ?? new Prisma.Decimal(0)));
+    }
+    return this.over(tx, delta, sources, opts.held ?? new Map());
+  }
+
+  /** The one over-carry rule, for the post and for its dry run. */
+  private async over(
+    tx: Prisma.TransactionClient,
+    delta: ReadonlyMap<string, Prisma.Decimal>,
+    sources: readonly SourceRow[],
+    held: ReadonlyMap<string, Prisma.Decimal>,
+  ): Promise<OverCarried[]> {
+    const lineRated = await this.lineRatedRows(tx, [...delta.keys()].sort());
+    const byId = new Map(sources.map((s) => [s.cd_id, s]));
+    const out: OverCarried[] = [];
+    for (const [id, d] of delta) {
+      const src = byId.get(id);
+      if (!src) {
+        continue;
+      }
+      // Freight, loading, unloading: the order may lower or drop the row freely now, so a
+      // bill that was POSTED with it takes again up to what it held, unjudged. Anything
+      // more, and a row the bill did not hold, is judged as any charge (review 23-12).
+      const was = held.get(id);
+      if (lineRated.has(id) && was && d.lte(was)) {
+        continue;
+      }
+      const whole = new Prisma.Decimal(src.cd_amount);
+      const after = new Prisma.Decimal(src.cd_carried_amt ?? 0).plus(d);
+      if (after.gt(whole)) {
+        out.push({ srcChargeId: id, after, whole });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The order rows of freight, loading and unloading among `ids`. Since 23-12-2026 a bill takes
+   * these three from the order LINES' rates, so no new bill carries such a row and the Sales Order
+   * no longer refuses to lower or remove one. Only a bill saved before that still holds one; its
+   * amend takes again what it was POSTED with (`held`) and is not refused for that. More than
+   * that, or such a row on a bill that did not hold it (an old draft adding one), is judged
+   * against the order row like any other charge.
+   */
+  private async lineRatedRows(tx: Prisma.TransactionClient, ids: string[]): Promise<Set<string>> {
+    const rows = await tx.$queryRaw<
+      { cd_id: string; chg_role: string | null; cd_role: string | null }[]
+    >`
+      SELECT c.cd_id, m.chg_role, c.cd_role
+        FROM public.txn_charge_detail c
+        LEFT JOIN public.charge_master m ON m.chg_id = c.cd_chg_id
+       WHERE c.cd_id = ANY(${ids}::uuid[])`;
+    return new Set(
+      rows
+        .filter((r) => LINE_RATED_ROLES.includes(chargeRoleText(r.chg_role, r.cd_role)))
+        .map((r) => r.cd_id),
+    );
+  }
+
   private async take(
     tx: Prisma.TransactionClient,
     rows: ChargeCarryRow[],
     canOverride: boolean,
+    held: ReadonlyMap<string, Prisma.Decimal>,
   ): Promise<number> {
     const ids = [...new Set(rows.map((r) => r.srcChargeId!))].sort();
 
     // Lock the source rows first, in id order, so two bills against one order
     // cannot interleave: they must serialise, not skip (NO KEY: see release).
-    const locked = await tx.$queryRaw<
-      { cd_id: string; cd_amount: Prisma.Decimal; cd_carried_amt: Prisma.Decimal | null }[]
-    >`
+    const locked = await tx.$queryRaw<SourceRow[]>`
       SELECT cd_id, cd_amount, cd_carried_amt
         FROM public.txn_charge_detail
        WHERE cd_id = ANY(${ids}::uuid[])
        ORDER BY cd_id
          FOR NO KEY UPDATE`;
-    const byId = new Map(locked.map((l) => [l.cd_id, l]));
 
     // Several bill rows may point at one order charge; net them first so the
-    // over-carry test sees the whole move, not each half of it.
-    const delta = new Map<string, number>();
-    for (const r of rows) {
-      delta.set(r.srcChargeId!, round2((delta.get(r.srcChargeId!) ?? 0) + r.amount));
-    }
+    // over-carry test sees the whole move, not each half of it. In Decimal, at
+    // the column's 2 places: no float sum and no epsilon decide a refusal.
+    const delta = netByCharge(rows);
 
     if (!canOverride) {
-      for (const [id, d] of delta) {
-        const src = byId.get(id);
-        if (!src) {
-          continue;
-        }
-        const after = round2(Number(src.cd_carried_amt ?? 0) + d);
-        if (after > Number(src.cd_amount) + 1e-9) {
-          throwSalesRefused(
-            `Charge ${id} carries ${after} of an order charge of ${Number(src.cd_amount)} — ` +
-              `the difference would be collected twice`,
-            SALES_ERROR_CODES.CHARGE_OVER_CARRY,
-            'charges',
-          );
-        }
+      const [first] = await this.over(tx, delta, locked, held);
+      if (first) {
+        throwSalesRefused(
+          `Charge ${first.srcChargeId} ${overCarriedText(first)}`,
+          SALES_ERROR_CODES.CHARGE_OVER_CARRY,
+          'charges',
+        );
       }
     }
 
@@ -275,4 +378,53 @@ export class ChargeCarryService {
 
 function round2(v: number): number {
   return Math.round((v + Number.EPSILON * Math.sign(v || 1)) * 100) / 100;
+}
+
+interface SourceRow {
+  cd_id: string;
+  cd_amount: Prisma.Decimal;
+  cd_carried_amt: Prisma.Decimal | null;
+}
+
+/** An order charge a bill takes too much of: what would be taken of it in all, and what it is. */
+export interface OverCarried {
+  srcChargeId: string;
+  after: Prisma.Decimal;
+  whole: Prisma.Decimal;
+}
+
+export function overCarriedText(o: OverCarried): string {
+  return (
+    `carries ${o.after.toFixed(2)} of an order charge of ${o.whole.toFixed(2)} — ` +
+    `the difference would be collected twice`
+  );
+}
+
+/** What the rows take of each order charge, at the column's 2 places. */
+function netByCharge(rows: readonly ChargeCarryRow[]): Map<string, Prisma.Decimal> {
+  const delta = new Map<string, Prisma.Decimal>();
+  for (const r of rows) {
+    if (r.srcChargeId) {
+      const amount = new Prisma.Decimal(r.amount).toDecimalPlaces(2);
+      delta.set(r.srcChargeId, (delta.get(r.srcChargeId) ?? new Prisma.Decimal(0)).plus(amount));
+    }
+  }
+  return delta;
+}
+
+/** What the POSTED bills other than this one carry of each order charge row. */
+async function takenByOtherBills(
+  tx: Prisma.TransactionClient,
+  ids: string[],
+  billId: string,
+): Promise<Map<string, Prisma.Decimal>> {
+  const others = await tx.$queryRaw<{ cd_src_cd_id: string; taken: Prisma.Decimal }[]>`
+      SELECT c.cd_src_cd_id, SUM(ABS(c.cd_amount)) AS taken
+        FROM public.txn_charge_detail c
+        JOIN sales.sale_bill b ON b.sb_id = c.cd_doc_id AND b.sb_acc_year = c.cd_acc_year
+       WHERE c.cd_src_cd_id = ANY(${ids}::uuid[]) AND c.cd_doc_type = 'INVOICE'
+         AND c.cd_is_deleted = false
+         AND b.sb_status = 'POSTED' AND b.sb_is_deleted = false AND b.sb_id <> ${billId}::uuid
+       GROUP BY c.cd_src_cd_id`;
+  return new Map(others.map((o) => [o.cd_src_cd_id, new Prisma.Decimal(o.taken)]));
 }

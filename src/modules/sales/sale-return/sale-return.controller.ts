@@ -41,7 +41,7 @@ export class SaleReturnController {
   @ApiOperation({
     summary:
       'Create (menu 13 CREATE) or update (EDIT) a DRAFT sale return. Money keys are ignored: the server works ' +
-      'every figure out from the bill line (D45). Numbered per device at the first save (SRT/<year>/<device>/00001).',
+      'every figure out from the bill line (D45). Numbered per device at the first save (SR2627<device>-00001).',
   })
   async save(@Body() dto: SaveSaleReturnDto) {
     return ok(

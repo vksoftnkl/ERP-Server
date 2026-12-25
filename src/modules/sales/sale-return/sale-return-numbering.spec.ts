@@ -1,6 +1,6 @@
 import { allocateSaleReturnNumber } from './sale-return-numbering';
 
-/** Plan v5 D16 / D43 — SRT/<year>/<device code>/00001, per device, under an advisory lock. */
+/** Plan v5 D16 / D43 — SR<yy><yy><device code>-00001, per device, under an advisory lock. */
 describe('allocateSaleReturnNumber', () => {
   const DEVICE = '019ea5d1-261f-7f3d-b350-93a30c147788';
   const tx = () => ({
@@ -21,7 +21,30 @@ describe('allocateSaleReturnNumber', () => {
   it("numbers from the device's own series, padded, with the device code in the refno", async () => {
     await expect(allocateSaleReturnNumber(tx() as never, q)).resolves.toEqual({
       lastNo: 3n,
-      refno: 'SRT/2026-2027/D8/00003',
+      refno: 'SR2627D8-00003',
+    });
+  });
+
+  it('never makes a number over the 16 characters GST allows', async () => {
+    const t = tx();
+    t.deviceMaster.findFirst.mockResolvedValue({
+      devCode: 'D150',
+      devIsActive: true,
+      devIsBlocked: false,
+      devBlockReason: null,
+    });
+    const { refno } = await allocateSaleReturnNumber(t as never, q);
+    expect(refno).toBe('SR2627D150-00003');
+    expect(refno).toHaveLength(16);
+
+    t.deviceMaster.findFirst.mockResolvedValue({
+      devCode: 'COUNTER1',
+      devIsActive: true,
+      devIsBlocked: false,
+      devBlockReason: null,
+    });
+    await expect(allocateSaleReturnNumber(t as never, q)).rejects.toMatchObject({
+      response: { errors: [expect.objectContaining({ code: 'SEQUENCE_REFNO_TOO_LONG' })] },
     });
   });
 

@@ -73,7 +73,7 @@ import {
 } from '../posting/sales-doc.utils';
 import type { SalesSettings } from '../posting/sales.settings';
 import { SaleReturnBillReader } from './sale-return-bill-reader';
-import { D, ZERO, n, r6, signed, type Dec } from './sale-return-money';
+import { D, ZERO, n, r6, returnCostRate, signed, type Dec } from './sale-return-money';
 import { allocateSaleReturnNumber } from './sale-return-numbering';
 import { DeliveryPendingService } from '../delivery/core/delivery-pending.service';
 import { DeliveryStatusService } from '../delivery/core/delivery-status.service';
@@ -2124,7 +2124,7 @@ export class SaleReturnService {
           rate: num(i.sriRate as Prisma.Decimal),
           costRate:
             l.costPerBase && l.parts.cogsAmt.gt(0)
-              ? n(r6(l.parts.cogsAmt.dividedBy(l.qtyBase)))
+              ? n(returnCostRate(l.costPerBase, l.parts.cogsAmt, l.qtyBase))
               : null,
           taxPerc: num(i.sriTaxPerc as Prisma.Decimal),
         })),

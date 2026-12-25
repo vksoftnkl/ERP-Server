@@ -1,6 +1,7 @@
 import { HttpException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
+import { roleOf } from '../bill/bill-auto-charges.reader';
 import { ChargeCarryService } from './charge-carry.service';
 import { SALES_ERROR_CODES } from './types/posting.types';
 
@@ -43,6 +44,8 @@ const chargeRow = (overrides: Record<string, unknown> = {}) => ({
   cd_amount: new Prisma.Decimal(100),
   cd_carried_amt: null,
   cd_carry_basis: 'PRORATA',
+  chg_role: 'FREIGHT',
+  cd_role: 'FREIGHT',
   ...overrides,
 });
 
@@ -59,7 +62,7 @@ describe('ChargeCarryService', () => {
       ]);
       return { queryRaw, tx: { $queryRaw: queryRaw } as unknown as Prisma.TransactionClient };
     };
-    const billLines = [{ srcLineId: LINE_1, taxableAmt: 100 }];
+    const billLines = [{ srcLineId: LINE_1, taxableAmt: 100, qty: 4 }];
 
     it('offers nothing, and reads no further, for an order with no charges', async () => {
       const { tx, queryRaw } = orderTx([], 0);
@@ -84,6 +87,7 @@ describe('ChargeCarryService', () => {
           srcAccYear: '2026-2027',
           chargeId: 'chg-freight',
           chargeName: 'Freight',
+          role: 'FREIGHT',
           amount: 100,
           alreadyCarried: 0,
           remaining: 100,
@@ -92,6 +96,20 @@ describe('ChargeCarryService', () => {
           completesOrder: false,
         },
       ]);
+    });
+
+    it.each([
+      ['LOADING', 'FREIGHT', 'LOADING'],
+      ['  ', 'freight', 'FREIGHT'],
+      [null, null, null],
+    ])('reads the role master first: master %p, row %p = %p', async (chg_role, cd_role, role) => {
+      const { tx } = orderTx([chargeRow({ chg_role, cd_role })], 2);
+
+      const [proposal] = await service.propose(tx, ORDER, billLines);
+
+      expect(proposal.role).toBe(role);
+      // The save check reads the same row the same way.
+      expect(roleOf(chg_role, cd_role)).toBe(role);
     });
 
     it('never offers more than is left of the charge', async () => {
@@ -110,16 +128,22 @@ describe('ChargeCarryService', () => {
       expect(proposal).toMatchObject({ completesOrder: true, remaining: 33.34, proposed: 33.34 });
     });
 
-    it('asks which order lines the bill leaves open by the ids it takes', async () => {
+    it('asks which order lines the bill leaves open by the ids and quantities it takes', async () => {
       const { tx, queryRaw } = orderTx([chargeRow()], 1);
 
       await service.propose(tx, ORDER, [
-        { srcLineId: LINE_1, taxableAmt: 50 },
-        { srcLineId: 'line-2', taxableAmt: 50 },
+        { srcLineId: LINE_1, taxableAmt: 50, qty: 4 },
+        { srcLineId: 'line-2', taxableAmt: 50, qty: 1.5 },
       ]);
 
       const [, ...values] = queryRaw.mock.calls[2] as [TemplateStringsArray, ...unknown[]];
-      expect(values).toEqual([ORDER.orderId, ORDER.accYear, [LINE_1, 'line-2']]);
+      expect(values).toEqual([
+        [LINE_1, 'line-2'],
+        ['4', '1.5'],
+        ORDER.orderId,
+        ORDER.accYear,
+        null,
+      ]);
     });
 
     it.each([
@@ -132,6 +156,18 @@ describe('ChargeCarryService', () => {
       const [proposal] = await service.propose(tx, ORDER, billLines);
 
       expect(proposal).toMatchObject({ basis, proposed });
+    });
+
+    it('offers a POSTED bill what it took itself: its amend gives that back first', async () => {
+      const { tx } = orderTx([chargeRow({ cd_carried_amt: new Prisma.Decimal(100) })], 0);
+
+      const [others] = await service.propose(tx, ORDER, billLines);
+      const [own] = await service.propose(tx, ORDER, billLines, {
+        own: new Map([[CHARGE_A, new Prisma.Decimal(60)]]),
+      });
+
+      expect(others.proposed).toBe(0);
+      expect(own).toMatchObject({ alreadyCarried: 40, remaining: 60, proposed: 60 });
     });
 
     it('takes the caller default basis for a charge that names none', async () => {
@@ -152,8 +188,20 @@ describe('ChargeCarryService', () => {
   });
 
   describe('consume / release', () => {
-    const carryTx = (locked: unknown[]) => {
-      const queryRaw = routedQuery([['FOR NO KEY UPDATE', locked]]);
+    /** `roles`: the order rows' roles by id (none = a charge with no role, e.g. a discount). */
+    const carryTx = (locked: unknown[], roles: Record<string, string> = {}) => {
+      const queryRaw = routedQuery([
+        ['FOR NO KEY UPDATE', locked],
+        [
+          'SELECT c.cd_id, m.chg_role, c.cd_role',
+          ([ids]) =>
+            (ids as string[]).map((id) => ({
+              cd_id: id,
+              chg_role: roles[id] ?? null,
+              cd_role: null,
+            })),
+        ],
+      ]);
       const executeRaw = jest.fn().mockResolvedValue(1);
       return {
         queryRaw,
@@ -168,6 +216,51 @@ describe('ChargeCarryService', () => {
     });
     const deltasWritten = (executeRaw: jest.Mock) =>
       executeRaw.mock.calls.map(([, delta, id]) => [id, delta] as [unknown, unknown]);
+
+    describe('overCarried: the post’s test, read only, for /bills/validate (23-12)', () => {
+      const answer = async (
+        amount: number,
+        carried: number,
+        opts: { role?: string; others?: number } & Parameters<typeof service.overCarried>[2] = {},
+      ) => {
+        const queryRaw = routedQuery([
+          ['SELECT cd_id, cd_amount, cd_carried_amt', [locked(CHARGE_A, 250, carried)]],
+          ['AS taken', [{ cd_src_cd_id: CHARGE_A, taken: new Prisma.Decimal(opts.others ?? 0) }]],
+          [
+            'SELECT c.cd_id, m.chg_role, c.cd_role',
+            [{ cd_id: CHARGE_A, chg_role: opts.role ?? null, cd_role: null }],
+          ],
+        ]);
+        const executeRaw = jest.fn();
+        const out = await service.overCarried(
+          { $queryRaw: queryRaw, $executeRaw: executeRaw } as unknown as Prisma.TransactionClient,
+          [{ srcChargeId: CHARGE_A, amount }] as never,
+          opts,
+        );
+        expect(executeRaw).not.toHaveBeenCalled();
+        for (const [sql] of queryRaw.mock.calls as [TemplateStringsArray][]) {
+          expect(sql.join('?')).not.toContain('FOR NO KEY UPDATE');
+        }
+        return out.map((o) => [o.after.toNumber(), o.whole.toNumber()]);
+      };
+
+      it('lists what goes above the order row, old freight rows included', async () => {
+        await expect(answer(250, 0)).resolves.toEqual([]);
+        await expect(answer(100, 200)).resolves.toEqual([[300, 250]]);
+        await expect(answer(100, 200, { role: 'FREIGHT' })).resolves.toEqual([[300, 250]]);
+      });
+
+      it('a POSTED bill: its own share is not counted twice, and its held freight stands', async () => {
+        await expect(answer(100, 200, { postedBillId: 'b', others: 100 })).resolves.toEqual([]);
+        await expect(answer(100, 200, { postedBillId: 'b', others: 200 })).resolves.toEqual([
+          [300, 250],
+        ]);
+        const held = new Map([[CHARGE_A, new Prisma.Decimal(100)]]);
+        await expect(
+          answer(100, 200, { postedBillId: 'b', others: 200, held, role: 'FREIGHT' }),
+        ).resolves.toEqual([]);
+      });
+    });
 
     it('does nothing for rows that point at no order charge or carry nothing', async () => {
       const { tx, queryRaw } = carryTx([]);
@@ -228,12 +321,76 @@ describe('ChargeCarryService', () => {
       expect(executeRaw).not.toHaveBeenCalled();
     });
 
+    it('a freight / loading / unloading row: free only up to what the bill was POSTED with', async () => {
+      // The order may have lowered the row since (the Sales Order no longer refuses that), so the
+      // old bill's amend takes again what it held, whatever the order row says now.
+      const row = (amount: number) => [{ srcChargeId: CHARGE_A, srcAccYear: '2026-2027', amount }];
+      const held = new Map([[CHARGE_A, new Prisma.Decimal(30)]]);
+      for (const role of ['FREIGHT', 'LOADING', 'UNLOADING']) {
+        const roles = { [CHARGE_A]: role };
+        const again = carryTx([locked(CHARGE_A, 100, 80)], roles);
+        await expect(service.consume(again.tx, row(30), { held })).resolves.toBe(1);
+        expect(deltasWritten(again.executeRaw)).toEqual([[CHARGE_A, '30.00']]);
+        const lower = carryTx([locked(CHARGE_A, 100, 80)], roles);
+        await expect(service.consume(lower.tx, row(10), { held })).resolves.toBe(1);
+        // More than it held, and a bill that held none (an old draft adding the row): judged
+        // against the order row as any charge (review 23-12).
+        for (const opts of [{ held }, {}]) {
+          const over = carryTx([locked(CHARGE_A, 100, 80)], roles);
+          const refusal = await refusalOf(service.consume(over.tx, row(30.01), opts));
+          expect(refusal).toMatchObject({
+            status: 422,
+            body: { errors: [{ code: SALES_ERROR_CODES.CHARGE_OVER_CARRY }] },
+          });
+          expect(over.executeRaw).not.toHaveBeenCalled();
+        }
+        // Inside what the order row has left it needs no exemption.
+        const fits = carryTx([locked(CHARGE_A, 100, 80)], roles);
+        await expect(service.consume(fits.tx, row(20))).resolves.toBe(1);
+      }
+      // Any other role keeps the refusal, beside a freight row in the same bill too.
+      const { tx, executeRaw } = carryTx([locked(CHARGE_A, 100, 80), locked(CHARGE_B, 100, 80)], {
+        [CHARGE_A]: 'FREIGHT',
+        [CHARGE_B]: 'CASH_DISC',
+      });
+      const refusal = await refusalOf(
+        service.consume(
+          tx,
+          [
+            { srcChargeId: CHARGE_A, srcAccYear: '2026-2027', amount: 30 },
+            { srcChargeId: CHARGE_B, srcAccYear: '2026-2027', amount: 30 },
+          ],
+          // Held of both: only the freight row is let through for it.
+          { held: new Map([CHARGE_A, CHARGE_B].map((id) => [id, new Prisma.Decimal(30)])) },
+        ),
+      );
+      expect(refusal).toMatchObject({
+        status: 422,
+        body: { errors: [{ code: SALES_ERROR_CODES.CHARGE_OVER_CARRY }] },
+      });
+      expect(executeRaw).not.toHaveBeenCalled();
+    });
+
     it('lets a carry land exactly on the order charge', async () => {
       const { tx, executeRaw } = carryTx([locked(CHARGE_A, 100, 80)]);
 
       await service.consume(tx, [{ srcChargeId: CHARGE_A, srcAccYear: '2026-2027', amount: 20 }]);
 
       expect(executeRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('judges in Decimal: float sums neither refuse an exact carry nor let a paisa through', async () => {
+      const row = (amount: number) => ({ srcChargeId: CHARGE_A, srcAccYear: '2026-2027', amount });
+      // 0.1 + 0.2 is 0.30000000000000004 as floats: exactly the 0.30 that is left.
+      const exact = carryTx([locked(CHARGE_A, 100, 99.7)]);
+      await service.consume(exact.tx, [row(0.1), row(0.2)]);
+      expect(deltasWritten(exact.executeRaw)).toEqual([[CHARGE_A, '0.30']]);
+      // One paisa over is refused, with both figures at 2 places.
+      const over = carryTx([locked(CHARGE_A, 100, 99.7)]);
+      await expect(service.consume(over.tx, [row(0.1), row(0.21)])).rejects.toMatchObject({
+        message: expect.stringContaining('carries 100.01 of an order charge of 100.00'),
+      });
+      expect(over.executeRaw).not.toHaveBeenCalled();
     });
 
     it('lets an override carry past the order charge', async () => {

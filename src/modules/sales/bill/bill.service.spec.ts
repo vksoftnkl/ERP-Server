@@ -23,6 +23,7 @@ import { ChargeDetailService } from '../../master/charge-detail/charge-detail.se
 import { TenderDetailService } from '../../accountsModule/tenderDetail/tender-detail.service';
 import { SaleOrderService } from '../sale-order/sale-order.service';
 import { QuotationService } from '../quotation/quotation.service';
+import { BillAutoChargesService } from './bill-auto-charges.service';
 import { BillService, lineLevelOf } from './bill.service';
 import { readDraftCheques } from './bill-cheque-details';
 import { BillReadService } from './bill-read.service';
@@ -802,11 +803,23 @@ describe('BillService', () => {
   let auditLogService: { logEntityChange: jest.Mock };
   // CLOUD_SYNC_ENABLED off (the main server) unless a test says otherwise.
   let config: { get: jest.Mock };
+  let autoCharges: { stampFor: jest.Mock; readBefore: jest.Mock; checkAndKeep: jest.Mock };
 
   beforeEach(() => {
     prisma = makePrismaMock();
     auditLogService = { logEntityChange: jest.fn(() => Promise.resolve(undefined)) };
     config = { get: jest.fn(() => undefined) };
+    autoCharges = {
+      stampFor: jest.fn(() =>
+        Promise.resolve({
+          sbFreightCalcType: 'auto',
+          sbLoadingCalcType: 'item_basis',
+          sbChargesStamped: true,
+        }),
+      ),
+      readBefore: jest.fn(() => Promise.resolve(null)),
+      checkAndKeep: jest.fn(() => Promise.resolve(null)),
+    };
     const requestContextService = {
       getUserId: () => USER_ID,
     } as unknown as RequestContextService;
@@ -877,6 +890,7 @@ describe('BillService', () => {
         decorate: jest.fn((_bill: unknown, payload: unknown) => Promise.resolve(payload)),
       } as unknown as BillReadService,
       config as unknown as ConfigService,
+      autoCharges as unknown as BillAutoChargesService,
     );
   });
 
@@ -1423,6 +1437,24 @@ describe('BillService', () => {
   });
 
   describe('update', () => {
+    it('refuses the same bill line sent on two rows', async () => {
+      prisma.saleBillItem.findMany.mockResolvedValue([makeItem()]);
+      const line = {
+        sbiId: LINE_A_ID,
+        sbiItemId: ITEM_MASTER_ID,
+        sbiItemUnitId: ITEM_UNIT_ID,
+        sbiGodownId: GODOWN_ID,
+        sbiStockId: STOCK_ID,
+      };
+
+      await expect(
+        service.save(baseDto({ sbId: BILL_ID, items: [line, { ...line }] })),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { errors: [{ field: 'sbiId', code: 'SALES_LINE_NO_DUPLICATE' }] },
+      });
+    });
+
     it('updates a line carrying sbiId, creates one without, and soft deletes the omitted rest', async () => {
       prisma.saleBillItem.findMany.mockResolvedValue([
         makeItem(),
@@ -1658,6 +1690,97 @@ describe('BillService', () => {
         tslChangedBy: USER_ID,
         tslCreatedBy: USER_ID,
       });
+    });
+  });
+
+  describe('freight / loading / unloading (Sales Bill R3)', () => {
+    const client = () => prisma as unknown as Prisma.TransactionClient;
+    const zeroRow = { cdChgId: CHARGE_ID, cdLedgerCode: LEDGER_ID, cdAmount: 0 };
+
+    it('stamps a new bill from the settings, whatever the client sends', async () => {
+      await service.save(baseDto({ sbFreightCalcType: 'manual', sbLoadingCalcType: 'manual' }));
+
+      expect(prisma.saleBill.create.mock.calls[0][0].data).toMatchObject({
+        sbFreightCalcType: 'auto',
+        sbLoadingCalcType: 'item_basis',
+        sbChargesStamped: true,
+      });
+    });
+
+    it('saves no 0.00 charge row, and checks a new bill after its rows are written', async () => {
+      prisma.saleBill.create.mockResolvedValueOnce(makeBill({ sbChargesStamped: true }));
+
+      await service.save(baseDto({ charges: [zeroRow] }));
+
+      expect(prisma.transactionChargeDetail.create).not.toHaveBeenCalled();
+      expect(autoCharges.readBefore).not.toHaveBeenCalled();
+      expect(autoCharges.checkAndKeep).toHaveBeenCalledWith(
+        prisma,
+        { sbId: BILL_ID, sbAccYear: ACC_YEAR },
+        null,
+        undefined,
+        false,
+      );
+    });
+
+    it('reads what an edited bill kept before anything is written, and hands back what it keeps', async () => {
+      const before = { stamped: true };
+      autoCharges.readBefore.mockResolvedValueOnce(before);
+      autoCharges.checkAndKeep.mockResolvedValueOnce({
+        sbFreightKm: 46,
+        sbFreightRatePerKg: new Prisma.Decimal('0.5'),
+        kgByLine: new Map(),
+      });
+      const stamped = makeBill({ sbChargesStamped: true });
+      prisma.saleBill.update.mockResolvedValueOnce(stamped);
+
+      const { updated } = await service.applySaveInTx(
+        client(),
+        stamped,
+        baseDto({ sbId: BILL_ID, sbFreightCalcType: 'manual', sbShipAddrId: null }),
+        USER_ID,
+        new Date(),
+      );
+
+      expect(autoCharges.readBefore.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.saleBill.update.mock.invocationCallOrder[0],
+      );
+      expect(prisma.saleBill.update.mock.calls[0][0].data).not.toHaveProperty('sbFreightCalcType');
+      expect(autoCharges.checkAndKeep.mock.calls[0].slice(2)).toEqual([before, null, false]);
+      expect(updated).toMatchObject({ sbFreightKm: 46 });
+    });
+
+    it('tells the check that the save is an amend: the bill was POSTED before it', async () => {
+      const stamped = makeBill({ sbChargesStamped: true });
+      prisma.saleBill.update.mockResolvedValueOnce(stamped);
+
+      await service.applySaveInTx(
+        client(),
+        stamped,
+        baseDto({ sbId: BILL_ID }),
+        USER_ID,
+        new Date(),
+        { amend: true },
+      );
+
+      expect(autoCharges.checkAndKeep.mock.calls[0][4]).toBe(true);
+    });
+
+    it('a bill from before R3 is not checked and keeps its 0.00 row', async () => {
+      const old = makeBill({ sbChargesStamped: false });
+      prisma.saleBill.update.mockResolvedValueOnce(old);
+
+      await service.applySaveInTx(
+        client(),
+        old,
+        baseDto({ sbId: BILL_ID, charges: [zeroRow] }),
+        USER_ID,
+        new Date(),
+      );
+
+      expect(prisma.transactionChargeDetail.create).toHaveBeenCalledTimes(1);
+      expect(autoCharges.readBefore).not.toHaveBeenCalled();
+      expect(autoCharges.checkAndKeep).not.toHaveBeenCalled();
     });
   });
 

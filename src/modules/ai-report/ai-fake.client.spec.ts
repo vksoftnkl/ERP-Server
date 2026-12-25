@@ -10,6 +10,8 @@ import { AIR_ERR, AiReportError } from './ai-report.errors';
 
 const req = (question: string, over: Partial<AiAskRequest> = {}): AiAskRequest => ({
   question,
+  todayIso: '2026-12-13',
+  branchNames: ['Main'],
   turn: 'turn',
   attempt: 1,
   followUps: [],

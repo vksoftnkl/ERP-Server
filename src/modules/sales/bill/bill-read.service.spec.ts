@@ -74,7 +74,11 @@ describe('BillReadService', () => {
     salesContext = {
       settings: jest
         .fn()
-        .mockResolvedValue({ defaultCustomerId: WALK_IN_ID, creditLimitMode: 'WARN' }),
+        .mockResolvedValue({
+          defaultCustomerId: WALK_IN_ID,
+          creditLimitMode: 'WARN',
+          loyaltyEnabled: true,
+        }),
       rights: jest.fn().mockResolvedValue({ view: true }),
       // Delivery tracking Q8: sales.delivery_old_days (absent → 30).
       setting: jest.fn().mockResolvedValue(null),
@@ -441,6 +445,7 @@ describe('BillReadService', () => {
         rate: 0.5,
         minPoints: 10,
         maxPoints: null,
+        maxRedeemPerc: 40,
         maxRedeemAmount: 100,
         multiple: 5,
         schemeId: 'scheme-1',
@@ -468,12 +473,32 @@ describe('BillReadService', () => {
         rate: 0.5,
         minPoints: 10,
         maxPoints: null,
-        maxRedeemPerc: null,
+        maxRedeemPerc: 40,
         maxRedeemAmount: 100,
         multiple: 5,
         schemeId: 'scheme-1',
         allowPointRedeem: true,
       });
+    });
+
+    it('shows no points when loyalty is switched off for the company', async () => {
+      salesContext.settings.mockResolvedValue({
+        defaultCustomerId: WALK_IN_ID,
+        creditLimitMode: 'WARN',
+        loyaltyEnabled: false,
+      });
+      prisma.$queryRaw = routedRaw(
+        routes({
+          'FROM sales.loyalty_member': [
+            { lmb_id: MEMBER_ID, lmb_card_no: 'LC-1', lmb_balance_points: null, lmb_lsc_id: 's' },
+          ],
+        }),
+      );
+
+      const { loyalty: block } = await service.partyContext(query('2026-10-19'));
+
+      expect(block).toBeNull();
+      expect(loyalty.preview).not.toHaveBeenCalled();
     });
   });
 

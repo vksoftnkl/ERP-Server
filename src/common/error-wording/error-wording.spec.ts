@@ -164,6 +164,20 @@ describe('error wording — {name} placeholders (Sale Return P2a)', () => {
     );
   });
 
+  it('keeps the space a value brings itself, and never doubles one', () => {
+    const line = '{charge} is now {expected}, not {sent}{lineText}. Check it.';
+    const fill = (lineText: string) => {
+      setErrorWording(
+        [{ code: 'SALE_BILL_CHARGE_CHANGED', variant: '', lang: 'en', title: 't', line, todo: '' }],
+        '1',
+      );
+      const params = { charge: ' Freight ', expected: '40.00', sent: ' 41.00', lineText };
+      return wordingFor({ code: 'SALE_BILL_CHARGE_CHANGED', params })?.line;
+    };
+    expect(fill(' on line 1')).toBe('Freight is now 40.00, not 41.00 on line 1. Check it.');
+    expect(fill('')).toBe('Freight is now 40.00, not 41.00. Check it.');
+  });
+
   it('falls back to a plain value on the error itself', () => {
     expect(wordingFor({ code: 'SALES_RETURN_NOT_ON_BILL', bill: 'bil00142' })?.line).toBe(
       'This item is not on bill bil00142.',

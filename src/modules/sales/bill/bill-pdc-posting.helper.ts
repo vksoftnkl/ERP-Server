@@ -74,7 +74,7 @@ export type BillPdcSource = Pick<
 export async function syncBillPdcRegister(
   tx: Prisma.TransactionClient,
   bill: BillPdcSource,
-  voucher: { voucherId: string; accYear: string },
+  voucher: { voucherId: string; accYear: string } | null,
   actor: string,
   now: Date,
   opts: {

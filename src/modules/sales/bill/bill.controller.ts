@@ -38,6 +38,8 @@ import { BillBandService } from './bill-band.service';
 import { BillRetenderService } from './bill-retender.service';
 import { BillVoidService } from './bill-void.service';
 import { BillVoucherTypeService } from './bill-voucher-type.service';
+import { BillAutoChargesService, type AutoChargesAnswer } from './bill-auto-charges.service';
+import { BillAutoChargesDto } from './dto/bill-auto-charges.dto';
 import { BillVoucherTypeChoicesQueryDto } from './dto/bill-voucher-type-choices.dto';
 import { SaveBillDto } from './dto/save-bill.dto';
 import {
@@ -86,6 +88,7 @@ export class BillController {
     private readonly band: BillBandService,
     private readonly retenderService: BillRetenderService,
     private readonly voucherTypes: BillVoucherTypeService,
+    private readonly autoCharges: BillAutoChargesService,
   ) {}
 
   private ok<T>(message: string, data: T): BillSuccessResponse<T> {
@@ -131,6 +134,30 @@ export class BillController {
     @Body() dto: ValidateBillDto,
   ): Promise<BillSuccessResponse<Record<string, unknown>>> {
     return this.ok('Bill validated', await this.lifecycle.validate(dto));
+  }
+
+  // ── Sales Bill R3 ─────────────────────────────────────────────────────────
+  @Post('auto-charges')
+  @Version(API_VERSION)
+  @ApiOperation({
+    summary: 'Work out freight, loading and unloading for the lines on screen. Writes nothing.',
+    description:
+      'The calc types come from the stored bill (sbId) or the company settings. With sbId the ' +
+      "bill's kept rates apply: a line's sbiId names its stored line. A line that names a Sales " +
+      'Order line (or a challan line made from one) is charged billed qty x the rate saved on that ' +
+      'order line (fromOrder true; orderAmount = that part of a charge). Decimals are strings. /bills/create, /validate, ' +
+      '/post and /amend check the bill against this same work-out. Right: View on Sales Bill, ' +
+      'else 403 SALES_RIGHT_VIEW.',
+  })
+  @ApiCreatedResponse({
+    description: '{ chargesStamped, freight, loading, unloading, items[] }',
+  })
+  @ApiBadRequestResponse({ type: BillErrorResponseDto })
+  @ApiNotFoundResponse({ type: BillErrorResponseDto })
+  async workOutCharges(
+    @Body() dto: BillAutoChargesDto,
+  ): Promise<BillSuccessResponse<AutoChargesAnswer>> {
+    return this.ok('Charges worked out', await this.autoCharges.answer(dto));
   }
 
   // ── §2.3 ──────────────────────────────────────────────────────────────────

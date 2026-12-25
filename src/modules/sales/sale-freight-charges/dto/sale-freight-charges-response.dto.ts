@@ -31,6 +31,12 @@ export class SaleFreightChargePayloadDto {
   frToWeight!: number | null;
   @ApiPropertyOptional({ nullable: true, example: 250 })
   frFreightChrg!: number | null;
+  @ApiPropertyOptional({
+    nullable: true,
+    example: 0.5,
+    description: 'Rs a kg of a Sales Bill band; null = an old per-bag weight slab',
+  })
+  frRatePerKg!: number | null;
   @ApiProperty({ example: true })
   frIsActive!: boolean;
   @ApiProperty({ example: false })

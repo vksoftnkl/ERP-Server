@@ -8,7 +8,12 @@ import {
   SaleFreightChargeErrorResponse,
   SaleFreightChargePayload,
 } from './types/sale-freight-charges-api.types';
-import { SaleFreightChargeErrorCode } from './types/sale-freight-charges-error-codes';
+import {
+  FREIGHT_MENU_ID,
+  FREIGHT_RIGHT_PREFIX,
+  SaleFreightChargeErrorCode,
+} from './types/sale-freight-charges-error-codes';
+import { assertMenuRight, type MenuRight } from '../../../common/posting/rights';
 import {
   DEFAULT_ACTOR,
   applyPresentFields,
@@ -16,7 +21,9 @@ import {
   resolveActor,
   throwOnUniqueConstraintError,
   throwSalesBadRequest,
+  throwSalesConflict,
   throwSalesNotFound,
+  throwUnprocessable,
   toNumber,
 } from 'src/common/utils/module-service.utils';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
@@ -39,6 +46,14 @@ const SALE_FREIGHT_CHARGE_OPTIONAL_FIELDS = [
   'frToWeight',
   'frIsActive',
 ];
+/** What a ₹-a-kg band stores in the old per-bag columns. */
+const BAND_ZEROES = { frFreightChrg: 0, frFromWeight: 0, frToWeight: 0 } as const;
+type Client = Prisma.TransactionClient;
+const RANGE_EXISTS_DETAIL: SaleFreightChargeErrorDetail = {
+  field: 'frFromKm',
+  message: 'Duplicate sale freight charge range is not allowed',
+  code: SaleFreightChargeErrorCode.RANGE_EXISTS,
+};
 @Injectable()
 export class SaleFreightChargeService {
   constructor(
@@ -62,6 +77,11 @@ export class SaleFreightChargeService {
     const isDeleted = dto.frIsActive === false;
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await this.assertRight(tx, 'create', 'make freight charges');
+        const ratePerKg = dto.frRatePerKg ?? null;
+        if (ratePerKg !== null) {
+          await this.lockBands(tx);
+        }
         const data: Prisma.SaleFreightChargeUncheckedCreateInput = {
           frCompanyId: dto.frCompanyId ?? null,
           frBranchId: dto.frBranchId ?? null,
@@ -70,6 +90,8 @@ export class SaleFreightChargeService {
           frFreightChrg: dto.frFreightChrg ?? 0,
           frFromWeight: dto.frFromWeight ?? 0,
           frToWeight: dto.frToWeight ?? 0,
+          frRatePerKg: ratePerKg,
+          ...(ratePerKg === null ? {} : BAND_ZEROES),
           frIsActive: !isDeleted,
           frIsDeleted: isDeleted,
           frCreatedOn: now,
@@ -77,6 +99,16 @@ export class SaleFreightChargeService {
           frModifiedOn: now,
           frModifiedBy: actor,
         };
+        if (ratePerKg !== null) {
+          await this.assertBand(tx, {
+            frId: null,
+            companyId: dto.frCompanyId ?? null,
+            branchId: dto.frBranchId ?? null,
+            from: dto.frFromKm ?? 0,
+            to: dto.frToKm ?? 0,
+            live: !isDeleted,
+          });
+        }
         const created = await tx.saleFreightCharge.create({ data });
         const payload = this.toPayload(created);
         await this.auditLogService.logEntityChange(
@@ -102,6 +134,7 @@ export class SaleFreightChargeService {
     }
   }
   async getById(frId: string): Promise<SaleFreightChargePayload> {
+    await this.assertRight(this.prisma, 'view', 'open freight charges');
     const record = await this.prisma.saleFreightCharge.findFirst({
       where: {
         frId,
@@ -121,6 +154,7 @@ export class SaleFreightChargeService {
   }
   async softDelete(frId: string): Promise<{ frId: string; deleted: true }> {
     return this.prisma.$transaction(async (tx) => {
+      await this.assertRight(tx, 'delete', 'delete freight charges');
       const existing = await tx.saleFreightCharge.findFirst({
         where: {
           frId,
@@ -191,6 +225,8 @@ export class SaleFreightChargeService {
     const frId = dto.frId!;
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await this.assertRight(tx, 'edit', 'change freight charges');
+        await this.lockBands(tx);
         const existing = await tx.saleFreightCharge.findFirst({
           where: {
             frId,
@@ -210,6 +246,18 @@ export class SaleFreightChargeService {
           frModifiedBy: resolveActor(dto.frModifiedBy, this.requestContextService.getUserId()),
         };
         this.applyOptionalFields(data, dto);
+        const ratePerKg = dto.frRatePerKg ?? existing.frRatePerKg;
+        if (ratePerKg !== null) {
+          Object.assign(data, BAND_ZEROES, { frRatePerKg: ratePerKg });
+          await this.assertBand(tx, {
+            frId,
+            companyId: dto.frCompanyId !== undefined ? dto.frCompanyId : existing.frCompanyId,
+            branchId: dto.frBranchId !== undefined ? dto.frBranchId : existing.frBranchId,
+            from: (dto.frFromKm !== undefined ? dto.frFromKm : existing.frFromKm) ?? 0,
+            to: (dto.frToKm !== undefined ? dto.frToKm : existing.frToKm) ?? 0,
+            live: dto.frIsActive ?? existing.frIsActive,
+          });
+        }
         const updated = await tx.saleFreightCharge.update({
           where: { frId },
           data,
@@ -237,17 +285,97 @@ export class SaleFreightChargeService {
       throw error;
     }
   }
+  private assertRight(
+    client: Pick<Client, '$queryRaw'>,
+    right: MenuRight,
+    action: string,
+  ): Promise<unknown> {
+    return assertMenuRight(client, {
+      userId: this.requestContextService.getUserId() ?? null,
+      menuId: FREIGHT_MENU_ID,
+      right,
+      codePrefix: FREIGHT_RIGHT_PREFIX,
+      action,
+    });
+  }
+  /**
+   * One band save at a time, held to the commit: two saves at once would each read the table
+   * without the other's band and both pass assertBand. Taken BEFORE the row is read, so an edit is
+   * checked on the row as the last save left it. An advisory lock: the check is over rows that do
+   * not exist yet, which no row lock can hold.
+   */
+  private async lockBands(tx: Client): Promise<void> {
+    await tx.$queryRaw`SELECT count(pg_advisory_xact_lock(hashtext('sale_freight_band'), 0))::int AS locked`;
+  }
+  /**
+   * Sales Bill R3 (S1): a ₹-a-kg band runs from a lower to a higher km and shares no km with
+   * another live band of the SAME company and branch (blank = blank; both ends belong to the
+   * band). A branch's band may lie inside its company's: the bill takes the closer one. The
+   * same band twice is the unique index's refusal, 409 FREIGHT_RANGE_EXISTS.
+   */
+  private async assertBand(
+    tx: Client,
+    band: {
+      frId: string | null;
+      companyId: string | null;
+      branchId: string | null;
+      from: number;
+      to: number;
+      live: boolean;
+    },
+  ): Promise<void> {
+    const { from, to } = band;
+    if (to <= from) {
+      throwUnprocessable<SaleFreightChargeErrorDetail>('Wrong km range', [
+        {
+          field: 'frToKm',
+          message: `To km (${to}) must be more than from km (${from})`,
+          code: SaleFreightChargeErrorCode.RANGE_INVALID,
+          params: { from, to },
+        },
+      ]);
+    }
+    if (!band.live) {
+      return;
+    }
+    const other = await tx.saleFreightCharge.findFirst({
+      where: {
+        ...(band.frId ? { frId: { not: band.frId } } : {}),
+        frCompanyId: band.companyId,
+        frBranchId: band.branchId,
+        frRatePerKg: { not: null },
+        frIsDeleted: false,
+        frIsActive: true,
+        frFromKm: { lte: to },
+        frToKm: { gte: from },
+      },
+      orderBy: { frFromKm: 'asc' },
+      select: { frFromKm: true, frToKm: true },
+    });
+    if (!other) {
+      return;
+    }
+    if (other.frFromKm === from && other.frToKm === to) {
+      throwSalesConflict<SaleFreightChargeErrorDetail, SaleFreightChargeErrorResponse>(
+        'Sale freight charge already exists',
+        [RANGE_EXISTS_DETAIL],
+      );
+    }
+    const [otherFrom, otherTo] = [other.frFromKm ?? 0, other.frToKm ?? 0];
+    throwUnprocessable<SaleFreightChargeErrorDetail>('Bands overlap', [
+      {
+        field: 'frFromKm',
+        message: `${from}-${to} km overlaps the band ${otherFrom}-${otherTo} km of the same company and branch`,
+        code: SaleFreightChargeErrorCode.BAND_OVERLAPS,
+        params: { from, to, otherFrom, otherTo },
+      },
+    ]);
+  }
   private handleWriteError(error: unknown): void {
     throwOnUniqueConstraintError<SaleFreightChargeErrorDetail, SaleFreightChargeErrorResponse>(
       error,
       'Sale freight charge already exists',
-      [
-        {
-          field: 'frFromKm',
-          message: 'Duplicate sale freight charge range is not allowed',
-          code: SaleFreightChargeErrorCode.RANGE_EXISTS,
-        },
-      ],
+      [RANGE_EXISTS_DETAIL],
     );
     if (isForeignKeyConstraintError(error)) {
       throwSalesBadRequest<SaleFreightChargeErrorDetail, SaleFreightChargeErrorResponse>(
@@ -284,6 +412,7 @@ export class SaleFreightChargeService {
       frFreightChrg: record.frFreightChrg ? toNumber(record.frFreightChrg) : null,
       frFromWeight: record.frFromWeight ? toNumber(record.frFromWeight) : null,
       frToWeight: record.frToWeight ? toNumber(record.frToWeight) : null,
+      frRatePerKg: record.frRatePerKg === null ? null : toNumber(record.frRatePerKg),
       frIsActive: record.frIsActive,
       frIsDeleted: record.frIsDeleted,
       frSyncDate: record.frSyncDate ? record.frSyncDate.toISOString() : null,

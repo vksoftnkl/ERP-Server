@@ -420,6 +420,7 @@ type PrismaMock = {
     updateMany: jest.Mock<Promise<Prisma.BatchPayload>, unknown[]>;
   };
   saleBillItem: { findMany: jest.Mock<Promise<unknown[]>, unknown[]> };
+  itemPriceLevel: { findMany: jest.Mock };
   saleOrderItem: {
     findMany: jest.Mock<Promise<SaleOrderItem[]>, unknown[]>;
     findFirst: jest.Mock<Promise<SaleOrderItem | null>, unknown[]>;
@@ -551,6 +552,7 @@ const makePrismaMock = (): PrismaMock => {
       updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
     },
     saleBillItem: { findMany: jest.fn(() => Promise.resolve([])) },
+    itemPriceLevel: { findMany: jest.fn(() => Promise.resolve([1, 2, 3].map((iplId) => ({ iplId })))) },
     saleOrderItem: {
       findMany: jest.fn(() => Promise.resolve([] as SaleOrderItem[])),
       // Only cancelOpenLines reads a single line, and only to tell a caller who
@@ -712,7 +714,12 @@ const makePrismaMock = (): PrismaMock => {
     godownLocation: {
       findMany: jest.fn(() => Promise.resolve([{ gdlId: GODOWN_ID, gdlName: 'Main Godown' }])),
     },
-    $queryRaw: jest.fn(() => Promise.resolve([{ locked: 1 }])),
+    // A row for every lock; no charge of the order is on a bill (order-charge-billed.guard).
+    $queryRaw: jest.fn((strings: unknown) =>
+      Promise.resolve(
+        (strings as string[]).join('?').includes('cd_carried_amt > 0') ? [] : [{ locked: 1 }],
+      ),
+    ),
     $executeRaw: jest.fn(() => Promise.resolve(0)),
     $transaction: jest.fn((cb: (tx: PrismaMock) => Promise<unknown>) => cb(prisma)),
   };
@@ -1703,6 +1710,38 @@ describe('SaleOrderService', () => {
       );
       // An update never renumbers: the voucher sequence stays untouched.
       expect(prisma.accVoucherSeq.update).not.toHaveBeenCalled();
+    });
+
+    // Owner 23-12. /sale-orders/create, the one-call confirm and /amend all save through here.
+    // (Freight, loading and unloading are free since the same day: order-charge-billed.guard.)
+    it('refuses to drop a discount its bills have taken, with the order locked first', async () => {
+      prisma.saleOrder.findFirst.mockResolvedValue(makeOrder());
+      prisma.transactionChargeDetail.findMany.mockResolvedValue([
+        makeCharge({ cdDocType: 'ORDER' }),
+      ] as never);
+      const sql: string[] = [];
+      prisma.$queryRaw.mockImplementation(async (strings: unknown) => {
+        const text = (strings as string[]).join('?');
+        sql.push(text);
+        if (!text.includes('cd_carried_amt > 0')) return [{ locked: 1 }];
+        const row = { cd_id: 'cd', cd_chg_id: 'c', chg_role: 'CASH_DISC', cd_role: null };
+        const money = {
+          cd_amount: new Prisma.Decimal(500),
+          cd_carried_amt: new Prisma.Decimal(500),
+        };
+        return [{ ...row, ...money, cd_type: 'ADD', cd_is_active: true }];
+      });
+
+      await expect(
+        service.save(baseDto({ soId: SALE_ORDER_ID, charges: [] })),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { errors: [{ code: 'SALE_ORDER_CHARGE_BILLED' }] },
+      });
+      const lock = sql.findIndex((q) => /FROM sales\.sale_order\s[\s\S]*FOR UPDATE/.test(q));
+      expect(lock).toBeGreaterThanOrEqual(0);
+      expect(lock).toBeLessThan(sql.findIndex((q) => q.includes('cd_carried_amt > 0')));
+      expect(prisma.transactionChargeDetail.update).not.toHaveBeenCalled();
     });
 
     it('stamps the signed-in user as modifier and clears or keeps the qty slab id', async () => {

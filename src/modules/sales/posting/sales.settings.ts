@@ -35,11 +35,19 @@ export interface SalesSettings {
   allowPostedAmend: boolean;
   allowDuplicateItem: boolean;
   allowBillOverOrderQty: boolean;
+  /**
+   * `sales.allow_customer_change_on_import` (COMPANY): may a bill be for another customer than
+   * the Sales Order it is made from. Off = the desktop locks Customer after an order import and
+   * the bill's guards refuse such an order (owner 23-12-2026).
+   */
+  allowCustomerChangeOnImport: boolean;
   salesmanMandatory: boolean;
   maxBillDiscPerc: number;
   maxLineDiscPerc: number;
   postSchemeDiscSeparately: boolean;
   stockFromAnyGodown: boolean;
+  /** `loyalty.enabled` (COMPANY): off = no points earned, shown or redeemed anywhere. */
+  loyaltyEnabled: boolean;
   loyaltyAutoEnrol: boolean;
   loyaltyRedeemAsTender: boolean;
   defaultCustomerId: string | null;
@@ -72,11 +80,13 @@ export const SALES_SETTING_DEFAULTS: SalesSettings = {
   allowPostedAmend: true,
   allowDuplicateItem: true,
   allowBillOverOrderQty: false,
+  allowCustomerChangeOnImport: false,
   salesmanMandatory: false,
   maxBillDiscPerc: 100,
   maxLineDiscPerc: 100,
   postSchemeDiscSeparately: false,
   stockFromAnyGodown: false,
+  loyaltyEnabled: false,
   loyaltyAutoEnrol: true,
   loyaltyRedeemAsTender: true,
   defaultCustomerId: null,
@@ -97,11 +107,13 @@ export const SALES_SETTING_KEYS = {
   ALLOW_POSTED_AMEND: 'sales.allow_posted_amend',
   ALLOW_DUPLICATE_ITEM: 'sales.allow_duplicate_item',
   ALLOW_BILL_OVER_ORDER_QTY: 'sales.allow_bill_over_order_qty',
+  ALLOW_CUSTOMER_CHANGE_ON_IMPORT: 'sales.allow_customer_change_on_import',
   SALESMAN_MANDATORY: 'sales.salesman_mandatory',
   MAX_BILL_DISC_PERC: 'sales.max_bill_disc_perc',
   MAX_LINE_DISC_PERC: 'sales.max_line_disc_perc',
   POST_SCHEME_DISC_SEPARATELY: 'sales.post_scheme_disc_separately',
   STOCK_FROM_ANY_GODOWN: 'sales.stock_from_any_godown',
+  LOYALTY_ENABLED: 'loyalty.enabled',
   LOYALTY_AUTO_ENROL: 'sales.loyalty_auto_enrol',
   LOYALTY_REDEEM_AS_TENDER: 'sales.loyalty_redeem_as_tender',
   DEFAULT_CUSTOMER_ID: 'sales.default_customer_id',
@@ -154,6 +166,10 @@ export function readSalesSettings(effective: readonly AppSettingEffectiveItem[])
       by.get(SALES_SETTING_KEYS.ALLOW_BILL_OVER_ORDER_QTY),
       d.allowBillOverOrderQty,
     ),
+    allowCustomerChangeOnImport: pickBool(
+      by.get(SALES_SETTING_KEYS.ALLOW_CUSTOMER_CHANGE_ON_IMPORT),
+      d.allowCustomerChangeOnImport,
+    ),
     salesmanMandatory: pickBool(by.get(SALES_SETTING_KEYS.SALESMAN_MANDATORY), d.salesmanMandatory),
     maxBillDiscPerc: pickNumber(by.get(SALES_SETTING_KEYS.MAX_BILL_DISC_PERC), d.maxBillDiscPerc),
     maxLineDiscPerc: pickNumber(by.get(SALES_SETTING_KEYS.MAX_LINE_DISC_PERC), d.maxLineDiscPerc),
@@ -165,6 +181,7 @@ export function readSalesSettings(effective: readonly AppSettingEffectiveItem[])
       by.get(SALES_SETTING_KEYS.STOCK_FROM_ANY_GODOWN),
       d.stockFromAnyGodown,
     ),
+    loyaltyEnabled: pickBool(by.get(SALES_SETTING_KEYS.LOYALTY_ENABLED), d.loyaltyEnabled),
     loyaltyAutoEnrol: pickBool(by.get(SALES_SETTING_KEYS.LOYALTY_AUTO_ENROL), d.loyaltyAutoEnrol),
     loyaltyRedeemAsTender: pickBool(
       by.get(SALES_SETTING_KEYS.LOYALTY_REDEEM_AS_TENDER),

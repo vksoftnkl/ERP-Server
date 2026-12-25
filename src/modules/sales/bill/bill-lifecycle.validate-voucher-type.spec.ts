@@ -46,6 +46,10 @@ const harness = (opts: {
   saved?: { sb_vchr_type_id: number; sb_bill_refno: string } | null;
   /** cloudSync.enabled (CLOUD_SYNC_ENABLED): this install is an offline site. */
   offline?: boolean;
+  /** What the R3 freight / loading / unloading dry run refuses. */
+  charges?: { code: string; message: string }[];
+  /** The bill as it stands POSTED, and its lines. */
+  posted?: { sbId: string; sbAccYear: string; sbCustId: string | null };
 }) => {
   const $queryRaw = jest.fn(async (strings: TemplateStringsArray) => {
     const sql = strings.join('?');
@@ -54,7 +58,9 @@ const harness = (opts: {
     if (sql.includes('vchr_no_prefix, vchr_sort_order')) return [BASE, ...opts.children];
     return [];
   });
-  const tx = { $queryRaw };
+  const tx = { $queryRaw, saleBill: { findFirst: jest.fn(async () => opts.posted ?? null) },
+    saleBillItem: { findMany: jest.fn(async () => ['its line']) },
+  };
   const runGuards = jest.fn(async () => undefined);
   const svc = Object.create(BillLifecycleService.prototype) as Record<string, unknown>;
   Object.assign(svc, {
@@ -71,8 +77,10 @@ const harness = (opts: {
       chargeTypesOf: jest.fn(async () => new Map()),
       // Review step 6: the rate / discount lock's dry run (bill-rate-discount-lock.spec.ts).
       rateDiscountDryRun: jest.fn(async () => []),
+      carriedRowsDryRun: jest.fn(async () => []),
     },
     runGuards,
+    autoCharges: { dryRun: jest.fn(async () => opts.charges ?? []) },
     proposals: jest.fn(async () => ({})),
     config: {
       get: jest.fn((key: string) => (key === 'cloudSync.enabled' ? opts.offline : undefined)),
@@ -107,6 +115,30 @@ describe('BillLifecycleService.validate — the bill’s voucher type', () => {
     ]);
     // The other guards still run: one answer lists everything.
     expect(runGuards).toHaveBeenCalled();
+  });
+
+  it('a POSTED bill is judged as its amend: its own lines and customer are passed (23-12)', async () => {
+    const posted = { sbId: BILL, sbAccYear: '2026-2027', sbCustId: 'cust-B' };
+    const amended = harness({ children: [], posted });
+    await amended.validate({ sbId: BILL });
+    const optsOf = (h: typeof amended) => (h.runGuards.mock.calls as unknown[][])[0][4];
+    expect(optsOf(amended)).toMatchObject({
+      priorItems: ['its line'],
+      priorCustId: 'cust-B',
+      stillPosted: true,
+    });
+    // A new bill or a draft is judged as before.
+    const fresh = harness({ children: [] });
+    await fresh.validate({});
+    expect(optsOf(fresh)).not.toHaveProperty('priorItems');
+  });
+
+  it('lists the freight / loading / unloading refusals beside the rest (Sales Bill R3)', async () => {
+    const refusal = { code: 'SALE_BILL_CHARGE_CHANGED', message: 'Freight is now 50.00, not 40.00' };
+
+    const out = await harness({ children: [], charges: [refusal] }).validate({});
+
+    expect(out).toMatchObject({ ok: false, refusals: [refusal] });
   });
 
   it('refuses VT_BILL_TYPE_INVALID for a type that is not offered (3 with children, offerBase off)', async () => {

@@ -4,7 +4,10 @@ import { PrismaService } from '../../../database/prisma/prisma.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { DEFAULT_ACTOR, throwNotFound } from '../../../common/utils/module-shared.utils';
 import { GetPriceLevelMasterQueryDto } from './dto/get-price-level-master-query.dto';
-import { UpdatePriceLevelMasterDto } from './dto/update-price-level-master.dto';
+import {
+  UpdatePriceLevelItemDto,
+  UpdatePriceLevelMasterDto,
+} from './dto/update-price-level-master.dto';
 import {
   PriceLevelMasterGetMeta,
   PriceLevelMasterPayload,
@@ -71,7 +74,7 @@ export class PriceLevelMasterService {
     const ids = updateDto.priceLevels.map((item) => item.priceLvlId);
     const existing = await this.prisma.priceLevel.findMany({
       where: { priceLvlId: { in: ids } },
-      select: { priceLvlId: true },
+      select: { priceLvlId: true, priceLvlIsActive: true, priceLvlIsAdmin: true },
     });
     const foundIds = new Set(existing.map((record) => record.priceLvlId));
     const missing = ids.filter((id) => !foundIds.has(id));
@@ -81,45 +84,79 @@ export class PriceLevelMasterService {
     }
 
     const actor = this.requestContextService.getUserId() ?? DEFAULT_ACTOR;
-    const records = await this.prisma.$transaction(
-      updateDto.priceLevels.map((item) => {
-        const data: Prisma.PriceLevelUpdateInput = {};
-        if (item.priceLvlName !== undefined) {
-          data.priceLvlName = item.priceLvlName;
-        }
-        if (item.priceLvlShort !== undefined) {
-          data.priceLvlShort = item.priceLvlShort;
-        }
-        if (item.priceLvlIsActive !== undefined) {
-          data.priceLvlIsActive = item.priceLvlIsActive;
-        }
-        if (item.priceLvlIsAdmin !== undefined) {
-          data.priceLvlIsAdmin = item.priceLvlIsAdmin;
-        }
-        data.priceLvlModifiedOn = new Date();
-        data.priceLvlModifiedBy = actor;
+    const before = new Map(existing.map((record) => [record.priceLvlId, record]));
+    const updates = updateDto.priceLevels.map((item) => {
+      const data: Prisma.PriceLevelUpdateInput = {};
+      if (item.priceLvlName !== undefined) {
+        data.priceLvlName = item.priceLvlName;
+      }
+      if (item.priceLvlShort !== undefined) {
+        data.priceLvlShort = item.priceLvlShort;
+      }
+      if (item.priceLvlIsActive !== undefined) {
+        data.priceLvlIsActive = item.priceLvlIsActive;
+      }
+      if (item.priceLvlIsAdmin !== undefined) {
+        data.priceLvlIsAdmin = item.priceLvlIsAdmin;
+      }
+      data.priceLvlModifiedOn = new Date();
+      data.priceLvlModifiedBy = actor;
 
-        return this.prisma.priceLevel.update({
-          where: { priceLvlId: item.priceLvlId },
-          data,
-          select: {
-            priceLvlId: true,
-            priceLvlName: true,
-            priceLvlShort: true,
-            priceLvlIsActive: true,
-            priceLvlIsAdmin: true,
-            priceLvlIsDeleted: true,
-            priceLvlSyncDate: true,
-            priceLvlCreatedOn: true,
-            priceLvlCreatedBy: true,
-            priceLvlModifiedOn: true,
-            priceLvlModifiedBy: true,
-          },
-        });
+      return this.prisma.priceLevel.update({
+        where: { priceLvlId: item.priceLvlId },
+        data,
+        select: {
+          priceLvlId: true,
+          priceLvlName: true,
+          priceLvlShort: true,
+          priceLvlIsActive: true,
+          priceLvlIsAdmin: true,
+          priceLvlIsDeleted: true,
+          priceLvlSyncDate: true,
+          priceLvlCreatedOn: true,
+          priceLvlCreatedBy: true,
+          priceLvlModifiedOn: true,
+          priceLvlModifiedBy: true,
+        },
+      });
+    });
+    const mirrors = updateDto.priceLevels.map((item) =>
+      this.prisma.itemPriceLevel.updateMany({
+        where: { iplId: item.priceLvlId },
+        data: this.toItemPriceLevel(item, before.get(item.priceLvlId)!, actor),
       }),
     );
+    // One transaction, the master's rows first.
+    const results = await this.prisma.$transaction([...updates, ...mirrors]);
+    const records = results.slice(0, updates.length) as PriceLevelRecord[];
 
     return records.map((record) => this.toPayload(record));
+  }
+
+  /**
+   * inventory.item_price_levels holds the same seven levels (same ids): the customer's Price
+   * Level field reads its names, and documents reference it. The names follow every save.
+   * Active and Admin follow only when this save CHANGES them: the two tables differ today, and
+   * switching a level off there would take it from customers who are on it.
+   */
+  private toItemPriceLevel(
+    item: UpdatePriceLevelItemDto,
+    before: Pick<PriceLevel, 'priceLvlIsActive' | 'priceLvlIsAdmin'>,
+    actor: string,
+  ): Prisma.ItemPriceLevelUpdateManyMutationInput {
+    const data: Prisma.ItemPriceLevelUpdateManyMutationInput = {
+      iplModifiedOn: new Date(),
+      iplModifiedBy: actor,
+    };
+    if (item.priceLvlName !== undefined) data.iplName = item.priceLvlName;
+    if (item.priceLvlShort) data.iplUname = item.priceLvlShort; // NOT NULL there: a cleared one stays
+    if (item.priceLvlIsActive !== undefined && item.priceLvlIsActive !== before.priceLvlIsActive) {
+      data.iplStatus = item.priceLvlIsActive;
+    }
+    if (item.priceLvlIsAdmin !== undefined && item.priceLvlIsAdmin !== before.priceLvlIsAdmin) {
+      data.iplAdmin = item.priceLvlIsAdmin;
+    }
+    return data;
   }
 
   private toPayload(record: PriceLevelRecord): PriceLevelMasterPayload {

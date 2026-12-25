@@ -40,6 +40,7 @@ import {
 import { challanDrawsOf, type ChallanDraw } from './order-challan-draws';
 import { billedByOrderLine, orderLineOf } from './order-line-source';
 import { keepTakenOrderLines } from './order-line-taken.guard';
+import { assertOrderNotChanged, assertPriceLevelsExist } from './order-save.guards';
 import { SaleOrderErrorCode } from './types/sale-order-error-codes';
 import { SALES_ERROR_CODES } from '../posting/types/posting.types';
 import { throwSalesLocked, throwSalesRight } from '../posting/sales.errors';
@@ -2582,6 +2583,7 @@ export class SaleOrderService {
       'soCustName',
     );
     this.ensureAdvanceRollupsAreConsistent(saveOrderDto, undefined);
+    await assertPriceLevelsExist(tx, saveOrderDto);
     const now = new Date();
     // Plan SO-5: the signed-in user's id, as GRN / PI stamp it. The body's
     // soCreatedBy (Qt sends a login name, other callers an id) is ignored.
@@ -2783,6 +2785,8 @@ export class SaleOrderService {
     assertSaleOrderNotTerminal(existing);
     // A confirmed one (CONFIRMED / PARTIAL) only with the Amend right (403).
     await this.assertAmendRightToEdit(tx, existing);
+    assertOrderNotChanged(existing, saveOrderDto);
+    await assertPriceLevelsExist(tx, saveOrderDto);
     // Sales Bill R3, fault 7: a line bills or challans have taken from stays on
     // the order (409 SALES_ORDER_LINE_DELIVERED), and keeps its id.
     await keepTakenOrderLines(tx, existing, saveOrderDto.items);

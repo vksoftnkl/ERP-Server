@@ -213,7 +213,10 @@ describe('SalesDocStore', () => {
 
       await expect(store.lock(asTx(), KEYS)).resolves.toEqual(headerRow());
 
-      const [strings, ...values] = tx.$queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+      const [strings, ...values] = tx.$queryRaw.mock.calls[0] as [
+        TemplateStringsArray,
+        ...unknown[],
+      ];
       const query = Prisma.sql(strings, ...values);
       expect(query.sql).toContain('FROM sales.sale_dc');
       expect(query.sql).toContain('FOR UPDATE');
@@ -247,7 +250,12 @@ describe('SalesDocStore', () => {
         undefined,
         tx,
       );
-      expect(tenders.getByDocument).toHaveBeenCalledWith('SALES', TenderSrcDocType.OTHER, DOC_ID, tx);
+      expect(tenders.getByDocument).toHaveBeenCalledWith(
+        'SALES',
+        TenderSrcDocType.OTHER,
+        DOC_ID,
+        tx,
+      );
       expect(transportBand.read).toHaveBeenCalledWith(
         { docType: 'DELIVERY_CHALLAN', docId: DOC_ID, accYear: YEAR },
         tx,
@@ -349,7 +357,10 @@ describe('SalesDocStore', () => {
 
       await store.saveDraft(asTx(), newDraft(), ACTOR, NOW, { beforeWrite, afterWrite });
 
-      expect(beforeWrite).toHaveBeenCalledWith(expect.objectContaining({ sdcStatus: 'DRAFT' }), null);
+      expect(beforeWrite).toHaveBeenCalledWith(
+        expect.objectContaining({ sdcStatus: 'DRAFT' }),
+        null,
+      );
       expect(afterWrite).toHaveBeenCalledWith(expect.objectContaining({ sdcId: DOC_ID }), []);
       expect(appendLog).toHaveBeenCalledWith(
         tx,
@@ -421,7 +432,11 @@ describe('SalesDocStore', () => {
 
       expect(transportBand.write).toHaveBeenCalledWith(
         tx,
-        expect.objectContaining({ docType: 'DELIVERY_CHALLAN', docId: DOC_ID, docRefno: 'DC00008' }),
+        expect.objectContaining({
+          docType: 'DELIVERY_CHALLAN',
+          docId: DOC_ID,
+          docRefno: 'DC00008',
+        }),
         expect.objectContaining({ mode: 'ROAD', direction: 'OUTWARD' }),
         ACTOR,
         { gdrId: null, now: NOW },
@@ -529,7 +544,9 @@ describe('SalesDocStore', () => {
     });
 
     it('creates a new line from the header, numbering by position, with the header’s defaults', async () => {
-      await save([{ sdiItemId: 'item-1', sdiGodownId: 'gd-1', sdiQty: 2, sdiMfgDate: '2026-01-05' }]);
+      await save([
+        { sdiItemId: 'item-1', sdiGodownId: 'gd-1', sdiQty: 2, sdiMfgDate: '2026-01-05' },
+      ]);
 
       expect(items.create).toHaveBeenCalledWith({
         data: {
@@ -561,6 +578,23 @@ describe('SalesDocStore', () => {
       });
     });
 
+    it('refuses the same line sent on two rows', async () => {
+      items.findMany.mockResolvedValue([itemRow(LINE_A, 1)]);
+
+      const refusal = await refusalOf(
+        save([
+          { sdiId: LINE_A, sdiLineNo: 1 },
+          { sdiId: LINE_A, sdiLineNo: 2 },
+        ]),
+      );
+
+      expect(refusal).toMatchObject({
+        status: 400,
+        body: { errors: [{ field: 'sdiId', code: SALES_ERROR_CODES.LINE_NO_DUPLICATE, line: 2 }] },
+      });
+      expect(items.update).not.toHaveBeenCalled();
+    });
+
     it('refuses one line number sent twice', async () => {
       const refusal = await refusalOf(
         save([
@@ -571,7 +605,9 @@ describe('SalesDocStore', () => {
 
       expect(refusal).toMatchObject({
         status: 400,
-        body: { errors: [{ field: 'sdiLineNo', code: SALES_ERROR_CODES.LINE_NO_DUPLICATE, line: 3 }] },
+        body: {
+          errors: [{ field: 'sdiLineNo', code: SALES_ERROR_CODES.LINE_NO_DUPLICATE, line: 3 }],
+        },
       });
       expect(items.create).not.toHaveBeenCalled();
     });
@@ -627,7 +663,9 @@ describe('SalesDocStore', () => {
       expect(items.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
         items.update.mock.invocationCallOrder[0],
       );
-      expect(items.update.mock.calls.map(([c]) => [c.where.sdiId_sdiAccYear.sdiId, c.data.sdiLineNo])).toEqual([
+      expect(
+        items.update.mock.calls.map(([c]) => [c.where.sdiId_sdiAccYear.sdiId, c.data.sdiLineNo]),
+      ).toEqual([
         [LINE_B, 1],
         [LINE_A, 2],
       ]);

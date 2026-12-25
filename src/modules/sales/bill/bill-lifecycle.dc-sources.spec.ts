@@ -133,6 +133,34 @@ describe('Sales Bill guardSources — challans (N1)', () => {
     expect(calls[lock].values[0]).toEqual([L1, L3]);
   });
 
+  // Sales Bill R3 (M2): the bill's freight / loading / unloading are judged on the
+  // order's charges, so a challan named without its line locks its order all the same.
+  it.each([
+    ['on a line', { srcDocType: null, srcDocId: null }, [{ srcDocType: 'DELIVERY_CHALLAN', srcDocId: DC1 }]],
+    ['on the header only', { srcDocType: 'DELIVERY_CHALLAN', srcDocId: DC1 }, [{ srcDocType: null, srcDocId: null }]],
+  ])('a challan named without its line id (%s): its order is locked, in the one so_id order', async (_n, head, lines) => {
+    const SO = '01a1e000-0000-7000-8000-0000000005a1';
+    const OWN = '01a1e000-0000-7000-8000-0000000005a2';
+    const locks: unknown[][] = [];
+    const $queryRaw = jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join('?');
+      if (sql.includes('sdi_dc_id = ANY')) return [{ sdi_id: L1 }];
+      if (sql.includes('AS head_so_id')) return [{ line_so_id: null, soi_id: null, head_so_id: SO }];
+      if (/FOR UPDATE OF h/.test(sql)) locks.push(values);
+      return [];
+    });
+    const tx = { $queryRaw } as unknown as Prisma.TransactionClient;
+    const items = lines.map((l) => ({ ...l, srcItemId: null, qty: 1 }));
+    const own = { srcDocType: 'SALES_ORDER', srcDocId: OWN, srcItemId: null, qty: 1 };
+    const snap = { ...snapOf([]), ...head, items: [...items, own] } as unknown as BillSnapshot;
+    const svc = Object.create(BillLifecycleService.prototype) as unknown as {
+      guardSources: (t: unknown, s: BillSnapshot, g: SalesGuardContext, o: boolean) => Promise<void>;
+    };
+    await svc.guardSources(tx, snap, createGuardContext({ throwOnRefusal: false }), false);
+    // The bill's own order and the challan's, together in the first lock.
+    expect(locks[0]?.[0]).toEqual([OWN, SO]);
+  });
+
   // P6 S1 (decision 36): orders → challan headers → challan lines → stock. The
   // bill re-derives its challans' orders late (afterStatusChange); a challan
   // cancel or a DC return holds those orders first, so the bill takes them first.

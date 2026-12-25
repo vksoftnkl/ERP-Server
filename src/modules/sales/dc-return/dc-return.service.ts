@@ -320,9 +320,15 @@ export function settleLastReturn(
     }
     const tax = TAX_PARTS.reduce((a, t) => a.plus(dec(next[t] as Prisma.Decimal.Value)), ZERO);
     next.sdriTaxAmt = tax.toFixed(2);
-    next.sdriNetAmt = dec(next.sdriTaxableAmt as Prisma.Decimal.Value).plus(tax).toFixed(2);
+    next.sdriNetAmt = dec(next.sdriTaxableAmt as Prisma.Decimal.Value)
+      .plus(tax)
+      .toFixed(2);
     const it = items[last];
-    if (Object.entries(next).some(([key, v]) => !dec(it[key] as Prisma.Decimal.Value).equals(dec(v as Prisma.Decimal.Value)))) {
+    if (
+      Object.entries(next).some(
+        ([key, v]) => !dec(it[key] as Prisma.Decimal.Value).equals(dec(v as Prisma.Decimal.Value)),
+      )
+    ) {
       Object.assign(it, next);
       changed.push(last);
     }
@@ -365,7 +371,10 @@ export class DcReturnService {
    * locked first (before the challan lines: the bill's order, decision 36) and
    * re-derived once the return's status has moved.
    */
-  private async lockOrdersOf(tx: Prisma.TransactionClient, items: readonly DocRow[]): Promise<string[]> {
+  private async lockOrdersOf(
+    tx: Prisma.TransactionClient,
+    items: readonly DocRow[],
+  ): Promise<string[]> {
     // P6 S1: every order the challan lines name (their order lines and the
     // challan header's order), in one so_id-ordered lock, as the bill takes them.
     const src = await dcSourceOrdersOfLines(
@@ -390,7 +399,10 @@ export class DcReturnService {
     // ...and their reservations (user 11-17): a posted return gives back what
     // its challan consumed, its cancel takes it again — re-derived.
     for (const [soId, lineNos] of await orderLineKeysOf(tx, soiIds)) {
-      await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+      const back = await this.reservations.rederiveOrderLines(tx, soId, lineNos, actor, now);
+      if (back?.length) {
+        await this.reservations.rehold(tx, back, actor, now);
+      }
     }
   }
 
@@ -503,7 +515,12 @@ export class DcReturnService {
   private async buildBody(
     c: Prisma.TransactionClient,
     dto: SaveDcReturnDto,
-  ): Promise<{ body: DocRow; items: DocRow[]; challan: ChallanFacts | null; problems: SalesRefusal[] }> {
+  ): Promise<{
+    body: DocRow;
+    items: DocRow[];
+    challan: ChallanFacts | null;
+    problems: SalesRefusal[];
+  }> {
     const problems: SalesRefusal[] = [];
     const challan = await this.challanOf(c, dto.sdrDcId, dto.sdrDcAccYear);
     // P6 S4 (user 11-17): of this company AND branch, as /open-lines asks (the
@@ -548,7 +565,8 @@ export class DcReturnService {
     // what is left of its money (read without a lock here; /post settles it
     // again under the challan lines' lock).
     settleLastReturn(items, byId, await postedReturnSums(c, ids));
-    const sum = (k: string) => items.reduce((a, i) => a.plus(dec(i[k] as Prisma.Decimal.Value)), ZERO);
+    const sum = (k: string) =>
+      items.reduce((a, i) => a.plus(dec(i[k] as Prisma.Decimal.Value)), ZERO);
     const { items: _items, charges: _charges, tenders: _tenders, ...header } = dto;
     void _items;
     void _charges;
@@ -566,7 +584,8 @@ export class DcReturnService {
             sdrPosStcd: challan.sdcPosStcd,
           }
         : {}),
-      sdrTotItems: items.filter((i) => dec(i.sdriReturnQty as Prisma.Decimal.Value).greaterThan(0)).length,
+      sdrTotItems: items.filter((i) => dec(i.sdriReturnQty as Prisma.Decimal.Value).greaterThan(0))
+        .length,
       sdrTotWeight: sum('sdriWeightQty').toFixed(3),
       sdrGrossAmt: sum('sdriGrossAmt').toFixed(2),
       sdrTaxableAmt: sum('sdriTaxableAmt').toFixed(2),
@@ -575,7 +594,11 @@ export class DcReturnService {
       sdrTotalCost: items
         .reduce(
           (a, i) =>
-            a.plus(dec(i.sdriReturnQty as Prisma.Decimal.Value).times(dec(i.sdriCostPrice as Prisma.Decimal.Value))),
+            a.plus(
+              dec(i.sdriReturnQty as Prisma.Decimal.Value).times(
+                dec(i.sdriCostPrice as Prisma.Decimal.Value),
+              ),
+            ),
           ZERO,
         )
         .toFixed(2),
@@ -599,7 +622,9 @@ export class DcReturnService {
     const condition = (((it.sdriCondition as string | null) ?? 'RESTOCK').trim().toUpperCase() ||
       'RESTOCK') as string;
     const taxable = dec(share('sdiTaxableAmt', 2));
-    const parts = ['sdiCgstAmt', 'sdiSgstAmt', 'sdiIgstAmt', 'sdiCessAmt'].map((k) => dec(share(k, 2)));
+    const parts = ['sdiCgstAmt', 'sdiSgstAmt', 'sdiIgstAmt', 'sdiCessAmt'].map((k) =>
+      dec(share(k, 2)),
+    );
     const tax = parts.reduce((a, p) => a.plus(p), ZERO);
     const weight = dec(d.sdiWeightQty as Prisma.Decimal.Value);
     return {
@@ -674,7 +699,8 @@ export class DcReturnService {
         challan.sdcStatus !== 'POSTED' &&
         !problems.some(
           (p) =>
-            p.code === SALES_ERROR_CODES.DCR_DC_NOT_POSTED || p.code === SALES_ERROR_CODES.NOT_FOUND,
+            p.code === SALES_ERROR_CODES.DCR_DC_NOT_POSTED ||
+            p.code === SALES_ERROR_CODES.NOT_FOUND,
         )
       ) {
         problems.push({
@@ -739,12 +765,9 @@ export class DcReturnService {
       dryRun: true,
     });
     if (Array.isArray(dto.charges) && dto.charges.length > 0) {
-      refuse(
-        g,
-        SALES_ERROR_CODES.DC_CHARGES_NOT_ALLOWED,
-        'A challan return carries no charges',
-        { field: 'charges' },
-      );
+      refuse(g, SALES_ERROR_CODES.DC_CHARGES_NOT_ALLOWED, 'A challan return carries no charges', {
+        field: 'charges',
+      });
     }
     const { body, items, problems } = await this.buildBody(c, dto);
     for (const p of problems) {
@@ -790,7 +813,8 @@ export class DcReturnService {
       warnings: g.warnings,
       rights: ctx.rights,
       totals: {
-        lines: items.filter((i) => dec(i.sdriReturnQty as Prisma.Decimal.Value).greaterThan(0)).length,
+        lines: items.filter((i) => dec(i.sdriReturnQty as Prisma.Decimal.Value).greaterThan(0))
+          .length,
         qty: qty.toFixed(3),
         weightKg: kg.toFixed(3),
         costBack: costBack.toFixed(2),
@@ -870,7 +894,8 @@ export class DcReturnService {
             lotId: i.sdriLotId,
           }),
           dcLineNo: i.sdriDcLineNo ?? null,
-          bucketFromCondition: BUCKET_BY_CONDITION[(i.sdriCondition as string) ?? 'RESTOCK'] ?? null,
+          bucketFromCondition:
+            BUCKET_BY_CONDITION[(i.sdriCondition as string) ?? 'RESTOCK'] ?? null,
         })),
       ),
       charges: [],
@@ -961,7 +986,13 @@ export class DcReturnService {
            AND d.sdi_is_deleted = false
          ORDER BY d.sdi_line_no`,
       c.$queryRaw<
-        { sb_id: string; acc_year: string; refno: string | null; bill_date: Date | null; qty: Prisma.Decimal | null }[]
+        {
+          sb_id: string;
+          acc_year: string;
+          refno: string | null;
+          bill_date: Date | null;
+          qty: Prisma.Decimal | null;
+        }[]
       >`
         SELECT h.sb_id, h.sb_acc_year AS acc_year, h.sb_bill_refno AS refno, h.sb_bill_date AS bill_date,
                SUM(b.sbi_bill_qty) AS qty
@@ -980,7 +1011,9 @@ export class DcReturnService {
         status: challan.sdcStatus,
         today: isoToday(),
         // P6 N2: no age once nothing is open (as grids 116 / 220).
-        open: (await this.challanOpen(c, { sdrDcId: challan.sdcId, sdrDcAccYear: accYear })).greaterThan(0),
+        open: (
+          await this.challanOpen(c, { sdrDcId: challan.sdcId, sdrDcAccYear: accYear })
+        ).greaterThan(0),
       }),
     ]);
     const nameOf = await dcLineNames(
@@ -1157,10 +1190,15 @@ export class DcReturnService {
       await this.store.updateItem(
         tx,
         i,
-        Object.fromEntries([...SETTLED_FIGURES, 'sdriTaxAmt', 'sdriNetAmt'].filter((k) => i[k] !== undefined).map((k) => [k, i[k]])),
+        Object.fromEntries(
+          [...SETTLED_FIGURES, 'sdriTaxAmt', 'sdriNetAmt']
+            .filter((k) => i[k] !== undefined)
+            .map((k) => [k, i[k]]),
+        ),
       );
     }
-    const sum = (k: string) => items.reduce((a, i) => a.plus(dec(i[k] as Prisma.Decimal.Value)), ZERO);
+    const sum = (k: string) =>
+      items.reduce((a, i) => a.plus(dec(i[k] as Prisma.Decimal.Value)), ZERO);
     const totals: DocRow = {
       sdrTotWeight: sum('sdriWeightQty').toFixed(3),
       sdrGrossAmt: sum('sdriGrossAmt').toFixed(2),
@@ -1179,7 +1217,10 @@ export class DcReturnService {
    * header lock is what a challan cancel / amend / convert takes first, so the
    * challan's status read by the guards is the committed one.
    */
-  private async lockChallanOpen(tx: Prisma.TransactionClient, row: DocRow): Promise<Prisma.Decimal> {
+  private async lockChallanOpen(
+    tx: Prisma.TransactionClient,
+    row: DocRow,
+  ): Promise<Prisma.Decimal> {
     await tx.$queryRaw`
       SELECT sdc_id FROM sales.sale_dc
        WHERE sdc_id = ${row.sdrDcId as string}::uuid AND sdc_acc_year = ${String(row.sdrDcAccYear).trim()}::char(9)
@@ -1302,13 +1343,19 @@ export class DcReturnService {
       const lineNo = i.sdriLineNo as number;
       if (
         stored &&
-        (!d || d.sdi_dc_id !== row.sdrDcId || d.sdi_acc_year.trim() !== String(row.sdrDcAccYear).trim())
+        (!d ||
+          d.sdi_dc_id !== row.sdrDcId ||
+          d.sdi_acc_year.trim() !== String(row.sdrDcAccYear).trim())
       ) {
         refuse(
           g,
           SALES_ERROR_CODES.DCR_LINE_NOT_ON_DC,
           `Line ${lineNo} is not a line of challan ${(row.sdrDcRefno as string | null) ?? ''}`,
-          { field: 'items', line: lineNo, params: { n: lineNo, dc: (row.sdrDcRefno as string | null) ?? '' } },
+          {
+            field: 'items',
+            line: lineNo,
+            params: { n: lineNo, dc: (row.sdrDcRefno as string | null) ?? '' },
+          },
         );
         continue;
       }
@@ -1410,7 +1457,9 @@ export class DcReturnService {
     const moving = items.filter(
       (i) =>
         !(i.sdriIsService as boolean) &&
-        dec(i.sdriReturnQty as Prisma.Decimal).plus(dec(i.sdriFreeQty as Prisma.Decimal)).greaterThan(0),
+        dec(i.sdriReturnQty as Prisma.Decimal)
+          .plus(dec(i.sdriFreeQty as Prisma.Decimal))
+          .greaterThan(0),
     );
 
     // 1 · the goods come back, into the bucket their condition says.
@@ -1660,7 +1709,11 @@ export class DcReturnService {
     const out = await this.prisma.$transaction(async (tx) => {
       const row = await this.store.lock(tx, this.keys(dto));
       if (row.sdrStatus === 'CANCELLED') {
-        return { reversalVoucherRefno: null as string | null, cancelledOn: null as string | null, challan: null as ChallanOpen | null };
+        return {
+          reversalVoucherRefno: null as string | null,
+          cancelledOn: null as string | null,
+          challan: null as ChallanOpen | null,
+        };
       }
       if (row.sdrStatus !== 'POSTED') {
         throwSalesLocked(

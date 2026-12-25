@@ -42,6 +42,8 @@ export interface BillSnapshotItem {
   priceLevel?: number | null;
   bucket: string;
   qty: number;
+  /** sbi_net_qty: the quantity in the ORDER line's own terms (what soi_pending_qty counts in). */
+  netQty?: number;
   isFree: boolean;
   freeType: string | null;
   isService: boolean;
@@ -149,6 +151,8 @@ export interface BillSnapshot {
   custPan: string | null;
   form60Ref: string | null;
   loyaltyMemberId: string | null;
+  /** The bill's Loyalty tick (sbHasLoyalty). */
+  hasLoyalty: boolean;
   salesmanId: string[];
   deviceId: string | null;
   deviceType: string | null;
@@ -226,6 +230,7 @@ export function snapshotFromRows(
     custPan: bill.sbCustPan,
     form60Ref: bill.sbForm60Ref,
     loyaltyMemberId: bill.sbLoyaltyMemberId,
+    hasLoyalty: bill.sbHasLoyalty ?? false,
     salesmanId: bill.sbSalesmanId ?? [],
     deviceId: bill.sbDeviceId,
     deviceType: bill.sbDeviceType,
@@ -266,6 +271,7 @@ export function snapshotFromRows(
       priceLevel: i.sbiPriceLevel,
       bucket: i.sbiBucket ?? 'SALEABLE',
       qty: num(i.sbiBillQty),
+      netQty: num(i.sbiNetQty),
       isFree: i.sbiIsFree,
       freeType: i.sbiFreeType,
       isService: i.sbiIsService,
@@ -412,6 +418,7 @@ export function snapshotFromDto(
     custPan: dto.sbCustPan ?? null,
     form60Ref: dto.sbForm60Ref ?? null,
     loyaltyMemberId: dto.sbLoyaltyMemberId ?? null,
+    hasLoyalty: dto.sbHasLoyalty ?? false,
     salesmanId: dto.sbSalesmanId ?? [],
     deviceId: dto.sbDeviceId,
     deviceType: dto.sbDeviceType,
@@ -452,6 +459,7 @@ export function snapshotFromDto(
       priceLevel: i.sbiPriceLevel ? i.sbiPriceLevel : (dto.sbPriceLevel ?? null),
       bucket: i.sbiBucket ?? 'SALEABLE',
       qty: num(i.sbiBillQty),
+      netQty: num(i.sbiNetQty),
       isFree: i.sbiIsFree ?? false,
       freeType: i.sbiFreeType ?? null,
       isService: i.sbiIsService ?? false,

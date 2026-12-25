@@ -61,6 +61,15 @@ export class SaveSaleOrderDto {
   })
   @OptionalUuid()
   soId?: string;
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      "The order's soModifiedOn as the screen loaded it (null = never modified). A save over an " +
+      'order changed since then is refused with 409 SALES_REVISION_STALE. Leave the key out to ' +
+      'save without this check (older clients). Ignored on a new order.',
+  })
+  @NullableDateString()
+  soBaseModifiedOn?: string | null;
   @ApiProperty({ format: 'uuid' })
   @RequiredUuid()
   soCompanyId!: string;

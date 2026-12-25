@@ -262,7 +262,8 @@ function placeholderValues(detail: Record<string, unknown>): Map<string, string>
       return;
     }
     if (typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint') {
-      const text = String(v).trim();
+      // Its leading space is kept: a value may bring its own ("{sent}{lineText}").
+      const text = String(v).trimEnd();
       if (text) {
         out.set(k, text);
       }
@@ -299,7 +300,11 @@ export function fillPlaceholders(text: string, values: ReadonlyMap<string, strin
   if (!text || !text.includes('{')) {
     return text;
   }
-  let out = text.replace(PLACEHOLDER, (whole, name: string) => values.get(name) ?? whole);
+  let out = text.replace(PLACEHOLDER, (whole, name: string, at: number) => {
+    const value = values.get(name);
+    const joined = at > 0 && !/\s/.test(text[at - 1]);
+    return (joined ? value : value?.trimStart()) ?? whole;
+  });
   if (!/\{[A-Za-z][A-Za-z0-9_]*\}/.test(out)) {
     return out;
   }

@@ -194,6 +194,24 @@ export class VoucherPostingService {
   }
 
   /**
+   * Amend to a document with no legs (a 0.00 bill with no cost): the voucher `retireForRestate`
+   * left in DRAFT is marked deleted, so its number is free if a later amend posts money again.
+   */
+  async dropRetired(
+    tx: Prisma.TransactionClient,
+    voucherId: string,
+    accYear: string,
+    actor = 'SYSTEM',
+  ): Promise<void> {
+    await tx.$executeRaw`
+      UPDATE accounts.acc_voucher_header
+         SET avh_is_deleted = true, avh_modified_on = now(), avh_modified_by = ${actor}
+       WHERE avh_voucher_id = ${voucherId}::uuid
+         AND avh_acc_year   = ${accYear}::char(9)
+         AND avh_voucher_status = 'DRAFT'`;
+  }
+
+  /**
    * Amend, step two: the new legs into the header `retireForRestate` left in
    * DRAFT. Its number, refno and slno stand; everything the document may have
    * changed is re-stated; POSTED again once the legs are in and balance.
@@ -421,7 +439,11 @@ export class VoucherPostingService {
         bankTender: doc.money?.bankTender ?? null,
         docLabel: describe(doc.header),
       },
-      legs.map((leg, i) => ({ ledgerId: ledgerByLeg[i] ?? '', drCr: leg.drCr, amount: Math.abs(leg.amount) })),
+      legs.map((leg, i) => ({
+        ledgerId: ledgerByLeg[i] ?? '',
+        drCr: leg.drCr,
+        amount: Math.abs(leg.amount),
+      })),
     );
   }
 
