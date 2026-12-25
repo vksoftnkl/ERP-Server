@@ -3,7 +3,7 @@ import { assertPoApproved } from '../order/purchase-order';
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { ArrayMinSize, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, ValidateNested } from 'class-validator';
-import { Prisma, type PurGrn } from '@prisma/client';
+import { Prisma, type PurGrn, type PurGrnItem } from '@prisma/client';
 import { API_VERSION } from 'src/common/constants/api-version';
 import { assertMenuRight, type MenuRight } from 'src/common/posting/rights';
 import { VoucherPostingService } from 'src/common/posting/voucher-posting.service';
@@ -16,9 +16,9 @@ import { SellingPriceBulkService } from 'src/modules/stocks/selling-price-bulk/s
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { calcPurchase, type CalcChargeIn } from '../common/purchase-calc';
 import { keptFreeExcess } from '../order/purchase-order-free';
-import { PUR, purConflict, purConflictMany, purNotFound, purRefuse, purRefuseMany } from '../common/purchase.errors';
+import { PUR, purConflict, purConflictMany, purNotFound, purRefuse, purRefuseMany, type PurErrorDetail } from '../common/purchase.errors';
 import {
-  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, otherBranchRefusals, assertNoLiveReturns, payeeLedgers, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, loadUnits, unitNames, num2, postShadowStock, raiseBillRow, statusLog, stockRules,
+  allocateDocNumber, refuseDocNumberClash, refuseOtherBranchResave, otherBranchRefusals, assertNoLiveReturns, payeeLedgers, assertShortagesUntouched, cancelShadowStock, D, dateOf, isoDate, jsonSafe, loadUnits, unitNames, type UnitRow, num2, postShadowStock, raiseBillRow, statusLog, stockRules,
   assertSupplierOfCompany, supplierCompanyProblem, supplierRow, TxnStatusDocType, TxnStatusEvent, voucherTypeId, withdrawBillRows, ZERO, shelfLifeIssues,
 } from '../common/purchase-doc.helpers';
 import { PurchaseAllocDto, PurchaseChargeDto, PurchaseTransportDto } from '../invoice/dto/save-purchase-invoice.dto';
@@ -29,6 +29,8 @@ import { assertChallanFree, challanFieldsToAsk } from './purchase-grn-challan';
 import { blankSupplierIssue, blankSupplierOutcome, grnSupplierRules, realSupplierRequired, resolveBlankSupplier } from './purchase-grn-unknown-supplier';
 import { sameId, unknownSupplierId } from '../common/purchase-unknown-supplier';
 import { freeVoucherParty, withUniqueFallback } from '../common/purchase-savepoint';
+import { countIssueMessage, countView, judgeCountLine, LIVE_COUNT, type CountLineIn } from '../invoice/purchase-invoice-count';
+import { countNotes, kgPerBirdCheck, writeOffDeadBirds, type DeadBirdRow } from '../common/purchase-live-birds';
 import { grnSentValueIssues, grnValueIssues } from './purchase-grn-value';
 import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
 import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
@@ -65,6 +67,7 @@ export const GRN_AMEND_STOCK_MOVED = 'PUR_GRN_AMEND_STOCK_MOVED';
 /** Why a POSTED GRN may not be amended now (GET header.amendBlock; the amend's 409). */
 export interface GrnAmendBlock { code: string; message: string }
 /** What an amend's unwind hands its re-post. */
+interface CountItem { item_id: string; name: string; min_kg: Prisma.Decimal | null; max_kg: Prisma.Decimal | null; loss: Prisma.Decimal | null }
 interface GrnAmend {
   /** The posted voucher, back in DRAFT with its legs retired: the re-post restates it under the same number. */
   restateVoucherId: string | null;
@@ -91,6 +94,10 @@ export class GrnLineDto {
   @ApiPropertyOptional({ description: 'What the challan / bill says came.' }) @IsOptional() @IsNumber() @Min(0) challanQty?: number;
   @ApiProperty() @IsNumber() @Min(0) receivedQty!: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Min(0) damagedQty?: number;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'Meat shop step 3: birds sent, from the slip. Read only for an item ticked Count with weight (needed to Post, with challanQty = the slip kg); such a line is valued on challanQty × rate, its short is road loss.' })
+  @IsOptional() @IsInt() @Min(0) challanCount?: number | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'Birds that arrived alive. Defaults to challanCount − damagedCount.' }) @IsOptional() @IsInt() @Min(0) receivedCount?: number | null;
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'Birds that arrived dead (their kg = damagedQty); Post writes them off.' }) @IsOptional() @IsInt() @Min(0) damagedCount?: number | null;
   @ApiPropertyOptional() @IsOptional() @IsUUID() damageReasonId?: string;
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Min(0) freeQty?: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Min(0) excessQty?: number;
@@ -215,12 +222,18 @@ export class PurchaseGrnService {
     const db = tx as Prisma.TransactionClient;
     const sup = h.supplierId ? await supplierRow(db, h.supplierId) : null;   // D2: a draft may wait for it
     const units = await loadUnits(db, dto.lines.map((l) => l.uomId));
-    const problems: { field: string; code: string; message: string }[] = [];
+    const problems: PurErrorDetail[] = [];
     const warnings: { field: string; code: string; message: string }[] = [];
     dto.lines.forEach((l, i) => {
       const u = units.get(l.uomId);
       if (!u || u.iuc_item_id !== l.itemId) problems.push({ field: `lines.${i}.uomId`, code: PUR.UNIT_NOT_FOUND, message: `Line ${l.lineNo}: unit not found for the item` });
       if (D(l.receivedQty).plus(D(l.damagedQty)).plus(D(l.freeQty)).isZero()) problems.push({ field: `lines.${i}.receivedQty`, code: PUR.QTY_INVALID, message: `Line ${l.lineNo}: nothing received` });
+      // live birds: impossible counts are refused on every save (ck_gri_count holds the same rule)
+      if (u?.item_count_with_weight) {
+        for (const x of judgeCountLine(this.countLineOf(l, u), 'WARN').issues.filter((c) => c.code === LIVE_COUNT.INVALID)) {
+          problems.push({ field: `lines.${i}.${x.field}`, code: x.code, message: countIssueMessage(l.lineNo, u.item_name ?? '', x), params: { ...x.params, item: u.item_name ?? '' } });
+        }
+      }
     });
     if (problems.length) return { problems, warnings, sup, units, excessOf: [], settings: null, priceAtGrn: false, calc: null, issues: [] as PurIssue[], checks: new Map<number, GrnLineCheck>(), underPlaceholder: false };
     // the supervisor is an employee (grn_supervisor_id → employee_master): an unknown id is a refusal, not a 500
@@ -312,7 +325,7 @@ export class PurchaseGrnService {
     const chg = await this.loadCharges(db, dto.charges ?? []);
     const calc = calcPurchase({
       interState: false, roundOffStep: 0, charges: chg,
-      lines: dto.lines.map((l) => ({ key: String(l.lineNo), billedQty: D(l.receivedQty).plus(D(l.damagedQty)), damagedQty: l.damagedQty ?? 0,
+      lines: dto.lines.map((l, i) => ({ key: String(l.lineNo), billedQty: this.valuedQty(l, units.get(l.uomId)!, excessOf[i]), countItem: units.get(l.uomId)!.item_count_with_weight, damagedQty: l.damagedQty ?? 0,
         receivedQty: l.receivedQty, freeQty: l.freeQty ?? 0, rate: l.rate, gstPct: 0, toBaseFactor: units.get(l.uomId)!.iuc_to_base_factor, weight: l.weight ?? 0 })),
     });
 
@@ -323,16 +336,77 @@ export class PurchaseGrnService {
         : [{ bucket: 'SALEABLE', qty: D(l.receivedQty).plus(D(l.freeQty)), mfgDate: null, expiryDate: null, serialNo: null },
            { bucket: 'DAMAGED', qty: D(l.damagedQty), mfgDate: null, expiryDate: null, serialNo: null }].filter((r) => r.qty.greaterThan(0));
       return { index: i, lineNo: l.lineNo, itemId: l.itemId, itemName: units.get(l.uomId)?.item_name ?? null,
-        challan: D(l.challanQty ?? D(l.receivedQty).plus(D(l.damagedQty))), received: D(l.receivedQty), damaged: D(l.damagedQty), free: D(l.freeQty),
+        challan: this.challanOf(l, units.get(l.uomId)!), received: D(l.receivedQty), damaged: D(l.damagedQty), free: D(l.freeQty),
+        count: this.countShown(l, units.get(l.uomId)!, excessOf[i]),
         damageReasonId: l.damageReasonId ?? null, excess: excessOf[i], excessAction: l.excessAction ?? null, rows,
         rate: D(l.rate), mrp: lowestMrp(l.mrp, (l.allocs ?? []).map((a) => a.mrp)) };
     });
     const { issues, checks } = await this.judge(db, h.companyId, h.branchId, h.docDate, settings, facts);
     // owner 2026-12-02 "refuse zero rate": a charged line (received + damaged) needs a rate > 0, and the GRN must have a value
     // to post — REFUSE entries: a post refuses them, a draft saves and lists them (refusals[]), /validate lists them
-    issues.push(...grnValueIssues(dto.lines.map((l, i) => ({ index: i, lineNo: l.lineNo, received: l.receivedQty, damaged: l.damagedQty, rate: l.rate })),
+    issues.push(...grnValueIssues(dto.lines.map((l, i) => ({ index: i, lineNo: l.lineNo, received: l.receivedQty, damaged: l.damagedQty, rate: l.rate, charged: this.valuedQty(l, units.get(l.uomId)!, excessOf[i]) })),
                                   calc.lines.reduce((s, x) => s.plus(x.netGross), ZERO), calc.offbillCharges));
+    // meat shop step 3 — birds, slip kg, kg a bird and road loss of the live bird lines
+    const kgCheck = await kgPerBirdCheck(db, h.companyId, h.branchId, dto.lines.some((l) => units.get(l.uomId)!.item_count_with_weight));
+    issues.unshift(...dto.lines.flatMap((l, i) => {
+      const u = units.get(l.uomId)!;
+      return u.item_count_with_weight ? this.countIssues(this.countLineOf(l, u, excessOf[i]), this.challanOf(l, u), D(l.receivedQty).plus(D(l.damagedQty)).plus(this.keptFree(l, excessOf[i])), kgCheck, i, l.lineNo, u.item_name ?? '') : [];
+    }));
     return { problems, warnings, sup, units, excessOf, settings, priceAtGrn, calc, issues, checks, underPlaceholder };
+  }
+
+  // ── live birds: an item ticked "Count with weight" (meat shop step 3) ──
+  /** The slip kg. A live bird line has no default: blank is 0 and stops the post. */
+  private challanOf(l: GrnLineDto, u: UnitRow): Prisma.Decimal {
+    return D(l.challanQty ?? (u.item_count_with_weight ? 0 : D(l.receivedQty).plus(D(l.damagedQty))));
+  }
+  /** The kg over the PO taken as free goods: on the slip, but not charged (they are inside Free, out of Received). */
+  private keptFree(l: GrnLineDto, excess: Prisma.Decimal | undefined): Prisma.Decimal {
+    return l.excessAction === 'KEEP_FREE' ? excess ?? ZERO : ZERO;
+  }
+  /** What the rate is charged on: the slip kg of live birds less what is kept free (the road loss is in the cost of what came), else received + damaged. */
+  private valuedQty(l: GrnLineDto, u: UnitRow, excess: Prisma.Decimal | undefined): Prisma.Decimal {
+    return u.item_count_with_weight ? Prisma.Decimal.max(this.challanOf(l, u).minus(this.keptFree(l, excess)), 0) : D(l.receivedQty).plus(D(l.damagedQty));
+  }
+  private countLineOf(l: GrnLineDto, u: UnitRow, excess: Prisma.Decimal = ZERO): CountLineIn {
+    const short = Prisma.Decimal.max(this.challanOf(l, u).minus(this.keptFree(l, excess)).minus(D(l.receivedQty)).minus(D(l.damagedQty)), 0);
+    return { billed: this.challanOf(l, u), damaged: D(l.damagedQty), short, toBaseFactor: u.iuc_to_base_factor,
+             billedCount: l.challanCount, receivedCount: l.receivedCount, damagedCount: l.damagedCount, minKg: u.item_count_min_kg, maxKg: u.item_count_max_kg, lossPct: u.item_shortage_pct };
+  }
+  private countShown(l: GrnLineDto, u: UnitRow, excess: Prisma.Decimal) {
+    return u.item_count_with_weight ? countView(this.countLineOf(l, u, excess)) : null;
+  }
+  /** The shared rules, and the GRN's own: the slip kg is needed and is not less than what arrived. */
+  private countIssues(c: CountLineIn, sent: Prisma.Decimal, arrived: Prisma.Decimal, kgCheck: 'WARN' | 'REFUSE', index: number, lineNo: number, item: string): PurIssue[] {
+    const out = countNotes(judgeCountLine(c, kgCheck), index, lineNo, item, 'challanCount');
+    if (sent.greaterThan(0) && !arrived.greaterThan(sent)) return out;
+    const params = { sent: sent.toString(), arrived: arrived.toString(), item };
+    return [...out.filter((x) => x.code !== LIVE_COUNT.KG_PER_COUNT), { code: LIVE_COUNT.SENT_KG, level: 'REFUSE', lineNo, field: `lines.${index}.challanQty`, needsRight: null, params,
+      message: `Line ${lineNo}, ${item}: ${sent.isZero() ? 'enter the kg sent (the slip) in Challan.' : `${params.arrived} came, but only ${params.sent} was sent. Check Challan, Received and Dmg.`}` }];
+  }
+  /** The live bird items of a saved GRN: a draft follows the item's tick today; a posted / cancelled one the numbers saved on its lines. */
+  private async storedCountItems(db: Prisma.TransactionClient | PrismaService, lines: PurGrnItem[], draft: boolean): Promise<Map<string, CountItem>> {
+    const ids = [...new Set(lines.filter((l) => draft || l.griChallanCount !== null).map((l) => l.griItemId))];
+    const saved = lines.filter((l) => l.griChallanCount !== null).map((l) => l.griItemId);
+    return new Map(ids.length ? (await db.$queryRaw<CountItem[]>`
+      SELECT item_id, item_name_en AS name, item_count_min_kg AS min_kg, item_count_max_kg AS max_kg, item_shortage_pct AS loss
+        FROM inventory.item_master WHERE item_id = ANY(${ids}::uuid[]) AND (item_count_with_weight OR item_id = ANY(${saved}::uuid[]))`).map((r) => [r.item_id, r]) : []);
+  }
+  private storedKeptFree(l: PurGrnItem): Prisma.Decimal { return l.griExcessAction === 'KEEP_FREE' ? l.griExcessQty : ZERO; }
+  private storedCountLine(l: PurGrnItem, it: CountItem): CountLineIn {
+    return { billed: l.griChallanQty, damaged: l.griDamagedQty,
+             short: Prisma.Decimal.max(l.griChallanQty.minus(this.storedKeptFree(l)).minus(l.griReceivedQty).minus(l.griDamagedQty), 0), toBaseFactor: l.griToBaseFactor,
+             billedCount: l.griChallanCount, receivedCount: l.griReceivedCount, damagedCount: l.griDamagedCount, minKg: it.min_kg, maxKg: it.max_kg, lossPct: it.loss };
+  }
+  private storedCountShown(l: PurGrnItem, items: Map<string, CountItem>, draft: boolean) {
+    const it = items.get(l.griItemId);
+    return it && (draft || l.griChallanCount !== null) ? countView(this.storedCountLine(l, it)) : null;
+  }
+  /** The three counts a line saves: all of them for a live bird line with the birds sent, else none. */
+  private savedCounts(l: GrnLineDto, u: UnitRow) {
+    if (!u.item_count_with_weight || !l.challanCount) return {};
+    const dead = l.damagedCount ?? 0;
+    return { griChallanCount: l.challanCount, griReceivedCount: l.receivedCount ?? l.challanCount - dead, griDamagedCount: dead };
   }
 
   /** The strip + Check column for a set of line facts (validate / save / get / post). */
@@ -369,27 +443,36 @@ export class PurchaseGrnService {
     const c = p.calc;
     const lines = dto.lines.map((l, i) => ({
       lineNo: l.lineNo, receivedQty: String(l.receivedQty), freeQty: String(l.freeQty ?? 0), excessQty: (p.excessOf[i] ?? ZERO).toString(), excessAction: l.excessAction ?? null,
+      count: p.units.get(l.uomId) ? this.countShown(l, p.units.get(l.uomId)!, p.excessOf[i] ?? ZERO) : null,
       value: c ? c.lines[i].netGross.toFixed(2) : null, offbillShare: c ? c.lines[i].offbillShare.toFixed(2) : null, check: p.checks.get(l.lineNo) ?? null,
     }));
     const charges = c ? c.charges.map((ch, i) => ({ chgId: dto.charges![i].chgId, amount: ch.amount.abs().toFixed(2), payees: ch.payees.map((x) => ({ partyId: x.partyId, amount: x.amount.abs().toFixed(2) })) })) : [];
     return jsonSafe({
       header: { supplierName: p.sup?.sup_name ?? null, godownName: godown[0]?.gdl_name ?? null, poRefs, transport: dto.header.transport ? this.bandInput(dto.header.transport, dto.header, p.sup?.sup_name ?? null) : null },
       lines, charges,
-      totals: c ? this.totalsOf(dto.lines.map((l, i) => ({ factor: p.units.get(l.uomId)?.iuc_to_base_factor ?? D(1), challan: D(l.challanQty ?? D(l.receivedQty).plus(D(l.damagedQty))),
-                    received: D(l.receivedQty), damaged: D(l.damagedQty), free: D(l.freeQty), value: c.lines[i].netGross })), c.offbillCharges) : null,
+      totals: c ? this.totalsOf(dto.lines.map((l, i) => ({ factor: p.units.get(l.uomId)?.iuc_to_base_factor ?? D(1), challan: this.challanOf(l, p.units.get(l.uomId)!),
+                    received: D(l.receivedQty), damaged: D(l.damagedQty), free: D(l.freeQty), value: c.lines[i].netGross, count: this.countShown(l, p.units.get(l.uomId)!, p.excessOf[i]) })), c.offbillCharges) : null,
       warnings: issues.filter((x) => x.level === 'WARN'), refusals: issues.filter((x) => x.level === 'REFUSE'),
     });
   }
 
-  /** The six cells of the totals strip. */
-  private totalsOf(rows: { factor: Prisma.Decimal; challan: Prisma.Decimal; received: Prisma.Decimal; damaged: Prisma.Decimal; free: Prisma.Decimal; value: Prisma.Decimal }[], offbill: Prisma.Decimal) {
+  /** The six cells of the totals strip. Live birds: their short is road loss (roadLossBase), not short; `birds` = null without them. */
+  private totalsOf(rows: { factor: Prisma.Decimal; challan: Prisma.Decimal; received: Prisma.Decimal; damaged: Prisma.Decimal; free: Prisma.Decimal; value: Prisma.Decimal;
+                           count: ReturnType<typeof countView> | null }[], offbill: Prisma.Decimal) {
+    let road = ZERO, anyBirds = false;
+    const birds = { received: 0, dead: 0 };
     let rec = ZERO, dmg = ZERO, free = ZERO, short = ZERO, val = ZERO, shortLines = 0;
     for (const r of rows) {
       rec = rec.plus(r.received.times(r.factor)); dmg = dmg.plus(r.damaged.times(r.factor)); free = free.plus(r.free.times(r.factor)); val = val.plus(r.value);
       const s = r.challan.minus(r.received).minus(r.damaged);
+      if (r.count) {
+        anyBirds = true; birds.received += r.count.received ?? 0; birds.dead += r.count.damaged ?? 0;
+        road = road.plus(D(r.count.roadLossKg));
+        continue;
+      }
       if (s.greaterThan(0)) { short = short.plus(s.times(r.factor)); shortLines++; }
     }
-    return { lines: rows.length, receivedBase: rec.toString(), damagedBase: dmg.toString(), freeBase: free.toString(), shortBase: short.toString(), shortLines,
+    return { lines: rows.length, receivedBase: rec.toString(), damagedBase: dmg.toString(), freeBase: free.toString(), shortBase: short.toString(), shortLines, roadLossBase: road.toString(), birds: anyBirds ? birds : null,
              offbillCharges: offbill.abs().toFixed(2), provisionalValue: val.toFixed(2), total: val.plus(offbill.abs()).toFixed(2) };
   }
 
@@ -533,7 +616,7 @@ export class PurchaseGrnService {
           griItemId: l.itemId, griUomId: l.uomId, griBaseUomId: u.base_iuc_id, griToBaseFactor: u.iuc_to_base_factor, griHsnCode: u.item_hsn_code, griWeight: l.weight ?? null,
           griSrcDocType: l.poItemId ? 'PURCHASE_ORDER' : null, griSrcDocId: l.poItemId ? await this.poIdOf(tx, l.poItemId) : null,
           griSrcDocYear: l.poItemId ? (l.poItemAccYear ?? h.accYear) : null, griSrcItemId: l.poItemId ?? null,
-          griChallanQty: D(l.challanQty ?? D(l.receivedQty).plus(D(l.damagedQty))), griReceivedQty: D(l.receivedQty), griDamagedQty: D(l.damagedQty),
+          ...this.savedCounts(l, u), griChallanQty: this.challanOf(l, u), griReceivedQty: D(l.receivedQty), griDamagedQty: D(l.damagedQty),
           griDamageReasonId: l.damageReasonId ?? null, griFreeQty: D(l.freeQty), griExcessQty: excessOf[i], griExcessAction: l.excessAction ?? null,
           griProvisionalRate: D(l.rate), griOffbillShare: o.offbillShare, griValue: o.netGross, griMrp: l.mrp ?? null, griSellA: l.sellA ?? null,
           griSellB: l.sellB ?? null, griSellC: l.sellC ?? null, griSellD: l.sellD ?? null,
@@ -656,6 +739,7 @@ export class PurchaseGrnService {
           JOIN purchase.pur_grn_item gri ON gri.gri_id = a.pia_line_id AND gri.gri_acc_year = a.pia_acc_year AND NOT gri.gri_is_deleted
          WHERE a.pia_doc_type = ${DOC} AND a.pia_doc_id = ${g.grnId}::uuid AND a.pia_acc_year = ${g.grnAccYear}::bpchar AND NOT a.pia_is_deleted
            AND a.pia_lot_id IS NOT NULL AND a.pia_qty + a.pia_free_qty > 0
+           AND NOT (a.pia_bucket = 'DAMAGED' AND COALESCE(gri.gri_damaged_count, 0) > 0)   -- dead birds: this GRN's own write-off took them out
       ), own AS (
         SELECT DISTINCT r.lot_id FROM r JOIN stock.stock_lot l ON l.slt_id = r.lot_id
          WHERE l.slt_track_signature <> 'N' AND l.slt_inward_src_doc_id IN (SELECT svh_id FROM sh)
@@ -803,7 +887,18 @@ export class PurchaseGrnService {
     // owner 2026-12-02 "refuse zero rate", from the stored lines (a draft saved with a blank rate, /grns/post, an amend): never a
     // post with no voucher legs (that was a 500 in VoucherPostingService). Review N6: before any question (SUPPLIER NOT KNOWN,
     // duplicate challan) — a refusal never comes after the operator said Yes.
-    const valueIssues = grnValueIssues(lines.map((l, i) => ({ index: i, lineNo: l.griLineNo, received: l.griReceivedQty, damaged: l.griDamagedQty, rate: l.griProvisionalRate })),
+    // meat shop step 3: birds and slip kg the same way, first (their value comes from the slip kg)
+    const countItems = await this.storedCountItems(tx, lines, true);
+    if (countItems.size) {
+      const kgCheck = await kgPerBirdCheck(tx, g.grnCompanyId, g.grnBranchId, true);
+      const refused = lines.flatMap((l, i) => {
+        const it = countItems.get(l.griItemId);
+        return it ? this.countIssues(this.storedCountLine(l, it), l.griChallanQty, l.griReceivedQty.plus(l.griDamagedQty).plus(this.storedKeptFree(l)), kgCheck, i, l.griLineNo, it.name) : [];
+      }).filter((x) => x.level === 'REFUSE');
+      if (refused.length) purRefuseMany(refused[0].message, refused.map((x) => ({ field: x.field, code: x.code, message: x.message, params: x.params })));
+    }
+    const valueIssues = grnValueIssues(lines.map((l, i) => ({ index: i, lineNo: l.griLineNo, received: l.griReceivedQty, damaged: l.griDamagedQty, rate: l.griProvisionalRate,
+                                                                        charged: l.griChallanCount != null ? l.griChallanQty.minus(this.storedKeptFree(l)) : null })),
                                        g.grnProvisionalValue, g.grnOffbillCharges);
     if (valueIssues.length) purRefuseMany(valueIssues[0].message, valueIssues.map((x) => ({ field: x.field, code: x.code, message: x.message, ...(x.params ? { params: x.params } : {}) })));
     // D2: a draft saved without its supplier is posted only once one is picked — or, purchase.grn_supplier_required OFF and
@@ -837,7 +932,7 @@ export class PurchaseGrnService {
     const shelf = await shelfLifeIssues(tx, settings.shelfLifeMode, settings.minShelfLifePct, docDate,
       allocs.map((a) => { const l = byLine.get(a.piaLineId)!; return { lineNo: l.griLineNo, index: l.griLineNo - 1, itemId: l.griItemId, bucket: a.piaBucket, mfgDate: a.piaMfgDate, expiryDate: a.piaExpiryDate }; }));
     if (shelf.length && settings.shelfLifeMode === 'REFUSE' && !ov.override) purRefuseMany(shelf[0].message, shelf);
-    const facts = await this.factsOfSaved(tx, g.grnCompanyId, g.grnBranchId, lines, allocs);
+    const facts = await this.factsOfSaved(tx, g.grnCompanyId, g.grnBranchId, lines, allocs, countItems, true);
     const { issues } = await this.judge(tx, g.grnCompanyId, g.grnBranchId, docDate, settings, facts);
     // user 2026-10-29: serials short of the pieces stop the post (no override) — a draft saved before the rule, or posted by /grns/post
     const serialShort = issues.filter((x) => x.code === 'PUR_SERIAL_COUNT');
@@ -867,9 +962,21 @@ export class PurchaseGrnService {
           supplierId, qty: a.piaQty, freeQty: a.piaFreeQty, costRate: cost(l) };
       }),
       actor, postedOn, { keepBatches: amend?.keepBatches });
+    const dead: DeadBirdRow[] = [];
     for (let i = 0; i < allocs.length; i++) {
+      const a = allocs[i], l = byLine.get(a.piaLineId)!;
+      if (a.piaBucket === 'DAMAGED' && a.piaQty.greaterThan(0) && (l.griDamagedCount ?? 0) > 0) {
+        dead.push({ itemId: l.griItemId, uomId: l.griUomId, baseUomId: l.griBaseUomId, factor: l.griToBaseFactor, godownId: a.piaGodownId, lotId: perRow[i]?.lotId ?? null,
+          batchNo: perRow[i]?.batchNo ?? a.piaBatchNo, mfgDate: a.piaMfgDate, expiryDate: a.piaExpiryDate, mrp: a.piaMrp, salePrice: a.piaSalePrice, serialNo: a.piaSerialNo,
+          qty: a.piaQty, costRate: cost(l), count: l.griDamagedCount });
+      }
       if (perRow[i]?.sviId) await tx.purItemAlloc.update({ where: { piaId_piaAccYear: { piaId: allocs[i].piaId, piaAccYear: accYear } }, data: { piaLotId: perRow[i].lotId, piaSviId: perRow[i].sviId, piaSviAccYear: accYear, piaBatchNo: perRow[i].batchNo } });
     }
+
+    // the birds that came dead go out again at once, in this transaction (they leave the DAMAGED bucket they came into)
+    await writeOffDeadBirds(tx, this.stockPosting,
+      { docType: DOC, docId: grnId, refno: g.grnRefno, revision: g.grnRevisionNo, usrRefno: g.grnChallanNo, docDate: g.grnDocDate, companyId: g.grnCompanyId, branchId: g.grnBranchId,
+        accYear, deviceId: g.grnDeviceId, sessionId: g.grnSessionId, godownId: g.grnGodownId, supplierId, label: `GRN ${g.grnRefno}` }, dead, actor, postedOn);
 
     // books: Dr Stock (provisional + own labour) / Cr GRNI / Cr payees
     const vt = await voucherTypeId(tx, 'GRN');
@@ -904,8 +1011,9 @@ export class PurchaseGrnService {
         amount: c.cd_amount, docType: DOC, docId: grnId, voucherId: posted.voucherId, voucherTypeId: vt, voucherNo: g.grnSlno, voucherDate: docDate,
         refno: g.grnRefno, refSuffix: `C${++k}`, docDate: g.grnDocDate, narration: `${c.cd_chg_name} — ${g.grnRefno}`, actor });
     }
-    // challan short → a qty-only shortage row the bill adopts (R3)
+    // challan short → a qty-only shortage row the bill adopts (R3); live birds: road loss, ours, already in their cost
     for (const l of lines) {
+      if (l.griChallanCount !== null) continue;
       const short = l.griChallanQty.minus(l.griReceivedQty).minus(l.griDamagedQty);
       if (!short.greaterThan(0)) continue;
       await tx.purShortage.create({ data: {
@@ -927,11 +1035,9 @@ export class PurchaseGrnService {
 
   /** The line facts of a saved GRN (for the strip / Check column on /get and under an override). */
   private async factsOfSaved(db: Prisma.TransactionClient | PrismaService, _companyId: string, _branchId: string,
-                             lines: { griId: string; griLineNo: number; griItemId: string; griChallanQty: Prisma.Decimal; griReceivedQty: Prisma.Decimal; griDamagedQty: Prisma.Decimal;
-                                      griFreeQty: Prisma.Decimal; griDamageReasonId: string | null; griExcessQty: Prisma.Decimal; griExcessAction: string | null;
-                                      griProvisionalRate: Prisma.Decimal; griMrp: Prisma.Decimal | null }[],
+                             lines: PurGrnItem[],
                              allocs: { piaLineId: string; piaBucket: string; piaQty: Prisma.Decimal; piaFreeQty: Prisma.Decimal; piaMfgDate: Date | null; piaExpiryDate: Date | null; piaSerialNo: string | null;
-                                       piaMrp: Prisma.Decimal | null }[]): Promise<GrnLineFact[]> {
+                                       piaMrp: Prisma.Decimal | null }[], countItems: Map<string, CountItem>, draft: boolean): Promise<GrnLineFact[]> {
     const names = lines.length ? await db.$queryRaw<{ item_id: string; name: string | null }[]>`
       SELECT item_id, item_name_en AS name FROM inventory.item_master WHERE item_id = ANY(${[...new Set(lines.map((l) => l.griItemId))]}::uuid[])` : [];
     const nameOf = new Map(names.map((n) => [n.item_id, n.name]));
@@ -939,6 +1045,7 @@ export class PurchaseGrnService {
       index: i, lineNo: l.griLineNo, itemId: l.griItemId, itemName: nameOf.get(l.griItemId) ?? null, challan: l.griChallanQty, received: l.griReceivedQty,
       damaged: l.griDamagedQty, free: l.griFreeQty, damageReasonId: l.griDamageReasonId, excess: l.griExcessQty ?? ZERO, excessAction: l.griExcessAction,
       rows: allocs.filter((a) => a.piaLineId === l.griId).map((a) => ({ bucket: a.piaBucket, qty: a.piaQty.plus(a.piaFreeQty), mfgDate: a.piaMfgDate, expiryDate: a.piaExpiryDate, serialNo: a.piaSerialNo })),
+      count: this.storedCountShown(l, countItems, draft),
       rate: l.griProvisionalRate, mrp: lowestMrp(l.griMrp, allocs.filter((a) => a.piaLineId === l.griId).map((a) => a.piaMrp)),
     }));
   }
@@ -990,7 +1097,9 @@ export class PurchaseGrnService {
     }
     const band = await this.transportBand.read({ docType: 'GRN', docId: grnId, accYear });
     const settings = await loadPurchaseSettings(this.prisma as unknown as Prisma.TransactionClient, header.grnCompanyId, header.grnBranchId);
-    const facts = await this.factsOfSaved(this.prisma, header.grnCompanyId, header.grnBranchId, lines, allocs);
+    const draft = header.grnStatus === 'DRAFT';
+    const countItems = await this.storedCountItems(this.prisma, lines, draft);
+    const facts = await this.factsOfSaved(this.prisma, header.grnCompanyId, header.grnBranchId, lines, allocs, countItems, draft);
     const { checks } = await this.judge(this.prisma, header.grnCompanyId, header.grnBranchId, isoDate(header.grnDocDate), settings, facts);
     // #15 / #16: why F2 may not open an amend (null = it may; always null on a draft / cancelled GRN)
     const amendBlock = header.grnStatus === 'POSTED' ? await this.amendBlockOf(this.prisma, header) : null;
@@ -1006,10 +1115,11 @@ export class PurchaseGrnService {
                                     distanceKm: band.distanceKm ?? null, remarks: band.remarks ?? null } : null },
       lines: lines.map((l) => ({ ...l, ...names.get(l.griUomId), poRefno: l.griSrcDocId ? poRef.get(l.griSrcDocId) ?? null : null,
         damageReasonName: l.griDamageReasonId ? reasonName.get(l.griDamageReasonId) ?? null : null,
-        billed: billedBy.has(l.griId), billRefno: billedBy.get(l.griId) ?? null, check: checks.get(l.griLineNo) ?? null,
+        billed: billedBy.has(l.griId), billRefno: billedBy.get(l.griId) ?? null, count: this.storedCountShown(l, countItems, draft), check: checks.get(l.griLineNo) ?? null,
         allocs: allocs.filter((a) => a.piaLineId === l.griId) })),
       charges: charges.map((c) => ({ ...c, amount: c.amount.toFixed(2) })),
-      totals: this.totalsOf(lines.map((l) => ({ factor: l.griToBaseFactor, challan: l.griChallanQty, received: l.griReceivedQty, damaged: l.griDamagedQty, free: l.griFreeQty, value: l.griValue })),
+      totals: this.totalsOf(lines.map((l) => ({ factor: l.griToBaseFactor, challan: l.griChallanQty, received: l.griReceivedQty, damaged: l.griDamagedQty, free: l.griFreeQty, value: l.griValue,
+                              count: this.storedCountShown(l, countItems, draft) })),
                             header.grnOffbillCharges ?? ZERO),
     });
   }

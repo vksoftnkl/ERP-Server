@@ -368,7 +368,7 @@ export class PurchaseReturnService {
       const ls = await db.purGrnItem.findMany({ where: { griGrnId: src.id, griAccYear: src.accYear, griIsDeleted: false }, orderBy: { griLineNo: 'asc' } });
       for (const l of ls) out.set(l.griId, {
         srcItemId: l.griId, lineNo: l.griLineNo, itemId: l.griItemId, uomId: l.griUomId, baseUomId: l.griBaseUomId, factor: l.griToBaseFactor, hsn: l.griHsnCode,
-        inQty: l.griReceivedQty.plus(l.griDamagedQty).plus(l.griFreeQty), basisQty: l.griReceivedQty.plus(l.griDamagedQty),
+        inQty: l.griReceivedQty.plus(l.griDamagedCount ? ZERO : l.griDamagedQty).plus(l.griFreeQty), basisQty: l.griReceivedQty.plus(l.griDamagedQty),
         taxable: l.griValue, cgst: ZERO, sgst: ZERO, igst: ZERO, cess: ZERO, taxId: null, gstPct: ZERO, rate: l.griProvisionalRate, weight: l.griWeight,
       });
     }
@@ -399,6 +399,9 @@ export class PurchaseReturnService {
            AND NOT (pia_bucket = 'DAMAGED' AND pia_doc_type = 'PURCHASE_BILL' AND EXISTS (
                  SELECT 1 FROM purchase.pur_invoice_item d
                   WHERE d.pii_id = pia_line_id AND d.pii_acc_year = pia_acc_year AND d.pii_damaged_count > 0))
+           AND NOT (pia_bucket = 'DAMAGED' AND pia_doc_type = 'GRN' AND EXISTS (
+                 SELECT 1 FROM purchase.pur_grn_item d
+                  WHERE d.gri_id = pia_line_id AND d.gri_acc_year = pia_acc_year AND d.gri_damaged_count > 0))
         UNION ALL
         SELECT pii.pii_id, a.pia_lot_id, a.pia_bucket, a.pia_godown_id, a.pia_batch_no, a.pia_expiry_date, a.pia_mrp, a.pia_qty + a.pia_free_qty,
                NULLIF(btrim(a.pia_barcode), ''), pii.pii_line_no, a.pia_row_no

@@ -79,6 +79,8 @@ export const PUR = {
   GRN_RATE_REQUIRED: 'PUR_GRN_RATE_REQUIRED',
   /** 422 lines — a GRN with nothing to post: Σ line value + its own charges = 0.00 (e.g. only free lines). Post only. */
   GRN_NO_VALUE: 'PUR_GRN_NO_VALUE',
+  /** Meat shop step 3: a GRN line of live birds is not billed yet. */
+  GRN_LIVE_BIRDS: 'PUR_GRN_LIVE_BIRDS',
   /** 409 request — a save met a unique clash on a document number (ux_*_refno / ux_*_device_slno of PUR / PO / GRN / PRN / SHR).
    *  The shared catalogue row (plan-branch-serial-numbering.md §7 names it as the ux_*_refno backstop): nothing was saved, save again. */
   NUMBER_TAKEN: 'SEQUENCE_NUMBER_TAKEN',

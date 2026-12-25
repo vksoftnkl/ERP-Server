@@ -6,6 +6,7 @@ import {
   TxnStatusSrcModule,
 } from 'src/common/txn-status-log/txn-status-log.helper';
 import type { StockPostingService } from 'src/modules/stocks/posting/stock-posting.service';
+import { STOCK_ADJUSTMENT_RULES } from 'src/modules/stocks/stock-adjustment/stock-adjustment.rules';
 import { StockVoucherSource } from 'src/modules/stocks/posting/stock-voucher.source';
 import { nextStockVoucherSlno, resolveDeviceCode } from 'src/modules/stocks/stock-voucher/stock-voucher-numbering.helper';
 import { assignAutoBatchNumbers } from 'src/modules/stocks/stock-voucher/stock-voucher-batch-numbering.helper';
@@ -138,14 +139,17 @@ export async function otherBranchRefusals(db: Pick<Tx, '$queryRaw'>, stored: Sto
   return problem ? [{ code: problem.code, level: 'REFUSE', lineNo: null, field: problem.field, message: problem.message, needsRight: null, params: problem.params }] : [];
 }
 
-export interface UnitRow { iuc_id: string; iuc_item_id: string; iuc_to_base_factor: Prisma.Decimal; base_iuc_id: string; item_default_tax_id: string | null; item_hsn_code: string | null; item_name: string | null }
+export interface UnitRow { iuc_id: string; iuc_item_id: string; iuc_to_base_factor: Prisma.Decimal; base_iuc_id: string; item_default_tax_id: string | null; item_hsn_code: string | null; item_name: string | null;
+  /** Meat shop: Count with weight (live birds), its kg a bird limits and the road loss % allowed. */
+  item_count_with_weight: boolean; item_count_min_kg: Prisma.Decimal | null; item_count_max_kg: Prisma.Decimal | null; item_shortage_pct: Prisma.Decimal | null }
 
 export async function loadUnits(tx: Tx, uomIds: string[]): Promise<Map<string, UnitRow>> {
   const ids = [...new Set(uomIds)];
   const rows = ids.length
     ? await tx.$queryRaw<UnitRow[]>`
         SELECT iuc.iuc_id, iuc.iuc_item_id, iuc.iuc_to_base_factor, COALESCE(base.iuc_id, iuc.iuc_id) AS base_iuc_id,
-               im.item_default_tax_id, im.item_hsn_code, im.item_name_en AS item_name
+               im.item_default_tax_id, im.item_hsn_code, im.item_name_en AS item_name,
+               im.item_count_with_weight, im.item_count_min_kg, im.item_count_max_kg, im.item_shortage_pct
           FROM inventory.item_unit_conversion iuc
           JOIN inventory.item_master im ON im.item_id = iuc.iuc_item_id
           LEFT JOIN LATERAL (SELECT b.iuc_id FROM inventory.item_unit_conversion b
@@ -351,11 +355,14 @@ export async function writeTextileDetails(tx: Tx, a: { companyId: string; accYea
 
 export async function cancelShadowStock(tx: Tx, stockPosting: StockPostingService, docType: string, docId: string, accYear: string,
                                         companyId: string, branchId: string, rules: StockVoucherTypeRules, actor: string, reason: string) {
-  const shadows = await tx.$queryRaw<{ svh_id: string }[]>`
-    SELECT svh_id FROM stock.stock_voucher WHERE svh_link_src_module = ${SRC_MODULE} AND svh_link_src_doc_type = ${docType}
-       AND svh_link_src_doc_id = ${docId}::uuid AND svh_acc_year = ${accYear}::bpchar AND svh_status = 'POSTED' AND NOT svh_is_deleted`;
+  // the dead birds' write-off (purchase-live-birds.ts) comes back before the receipt goes
+  const shadows = await tx.$queryRaw<{ svh_id: string; svh_voucher_type: string }[]>`
+    SELECT svh_id, svh_voucher_type FROM stock.stock_voucher WHERE svh_link_src_module = ${SRC_MODULE} AND svh_link_src_doc_type = ${docType}
+       AND svh_link_src_doc_id = ${docId}::uuid AND svh_acc_year = ${accYear}::bpchar AND svh_status = 'POSTED' AND NOT svh_is_deleted
+     ORDER BY (svh_voucher_type = 'DAMAGE') DESC, svh_id`;
   for (const s of shadows) {
-    await stockPosting.cancel(tx, new StockVoucherSource({ svhId: s.svh_id, accYear, companyId, branchId, rules }), { actor, reason, cancelledOn: new Date() });
+    await stockPosting.cancel(tx, new StockVoucherSource({ svhId: s.svh_id, accYear, companyId, branchId,
+                                                              rules: s.svh_voucher_type === 'DAMAGE' ? STOCK_ADJUSTMENT_RULES.DAMAGE : rules }), { actor, reason, cancelledOn: new Date() });
   }
 }
 

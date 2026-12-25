@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { D, ZERO, type Tx } from '../common/purchase-doc.helpers';
+import type { countView } from '../invoice/purchase-invoice-count';
 import { PUR } from '../common/purchase.errors';
 import type { PurIssue } from '../invoice/purchase-invoice-checks';
 
@@ -27,6 +28,8 @@ export interface GrnLineFact {
   rate?: Prisma.Decimal | null;
   /** D7: the lowest MRP the line carries (its MRP cell, or a batch row's own MRP); null / 0 = none to judge by. */
   mrp?: Prisma.Decimal | null;
+  /** live birds (Count with weight): countView's figures. The short is road loss, the dead are written off; no shortage, no reason asked. */
+  count?: ReturnType<typeof countView> | null;
 }
 
 /** The lowest MRP above 0 among the line's own and its rows' (a row with none takes the line's), else null. */
@@ -103,13 +106,13 @@ export function judgeGrnLines(
     const name = f.itemName ? ` ${f.itemName}` : '';
     const chips: GrnChip[] = [];
     const short = f.challan.minus(f.received).minus(f.damaged);
-    if (short.greaterThan(0)) {
+    if (short.greaterThan(0) && !f.count) {
       chips.push({ code: 'SHORT', text: `SHORT ${short.toString()}` });
       issues.push({ code: 'PUR_SHORT_VS_CHALLAN', level: 'WARN', lineNo: f.lineNo, field: `lines.${f.index}.receivedQty`, needsRight: null,
         message: `Line ${f.lineNo}${name}: the challan says ${f.challan.toString()}, ${f.received.plus(f.damaged).toString()} arrived — ${short.toString()} short goes to the shortage register.` });
     }
-    const noReason = f.damaged.greaterThan(0) && !f.damageReasonId;
-    if (f.damaged.greaterThan(0)) chips.push({ code: 'DAMAGED', text: `${f.damaged.toString()} DAMAGED` });
+    const noReason = f.damaged.greaterThan(0) && !f.damageReasonId && !f.count;
+    if (f.damaged.greaterThan(0) && !f.count) chips.push({ code: 'DAMAGED', text: `${f.damaged.toString()} DAMAGED` });
     if (noReason) {
       issues.push({ code: 'PUR_GRN_DAMAGE_NO_REASON', level: 'WARN', lineNo: f.lineNo, field: `lines.${f.index}.damageReasonId`, needsRight: null,
         message: `Line ${f.lineNo}${name}: ${f.damaged.toString()} damaged with no reason — pick one (Stock Reasons).` });
@@ -144,7 +147,7 @@ export function judgeGrnLines(
     }
     if (!chips.some((c) => c.code !== 'SERIALS') && (!serials || D(serials.have).equals(D(serials.need)))) chips.unshift({ code: 'OK', text: 'OK' });
     checks.set(f.lineNo, {
-      shortQty: (short.isNegative() ? ZERO : short).toString(), damagedQty: f.damaged.toString(), damageReasonMissing: noReason,
+      shortQty: (short.isNegative() || f.count ? ZERO : short).toString(), damagedQty: f.damaged.toString(), damageReasonMissing: noReason,
       excessQty: f.excess.toString(), excessAction: f.excessAction, shelfLifePct: sl?.pct ?? null, minShelfLifePct: sl?.min ?? null,
       serials, chips,
     });

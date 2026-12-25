@@ -14,14 +14,15 @@ import { PUR } from '../common/purchase.errors';
  * Both are REFUSE entries of the strip: a post refuses them (save with post, /grns/post, an amend), /validate lists them,
  * a DRAFT still saves and shows them in refusals[]. Before these, a post reached VoucherPostingService with no legs → 500.
  */
-export interface GrnValueLine { index: number; lineNo: number; received: Prisma.Decimal.Value; damaged: Prisma.Decimal.Value | null | undefined; rate: Prisma.Decimal.Value }
+export interface GrnValueLine { index: number; lineNo: number; received: Prisma.Decimal.Value; damaged: Prisma.Decimal.Value | null | undefined; rate: Prisma.Decimal.Value;
+  /** live birds: valued on the slip kg, not on what arrived */ charged?: Prisma.Decimal.Value | null }
 
 const D = (v: Prisma.Decimal.Value | null | undefined) => new Prisma.Decimal(v ?? 0);
 const r2 = (v: Prisma.Decimal) => v.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
 export function grnRateIssues(lines: readonly GrnValueLine[]): PurIssue[] {
   return lines.filter((l) => {
-    const charged = D(l.received).plus(D(l.damaged));
+    const charged = l.charged != null ? D(l.charged) : D(l.received).plus(D(l.damaged));
     return charged.greaterThan(0) && !r2(charged.times(D(l.rate))).greaterThan(0);
   }).map((l) => ({
     code: PUR.GRN_RATE_REQUIRED, level: 'REFUSE' as const, lineNo: l.lineNo, field: `lines.${l.index}.rate`, needsRight: null, params: { line: l.lineNo },

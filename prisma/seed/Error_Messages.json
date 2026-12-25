@@ -12655,7 +12655,7 @@
       "variant": "",
       "lang": "en",
       "title": "Birds not entered",
-      "line": "{item}: enter the number of birds billed.",
+      "line": "{item}: enter the number of birds.",
       "todo": "Type it in Birds."
     },
     {
@@ -12663,7 +12663,7 @@
       "variant": "",
       "lang": "en",
       "title": "Birds do not add up",
-      "line": "{item}: {received} birds received + {dead} dead is more than the {billed} billed, or a number is not whole.",
+      "line": "{item}: {received} birds received + {dead} dead is more than the {billed} birds sent, or a number is not whole.",
       "todo": "Check Birds, Birds recd and Birds dead."
     },
     {
@@ -12687,7 +12687,7 @@
       "variant": "",
       "lang": "en",
       "title": "Road loss above the allowed %",
-      "line": "{item}: road loss {kg} kg is {pct} % of the farm kg. Allowed: {allowed} %.",
+      "line": "{item}: road loss {kg} kg is {pct} % of the kg sent. Allowed: {allowed} %.",
       "todo": "Check the arrival kg."
     },
     {
@@ -12695,7 +12695,7 @@
       "variant": "",
       "lang": "en",
       "title": "Birds missing",
-      "line": "{item}: {count} missing (billed, but neither received nor dead).",
+      "line": "{item}: {count} missing (neither received nor dead).",
       "todo": "Count again."
     },
     {
@@ -12705,6 +12705,22 @@
       "title": "Reason for dead birds missing",
       "line": "The stock reason DEAD is missing or switched off, so the dead birds cannot be written off.",
       "todo": "Switch on DEAD in Stock Reasons, then post again."
+    },
+    {
+      "code": "PUR_COUNT_SENT_KG",
+      "variant": "",
+      "lang": "en",
+      "title": "Kg sent not right",
+      "line": "{item}: {arrived} came, but Challan (the kg sent) says {sent}.",
+      "todo": "Enter the kg on the slip in Challan, or correct Received and Dmg."
+    },
+    {
+      "code": "PUR_GRN_LIVE_BIRDS",
+      "variant": "",
+      "lang": "en",
+      "title": "Live birds: not billed from the GRN yet",
+      "line": "This GRN line is live birds received by number and weight. A bill can't take it yet.",
+      "todo": "Remove the line from this bill. The GRN stays as it is."
     }
   ]
 }

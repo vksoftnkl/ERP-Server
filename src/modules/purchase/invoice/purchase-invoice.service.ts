@@ -41,7 +41,8 @@ import type { SavePurchaseInvoiceDto, PurchaseInvoiceLineDto, CancelPurchaseInvo
 import { checkLines, priceLevelFacts, type LineCheck, type LineFact, type PurIssue } from './purchase-invoice-checks';
 import { cessShareOf, costInclOf, costWotUnitOf, gstBillState, piecesOf, solveTypedCostIncl } from './purchase-invoice-cost';
 import { savedMinPrice, shownMinPrice } from './purchase-invoice-msp';
-import { countIssueMessage, countView, judgeCountLine, LIVE_COUNT, type CountLineIn, type CountResult } from './purchase-invoice-count';
+import { countIssueMessage, countView, judgeCountLine, LIVE_COUNT, type CountLineIn } from './purchase-invoice-count';
+import { countNotes, kgPerBirdCheck, writeOffDeadBirds } from '../common/purchase-live-birds';
 import { STOCK_ADJUSTMENT_RULES } from 'src/modules/stocks/stock-adjustment/stock-adjustment.rules';
 import { approxProfit, billNoValueIssue, PI_AUDIT, poSourceOf, receivedByIssue, sellCellsShown } from './purchase-invoice-extras';
 import { AuditLogService } from 'src/modules/audit-log/audit-log.service';
@@ -151,7 +152,7 @@ type ChargeRow = PurchaseChargeMaster;
 /** The GRN line a bill line bills — read at save (prepare) and again at post. */
 interface GrnFacts {
   gri_id: string; gri_acc_year: string; gri_line_no: number; gri_item_id: string; gri_uom_id: string;
-  gri_received_qty: Prisma.Decimal; gri_damaged_qty: Prisma.Decimal; gri_free_qty: Prisma.Decimal; gri_challan_qty: Prisma.Decimal;
+  gri_received_qty: Prisma.Decimal; gri_damaged_qty: Prisma.Decimal; gri_free_qty: Prisma.Decimal; gri_challan_qty: Prisma.Decimal; gri_challan_count: number | null;
   gri_to_base_factor: Prisma.Decimal; gri_value: Prisma.Decimal; gri_offbill_share: Prisma.Decimal; gri_provisional_rate: Prisma.Decimal;
   grn_id: string; grn_refno: string; grn_doc_date: Date; grn_status: string; grn_company_id: string; grn_branch_id: string; grn_supplier_id: string;
   billed_in: string | null; draft_return: string | null; short_touched: bigint;
@@ -609,11 +610,11 @@ export class PurchaseInvoiceService {
         message: `${p.supplier.sup_name} is a reverse-charge party — phase 1 posts no reverse-charge GST. Enter it through Expense Voucher (RCM).` });
     }
     // meat shop step 2 — birds, kg a bird and road loss of the live bird lines
-    const kgCheck = await this.kgPerBirdCheck(tx, h.companyId, h.branchId, dto.lines.some((l) => this.isCountLine(l, p.items.get(l.uomId)!)));
+    const kgCheck = await kgPerBirdCheck(tx, h.companyId, h.branchId, dto.lines.some((l) => this.isCountLine(l, p.items.get(l.uomId)!)));
     dto.lines.forEach((l, i) => {
       const it = p.items.get(l.uomId)!;
       if (!this.isCountLine(l, it)) return;
-      out.push(...this.countNotes(judgeCountLine(this.countLineOf(l, it, p.calc.lines[i].shortQty), kgCheck), i, l.lineNo, it.item_name ?? ''));
+      out.push(...countNotes(judgeCountLine(this.countLineOf(l, it, p.calc.lines[i].shortQty), kgCheck), i, l.lineNo, it.item_name ?? ''));
     });
     const judged = await checkLines(tx, { companyId: h.companyId, branchId: h.branchId, docDate: h.docDate.slice(0, 10), piId: h.piId ?? null, tolerancePct: settings.rateTolerancePct },
                                     this.factsFromDto(dto, p));
@@ -632,29 +633,15 @@ export class PurchaseInvoiceService {
              minKg: it.item_count_min_kg, maxKg: it.item_count_max_kg, lossPct: it.item_shortage_pct };
   }
 
-  private countNotes(r: CountResult, index: number, lineNo: number, itemName: string): PurIssue[] {
-    return r.issues.map((x) => ({ code: x.code, level: x.level, lineNo, field: `lines.${index}.${x.field}`, needsRight: null,
-                                  message: countIssueMessage(lineNo, itemName, x), params: { ...x.params, item: itemName } }));
-  }
-
-  /** meatshop.kg_per_bird_check: REFUSE, else WARN (also when empty). Not read when no line needs it. */
-  private async kgPerBirdCheck(tx: Tx, companyId: string, branchId: string, needed: boolean): Promise<'WARN' | 'REFUSE'> {
-    if (!needed) return 'WARN';
-    const [row] = await tx.$queryRaw<{ value: string | null }[]>`
-      SELECT out_effective_value AS value FROM public.fn_app_settings_effective(${companyId}::uuid, ${branchId}::uuid, NULL::uuid, NULL::uuid)
-       WHERE out_asd_key = 'meatshop.kg_per_bird_check'`;
-    return (row?.value ?? '').trim().toUpperCase() === 'REFUSE' ? 'REFUSE' : 'WARN';
-  }
-
   /** The same rules over a saved bill, for a Post of a draft: its refusals. */
   private async storedCountRefusals(tx: Tx, pi: { piCompanyId: string; piBranchId: string }, lines: PurInvoiceItem[]): Promise<PurIssue[]> {
     const items = await this.countItemsOf(tx, lines);
     if (!items.size) return [];
-    const kgCheck = await this.kgPerBirdCheck(tx, pi.piCompanyId, pi.piBranchId, true);
+    const kgCheck = await kgPerBirdCheck(tx, pi.piCompanyId, pi.piBranchId, true);
     return lines.flatMap((l) => {
       const it = items.get(l.piiItemId);
       if (!it || l.piiSrcDocType === 'GRN') return [];
-      return this.countNotes(judgeCountLine(this.storedCountLine(l, it), kgCheck), l.piiLineNo - 1, l.piiLineNo, it.name);
+      return countNotes(judgeCountLine(this.storedCountLine(l, it), kgCheck), l.piiLineNo - 1, l.piiLineNo, it.name);
     }).filter((x) => x.level === 'REFUSE');
   }
 
@@ -1426,6 +1413,8 @@ export class PurchaseInvoiceService {
       // PH-04: its own supplier's GRNs and SUPPLIER NOT KNOWN's (re-pointed to this supplier at the post)
       if (!grnTakeable(g.grn_supplier_id, h.supplierId, placeholderId)) return say(PUR.GRN_MISMATCH, `${g.grn_refno} is another supplier's GRN`);
       if (g.grn_company_id !== h.companyId || g.grn_branch_id !== h.branchId) return say(PUR.GRN_MISMATCH, `${g.grn_refno} was received at another branch — bill it there`);
+      // meat shop step 3: its road loss is ours and its dead birds are already written off; this bill would book both again
+      if (g.gri_challan_count !== null) return say(PUR.GRN_LIVE_BIRDS, `${g.grn_refno} line ${g.gri_line_no} is live birds received by number and weight. It can't be billed from the GRN yet`);
       if (g.billed_in) return say(PUR.GRN_LINE_BILLED, `${g.grn_refno} line ${g.gri_line_no} is already billed in ${g.billed_in}`);
       if (l.itemId !== g.gri_item_id || l.uomId !== g.gri_uom_id) return say(PUR.GRN_MISMATCH, `the item and unit must be the GRN line's (${g.grn_refno} line ${g.gri_line_no})`, 'ITEM');
       const k = grnKept(g);
@@ -1456,7 +1445,7 @@ export class PurchaseInvoiceService {
   private async grnFacts(db: Tx, griIds: string[], exceptPiId: string | null) {
     return db.$queryRaw<GrnFacts[]>`
       SELECT gri.gri_id, gri.gri_acc_year, gri.gri_line_no, gri.gri_item_id, gri.gri_uom_id,
-             gri.gri_received_qty, gri.gri_damaged_qty, gri.gri_free_qty, gri.gri_challan_qty, gri.gri_to_base_factor, gri.gri_value, gri.gri_offbill_share, gri.gri_provisional_rate,
+             gri.gri_received_qty, gri.gri_damaged_qty, gri.gri_free_qty, gri.gri_challan_qty, gri.gri_challan_count, gri.gri_to_base_factor, gri.gri_value, gri.gri_offbill_share, gri.gri_provisional_rate,
              g.grn_id, g.grn_refno, g.grn_doc_date, g.grn_status, g.grn_company_id, g.grn_branch_id, g.grn_supplier_id,
              (SELECT p.pi_refno FROM purchase.pur_invoice_item x
                 JOIN purchase.pur_invoice p ON p.pi_id = x.pii_pi_id AND p.pi_acc_year = x.pii_acc_year
@@ -1841,54 +1830,17 @@ export class PurchaseInvoiceService {
     } as StockVoucherTypeRules;
   }
 
-  /**
-   * Meat shop step 2 — a DAMAGE voucher (reason DEAD) behind the bill for the birds that arrived dead: out of the
-   * DAMAGED bucket they were received into, at what the stock cost. Posted without a ledgerSource, so the stock
-   * engine writes its accounts pair (shortage ledger / stock) as for any damage write-off; Cancel takes it back first.
-   */
-  private async writeOffDeadBirds(tx: Tx, pi: PurInvoice, dead: PurItemAlloc[], lineById: Map<string, PurInvoiceItem>, actor: string, postedOn: Date): Promise<void> {
-    const accYear = pi.piAccYear;
-    const [reason] = await tx.$queryRaw<{ srm_id: string }[]>`
-      SELECT srm_id FROM stock.stock_reason_master
-       WHERE srm_code = 'DEAD' AND srm_is_active AND NOT srm_is_deleted AND (srm_company_id IS NULL OR srm_company_id = ${pi.piCompanyId}::uuid)
-       ORDER BY srm_company_id NULLS LAST LIMIT 1`;
-    if (!reason) purRefuse('The stock reason DEAD (Dead birds) is missing or switched off. Switch it on in Stock Reasons, then post again.', LIVE_COUNT.REASON_MISSING, 'lines');
-    const slno = await nextStockVoucherSlno(tx, { companyId: pi.piCompanyId, branchId: pi.piBranchId, accYear, voucherType: 'DAMAGE', deviceId: pi.piDeviceId });
-    const totalQty = dead.reduce((s, a) => s.plus(a.piaQty), ZERO);
-    const [hdr] = await tx.$queryRaw<{ svh_id: string }[]>`
-      INSERT INTO stock.stock_voucher (
-        svh_company_id, svh_branch_id, svh_acc_year, svh_device_id, svh_session_id,
-        svh_voucher_type, svh_slno, svh_refno, svh_usr_refno, svh_doc_date, svh_doc_datetime,
-        svh_from_godown_id, svh_reason_id,
-        svh_link_src_module, svh_link_src_doc_type, svh_link_src_doc_id, svh_link_src_acc_year,
-        svh_line_count, svh_total_qty, svh_status, svh_rate_source, svh_remarks, svh_created_on, svh_created_by)
-      VALUES (${pi.piCompanyId}::uuid, ${pi.piBranchId}::uuid, ${accYear}::bpchar, ${pi.piDeviceId}::uuid, ${pi.piSessionId}::uuid,
-        'DAMAGE', ${slno}::bigint, ${`${DOC_TYPE}/${pi.piRefno}/r${pi.piRevisionNo}/DEAD`}, ${pi.piSupplierInvNo}, ${isoDate(pi.piDocDate)}::date, ${postedOn},
-        ${pi.piGodownId}::uuid, ${reason.srm_id}::uuid,
-        ${SRC_MODULE}, ${DOC_TYPE}, ${pi.piId}::uuid, ${accYear}::bpchar,
-        ${dead.length}::int, ${totalQty}::numeric, 'DRAFT', 'AVG_COST', ${`Dead birds on purchase ${pi.piRefno}`}, ${postedOn}, ${actor})
-      RETURNING svh_id`;
-    const values = dead.map((a, k) => {
-      const l = lineById.get(a.piaLineId)!;
-      return Prisma.sql`(
-        ${hdr.svh_id}::uuid, ${pi.piCompanyId}::uuid, ${pi.piBranchId}::uuid, ${accYear}::bpchar, ${k + 1}::int, 1,
-        ${l.piiItemId}::uuid, ${l.piiUomId}::uuid, ${l.piiBaseUomId}::uuid, ${l.piiToBaseFactor}::numeric,
-        ${a.piaGodownId}::uuid, ${a.piaLotId}::uuid, 'DAMAGED', ${a.piaBatchNo}, ${a.piaMfgDate}::date, ${a.piaExpiryDate}::date,
-        ${a.piaMrp}::numeric, ${a.piaSalePrice}::numeric, ${a.piaSerialNo}, ${pi.piSupplierId}::uuid,
-        ${a.piaQty}::numeric, ${a.piaQty.times(l.piiToBaseFactor)}::numeric, ${l.piiLandedCostWot}::numeric, ${l.piiLandedCostWot}::numeric,
-        ${reason.srm_id}::uuid, -1, ${`${l.piiDamagedCount} dead on purchase ${pi.piRefno}`}, ${postedOn}, ${actor})`;
-    });
-    await tx.$executeRaw`
-      INSERT INTO stock.stock_voucher_item (
-        svi_voucher_id, svi_company_id, svi_branch_id, svi_acc_year, svi_line_no, svi_split_no,
-        svi_item_id, svi_uom_id, svi_base_uom_id, svi_to_base_factor,
-        svi_godown_id, svi_lot_id, svi_bucket, svi_batch_no, svi_mfg_date, svi_expiry_date,
-        svi_mrp, svi_sale_price, svi_serial_no, svi_supplier_id,
-        svi_qty, svi_base_qty, svi_cost_rate, svi_cost_rate_wot,
-        svi_reason_id, svi_direction, svi_remarks, svi_created_on, svi_created_by) VALUES ${Prisma.join(values)}`;
-    await this.stockPosting.post(tx,
-      new StockVoucherSource({ svhId: hdr.svh_id, accYear, companyId: pi.piCompanyId, branchId: pi.piBranchId, rules: STOCK_ADJUSTMENT_RULES.DAMAGE }),
-      { actor, postedOn });
+  /** Meat shop step 2 — the birds that came dead go out again (common/purchase-live-birds.ts), at the line's landed cost. */
+  private writeOffDead(tx: Tx, pi: PurInvoice, dead: PurItemAlloc[], lineById: Map<string, PurInvoiceItem>, actor: string, postedOn: Date): Promise<void> {
+    return writeOffDeadBirds(tx, this.stockPosting,
+      { docType: DOC_TYPE, docId: pi.piId, refno: pi.piRefno, revision: pi.piRevisionNo, usrRefno: pi.piSupplierInvNo, docDate: pi.piDocDate, companyId: pi.piCompanyId, branchId: pi.piBranchId,
+        accYear: pi.piAccYear, deviceId: pi.piDeviceId, sessionId: pi.piSessionId, godownId: pi.piGodownId, supplierId: pi.piSupplierId, label: `purchase ${pi.piRefno}` },
+      dead.map((a) => {
+        const l = lineById.get(a.piaLineId)!;
+        return { itemId: l.piiItemId, uomId: l.piiUomId, baseUomId: l.piiBaseUomId, factor: l.piiToBaseFactor, godownId: a.piaGodownId, lotId: a.piaLotId, batchNo: a.piaBatchNo,
+                 mfgDate: a.piaMfgDate, expiryDate: a.piaExpiryDate, mrp: a.piaMrp, salePrice: a.piaSalePrice, serialNo: a.piaSerialNo, qty: a.piaQty,
+                 costRate: l.piiLandedCostWot, count: l.piiDamagedCount };
+      }), actor, postedOn);
   }
 
   /** Posts the draft; returns what the screen should be told (prices kept / not written). */
@@ -2003,7 +1955,7 @@ export class PurchaseInvoiceService {
       }
       // the birds that came dead go out again at once, in this transaction
       const dead = stockAllocs.filter((a) => a.piaBucket === 'DAMAGED' && a.piaQty.greaterThan(0) && (lineById.get(a.piaLineId)!.piiDamagedCount ?? 0) > 0);
-      if (dead.length) await this.writeOffDeadBirds(tx, pi, dead, lineById, actor, postedOn);
+      if (dead.length) await this.writeOffDead(tx, pi, dead, lineById, actor, postedOn);
     }
 
     // ── 1b · lines billed off a GRN: re-check under the post, revalue what is still on hand (R2 / P13) ──
