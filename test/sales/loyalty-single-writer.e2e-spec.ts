@@ -28,6 +28,25 @@ const GUARDED = ['loyalty_ledger', 'loyalty_coupon_txn', 'loyalty_coupon'] as co
 const OWNER = join('modules', 'sales', 'posting', 'loyalty-ledger.service.ts');
 
 /**
+ * Coupons (steps 2 to 5) make, give and block their numbers in these files. Those are decisions, not movements: the
+ * coupon has face value 0, nothing is used, so there is no row for `loyalty_coupon_txn` and nothing to recompute.
+ * What a USE leaves on the coupon stays the service's alone; the last test here holds these files to that.
+ */
+const COUPON_NUMBER_WRITERS = [
+  'modules/sales/coupon/coupon.service.ts',
+  'modules/sales/coupon/coupon-give.service.ts',
+];
+
+/** The columns `recomputeCoupons` works out, and the two states only it may set. */
+const RECOMPUTED = new RegExp(
+  String.raw`\blcp(UsedValue|TopupValue|UseCount|LastUsedOn|RedeemedOn|BalanceValue)\s*:(?!\s*true\b)` +
+    String.raw`|\blcp_(used_value|topup_value|use_count|last_used_on|redeemed_on|balance_value)\s*=` +
+    String.raw`|\blcpStatus:\s*'(REDEEMED|PARTIAL)'` +
+    String.raw`|\blcp_status\s*=\s*'(REDEEMED|PARTIAL)'`,
+  'g',
+);
+
+/**
  * Raw SQL that writes. `loyalty_coupon` is a prefix of `loyalty_coupon_txn`
  * and `loyalty_coupon_batch`, so the table name is anchored on a word
  * boundary — `loyalty_coupon_batch` is a master and is NOT guarded.
@@ -81,6 +100,9 @@ describe('LoyaltyLedgerService is the only writer of the loyalty tables (§3.4b)
       if (rel === OWNER) {
         continue;
       }
+      if (table === 'loyalty_coupon' && COUPON_NUMBER_WRITERS.includes(rel.split(sep).join('/'))) {
+        continue;
+      }
       const text = readFileSync(file, 'utf8');
       // `loyaltyCoupon.create` would also match `loyaltyCouponTxn.create`
       // without the boundary the regex builders already apply.
@@ -94,5 +116,21 @@ describe('LoyaltyLedgerService is the only writer of the loyalty tables (§3.4b)
 
     // Name them. "expected 0 got 2" sends the next reader hunting.
     expect(offenders).toEqual([]);
+  });
+
+  it.each(COUPON_NUMBER_WRITERS)('%s leaves the used value, balance and use state alone', (rel) => {
+    const text = readFileSync(join(SRC, rel), 'utf8');
+    expect([...text.matchAll(RECOMPUTED)].map((hit) => hit[0])).toEqual([]);
+  });
+
+  it('would notice such a write', () => {
+    for (const write of [
+      'lcpUsedValue: 5',
+      'lcp_use_count = 1',
+      "lcpStatus: 'REDEEMED'",
+      "lcp_status = 'PARTIAL'",
+    ]) {
+      expect(write.match(RECOMPUTED)).not.toBeNull();
+    }
   });
 });

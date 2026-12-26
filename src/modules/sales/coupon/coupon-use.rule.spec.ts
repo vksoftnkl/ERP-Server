@@ -122,6 +122,7 @@ const number = (over: Partial<CouponNumber> = {}): CouponNumber => ({
   validUpto: '2027-01-31',
   kind: kind(),
   usedOn: null,
+  givenHere: false,
   uses: { total: 0, amount: d(0), byCust: 0, byCustToday: 0 },
   own: null,
   ...over,
@@ -787,6 +788,27 @@ describe('an amended bill and its own coupon', () => {
   });
 });
 
+describe('a coupon on the bill that gave it', () => {
+  const b = bill([line(2000, 18)]);
+  const code = (over: Partial<CouponNumber>) => reasonOf(number(over), b)?.code;
+
+  it('is refused, also when it works only from tomorrow or is on the bill already', () => {
+    const own = { amount: d(100), custId: 'ravi', day: DAY };
+    expect(reasonOf(number({ givenHere: true }), b)).toMatchObject({
+      code: 'SALES_COUPON_OWN_BILL',
+      message: 'This bill gave this coupon. Use it on another bill.',
+    });
+    expect(code({ givenHere: true, validFrom: '2027-01-20' })).toBe('SALES_COUPON_OWN_BILL');
+    expect(code({ givenHere: true, status: 'REDEEMED', own })).toBe('SALES_COUPON_OWN_BILL');
+  });
+
+  it('a used or cancelled one says that first', () => {
+    const usedOn = { day: DAY, bill: 'D3/2' };
+    expect(code({ givenHere: true, usedOn })).toBe('SALES_COUPON_USED');
+    expect(code({ givenHere: true, status: 'CANCELLED' })).toBe('SALES_COUPON_BLOCKED');
+  });
+});
+
 describe('the figures the screen sent', () => {
   const b = bill([line(2000, 18)]);
   const r = judgeCoupons(ask(number()), b);
@@ -942,6 +964,7 @@ describe('the words in Error_Messages.json', () => {
     [R.used(DAY, 'D3/1'), 'Already used on 12/01/2027, bill D3/1.'],
     [R.blocked(), 'This coupon is blocked.'],
     [R.cancelled(), 'This coupon is cancelled.'],
+    [R.givenHere(), 'This bill gave this coupon.'],
     [R.notStarted(DAY), 'This coupon works from 12/01/2027.'],
     [R.ended(DAY), 'This coupon ended on 12/01/2027.'],
     [R.stopped('PONGAL'), 'PONGAL is stopped.'],

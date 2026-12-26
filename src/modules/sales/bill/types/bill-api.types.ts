@@ -24,7 +24,13 @@ import type {
   TenderChequeDetailDto,
   TenderTempCreditDto,
 } from '../../../accountsModule/tenderDetail/dto/save-tender-detail.dto';
-import type { LocksBlock, PostingBlock, RightsBlock } from '../../posting/types/posting.types';
+import type { CouponGiven } from '../../coupon/coupon-give.service';
+import type {
+  LocksBlock,
+  PostingBlock,
+  RightsBlock,
+  SalesWarning,
+} from '../../posting/types/posting.types';
 import type { TransportBandRow } from '../../posting/transport-band.service';
 // txn_charge_detail is polymorphic — a bill's applied charges are the rows
 // carrying this discriminator plus cdDocId = sbId (see ck_cd_doc_type). A bill
@@ -99,6 +105,10 @@ export type BillPayload = Omit<
   tenders?: BillTenderPayload[];
   /** The coupons on the bill; lcbName only once it is posted. */
   sbCoupons: (BillCouponRef & { lcbName: string | null })[];
+  /** The coupons this bill gave (/bills/get, and the answer of post, create with post, amend). */
+  couponsGiven?: CouponGiven[];
+  /** Told after a post or an amend: the coupons that could not be given. The bill is saved all the same. */
+  warnings?: SalesWarning[];
   // ── HANDOVER §2.7 — the blocks a GET carries ─────────────────────────────
   posting?: PostingBlock;
   locks?: LocksBlock;

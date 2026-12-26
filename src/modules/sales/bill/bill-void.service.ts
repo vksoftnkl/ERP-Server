@@ -22,9 +22,10 @@ import {
 } from '../../till/types/till-enum';
 import { SalesContextService, type SalesCallContext } from '../posting/sales-context.service';
 import { throwSalesRight } from '../posting/sales.errors';
-import { SALES_ERROR_CODES } from '../posting/types/posting.types';
+import { SALES_ERROR_CODES, type SalesWarning } from '../posting/types/posting.types';
 import { SALES_MENU_ID, isoDate, isoToday } from '../posting/sales-doc.utils';
 import { BillService } from './bill.service';
+import { giveWarnings } from './bill-coupons';
 import { BillLifecycleService } from './bill-lifecycle.service';
 import type { VoidBillDto } from './dto/bill-lifecycle.dto';
 import {
@@ -314,6 +315,7 @@ export class BillVoidService {
       // 10 · the answer.
       return this.response(tx, { ...bill, sbStatus: BILL_STATUS_CANCELLED }, row, {
         reversalVoucherRefno: reversal.reversalRefno,
+        warnings: giveWarnings(reversal.couponNotes),
       });
     }, VOID_TX_OPTIONS);
   }
@@ -640,7 +642,7 @@ export class BillVoidService {
     tx: Tx,
     bill: SaleBill,
     row: TillVoid,
-    extra: { reversalVoucherRefno?: string | null } = {},
+    extra: { reversalVoucherRefno?: string | null; warnings?: SalesWarning[] } = {},
   ): Promise<Record<string, unknown>> {
     let reversalVoucherRefno = extra.reversalVoucherRefno ?? null;
     if (!reversalVoucherRefno && row.tvdReversalVoucherId) {
@@ -660,6 +662,7 @@ export class BillVoidService {
       voidedOn: row.tvdVoidedOn.toISOString(),
       reversalVoucherRefno,
       void: await this.voidPayload(tx, row),
+      warnings: extra.warnings ?? [],
     };
   }
 }

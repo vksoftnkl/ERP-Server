@@ -32,6 +32,8 @@ import { ChargeCarryService } from '../posting/charge-carry.service';
 import { DcFulfilmentService } from '../posting/dc-fulfilment.service';
 import { DocRegisterService } from '../../../common/posting/doc-register.service';
 import { GstGatewayService } from '../posting/gst-gateway.service';
+import { amountPaid, type BillBefore, type GiveNote } from '../coupon/coupon-give.rule';
+import { CouponGiveService } from '../coupon/coupon-give.service';
 import { type CouponCheckAnswer, CouponUseService } from '../coupon/coupon-use.service';
 import { COUPON_REASONS } from '../coupon/coupon-use.rule';
 import { LoyaltyLedgerService } from '../posting/loyalty-ledger.service';
@@ -116,7 +118,13 @@ import {
 } from './bill-auto-charges.reader';
 import { BillAutoChargesService } from './bill-auto-charges.service';
 import { BillService } from './bill.service';
-import { couponInputOf, couponPartsWrong } from './bill-coupons';
+import {
+  couponInputOf,
+  couponPartsWrong,
+  giveWarnings,
+  givingKeysOf,
+  givingLookOf,
+} from './bill-coupons';
 import { assertBooksReconcile } from '../../accountsModule/reconcile/books-reconcile.guard';
 import { readDraftCheques } from './bill-cheque-details';
 import { fillCouponParts, readDraftCoupons } from './bill-draft-coupons';
@@ -194,6 +202,8 @@ interface PostResult {
   gdrId: string | null;
   einvoice: boolean;
   ewaybill: boolean;
+  /** Why coupons this bill earned were not given. */
+  couponNotes: GiveNote[];
 }
 
 /**
@@ -239,6 +249,7 @@ export class BillLifecycleService {
     // Sales Bill R3: the freight / loading / unloading save check.
     private readonly autoCharges: BillAutoChargesService,
     private readonly coupons: CouponUseService,
+    private readonly couponGiving: CouponGiveService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -488,15 +499,68 @@ export class BillLifecycleService {
   // ═══════════════════════════════════════════════════════════════════════
 
   async post(dto: PostBillDto): Promise<BillPayload> {
-    let posted: PostResult | null = null;
-    await this.prisma.$transaction(async (tx) => {
+    const giveCoupons = await this.couponGiving.prepare(givingLookOf(dto), this.mayGive('post'));
+    const posted = await this.prisma.$transaction(async (tx) => {
       const bill = await this.bills.lockHeader(tx, dto);
-      posted = await this.postDraftInTx(tx, bill, dto, new Date());
+      if (giveCoupons) {
+        await this.lockCouponCustomer(tx, dto, bill.sbCustId);
+      }
+      return this.postDraftInTx(tx, bill, { ...dto, giveCoupons }, new Date());
     }, POST_TX_OPTIONS);
     this.afterPost(posted);
-    return this.withGodownSlips(
-      await this.bills.getById(dto.sbId, dto.sbCompanyId, dto.sbBranchId, dto.sbAccYear),
+    return this.withCouponNotes(
+      await this.withGodownSlips(
+        await this.bills.getById(dto.sbId, dto.sbCompanyId, dto.sbBranchId, dto.sbAccYear),
+      ),
+      posted,
     );
+  }
+
+  /** The answer with what the cashier is told about the coupons this bill earned. */
+  private withCouponNotes(payload: BillPayload, posted: PostResult | null): BillPayload {
+    return { ...payload, warnings: giveWarnings(posted?.couponNotes ?? []) };
+  }
+
+  /** No numbers are made for a user whose save will be refused. Asked only when a coupon runs. */
+  private mayGive(right: 'post' | 'amend'): () => Promise<boolean> {
+    return async () => (await this.salesContext.rights(SALES_MENU_ID.SALE_BILL))[right];
+  }
+
+  private async settleCoupons(
+    tx: Prisma.TransactionClient,
+    bill: SaleBill,
+    snap: Pick<BillSnapshot, 'refno' | 'billDate' | 'custId' | 'billAmt' | 'tcsAmt'>,
+    ctx: SalesCallContext,
+    before: BillBefore | null,
+  ): Promise<GiveNote[]> {
+    const { notes } = await this.couponGiving.settle(tx, {
+      ...givingKeysOf(bill),
+      billRefno: snap.refno,
+      billDate: snap.billDate,
+      before,
+      custId: snap.custId,
+      isWalkIn: snap.custId === ctx.settings.defaultCustomerId,
+      billAmt: new Prisma.Decimal(snap.billAmt),
+      tcsAmt: new Prisma.Decimal(snap.tcsAmt),
+    });
+    return notes;
+  }
+
+  /** Before any coupon, order or stock row: two bills of one customer count "most per customer" one after the other. */
+  private async lockCouponCustomer(
+    tx: Prisma.TransactionClient,
+    keys: Pick<BillKeys, 'sbCompanyId' | 'sbBranchId'>,
+    custId: string | null,
+  ): Promise<void> {
+    const { defaultCustomerId } = await this.salesContext.settings(
+      keys.sbCompanyId,
+      keys.sbBranchId,
+    );
+    await this.couponGiving.lockCustomer(tx, {
+      companyId: keys.sbCompanyId,
+      custId,
+      isWalkIn: custId === defaultCustomerId,
+    });
   }
 
   /**
@@ -584,20 +648,24 @@ export class BillLifecycleService {
    * on a draft somebody saved on purpose are unchanged.
    */
   async saveAndPost(dto: SaveBillDto): Promise<BillPayload> {
-    let done: BillSavedAndPosted | null = null;
+    const giveCoupons = await this.couponGiving.prepare(givingLookOf(dto), this.mayGive('post'));
+    let result: BillSavedAndPosted;
     try {
-      await this.prisma.$transaction(async (tx) => {
-        done = await this.saveAndPostInTx(tx, dto);
-      }, POST_TX_OPTIONS);
+      result = await this.prisma.$transaction(
+        (tx) => this.saveAndPostInTx(tx, dto, { giveCoupons }),
+        POST_TX_OPTIONS,
+      );
     } catch (error: unknown) {
       await this.bills.throwIfDuplicate(error);
       throw error;
     }
-    const result = done as unknown as BillSavedAndPosted;
     this.afterSaveAndPost(result);
     const k = result.keys;
-    return this.withGodownSlips(
-      await this.bills.getById(k.sbId, k.sbCompanyId, k.sbBranchId, k.sbAccYear),
+    return this.withCouponNotes(
+      await this.withGodownSlips(
+        await this.bills.getById(k.sbId, k.sbCompanyId, k.sbBranchId, k.sbAccYear),
+      ),
+      result.posted,
     );
   }
 
@@ -608,22 +676,33 @@ export class BillLifecycleService {
    * the one-call path itself, so a refusal is /post's. The caller runs
    * `afterSaveAndPost` once its transaction has committed, and maps a unique
    * clash with `BillService.throwIfDuplicate`.
+   *
+   * `giveCoupons` is the answer of CouponGiveService.prepare. The phone does
+   * not pass it: its bills give no coupons.
    */
   async saveAndPostInTx(
     tx: Prisma.TransactionClient,
     dto: SaveBillDto,
+    { giveCoupons = false }: { giveCoupons?: boolean } = {},
   ): Promise<BillSavedAndPosted> {
     const { post: _post, overrides, ...saveDto } = dto;
     void _post;
     this.bills.prepareSave(saveDto);
     const now = new Date();
-    if (saveDto.sbCoupons?.length) {
+    const usesCoupons = !!saveDto.sbCoupons?.length;
+    if (usesCoupons || giveCoupons) {
       // Before the save draws the bill number: a counter that waits for a coupon must not hold the number back.
-      if (saveDto.sbId) {
-        await this.bills.lockHeader(tx, { ...saveDto, sbId: saveDto.sbId });
+      const draft = saveDto.sbId
+        ? await this.bills.lockHeader(tx, { ...saveDto, sbId: saveDto.sbId })
+        : null;
+      if (giveCoupons) {
+        const custId = saveDto.sbCustId === undefined ? draft?.sbCustId : saveDto.sbCustId;
+        await this.lockCouponCustomer(tx, saveDto, custId ?? null);
       }
+    }
+    if (usesCoupons) {
       const { sbCompanyId: companyId, sbBranchId: branchId, sbAccYear: accYear } = saveDto;
-      const codes = saveDto.sbCoupons.map((c) => c.lcpCode);
+      const codes = (saveDto.sbCoupons ?? []).map((c) => c.lcpCode);
       await this.coupons.lock(tx, { companyId, branchId, accYear, billId: null }, codes, isoToday());
     }
     const saved = saveDto.sbId
@@ -641,7 +720,7 @@ export class BillLifecycleService {
     const posted = await this.postDraftInTx(
       tx,
       bill,
-      { overrides, adjustments: saveDto.adjustments, chargesChecked: true },
+      { overrides, adjustments: saveDto.adjustments, chargesChecked: true, giveCoupons },
       now,
     );
     return { keys, posted };
@@ -666,6 +745,7 @@ export class BillLifecycleService {
       adjustments?: SaveBillAdjustmentDto[];
       /** The save in this same transaction has just checked freight / loading / unloading. */
       chargesChecked?: boolean;
+      giveCoupons?: boolean;
     },
     now: Date,
   ): Promise<PostResult | null> {
@@ -730,6 +810,7 @@ export class BillLifecycleService {
       adjustments: opts.adjustments,
       now,
       fromStatus: BILL_STATUS_DRAFT,
+      giveCoupons: opts.giveCoupons,
     });
   }
 
@@ -802,6 +883,7 @@ export class BillLifecycleService {
         sbStatus: BILL_STATUS_CANCELLED,
         reversalVoucherRefno: reversal.reversalRefno,
         cancelledOn: now.toISOString(),
+        warnings: giveWarnings(reversal.couponNotes),
       };
     }, POST_TX_OPTIONS);
   }
@@ -848,14 +930,26 @@ export class BillLifecycleService {
     reason: string,
     now: Date,
     opts: { action?: 'cancel' | 'void' } = {},
-  ): Promise<{ reversalRefno: string | null; reversalVoucherId: string | null }> {
+  ): Promise<{
+    reversalRefno: string | null;
+    reversalVoucherId: string | null;
+    /** The coupons this bill gave that are used already, and stay. */
+    couponNotes: GiveNote[];
+  }> {
     const action = opts.action ?? 'cancel';
     await this.assertUnwindable(tx, bill, ctx, reason, 'cancel');
     await assertSaleBillNotPulled(tx, bill.sbId); // P19: in a sister company purchase
     const items = await tx.saleBillItem.findMany({
       where: { sbiBillId: bill.sbId, sbiAccYear: bill.sbAccYear, sbiIsDeleted: false },
     });
-    const hasCoupon = await this.coupons.lock(tx, couponKeysOf(bill), [], ctx.businessToday);
+    const given = await this.couponGiving.givenIds(tx, givingKeysOf(bill));
+    const hasCoupon = await this.coupons.lock(
+      tx,
+      couponKeysOf(bill),
+      [],
+      ctx.businessToday,
+      given,
+    );
     // The source orders first, before the unwind's stock writes (lock order:
     // sale_order, then stock — lockSourceOrders).
     await lockBillOrders(tx, [bill], [items]);
@@ -863,8 +957,14 @@ export class BillLifecycleService {
     await lockBillGoods(this.stock, tx, bill, [sourceOf(bill)], items.map(goodsOf), 'cancel');
     const reversal = await this.unwind(tx, bill, items, ctx, reason, now);
     if (hasCoupon) {
-      await this.coupons.reverse(tx, couponKeysOf(bill), await this.couponStamp(tx, bill, ctx), reason);
+      const stamp = await this.couponStamp(tx, bill, ctx);
+      const freed = await this.coupons.reverse(tx, couponKeysOf(bill), stamp, reason);
+      await this.couponGiving.dropFreed(tx, givingKeysOf(bill), freed);
     }
+    const { notes: couponNotes } =
+      given.length > 0
+        ? await this.couponGiving.cancel(tx, givingKeysOf(bill), reason)
+        : { notes: [] };
     const cancelled = await tx.saleBill.update({
       where: { sbId_sbAccYear: { sbId: bill.sbId, sbAccYear: bill.sbAccYear } },
       data: { sbStatus: BILL_STATUS_CANCELLED, sbModifiedOn: now, sbModifiedBy: ctx.actorName },
@@ -915,7 +1015,7 @@ export class BillLifecycleService {
         ? [{ voucherId: bill.sbPostedVoucherId, accYear: bill.sbAccYear }]
         : [],
     });
-    return reversal;
+    return { ...reversal, couponNotes };
   }
 
   private async cancelResponse(
@@ -948,6 +1048,8 @@ export class BillLifecycleService {
 
   async amend(dto: AmendBillDto): Promise<BillPayload> {
     const now = new Date();
+    // Also true for a bill that gave coupons which are stopped since: it may have to take some back.
+    const giving = await this.couponGiving.prepare(givingLookOf(dto), this.mayGive('amend'));
     let posted: PostResult | null = null;
     await this.prisma.$transaction(async (tx) => {
       const bill = await this.bills.lockHeader(tx, {
@@ -990,6 +1092,12 @@ export class BillLifecycleService {
           'baseRevision',
         );
       }
+      // A bill of the phone gives no coupons, here neither.
+      const giveCoupons = giving && !bill.sbClientUuid;
+      if (giveCoupons) {
+        const custId = dto.sbCustId === undefined ? bill.sbCustId : dto.sbCustId;
+        await this.lockCouponCustomer(tx, bill, custId);
+      }
       // Lock 2: a declared document is not ours to edit.
       await assertAmendable(tx, bill.sbDocRegisterId);
       await this.assertUnwindable(tx, bill, ctx, dto.editRemark, 'amend', dto);
@@ -1013,6 +1121,7 @@ export class BillLifecycleService {
         couponKeysOf(bill),
         (dto.sbCoupons ?? []).map((c) => c.lcpCode),
         ctx.businessToday,
+        giveCoupons ? await this.couponGiving.givenIds(tx, givingKeysOf(bill)) : [],
       );
 
       // 0 · the source orders, old and new, locked BEFORE the unwind's stock
@@ -1129,6 +1238,8 @@ export class BillLifecycleService {
         // re-post moves them by new − old (afterStatusChange).
         priorItems,
         heldCarry,
+        giveCoupons,
+        couponsBefore: { custId: bill.sbCustId, paid: amountPaid(bill.sbBillAmt, bill.sbTcsAmt) },
       });
       await this.audit.logEntityChange(
         {
@@ -1154,7 +1265,10 @@ export class BillLifecycleService {
       const p = posted as PostResult;
       this.gst.enqueueAfterPost({ gdrId: p.gdrId, einvoice: p.einvoice, ewaybill: p.ewaybill });
     }
-    return this.bills.getById(dto.sbId, dto.sbCompanyId, dto.sbBranchId, dto.sbAccYear);
+    return this.withCouponNotes(
+      await this.bills.getById(dto.sbId, dto.sbCompanyId, dto.sbBranchId, dto.sbAccYear),
+      posted,
+    );
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -2235,6 +2349,10 @@ export class BillLifecycleService {
       priorItems?: SaleBillItem[];
       /** Amend: what the bill held of each order charge row as it was POSTED. */
       heldCarry?: HeldBefore;
+      /** The company gives coupons by the bill (CouponGiveService.prepare), and this is not a bill of the phone. */
+      giveCoupons?: boolean;
+      /** Amend: the bill as it stood, to judge whether given coupons may be taken back. */
+      couponsBefore?: BillBefore;
     },
   ): Promise<PostResult> {
     const { now } = opts;
@@ -2655,20 +2773,7 @@ export class BillLifecycleService {
     if (applied.length > 0) {
       await this.promo.record(tx, this.promoDoc(snap, refno), applied);
     }
-    // An amend: the use written before is taken back, then the bill's coupons are used anew.
-    if (opts.revisionNo !== undefined) {
-      const stamp = await this.couponStamp(tx, bill, ctx);
-      await this.coupons.reverse(tx, couponKeysOf(bill), stamp, 'Bill amended');
-    }
-    if (snap.couponUses?.length) {
-      const isWalkIn = snap.custId === ctx.settings.defaultCustomerId;
-      await this.coupons.record(tx, couponKeysOf(bill), snap.couponUses, {
-        ...(await this.couponStamp(tx, bill, ctx)),
-        billRefno: refno,
-        custId: isWalkIn ? null : snap.custId,
-        billAmt: snap.billAmt,
-      });
-    }
+    await this.writeCouponUses(tx, bill, { ...snap, refno }, ctx, opts.revisionNo !== undefined);
     await this.assertCarriedSources(tx, bill.sbId, snap, opts.heldCarry);
     await this.takeOrderCharges(tx, snap, ctx.rights.override, opts.heldCarry?.amounts);
 
@@ -2756,6 +2861,12 @@ export class BillLifecycleService {
       tx,
     );
 
+    // 12b · the coupons this bill earns, each number with its customer and days. A note says what
+    //       could not be given; the bill is posted all the same.
+    const couponNotes = opts.giveCoupons
+      ? await this.settleCoupons(tx, bill, { ...snap, refno }, ctx, opts.couponsBefore ?? null)
+      : [];
+
     // 13 · the trial check (notes 47) — LAST, after every write: the party's
     //      bills = its ledger, Cheques In Hand = the register.
     await assertBooksReconcile(tx, {
@@ -2770,6 +2881,7 @@ export class BillLifecycleService {
       gdrId: reg.gdrId,
       einvoice: reg.einvoiceApplicable,
       ewaybill: reg.ewaybillApplicable,
+      couponNotes,
     };
   }
 
@@ -3449,6 +3561,33 @@ export class BillLifecycleService {
     for (const { code, message, params } of r?.warnings ?? []) {
       info(g, code, message, { field: 'sbCoupons', params });
     }
+  }
+
+  /** The coupons the bill uses. An amend takes the uses written before back first, then uses its coupons anew. */
+  private async writeCouponUses(
+    tx: Prisma.TransactionClient,
+    bill: SaleBill,
+    snap: Pick<BillSnapshot, 'refno' | 'custId' | 'billAmt' | 'couponUses'>,
+    ctx: SalesCallContext,
+    isAmend: boolean,
+  ): Promise<void> {
+    const keys = couponKeysOf(bill);
+    let freed: string[] = [];
+    if (isAmend) {
+      const stamp = await this.couponStamp(tx, bill, ctx);
+      freed = await this.coupons.reverse(tx, keys, stamp, 'Bill amended');
+    }
+    if (snap.couponUses?.length) {
+      const isWalkIn = snap.custId === ctx.settings.defaultCustomerId;
+      await this.coupons.record(tx, keys, snap.couponUses, {
+        ...(await this.couponStamp(tx, bill, ctx)),
+        billRefno: snap.refno,
+        custId: isWalkIn ? null : snap.custId,
+        billAmt: snap.billAmt,
+      });
+    }
+    // After the new uses: a coupon the bill keeps is in use again and is left alone.
+    await this.couponGiving.dropFreed(tx, givingKeysOf(bill), freed);
   }
 
   /** Who and where, for a coupon's row in loyalty_coupon_txn. */

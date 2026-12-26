@@ -63,6 +63,7 @@ describe('BillReadService', () => {
   let loyalty: { preview: jest.Mock };
   let service: BillReadService;
   let ofCoupons: jest.Mock;
+  let ofGiven: jest.Mock;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -89,6 +90,7 @@ describe('BillReadService', () => {
     statutory = { limit: jest.fn().mockResolvedValue({ value: 30 }) };
     loyalty = { preview: jest.fn() };
     ofCoupons = jest.fn().mockResolvedValue([]);
+    ofGiven = jest.fn().mockResolvedValue([{ lcpCode: 'PG1' }]);
     service = new BillReadService(
       prisma as unknown as PrismaService,
       salesContext as never,
@@ -99,6 +101,7 @@ describe('BillReadService', () => {
       // Delivery tracking §8.4: the readers behind the bill's delivery block.
       { linesOfBills: jest.fn().mockResolvedValue([]) } as never,
       { ofBill: ofCoupons } as never,
+      { ofBill: ofGiven } as never,
     );
   });
 
@@ -716,6 +719,16 @@ describe('BillReadService', () => {
       sbLoyaltyRedeemed: null,
     } as unknown as SaleBill;
     const payload = { sbId: BILL_ID } as unknown as BillPayload;
+
+    it('tells the coupons a posted bill gave, and asks nothing for a draft', async () => {
+      expect(await service.decorate(bill, payload)).toMatchObject({
+        couponsGiven: [{ lcpCode: 'PG1' }],
+      });
+      expect(ofGiven).toHaveBeenCalledTimes(1);
+      const draft = { ...bill, sbStatus: 'DRAFT' };
+      expect(await service.decorate(draft, payload)).toMatchObject({ couponsGiven: [] });
+      expect(ofGiven).toHaveBeenCalledTimes(1);
+    });
 
     beforeEach(() => {
       prisma.$queryRaw = routedRaw([

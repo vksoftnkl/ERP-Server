@@ -1017,6 +1017,18 @@ describe('CouponService', () => {
       });
     });
 
+    it('locks the numbers by id before it reads them, as a bill does', async () => {
+      numbers = [numberRow(1001), numberRow(1002)];
+      await block();
+      const locks = tx.$queryRaw.mock.calls.findIndex((c) =>
+        /lcp_serial_no BETWEEN[\s\S]*ORDER BY lcp_id FOR UPDATE/.test(c[0].join('?')),
+      );
+      expect(locks).toBeGreaterThan(0);
+      expect(tx.$queryRaw.mock.invocationCallOrder[locks]).toBeLessThan(
+        tx.loyaltyCoupon.findMany.mock.invocationCallOrder[0],
+      );
+    });
+
     it('blocks the number in every branch that holds it', async () => {
       numbers = [
         numberRow(1001),

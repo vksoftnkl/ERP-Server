@@ -310,17 +310,20 @@ export class CouponUseService {
     );
   }
 
-  /** Takes back every use this bill still has: cancel, void, and the old side of an amend. The bill holds `lock`. */
+  /**
+   * Takes back every use this bill still has: cancel, void, and the old side of an amend. The bill holds `lock`. Answers
+   * the numbers it freed (lcp_id), for CouponGiveService.dropFreed.
+   */
   async reverse(
     tx: Prisma.TransactionClient,
     bill: CouponBillKeys & { billId: string },
     stamp: Omit<CouponUseStamp, 'billAmt' | 'custId'>,
     reason: string,
-  ): Promise<number> {
+  ): Promise<string[]> {
     const uses = await this.reader.usesOf(tx, bill, stamp.day);
-    if (uses.length === 0) return 0;
+    if (uses.length === 0) return [];
     const last = await this.reader.lastRowNos(tx, bill, stamp.day);
-    return this.writer.writeCouponTxnRows(
+    await this.writer.writeCouponTxnRows(
       tx,
       uses.map((u) => ({
         ...this.rowBase(bill, stamp),
@@ -336,6 +339,7 @@ export class CouponUseService {
         reversalReason: reason.slice(0, 250),
       })),
     );
+    return uses.map((u) => u.lcpId);
   }
 
   /** The coupons a posted bill uses. */

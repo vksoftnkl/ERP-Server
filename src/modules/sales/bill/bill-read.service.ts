@@ -1,11 +1,13 @@
 import { DELIVERY_SETTING_KEYS, DEFAULT_OLD_DAYS } from '../delivery/core/delivery.constants';
 import { businessTodayFor } from '../../txn-date/business-day';
 import { DeliveryPendingService } from '../delivery/core/delivery-pending.service';
+import { givingKeysOf } from './bill-coupons';
 import { billDeliveryRead, oldPendingDeliveries } from './bill-delivery-read';
 import { Injectable } from '@nestjs/common';
 import { Prisma, SaleBill } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { throwSalesNotFound } from 'src/common/utils/module-service.utils';
+import { CouponGiveService } from '../coupon/coupon-give.service';
 import { CouponUseService } from '../coupon/coupon-use.service';
 import { LoyaltyLedgerService } from '../posting/loyalty-ledger.service';
 import { SalesContextService } from '../posting/sales-context.service';
@@ -58,6 +60,7 @@ export class BillReadService {
     // Delivery tracking §8.4 items 5 / 6.
     private readonly deliveryPending: DeliveryPendingService,
     private readonly coupons: CouponUseService,
+    private readonly couponGiving: CouponGiveService,
   ) {}
 
   /** §2.7 — add `posting`, `locks`, `rights`, `sources`, `tempCredits`, `transport`. */
@@ -78,6 +81,7 @@ export class BillReadService {
       voucherType,
       delivery,
       sbCoupons,
+      couponsGiven,
     ] = await Promise.all([
         this.lockCounts(c, bill),
         this.salesContext.rights(SALES_MENU_ID.SALE_BILL, c),
@@ -99,6 +103,10 @@ export class BillReadService {
         // Delivery tracking §8.4 item 5.
         billDeliveryRead(c as Prisma.TransactionClient, this.deliveryPending, bill),
         this.couponsOf(c as Prisma.TransactionClient, bill, payload),
+        // Nothing is given before the post.
+        bill.sbStatus === 'DRAFT'
+          ? []
+          : this.couponGiving.ofBill(c as Prisma.TransactionClient, givingKeysOf(bill)),
       ]);
     const { posting, locks } = await this.docBlocks.build(
       {
@@ -120,6 +128,7 @@ export class BillReadService {
     return {
       ...payload,
       sbCoupons,
+      couponsGiven,
       items: payload.items?.map((item) => {
         const batch =
           item.sbiBatchNo && batches.get(batchDetailKey(item.sbiItemId, item.sbiBatchNo));

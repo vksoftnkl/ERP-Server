@@ -123,6 +123,8 @@ export interface CouponNumber {
   validUpto: string | null;
   kind: CouponKind;
   usedOn: { day: string; bill: string } | null;
+  /** The bill being saved gave this number itself. */
+  givenHere: boolean;
   uses: { total: number; amount: Decimal; byCust: number; byCustToday: number };
   /** This posted bill already uses the number (an amend), since `day`. */
   own: { amount: Decimal; custId: string | null; day: string } | null;
@@ -229,6 +231,7 @@ export const COUPON_REASONS = {
     say('USED', `Already used on ${dmy(day)}, bill ${bill}.`, { date: dmy(day), bill }),
   blocked: () => say('BLOCKED', 'This coupon is blocked.'),
   cancelled: () => say('BLOCKED', 'This coupon is cancelled.', {}, { status: 'CANCELLED' }),
+  givenHere: () => say('OWN_BILL', 'This bill gave this coupon. Use it on another bill.'),
   notStarted: (day: string) =>
     say('NOT_STARTED', `This coupon works from ${dmy(day)}.`, { date: dmy(day) }),
   ended: (day: string) => say('ENDED', `This coupon ended on ${dmy(day)}.`, { date: dmy(day) }),
@@ -503,6 +506,7 @@ function numberReason(n: CouponNumber, bill: CouponBill): CouponReason | null {
   if (n.usedOn) return COUPON_REASONS.used(n.usedOn.day, n.usedOn.bill);
   if (n.status === 'BLOCKED') return COUPON_REASONS.blocked();
   if (n.status === 'CANCELLED') return COUPON_REASONS.cancelled();
+  if (n.givenHere) return COUPON_REASONS.givenHere();
   if (from && bill.day < from) return COUPON_REASONS.notStarted(from);
   if (upto && bill.day > upto) return COUPON_REASONS.ended(upto);
   if (n.status === 'EXPIRED') return COUPON_REASONS.ended(upto ?? bill.day);
@@ -644,7 +648,8 @@ function judgeOne(
   const s = k.scheme;
   const own = n.own !== null;
 
-  const unusable = own ? null : numberReason(n, bill);
+  const ownReason = n.givenHere ? COUPON_REASONS.givenHere() : null;
+  const unusable = own ? ownReason : numberReason(n, bill);
   if (unusable) return no(unusable);
 
   const counted = bill.lines.filter((l) => fitOf(k, l) === 'YES');

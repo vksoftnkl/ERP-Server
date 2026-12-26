@@ -72,7 +72,8 @@ import {
   num,
 } from '../posting/sales-doc.utils';
 import type { SalesSettings } from '../posting/sales.settings';
-import { SaleReturnBillReader } from './sale-return-bill-reader';
+import { CouponGiveService, type GivingBillKeys } from '../coupon/coupon-give.service';
+import { type BillHeaderFacts, SaleReturnBillReader } from './sale-return-bill-reader';
 import { D, ZERO, n, r6, returnCostRate, signed, type Dec } from './sale-return-money';
 import { allocateSaleReturnNumber } from './sale-return-numbering';
 import { DeliveryPendingService } from '../delivery/core/delivery-pending.service';
@@ -290,6 +291,13 @@ function calcOf(
     : undefined;
 }
 
+const givingBillOf = (bill: BillHeaderFacts): GivingBillKeys => ({
+  billId: bill.sbId,
+  companyId: bill.companyId,
+  branchId: bill.branchId,
+  accYear: bill.accYear,
+});
+
 @Injectable()
 export class SaleReturnService {
   private readonly store: SalesDocStore;
@@ -317,6 +325,7 @@ export class SaleReturnService {
     // Delivery tracking (§8.4 item 9): pending of the bill lines, and the bill's computed status.
     private readonly deliveryPending: DeliveryPendingService,
     private readonly deliveryStatus: DeliveryStatusService,
+    private readonly couponGiving: CouponGiveService,
   ) {
     this.store = new SalesDocStore(SR_SPEC, audit, charges, tenders, transportBand);
     this.chargeDetail = charges;
@@ -1346,6 +1355,9 @@ export class SaleReturnService {
     let row = row0;
     const mode = ((row.srSettleMode as string | null) ?? 'ADJUST').toUpperCase();
     const { items, money, ms } = await this.lockAndWorkOut(tx, row, ctx);
+    if (money.bill) {
+      await this.couponGiving.lockGiven(tx, givingBillOf(money.bill));
+    }
     // Goods next, before any balance or voucher serial (an amend holds them already).
     await this.lockGoods(tx, row, items.map((i) => i.sriItemId as string), 'post');
     const g = createGuardContext({
@@ -2402,6 +2414,8 @@ export class SaleReturnService {
     // 7 · the bill's return fields (D62 / D76), from every posted return.
     if (money.bill) {
       await this.refreshBillReturnFields(tx, money.bill, ctx.actorName, now);
+      // The unused coupons the bill gave go back with its last goods. Cancelling this return does not bring them back.
+      await this.couponGiving.returned(tx, givingBillOf(money.bill));
     }
     await this.store.trail(
       tx,
@@ -2700,6 +2714,14 @@ export class SaleReturnService {
       await this.assertUnwindable(tx, row, dto.editRemark, 'amend');
       // Notes 89 — the return as /get answered it before the amend.
       const before = await this.documentOf(tx, keys);
+      // Its bill's coupon numbers before the goods, the order the bill itself takes.
+      if (row.srBillId && row.srBillAccYear) {
+        await this.couponGiving.lockGiven(tx, {
+          billId: row.srBillId as string,
+          companyId: row.srCompanyId as string,
+          accYear: (row.srBillAccYear as string).trim(),
+        });
+      }
       // The goods of the old and the new lines in one call, before the unwind.
       await this.lockGoods(tx, row, (dto.items ?? []).map((i) => i.sriItemId), 'post');
       await this.unwind(

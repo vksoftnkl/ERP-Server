@@ -1,3 +1,6 @@
+import type { SaleBill } from '@prisma/client';
+import type { GiveNote } from '../coupon/coupon-give.rule';
+import type { GivingBillKeys, GivingLook } from '../coupon/coupon-give.service';
 import type { CouponBillInput } from '../coupon/coupon-use.service';
 import {
   type BillSnapshot,
@@ -7,6 +10,35 @@ import {
   setOffAmtOf,
   settledByTenders,
 } from './bill-snapshot';
+import type { SalesWarning } from '../posting/types/posting.types';
+
+export const givingKeysOf = (
+  bill: Pick<SaleBill, 'sbId' | 'sbCompanyId' | 'sbBranchId' | 'sbAccYear'>,
+): GivingBillKeys => ({
+  billId: bill.sbId,
+  companyId: bill.sbCompanyId,
+  branchId: bill.sbBranchId,
+  accYear: bill.sbAccYear,
+});
+
+/** The same before the bill is read: /post sends no date, a first save no id. */
+export const givingLookOf = (dto: {
+  sbId?: string;
+  sbCompanyId: string;
+  sbBranchId: string;
+  sbAccYear: string;
+  sbBillDate?: string;
+}): GivingLook => ({
+  billId: dto.sbId ?? null,
+  companyId: dto.sbCompanyId,
+  branchId: dto.sbBranchId,
+  accYear: dto.sbAccYear,
+  billDate: dto.sbBillDate ?? null,
+});
+
+/** What the cashier is told about the coupons of a saved bill, in the shape of the warnings of /validate. */
+export const giveWarnings = (notes: GiveNote[]): SalesWarning[] =>
+  notes.map((n) => ({ ...n, level: 'INFO', field: 'couponsGiven', overridable: false }));
 
 /** The net quantity of a line, by the rule of the Sales Bill screen: cases, and the quantity with its length. */
 function billedQty(i: BillSnapshotItem): number {

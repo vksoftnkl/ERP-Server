@@ -326,6 +326,12 @@ export class CouponService {
     this.assertRange(dto);
     return this.prisma.$transaction(async (tx) => {
       const c = await this.lock(tx, dto.lcb_id);
+      // By id, the order in which a bill locks its numbers: the two wait for each other and never in a ring.
+      await tx.$queryRaw`
+        SELECT lcp_id FROM sales.loyalty_coupon
+         WHERE lcp_lcb_id = ${dto.lcb_id}::uuid AND lcp_is_deleted = false
+           AND lcp_serial_no BETWEEN ${dto.from_no}::int AND ${dto.to_no}::int
+         ORDER BY lcp_id FOR UPDATE`;
       const before = await this.totals(tx, c.lcbId);
       const rows = await this.rowsOf(tx, dto);
       this.assertAll(rows, ['MADE', 'ISSUED'], CouponErrorCode.NUMBERS_NOT_BLOCKABLE);

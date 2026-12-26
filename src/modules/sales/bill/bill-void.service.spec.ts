@@ -179,7 +179,11 @@ describe('BillVoidService', () => {
     lifecycle = {
       cancelIn: jest
         .fn()
-        .mockResolvedValue({ reversalRefno: 'REV/0003', reversalVoucherId: REVERSAL_ID }),
+        .mockResolvedValue({
+          reversalRefno: 'REV/0003',
+          reversalVoucherId: REVERSAL_ID,
+          couponNotes: [{ code: 'SALES_COUPON_GIVEN_USED', message: 'used' }],
+        }),
     };
     salesContext = {
       resolve: jest.fn(async () => ({
@@ -282,6 +286,7 @@ describe('BillVoidService', () => {
         sbId: BILL_ID,
         sbStatus: 'CANCELLED',
         reversalVoucherRefno: 'REV/0003',
+        warnings: [{ code: 'SALES_COUPON_GIVEN_USED', level: 'INFO' }],
         void: { tvdId: VOID_ID, reasonCode: 'WRONG_ITEM', cashier: 'ravi', amount: 1180 },
       });
     });
@@ -539,7 +544,11 @@ describe('BillVoidService', () => {
         ['FROM public.txn_status_log', [{ on: null }]],
         ['FROM accounts.acc_tender_detail', [{ cash: null }]],
       ]);
-      lifecycle.cancelIn.mockResolvedValue({ reversalRefno: null, reversalVoucherId: null });
+      lifecycle.cancelIn.mockResolvedValue({
+        reversalRefno: null,
+        reversalVoucherId: null,
+        couponNotes: [],
+      });
 
       await service.void(dto());
 

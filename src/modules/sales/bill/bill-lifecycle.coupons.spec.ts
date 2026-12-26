@@ -55,11 +55,18 @@ describe('coupons — cancel and void', () => {
     const calls: string[] = [];
     const svc = service({
       assertUnwindable: jest.fn(),
+      couponGiving: {
+        givenIds: jest.fn(async () => []),
+        dropFreed: jest.fn(async (_t: unknown, _b: unknown, ids: string[]) => {
+          calls.push(`drop ${ids.join()}`);
+          throw new Error('stop here');
+        }),
+      },
       coupons: {
         lock: jest.fn(async () => (calls.push('lock'), hasCoupon)),
         reverse: jest.fn(async (_t: unknown, _b: unknown, _s: unknown, why: string) => {
           calls.push(`free: ${why}`);
-          throw new Error('stop here');
+          return ['n1'];
         }),
       },
       stock: {
@@ -78,7 +85,7 @@ describe('coupons — cancel and void', () => {
   };
 
   it('locks first and frees the coupon after the unwind', async () => {
-    expect(await run(true)).toEqual(['lock', 'goods', 'unwind', 'free: Wrong bill']);
+    expect(await run(true)).toEqual(['lock', 'goods', 'unwind', 'free: Wrong bill', 'drop n1']);
   });
 
   it('a bill without a coupon frees nothing', async () => {
@@ -180,6 +187,37 @@ describe('coupons — the guard', () => {
   it('refuses a coupon part that no coupon explains', async () => {
     const { g } = await run(snap({ coupons: [], items: [{ couponAmt: 5, billSchAmt: 5 }] }), {});
     expect(g.refusals.map((r) => r.code)).toEqual(['SALES_COUPON_CHANGED']);
+  });
+});
+
+describe('coupons — the uses of a post and an amend', () => {
+  const run = async (isAmend: boolean) => {
+    const calls: string[] = [];
+    const svc = service({
+      stock: { registeredDevice: jest.fn(async () => null) },
+      coupons: {
+        reverse: jest.fn(async () => (calls.push('back'), ['n1'])),
+        record: jest.fn(async (_t: unknown, _b: unknown, _u: unknown, s: { custId: string }) =>
+          calls.push(`use ${s.custId}`),
+        ),
+      },
+      couponGiving: {
+        dropFreed: jest.fn(async (_t: unknown, _b: unknown, ids: string[]) =>
+          calls.push(`drop ${ids.join()}`),
+        ),
+      },
+    });
+    const snap = { refno: 'D3/1', custId: 'ravi', billAmt: 100, couponUses: [{ lcpId: 'n1' }] };
+    await svc.writeCouponUses({}, { ...KEYS, sbId: 'b' }, snap, CTX, isAmend);
+    return calls;
+  };
+
+  it('an amend judges a freed coupon only after the new uses are written', async () => {
+    expect(await run(true)).toEqual(['back', 'use ravi', 'drop n1']);
+  });
+
+  it('a post takes nothing back', async () => {
+    expect(await run(false)).toEqual(['use ravi', 'drop ']);
   });
 });
 

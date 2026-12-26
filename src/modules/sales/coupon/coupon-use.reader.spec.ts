@@ -67,6 +67,32 @@ describe('CouponUseReader', () => {
     expect(run.map((r) => r.values)).toEqual([[['box']]]);
   });
 
+  it('knows the numbers this bill gave, and does not offer them to its customer', async () => {
+    const at = {
+      companyId: COMPANY,
+      branchId: 'br',
+      accYear: '2026-2027',
+      billId: 'bill-1',
+      custId: 'ravi',
+      day: '2027-01-12',
+      priceLevel: 1,
+    };
+    const { db, run } = client();
+    const reader = new CouponUseReader();
+    await reader.numbers(db, at, ['n1']);
+    await reader.customerCoupons(db, at);
+    expect(run[0].sql).toContain(
+      `COALESCE(n.lcp_src_doc_type = 'SALE_BILL' AND n.lcp_src_doc_id = ?::uuid, false) AS "givenHere"`,
+    );
+    expect(run[0].values).toContain('bill-1');
+    const offered = run[run.length - 1];
+    // a hand-given number has no source bill, and a new bill has no id yet: it must stay on the list
+    expect(offered.sql).toContain(
+      `NOT COALESCE(n.lcp_src_doc_type = 'SALE_BILL' AND n.lcp_src_doc_id = ?::uuid, false)`,
+    );
+    expect(offered.values).toContain('bill-1');
+  });
+
   it('locks nothing for a bill without coupons', async () => {
     const { db, run } = client();
     await new CouponUseReader().lock(db, COMPANY, []);

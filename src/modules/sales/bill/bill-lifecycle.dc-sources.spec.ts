@@ -211,7 +211,7 @@ describe('Sales Bill guardSources — challans (N1)', () => {
     } as unknown as Prisma.TransactionClient;
     const unwind = jest.fn().mockRejectedValue(new Error('stop here'));
     const svc = Object.create(BillLifecycleService.prototype) as Record<string, unknown>;
-    Object.assign(svc, { stock: { lockGoods: jest.fn() }, coupons: { lock: jest.fn(async () => false) }, assertUnwindable: jest.fn(), unwind });
+    Object.assign(svc, { stock: { lockGoods: jest.fn() }, coupons: { lock: jest.fn(async () => false) }, couponGiving: { givenIds: jest.fn(async () => []), prepare: jest.fn(async () => false) }, assertUnwindable: jest.fn(), unwind });
 
     await expect(
       (svc as unknown as { cancelIn: (...a: unknown[]) => Promise<unknown> }).cancelIn(
@@ -253,7 +253,7 @@ describe('Sales Bill guardSources — challans (N1)', () => {
     const unwind = jest.fn().mockRejectedValue(new Error('stop here'));
     const svc = Object.create(BillLifecycleService.prototype) as Record<string, unknown>;
     Object.assign(svc, {
-      coupons: { lock: jest.fn(async () => false) },
+      coupons: { lock: jest.fn(async () => false) }, couponGiving: { givenIds: jest.fn(async () => []), prepare: jest.fn(async () => false) },
       prisma: { $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)) },
       bills: {
         lockHeader: jest.fn().mockResolvedValue({

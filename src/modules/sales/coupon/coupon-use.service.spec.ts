@@ -75,6 +75,7 @@ const number = (over: Partial<CouponNumber> = {}): CouponNumber => ({
   validUpto: null,
   kind: kind(),
   usedOn: null,
+  givenHere: false,
   uses: { total: 0, amount: d(0), byCust: 0, byCustToday: 0 },
   own: null,
   ...over,
@@ -418,7 +419,7 @@ describe('record and reverse', () => {
 
   it('takes a use back with a linked minus row', async () => {
     const { service, written, calls } = setup({ uses: [useRow()] });
-    await service.reverse(TX, bill, stamp, 'Bill cancelled');
+    expect(await service.reverse(TX, bill, stamp, 'Bill cancelled')).toEqual(['lcp-1']);
     expect(calls).toEqual(['write']);
     expect(written[0]).toMatchObject({
       reversalOfId: 'lct-1',
@@ -432,7 +433,7 @@ describe('record and reverse', () => {
 
   it('writes nothing for a bill without coupons', async () => {
     const { service, written } = setup();
-    expect(await service.reverse(TX, bill, stamp, 'x')).toBe(0);
+    expect(await service.reverse(TX, bill, stamp, 'x')).toEqual([]);
     expect(await service.record(TX, bill, [], stamp)).toBe(0);
     expect(written).toEqual([]);
   });

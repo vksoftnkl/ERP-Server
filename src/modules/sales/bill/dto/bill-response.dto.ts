@@ -1,3 +1,5 @@
+import type { CouponGiven } from '../../coupon/coupon-give.service';
+import type { SalesWarning } from '../../posting/types/posting.types';
 import { SaveBillCouponDto } from './save-bill-coupon.dto';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 // A bill's applied charges are plain txn_charge_detail rows (cdDocType =
@@ -617,6 +619,16 @@ export class BillPayloadDto {
   tenders!: TenderDetailPayloadDto[];
   @ApiProperty({ type: SaveBillCouponDto, isArray: true })
   sbCoupons!: SaveBillCouponDto[];
+  @ApiPropertyOptional({
+    description:
+      'The coupons this bill gave: [{ lcpId, lcpCode, lcbName, gives, validFrom, validUpto }]',
+  })
+  couponsGiven?: CouponGiven[];
+  @ApiPropertyOptional({
+    description:
+      'After post, create with post and amend: coupons that could not be given, each with `user`. Never a refusal.',
+  })
+  warnings?: SalesWarning[];
 }
 export class BillCancelledLineDto {
   @ApiProperty({ format: 'uuid' })

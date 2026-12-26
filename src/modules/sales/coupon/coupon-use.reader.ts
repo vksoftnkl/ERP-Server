@@ -78,6 +78,7 @@ interface NumberRow {
   validFrom: string | null;
   validUpto: string | null;
   lastUsedOn: string | null;
+  givenHere: boolean;
   lcbId: string;
 }
 
@@ -244,6 +245,7 @@ export class CouponUseReader {
              to_char(n.lcp_valid_from, 'YYYY-MM-DD') AS "validFrom",
              to_char(n.lcp_valid_upto, 'YYYY-MM-DD') AS "validUpto",
              to_char(COALESCE(n.lcp_last_used_on, n.lcp_redeemed_on), 'YYYY-MM-DD') AS "lastUsedOn",
+             COALESCE(n.lcp_src_doc_type = 'SALE_BILL' AND n.lcp_src_doc_id = ${at.billId}::uuid, false) AS "givenHere",
              n.lcp_lcb_id AS "lcbId"
         FROM sales.loyalty_coupon n
         -- LEFT: a coupon may be given to nobody by name.
@@ -282,7 +284,7 @@ export class CouponUseReader {
     return found;
   }
 
-  /** The customer's given coupons that work today, the one that ends first on top. */
+  /** The customer's given coupons that work today on this bill, the one that ends first on top. */
   async customerCoupons(
     client: CouponClient,
     at: CouponReadAt,
@@ -296,6 +298,7 @@ export class CouponUseReader {
         JOIN sales.promotion_scheme s ON s.prm_coupon_batch_id = b.lcb_id AND s.prm_is_deleted = false
        WHERE n.lcp_comp_id = ${at.companyId}::uuid
          AND n.lcp_cust_id = ${at.custId}::uuid
+         AND NOT COALESCE(n.lcp_src_doc_type = 'SALE_BILL' AND n.lcp_src_doc_id = ${at.billId}::uuid, false) -- a bill cannot use what it gave
          AND n.lcp_status = 'ISSUED'
          AND n.lcp_is_deleted = false
          AND b.lcb_value_type = 'SCHEME'

@@ -7,6 +7,7 @@ import { SaleReturnController } from './sale-return.controller';
 import { SaleReturnExceptionFilter } from './sale-return-exception.filter';
 import { SaleReturnService } from './sale-return.service';
 import { TillModule } from '../../till/till.module';
+import { CouponModule } from '../coupon/coupon.module';
 import { DeliveryCoreModule } from '../delivery/core/delivery-core.module';
 
 @Module({
@@ -19,6 +20,8 @@ import { DeliveryCoreModule } from '../delivery/core/delivery-core.module';
     SalesPostingModule,
     TillModule,
     DeliveryCoreModule,
+    // The coupons its bill gave go back with a full return.
+    CouponModule,
   ],
   controllers: [SaleReturnController],
   providers: [SaleReturnService, SaleReturnExceptionFilter],

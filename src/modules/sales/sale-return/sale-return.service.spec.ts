@@ -287,6 +287,7 @@ describe('SaleReturnService', () => {
   let deliveryStatus: { recompute: jest.Mock };
   let audit: { logDocumentRevision: jest.Mock };
   let service: SaleReturnService;
+  let giving: { lockGiven: jest.Mock; returned: jest.Mock };
   let row: Record<string, unknown>;
   let items: Record<string, unknown>[];
   let tenders: ReturnType<typeof tender>[];
@@ -772,6 +773,7 @@ describe('SaleReturnService', () => {
       })),
     };
 
+    giving = { lockGiven: jest.fn(async () => true), returned: jest.fn(async () => 1) };
     service = new SaleReturnService(
       tx as unknown as PrismaService,
       salesContext as never,
@@ -791,6 +793,7 @@ describe('SaleReturnService', () => {
       approvals as never,
       deliveryPending as never,
       deliveryStatus as never,
+      giving as never,
     );
     // The document store is built inside the constructor; swap in the mock.
     (service as unknown as { store: unknown }).store = store;
@@ -4375,6 +4378,48 @@ describe('SaleReturnService', () => {
         expect(stock.lockGoods.mock.invocationCallOrder[0]).toBeLessThan(
           legs.reverseLegs.mock.invocationCallOrder[0],
         );
+      });
+
+      it('post and amend hold the coupons the bill gave after the bill, before the goods', async () => {
+        const first = (m: jest.Mock) => m.mock.invocationCallOrder[0];
+        await service.post({ ...KEYS } as never);
+        expect(giving.lockGiven.mock.calls[0][1]).toMatchObject({
+          billId: BILL_ID,
+          accYear: ACC_YEAR,
+        });
+        expect(first(rd.lockBillCharges)).toBeLessThan(first(giving.lockGiven));
+        expect(first(giving.lockGiven)).toBeLessThan(first(stock.lockGoods));
+
+        giving.lockGiven.mockClear();
+        stock.lockGoods.mockClear();
+        row = srRow({ srStatus: 'POSTED', srPostedVoucherId: VOUCHER_ID });
+        await service.amend({
+          ...KEYS,
+          srCustId: CUST_ID,
+          baseRevision: 1,
+          editRemark: 'Wrong qty',
+          overrides: [],
+        } as never);
+        expect(first(giving.lockGiven)).toBeLessThan(first(stock.lockGoods));
+      });
+
+      it('asks for the unused coupons back once the lines say what is back; a cancel does not', async () => {
+        await service.post({ ...KEYS } as never);
+        expect(giving.returned).toHaveBeenCalledTimes(1);
+        expect(giving.returned.mock.calls[0].slice(1)).toEqual([
+          expect.objectContaining({ billId: BILL_ID }),
+        ]);
+        const wrote = tx.$executeRaw.mock.calls.findIndex((c: unknown[]) =>
+          (c[0] as string[]).join('?').includes('sb_return_status ='),
+        );
+        expect(wrote).toBeGreaterThan(-1);
+        expect(tx.$executeRaw.mock.invocationCallOrder[wrote]).toBeLessThan(
+          giving.returned.mock.invocationCallOrder[0],
+        );
+
+        row = srRow({ srStatus: 'POSTED', srPostedVoucherId: VOUCHER_ID });
+        await service.cancel({ ...KEYS, reason: 'Wrong' } as never);
+        expect(giving.returned).toHaveBeenCalledTimes(1);
       });
 
       it('locks nothing of a bill for a return with none', async () => {
