@@ -31,6 +31,7 @@ model ItemBrandMaster {
 
   promotionSchemeItems PromotionSchemeItem[] @relation("PromotionItemBrand")
   loyaltySchemeItems   LoyaltySchemeItem[]   @relation("LoyaltyItemBrand")
+  salesmanCommRows     SalesmanCommSchemeItem[] @relation("SalesmanCommItemBrand")
 
   @@map("item_brand_master")
    @@schema("inventory")

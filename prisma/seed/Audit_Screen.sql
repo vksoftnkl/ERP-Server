@@ -1237,6 +1237,13 @@ INSERT INTO audit.audit_screen
 VALUES (174, 'Coupons', 'master', 'SALES', true, NULL, NULL)
 ON CONFLICT (screen_id) DO NOTHING;
 
+-- Salesman Commission Scheme (menu 332, 20261226180000_salesman_comm_scheme). By name as well, like 172.
+INSERT INTO audit.audit_screen
+    (screen_id, screen_name, screen_type, screen_module, screen_status, screen_created_by, screen_audit_sql)
+SELECT 175, 'Salesman Commission Scheme', 'master', 'SALES', true, NULL, NULL
+ WHERE NOT EXISTS (SELECT 1 FROM audit.audit_screen s WHERE lower(s.screen_name) = 'salesman commission scheme')
+ON CONFLICT (screen_id) DO NOTHING;
+
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from
 -- the UI does not collide with one of them.
 SELECT setval(

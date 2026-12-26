@@ -97,6 +97,8 @@ model EmployeeMaster {
   // WHERE emp_code IS NOT NULL AND emp_code <> '' AND emp_is_deleted = false (20261120100000).
   // ── Loyalty points engine (20260921140000) ─────────────────────────────
   loyaltyGiftRedeems    LoyaltyGiftRedeem[]       @relation("LoyaltyGiftRedeemEmployee")
+  // ── Salesman Commission (20261226180000) ───────────────────────────────
+  salesmanCommSchemes   SalesmanCommSchemeEmp[]   @relation("SalesmanCommSchemeEmployee")
 
   // ── Sales documents (20260921200000) ────────────────────────────────────
   // The delivery crew. These sit on the DOCUMENT rather than in a shared

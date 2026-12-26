@@ -54,6 +54,7 @@ export const AUDIT_SCREEN_MENUS: ReadonlyMap<string, readonly number[]> = new Ma
       ['Sale Loading Charges', [177]],
       ['Promotion Loyalty Points', [67]],
       ['Promotion Scheme', [247]],
+      ['Salesman Commission Scheme', [332]],
       ['Till Masters', [275, 280, 281, 282]],
       // ── Purchase masters ──
       ['Supplier Master', [22]],

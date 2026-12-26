@@ -25,6 +25,7 @@
 -- 101: Price List (menu 317) WhatsApp send popup recipients (migration 20261214160000_price_list_report).
 -- 108: Sales Bill (menu 12) charge rows, tblCharges (migration 20261221100000_sales_bill_r3_charges).
 -- 109: Meat Day Report (menu 327) day and shift lines (migration 20261226160000_meat_shop_step8_meat_day_report).
+-- 110-113: Salesman Commission Schemes (menu 332) entry tables (migration 20261226180000_salesman_comm_scheme).
 -- 2026-12-03: 51-55, 60, 61, 63, 64 (registered through the API) are carried now, so a new
 -- database gets every item grid the client asks for.
 --
@@ -148,6 +149,10 @@ VALUES
     ,(101, 'PRICE LIST - WHATSAPP SEND'         , true , 'Desktop', true , false, 'system')
     ,(108, 'SALE BILL - CHARGES'               , true , 'Desktop', true , false, 'system')
     ,(109, 'MEAT DAY REPORT'                   , false, 'Desktop', true , false, 'system')
+    ,(110, 'SALESMAN COMMISSION SCHEME - SALESMEN', true , 'Desktop', true , false, 'system')
+    ,(111, 'SALESMAN COMMISSION SCHEME - ROWS', true , 'Desktop', true , false, 'system')
+    ,(112, 'SALESMAN COMMISSION SCHEME - GROUPS', true , 'Desktop', true , false, 'system')
+    ,(113, 'SALESMAN COMMISSION SCHEME - GROUP ROWS', true , 'Desktop', true , false, 'system')
 ON CONFLICT (ui_tbl_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

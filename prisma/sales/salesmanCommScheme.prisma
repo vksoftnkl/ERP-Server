@@ -1,0 +1,122 @@
+/// sales.salesman_comm_scheme and its three child tables: what a salesman earns in a month
+/// (menu 332, plan-salesman-commission-2026-12-26.md section 5.1). MASTER, written at head office.
+///
+/// DB-only, made by 20261226180000_salesman_comm_scheme and not expressible here: the CHECKs (ck_csc_*, ck_csg_*, ck_csi_*),
+/// ix_csc_company_dates, ix_csi_item / _brand / _section / _item_group / _item_unit, the pending indexes and the sync triggers.
+/// Nothing is UNIQUE: name taken, same salesman twice, overlapping slabs and clashing schemes are server checks.
+model SalesmanCommScheme {
+  cscId            String    @id(map: "pk_salesman_comm_scheme") @default(dbgenerated("uuidv7()")) @db.Uuid @map("csc_id")
+  cscCompanyId     String    @db.Uuid                                       @map("csc_company_id")
+  cscTenantId      String?   @db.Uuid                                       @map("csc_tenant_id")
+  cscName          String    @db.VarChar(100)                               @map("csc_name")
+  cscFrom          DateTime  @db.Date                                       @map("csc_from")
+  cscTo            DateTime  @db.Date                                       @map("csc_to")
+  /// ITEM | BRAND | GROUP | SECTION | ALL
+  cscBasedOn       String    @db.VarChar(10)                                @map("csc_based_on")
+  /// Never with ALL.
+  cscIsManualGroup Boolean   @default(false)                                @map("csc_is_manual_group")
+  cscIsActive      Boolean   @default(true)                                 @map("csc_is_active")
+  cscIsDeleted     Boolean   @default(false)                                @map("csc_is_deleted")
+  cscSyncDate      DateTime? @db.Timestamptz(6)                             @map("csc_sync_date")
+  cscCreatedOn     DateTime  @default(now()) @db.Timestamptz(6)             @map("csc_created_on")
+  cscCreatedBy     String    @db.VarChar(50)                                @map("csc_created_by")
+  cscModifiedOn    DateTime? @db.Timestamptz(6)                             @map("csc_modified_on")
+  cscModifiedBy    String?   @db.VarChar(50)                                @map("csc_modified_by")
+
+  company          Company   @relation("SalesmanCommSchemeCompany", fields: [cscCompanyId], references: [compId], onUpdate: Cascade, onDelete: Restrict, map: "fk_csc_company")
+  salesmen         SalesmanCommSchemeEmp[]   @relation("SalesmanCommSchemeEmps")
+  groups           SalesmanCommSchemeGroup[] @relation("SalesmanCommSchemeGroups")
+  items            SalesmanCommSchemeItem[]  @relation("SalesmanCommSchemeItems")
+
+  @@map("salesman_comm_scheme")
+  @@schema("sales")
+}
+
+model SalesmanCommSchemeEmp {
+  cseId         String    @id(map: "pk_salesman_comm_scheme_emp") @default(dbgenerated("uuidv7()")) @db.Uuid @map("cse_id")
+  cseSchemeId   String    @db.Uuid                                       @map("cse_scheme_id")
+  cseSlno       Int                                                      @map("cse_slno")
+  cseEmpId      String    @db.Uuid                                       @map("cse_emp_id")
+  cseIsActive   Boolean   @default(true)                                 @map("cse_is_active")
+  cseIsDeleted  Boolean   @default(false)                                @map("cse_is_deleted")
+  cseSyncDate   DateTime? @db.Timestamptz(6)                             @map("cse_sync_date")
+  cseCreatedOn  DateTime  @default(now()) @db.Timestamptz(6)             @map("cse_created_on")
+  cseCreatedBy  String    @db.VarChar(50)                                @map("cse_created_by")
+  cseModifiedOn DateTime? @db.Timestamptz(6)                             @map("cse_modified_on")
+  cseModifiedBy String?   @db.VarChar(50)                                @map("cse_modified_by")
+
+  scheme        SalesmanCommScheme @relation("SalesmanCommSchemeEmps",     fields: [cseSchemeId], references: [cscId], onUpdate: Cascade, onDelete: Cascade,  map: "fk_cse_scheme")
+  employee      EmployeeMaster     @relation("SalesmanCommSchemeEmployee", fields: [cseEmpId],    references: [empId], onUpdate: Cascade, onDelete: Restrict, map: "fk_cse_emp")
+
+  @@index([cseSchemeId], map: "ix_cse_scheme")
+  @@index([cseEmpId], map: "ix_cse_emp")
+  @@map("salesman_comm_scheme_emp")
+  @@schema("sales")
+}
+
+/// A manual group: one target, one fixed amount for the month. Its goods are the item rows that point to it.
+model SalesmanCommSchemeGroup {
+  csgId         String    @id(map: "pk_salesman_comm_scheme_group") @default(dbgenerated("uuidv7()")) @db.Uuid @map("csg_id")
+  csgSchemeId   String    @db.Uuid                                       @map("csg_scheme_id")
+  csgSlno       Int                                                      @map("csg_slno")
+  csgName       String    @db.VarChar(100)                               @map("csg_name")
+  csgTargetQty  Decimal   @db.Decimal(18, 3)                             @map("csg_target_qty")
+  csgCommission Decimal   @db.Decimal(18, 2)                             @map("csg_commission")
+  csgIsActive   Boolean   @default(true)                                 @map("csg_is_active")
+  csgIsDeleted  Boolean   @default(false)                                @map("csg_is_deleted")
+  csgSyncDate   DateTime? @db.Timestamptz(6)                             @map("csg_sync_date")
+  csgCreatedOn  DateTime  @default(now()) @db.Timestamptz(6)             @map("csg_created_on")
+  csgCreatedBy  String    @db.VarChar(50)                                @map("csg_created_by")
+  csgModifiedOn DateTime? @db.Timestamptz(6)                             @map("csg_modified_on")
+  csgModifiedBy String?   @db.VarChar(50)                                @map("csg_modified_by")
+
+  scheme        SalesmanCommScheme       @relation("SalesmanCommSchemeGroups", fields: [csgSchemeId], references: [cscId], onUpdate: Cascade, onDelete: Cascade, map: "fk_csg_scheme")
+  items         SalesmanCommSchemeItem[] @relation("SalesmanCommSchemeGroupItems")
+
+  @@index([csgSchemeId], map: "ix_csg_scheme")
+  @@map("salesman_comm_scheme_group")
+  @@schema("sales")
+}
+
+/// One slab of one target, or one line of a manual group (csiGroupId filled, the two types empty).
+model SalesmanCommSchemeItem {
+  csiId          String    @id(map: "pk_salesman_comm_scheme_item") @default(dbgenerated("uuidv7()")) @db.Uuid @map("csi_id")
+  csiSchemeId    String    @db.Uuid                                       @map("csi_scheme_id")
+  csiGroupId     String?   @db.Uuid                                       @map("csi_group_id")
+  csiSlno        Int                                                      @map("csi_slno")
+  /// At most one of the four is filled; none for ALL.
+  csiItemId      String?   @db.Uuid                                       @map("csi_item_id")
+  csiBrandId     String?   @db.Uuid                                       @map("csi_brand_id")
+  csiSectionId   String?   @db.Uuid                                       @map("csi_section_id")
+  csiItemGroupId String?   @db.Uuid                                       @map("csi_item_group_id")
+  /// Only with an item.
+  csiItemUnitId  String?   @db.Uuid                                       @map("csi_item_unit_id")
+  csiFrom        Decimal   @default(0) @db.Decimal(18, 3)                 @map("csi_from")
+  /// NULL = no limit.
+  csiTo          Decimal?  @db.Decimal(18, 3)                             @map("csi_to")
+  /// QTY | AMOUNT | PROFIT
+  csiTargetType  String?   @db.VarChar(10)                                @map("csi_target_type")
+  /// PERCENT | AMOUNT
+  csiCommType    String?   @db.VarChar(10)                                @map("csi_comm_type")
+  csiCommission  Decimal   @default(0) @db.Decimal(18, 4)                 @map("csi_commission")
+  csiIsActive    Boolean   @default(true)                                 @map("csi_is_active")
+  csiIsDeleted   Boolean   @default(false)                                @map("csi_is_deleted")
+  csiSyncDate    DateTime? @db.Timestamptz(6)                             @map("csi_sync_date")
+  csiCreatedOn   DateTime  @default(now()) @db.Timestamptz(6)             @map("csi_created_on")
+  csiCreatedBy   String    @db.VarChar(50)                                @map("csi_created_by")
+  csiModifiedOn  DateTime? @db.Timestamptz(6)                             @map("csi_modified_on")
+  csiModifiedBy  String?   @db.VarChar(50)                                @map("csi_modified_by")
+
+  scheme         SalesmanCommScheme       @relation("SalesmanCommSchemeItems",      fields: [csiSchemeId],    references: [cscId],    onUpdate: Cascade,  onDelete: Cascade,  map: "fk_csi_scheme")
+  group          SalesmanCommSchemeGroup? @relation("SalesmanCommSchemeGroupItems", fields: [csiGroupId],     references: [csgId],    onUpdate: Cascade,  onDelete: Cascade,  map: "fk_csi_group")
+  item           ItemMaster?              @relation("SalesmanCommItemItem",         fields: [csiItemId],      references: [itemId],   onUpdate: NoAction, onDelete: Restrict, map: "fk_csi_item")
+  itemBrand      ItemBrandMaster?         @relation("SalesmanCommItemBrand",        fields: [csiBrandId],     references: [brand_id], onUpdate: NoAction, onDelete: Restrict, map: "fk_csi_brand")
+  itemSection    ItemSectionMaster?       @relation("SalesmanCommItemSection",      fields: [csiSectionId],   references: [secId],    onUpdate: NoAction, onDelete: Restrict, map: "fk_csi_section")
+  itemGroup      ItemGroupMaster?         @relation("SalesmanCommItemGroup",        fields: [csiItemGroupId], references: [itgId],    onUpdate: NoAction, onDelete: Restrict, map: "fk_csi_item_group")
+  unit           ItemUnitConversion?      @relation("SalesmanCommItemUnit",         fields: [csiItemUnitId],  references: [iucId],    onUpdate: Cascade,  onDelete: Restrict, map: "fk_csi_item_unit")
+
+  @@index([csiSchemeId, csiSlno], map: "ix_csi_scheme")
+  @@index([csiGroupId], map: "ix_csi_group")
+  @@map("salesman_comm_scheme_item")
+  @@schema("sales")
+}

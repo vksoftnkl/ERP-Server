@@ -32,6 +32,7 @@ model ItemUnitConversion {
   promotionSchemeSlabs PromotionSchemeSlab[] @relation("PromotionSlabFreeUnit")
   loyaltySchemeSlabs   LoyaltySchemeSlab[]   @relation("LoyaltySlabUnit")
   loyaltySchemeGifts   LoyaltySchemeGift[]   @relation("LoyaltyGiftUnit")
+  salesmanCommRows     SalesmanCommSchemeItem[] @relation("SalesmanCommItemUnit")
   stockLotsBaseUom     StockLot[]            @relation("StockLotBaseUom")
   stockLedgerUom       StockLedger[]         @relation("StockLedgerUom")
   stockLedgerBaseUom   StockLedger[]         @relation("StockLedgerBaseUom")

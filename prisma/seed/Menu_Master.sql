@@ -308,6 +308,8 @@ VALUES
     ,( 318,   26, 'Supplier Bill Layouts'                , NULL                  , true ,   7.00, NULL, NULL, NULL, true , false)
     -- 325 Sales Agents (20261225130000_sales_agents_master), last of 17 Sales Masters. Verbs below.
     ,( 325,   17, 'Sales Agents'                         , NULL                  , true ,  80.00, NULL, NULL, NULL, true , false)
+    -- 332 Salesman Commission Schemes (20261226180000_salesman_comm_scheme), after Sales Agents. It keeps the usual six verbs.
+    ,( 332,   17, 'Salesman Commission Schemes'          , NULL                  , true ,  90.00, NULL, NULL, NULL, true , false)
     -- 326 Coupons (20261225233000_coupons_step2_screen), under 66 Offers. Verbs below.
     ,( 326,   66, 'Coupons'                              , NULL                  , true ,  20.00, NULL, NULL, NULL, true , false)
     -- 328, 329 under 66 Offers; 330 under 6 Reports with 331 under it (20261226110000_coupons_steps_4_to_9). Verbs below.

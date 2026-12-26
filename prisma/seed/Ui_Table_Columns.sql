@@ -191,6 +191,7 @@
 -- 58 GRN - LINES as 20261225170000_meat_shop_step3 leaves it: 39-42 Birds / recd / dead / short (ids 3108-3111) before Challan / Received / Dmg / Short.
 -- 28 PHYSICAL STOCK - LINES as 20261226130000_meat_shop_step6 leaves it: 36 Birds (id 3115) before Shelf counted; 33-35 are the desktop's own hidden values.
 -- 109 MEAT DAY REPORT (ids 3116-3136) as 20261226160000_meat_shop_step8 creates it: 2-10 are birds, 11-19 meat, so five headings come twice.
+-- 110-113 SALESMAN COMMISSION SCHEME (ids 3137-3160) as 20261226180000_salesman_comm_scheme creates them: the Item title follows Based on.
 -- 2026-12-03: 51-55, 60, 61, 63, 64 are carried now, and the layouts later migrations and
 -- saved layouts changed are written as the reference database holds them.
 --
@@ -2998,6 +2999,34 @@ SELECT v.* FROM (VALUES
     ,(3134, 109 , 18 , 'Short'                 , 4.56             , true , false, 18 , false, NULL, NULL, true , false, 'system')
     ,(3135, 109 , 19 , '%'                     , 2.97             , true , false, 19 , false, NULL, NULL, true , false, 'system')
     ,(3136, 109 , 20 , 'Short ₹'               , 6.38             , true , false, 20 , false, NULL, NULL, true , false, 'system')
+    -- ============ SALESMAN COMMISSION SCHEME - SALESMEN (id 110) ============
+    ,(3137, 110 , 0  , '#'                     , 6.45             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3138, 110 , 1  , 'Salesman'              , 48.39            , true , true , 1  , false, NULL, NULL, true , false, 'system')
+    ,(3139, 110 , 2  , 'Code'                  , 16.13            , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3140, 110 , 3  , 'Branch'                , 29.03            , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3141, 110 , 4  , 'EmpId'                 , 0.00             , false, false, 4  , false, NULL, NULL, true , false, 'system')
+    -- ============ SALESMAN COMMISSION SCHEME - ROWS (id 111) ============
+    ,(3142, 111 , 0  , '#'                     , 2.70             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3143, 111 , 1  , 'Item'                  , 25.68            , true , true , 1  , false, NULL, NULL, true , false, 'system')
+    ,(3144, 111 , 2  , 'UOM'                   , 6.76             , true , true , 2  , false, NULL, NULL, true , false, 'system')
+    ,(3145, 111 , 3  , 'Start'                 , 9.46             , true , true , 3  , false, NULL, NULL, true , false, 'system')
+    ,(3146, 111 , 4  , 'End'                   , 9.46             , true , true , 4  , false, NULL, NULL, true , false, 'system')
+    ,(3147, 111 , 5  , 'Target type'           , 11.49            , true , true , 5  , false, NULL, NULL, true , false, 'system')
+    ,(3148, 111 , 6  , 'Commission'            , 9.46             , true , true , 6  , false, NULL, NULL, true , false, 'system')
+    ,(3149, 111 , 7  , 'Commission type'       , 24.99            , true , true , 7  , false, NULL, NULL, true , false, 'system')
+    ,(3150, 111 , 8  , 'TargetId'              , 0.00             , false, false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(3151, 111 , 9  , 'ItemUnitId'            , 0.00             , false, false, 9  , false, NULL, NULL, true , false, 'system')
+    -- ============ SALESMAN COMMISSION SCHEME - GROUPS (id 112) ============
+    ,(3152, 112 , 0  , '#'                     , 5.71             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3153, 112 , 1  , 'Group name'            , 45.72            , true , true , 1  , false, NULL, NULL, true , false, 'system')
+    ,(3154, 112 , 2  , 'Target qty'            , 21.43            , true , true , 2  , false, NULL, NULL, true , false, 'system')
+    ,(3155, 112 , 3  , 'Commission ₹'          , 27.14            , true , true , 3  , false, NULL, NULL, true , false, 'system')
+    -- ============ SALESMAN COMMISSION SCHEME - GROUP ROWS (id 113) ============
+    ,(3156, 113 , 0  , '#'                     , 5.41             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3157, 113 , 1  , 'Item'                  , 75.67            , true , true , 1  , false, NULL, NULL, true , false, 'system')
+    ,(3158, 113 , 2  , 'UOM'                   , 18.92            , true , true , 2  , false, NULL, NULL, true , false, 'system')
+    ,(3159, 113 , 3  , 'TargetId'              , 0.00             , false, false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3160, 113 , 4  , 'ItemUnitId'            , 0.00             , false, false, 4  , false, NULL, NULL, true , false, 'system')
     -- ============ (unnamed) (id null) ============
     ,(879 , NULL, 0  , '#'                     , 48               , false, false, 0  , false, NULL, NULL, true , false, 'system')
     ,(1   , NULL, 1  , 'Unit'                  , 325              , true , false, 1  , false, NULL, NULL, true , false, 'system')

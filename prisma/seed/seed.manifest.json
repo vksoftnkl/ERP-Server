@@ -180,6 +180,10 @@
       "description": "fixed.grid_details + fixed.grid_columns for grids 261 (MAIN LIST - COUPONS) and 262 (COUPONS - NUMBERS), menu 326, and the print purpose COUPON; the same rows as migration 20261225233000_coupons_step2_screen; after Grid_Details.sql / Grid_Columns.sql, which do not carry them"
     },
     {
+      "file": "Salesman_Comm_Grid_263.sql",
+      "description": "fixed.grid_details + fixed.grid_columns for grid 263 (MAIN LIST - SALESMAN COMMISSION SCHEMES, menu 332); the same rows as migration 20261226180000_salesman_comm_scheme; after Grid_Details.sql / Grid_Columns.sql, which do not carry it"
+    },
+    {
       "file": "Purchase_Bill_Read_Grid_249.sql",
       "description": "fixed.grid_details + fixed.grid_columns for grid 249 (MAIN LIST - SUPPLIER BILL LAYOUTS), the list of Supplier Bill Layouts (menu 318, Read bill of Purchase Entry); the same rows as migration 20261223130000_purchase_bill_read, pinned column ids; after Grid_Details.sql / Grid_Columns.sql, which do not carry it"
     },

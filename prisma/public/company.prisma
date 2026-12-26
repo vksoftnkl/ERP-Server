@@ -125,6 +125,7 @@ model Company {
   appSettingValues      AppSettingValue[]
   promotionSchemes      PromotionScheme[] @relation("PromotionSchemeCompany")
   loyaltySchemes        LoyaltyScheme[]   @relation("LoyaltySchemeCompany")
+  salesmanCommSchemes   SalesmanCommScheme[] @relation("SalesmanCommSchemeCompany")
   stockTrackPolicies    StockTrackPolicy[] @relation("StockTrackPolicyCompany")
   stockLedgerEntries    StockLedger[]      @relation("StockLedgerCompany")
   stockTrackPresets     StockTrackPreset[] @relation("StockTrackPresetCompany")
