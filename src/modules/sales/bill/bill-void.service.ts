@@ -59,8 +59,11 @@ import {
  */
 const VOID_TX_OPTIONS = { timeout: 60_000, maxWait: 10_000 } as const;
 const SRC_DOC_TYPE = 'SALE_BILL';
-/** The purposes that put a bill in the customer's hand; a godown or delivery slip does not. */
-const CUSTOMER_PRINT_PURPOSES = ['SALE_INVOICE', 'SALE_RECEIPT'] as const;
+/**
+ * Bill prints that do not reach the customer. Every other SALE_BILL purpose does: a voucher type
+ * with its own design prints under its own purpose code.
+ */
+const INTERNAL_PRINT_PURPOSES = ['GODOWN_SLIP', 'DELIVERY_SLIP'] as const;
 const PRINT_MODES = ['PRINT', 'REPRINT'] as const;
 const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LIVE: readonly string[] = [TillSessionStatus.OPEN, TillSessionStatus.SUSPENDED];
@@ -551,7 +554,8 @@ export class BillVoidService {
          AND l.plg_src_doc_id = ${bill.sbId}::uuid
          AND (l.plg_src_acc_year IS NULL OR l.plg_src_acc_year = ${bill.sbAccYear}::char(9))
          AND l.plg_output_mode = ANY(${[...PRINT_MODES]}::text[])
-         AND p.ppo_code = ANY(${[...CUSTOMER_PRINT_PURPOSES]}::text[])
+         AND p.ppo_doc_type = ${SRC_DOC_TYPE}
+         AND p.ppo_code <> ALL(${[...INTERNAL_PRINT_PURPOSES]}::text[])
        ORDER BY l.plg_printed_on`;
     const ok = rows.filter((r) => r.status === 'SUCCESS');
     return {
