@@ -52,10 +52,32 @@ const ROUTES: [string, string][] = [
   ['WITH ll AS (', 'lots'],
   ['WITH t AS (', 'types'],
   ["v.svh_voucher_type = 'PHYSICAL'", 'lastCount'],
-  // P2-IL: the engine's valuation of the item's holdings at `to`, and the in-scope rows after it.
-  ['WITH ih AS (', 'valuation'],
+  // The engine's valuation of the item's holdings at from − 1, `to` (and every day / month end),
+  // and the in-scope rows after `to`.
+  ['WITH dh AS MATERIALIZED (', 'valuation'],
   ['SELECT COUNT(*)::int AS n FROM stock.stock_ledger a', 'after'],
 ];
+
+/** The dates one valuation statement asks for: its only array parameter, from − 1 first. */
+const datesOf = (values: readonly unknown[]): string[] =>
+  values.find((v): v is string[] => Array.isArray(v)) ?? [];
+
+/** One valued holding at one date, as the valuation statement returns it. */
+const holding = (
+  d: string,
+  value: Prisma.Decimal | number,
+  over: Record<string, unknown> = {},
+) => ({
+  d,
+  lot: LOT,
+  godown: GODOWN,
+  bucket: 'SALEABLE',
+  q: dec(1),
+  vm: 'WAVG',
+  rate: dec(0),
+  value: new Prisma.Decimal(value),
+  ...over,
+});
 
 function makeDb() {
   const calls: { key: string; text: string; values: unknown[] }[] = [];
@@ -70,20 +92,28 @@ function makeDb() {
     const answer = answers.get(route[1]) ?? (route[1] === 'valuation' ? ledgerSumHolding : []);
     return typeof answer === 'function' ? answer(sql) : answer;
   });
-  // P2-IL default: one Saleable holding worth exactly the ledger's sum (opening + period), so a
-  // test that does not care about the engine's re-valuing sees costAdj 0.
-  const ledgerSumHolding = (): unknown[] => {
-    const pick = (key: string): Record<string, unknown> | undefined => {
+  // Default: one Saleable holding worth, at every date asked, the opening's value plus the rows up
+  // to it, so a test that does not care about the engine's re-valuing sees costAdj 0. `v` on the
+  // mocked opening is the engine's value at from − 1.
+  const ledgerSumHolding = (sql: Prisma.Sql): unknown[] => {
+    const rowsOf = (key: string): Record<string, unknown>[] => {
       const a = answers.get(key);
-      const rows = (typeof a === 'function' ? [] : (a ?? [])) as Record<string, unknown>[];
-      return key === 'summary' ? rows.find((r) => r.part === 'S') : rows[0];
+      return (typeof a === 'function' ? [] : (a ?? [])) as Record<string, unknown>[];
     };
-    const o = pick('opening');
-    const sm = pick('summary');
     const n = (v: unknown) => new Prisma.Decimal((v as Prisma.Decimal | number | undefined) ?? 0);
-    const q = n(o?.q).plus(n(sm?.q_all));
-    const value = n(o?.v).plus(n(o?.rv)).plus(n(sm?.v_all));
-    return [{ lot: LOT, godown: GODOWN, bucket: 'SALEABLE', q, vm: 'WAVG', rate: dec(0), value }];
+    const o = rowsOf('opening')[0];
+    const sm = rowsOf('summary').find((r) => r.part === 'S');
+    const period = rowsOf('period');
+    return datesOf(sql.values).map((d, i) => {
+      const upTo = period.filter((r) => String(r.k) <= d.slice(0, String(r.k).length));
+      const add = (k: string) =>
+        i === 0
+          ? dec(0)
+          : period.length
+            ? upTo.reduce((sum, r) => sum.plus(n(r[k])), dec(0))
+            : n(sm?.[k]);
+      return holding(d, n(o?.v).plus(add('v_all')), { q: n(o?.q).plus(add('q_all')) });
+    });
   };
   const $executeRaw = jest.fn(async (..._args: unknown[]) => 0);
   const tx = {
@@ -157,7 +187,6 @@ const openingRow = (over: Record<string, unknown> = {}) => ({
   q: dec(300),
   v: dec(8370),
   lots: 2,
-  rv: dec(0),
   after_q: dec(0),
   ...over,
 });
@@ -456,11 +485,11 @@ describe('ItemLedgerService', () => {
       });
       expect(db.of('page')[0].text).toContain('stock_cost_revaluation r WHERE false');
       expect(db.of('page')[0].text).not.toContain('sml_bucket = $');
-      // The count covers every revaluation up to `to` — the opening drops those before `from` too.
+      // The count is the period's: the opening's engine value has the earlier ones in it.
       const leftOut = db.of('leftOut')[0];
-      expect(leftOut.text).toContain('r.scr_doc_date <= $');
+      expect(leftOut.text).toContain('r.scr_doc_date BETWEEN $');
       expect(leftOut.values).toContain('2026-11-10');
-      expect(leftOut.values).not.toContain('2026-11-01');
+      expect(leftOut.values).toContain('2026-11-01');
     });
 
     it('a bucket other than Saleable / All leaves them out too; Saleable at all godowns keeps them', async () => {
@@ -757,7 +786,7 @@ describe('ItemLedgerService', () => {
     it('P2-IL: the closing value is the engine’s valuation in scope; the row sum stays as ledgerValue', async () => {
       const db = primed();
       // Samsung H1 (2026-11-14): 3,320 saleable + 100 damaged share one branch average.
-      db.answer('opening', [openingRow({ q: dec(0), v: dec(0), rv: dec(0) })]);
+      db.answer('opening', [openingRow({ q: dec(0), v: dec(0) })]);
       db.answer('summary', [
         agg({
           q_all: dec(3320),
@@ -769,33 +798,9 @@ describe('ItemLedgerService', () => {
         }),
       ]);
       db.answer('valuation', [
-        {
-          lot: LOT,
-          godown: GODOWN,
-          bucket: 'SALEABLE',
-          q: dec(3320),
-          vm: 'WAVG',
-          rate: dec(23.834568),
-          value: dec(79130.77),
-        },
-        {
-          lot: LOT,
-          godown: GODOWN,
-          bucket: 'DAMAGED',
-          q: dec(100),
-          vm: 'WAVG',
-          rate: dec(23.834568),
-          value: dec(2383.46),
-        },
-        {
-          lot: LOT,
-          godown: GODOWN_2,
-          bucket: 'SALEABLE',
-          q: dec(0),
-          vm: 'WAVG',
-          rate: dec(23.834568),
-          value: dec(0),
-        },
+        holding('2026-11-11', 79130.77, { q: dec(3320) }),
+        holding('2026-11-11', 2383.46, { bucket: 'DAMAGED', q: dec(100) }),
+        holding('2026-11-11', 0, { godown: GODOWN_2, q: dec(0) }),
       ]);
       db.answer('stockNow', [
         stockRow({ on_hand: dec(3320), value: dec(79130.77), cost_rate: dec(23.834568) }),
@@ -811,54 +816,96 @@ describe('ItemLedgerService', () => {
         costAdj: '286.30',
       });
       expect(data.tie).toMatchObject({ equal: true, stockNowValue: '79130.77', valueEqual: true });
-      // The opening and the running balance stay the ledger's; the identity holds with costAdj.
       expect(data.periodTie).toEqual({ qtyEqual: true, valueEqual: true });
       const v = db.of('valuation')[0];
-      expect(v.values).toEqual(expect.arrayContaining([COMPANY, BRANCH, ITEM, '2026-11-11']));
+      expect(v.values).toEqual(expect.arrayContaining([COMPANY, BRANCH, ITEM]));
       // Bucket = All takes the damaged holding too.
       const all = primed();
       all.answer('valuation', [
-        {
-          lot: LOT,
-          godown: GODOWN,
-          bucket: 'SALEABLE',
-          q: dec(3320),
-          vm: 'WAVG',
-          rate: dec(1),
-          value: dec(79130.77),
-        },
-        {
-          lot: LOT,
-          godown: GODOWN,
-          bucket: 'DAMAGED',
-          q: dec(100),
-          vm: 'WAVG',
-          rate: dec(1),
-          value: dec(2383.46),
-        },
+        holding('2026-11-10', 79130.77, { q: dec(3320) }),
+        holding('2026-11-10', 2383.46, { bucket: 'DAMAGED', q: dec(100) }),
       ]);
       expect((await build(all).ledger({ ...Q, bucket: 'ALL' })).closing.value).toBe('81514.23');
     });
 
+    // Samsung H1, Coimbatore, 01/12 – 26/12/2026: the item was re-averaged before 01/12.
+    const samsung = (over: Record<string, unknown>[] = []) => {
+      const db = primed();
+      db.answer('opening', [openingRow({ q: dec(3300), v: dec(130217.47) })]);
+      db.answer('summary', [
+        agg({
+          q_all: dec(100),
+          v_all: dec(5000),
+          q_in: dec(100),
+          q_out: dec(0),
+          v_in: dec(5000),
+          v_out: dec(0),
+        }),
+      ]);
+      db.answer('valuation', [
+        holding('2026-11-30', 130785.35, { q: dec(3300) }),
+        holding('2026-11-30', 999, { bucket: 'DAMAGED' }),
+        holding('2026-12-26', 135855.54, { q: dec(3400) }),
+        ...over,
+      ]);
+      return db;
+    };
+    const DEC = { ...Q, from: '2026-12-01', to: '2026-12-26' };
+
+    it('the opening value is the engine’s closing of From − 1, not the row sum; Cost adj. is the period’s own', async () => {
+      const db = samsung();
+      db.answer('page', [pageRow({ run_q: dec(100), run_v: dec(5000) })]);
+      const data = await build(db).ledger(DEC);
+      expect(data.opening).toMatchObject({
+        closingOf: '2026-11-30',
+        qty: '3300.000',
+        value: '130785.35',
+        rate: '39.63',
+      });
+      expect(data.closing).toMatchObject({
+        value: '135855.54',
+        ledgerValue: '135785.35',
+        costAdj: '70.19',
+      });
+      // The running value starts from the opening and ends on ledgerValue: + Cost adj. = closing.
+      expect(data.rows[0].balanceValue).toBe('135785.35');
+      expect(data.periodTie.valueEqual).toBe(true);
+      // One statement, the two dates.
+      expect(db.of('valuation')).toHaveLength(1);
+      expect(datesOf(db.of('valuation')[0].values)).toEqual(['2026-11-30', '2026-12-26']);
+      // /export (Excel, the A4 print) says the same.
+      const ex = samsung();
+      ex.answer('page', [pageRow({ run_q: dec(100), run_v: dec(5000) })]);
+      const out = await build(ex).export(DEC);
+      expect([out.opening, out.closing]).toEqual([data.opening, data.closing]);
+      expect(out.rows[0].balanceValue).toBe('135785.35');
+    });
+
+    it('a godown takes only its share of the branch pool in the opening too', async () => {
+      const db = samsung([holding('2026-11-30', 7000, { godown: GODOWN_2 })]);
+      db.answer('lookup', [lookupRow({ gdl_branch_id: BRANCH, gdl_name: 'WH' })]);
+      expect((await build(db).ledger({ ...DEC, godownId: GODOWN_2 })).opening.value).toBe(
+        '7000.00',
+      );
+    });
+
+    it('nothing held before From: the opening value is 0', async () => {
+      const db = primed();
+      db.answer('opening', [openingRow({ q: dec(0), v: dec(0) })]);
+      db.answer('valuation', [holding('2026-11-10', 100)]);
+      expect((await build(db).ledger(Q)).opening).toMatchObject({ value: '0.00', rate: null });
+    });
+
     it('P2-IL: a negative lot is valued at its last cost rate; rows after `to` leave the value tie unchecked', async () => {
       const db = primed();
-      db.answer('opening', [openingRow({ q: dec(-224), v: dec(-11200), rv: dec(0) })]);
+      db.answer('opening', [openingRow({ q: dec(-224), v: dec(-11200) })]);
       db.answer('summary', [agg({ q_all: dec(-8), v_all: dec(-400) })]);
       db.answer('valuation', [
-        {
-          lot: LOT,
-          godown: GODOWN,
-          bucket: 'SALEABLE',
-          q: dec(-232),
-          vm: 'LOT_ACTUAL',
-          rate: dec(60),
-          value: dec(-13920),
-        },
+        holding('2026-10-31', -11200, { q: dec(-224), vm: 'LOT_ACTUAL' }),
+        holding('2026-11-11', -13920, { q: dec(-232), vm: 'LOT_ACTUAL' }),
       ]);
       db.answer('stockNow', [stockRow({ on_hand: dec(-240), value: dec(-14400) })]);
-      db.answer('opening', [
-        openingRow({ q: dec(-224), v: dec(-11200), rv: dec(0), after_q: dec(-8) }),
-      ]);
+      db.answer('opening', [openingRow({ q: dec(-224), v: dec(-11200), after_q: dec(-8) })]);
       db.answer('after', [{ n: 1 }]);
       const data = await build(db).ledger({ ...Q, to: '2026-11-11' });
       expect(data.closing).toMatchObject({
@@ -880,7 +927,7 @@ describe('ItemLedgerService', () => {
           unit_name: 'Box',
         }),
       ]);
-      db.answer('opening', [openingRow({ q: dec(1), v: dec(10.005), rv: dec(0) })]);
+      db.answer('opening', [openingRow({ q: dec(1), v: dec(10.005) })]);
       db.answer('summary', [
         agg({
           q_all: dec(1),
@@ -907,10 +954,7 @@ describe('ItemLedgerService', () => {
       expect(data.periodTie).toEqual({ qtyEqual: true, valueEqual: true });
     });
 
-    it('periodTie: the opening revaluation value is on both sides; a lopsided internal row is ≠', async () => {
-      const db = primed();
-      db.answer('opening', [openingRow({ rv: dec(40) })]);
-      expect((await build(db).ledger(Q)).periodTie).toEqual({ qtyEqual: true, valueEqual: true });
+    it('periodTie: a lopsided internal row is ≠', async () => {
       const odd = primed();
       // q_all carries 0.5 more than the IN / OUT rows: an internal move whose legs do not meet.
       odd.answer('summary', [agg({ q_all: dec(-11.5) })]);
@@ -1210,6 +1254,82 @@ describe('ItemLedgerService', () => {
       ]);
       expect(db.of('period')[0].text).toContain('SELECT f.d::text AS k');
       expect(data.periodTie).toEqual({ qtyEqual: true, valueEqual: true });
+    });
+
+    it('a day closes on the engine’s value of that day, as the Vouchers tab does with To = that day', async () => {
+      const db = primed();
+      db.answer('period', [periodRow('2026-11-01', 10, 300), periodRow('2026-11-03', 20, 558)]);
+      db.answer('summary', [
+        agg({ q_all: dec(30), v_all: dec(858), v_in: dec(858), v_out: dec(0) }),
+      ]);
+      db.answer('valuation', [
+        holding('2026-10-31', 8000),
+        holding('2026-11-01', 8310),
+        holding('2026-11-03', 8900),
+        holding('2026-11-10', 8900),
+      ]);
+      const data = await build(db).days(Q);
+      expect(data.opening.value).toBe('8000.00');
+      expect(data.days.map((d) => d.closingValue)).toEqual(['8310.00', '8900.00']);
+      // The last day is the closing: nothing is left for the tab's Cost adj. line.
+      expect(data.closing).toMatchObject({
+        value: '8900.00',
+        ledgerValue: '8900.00',
+        costAdj: '0.00',
+      });
+      expect(datesOf(db.of('valuation')[0].values)).toEqual([
+        '2026-10-31',
+        '2026-11-01',
+        '2026-11-03',
+        '2026-11-10',
+      ]);
+    });
+
+    it('days: a re-averaging after the last day of the scope stays in Cost adj.', async () => {
+      const db = primed();
+      db.answer('period', [periodRow('2026-11-03', 20, 558)]);
+      db.answer('valuation', [
+        holding('2026-10-31', 8000),
+        holding('2026-11-03', 8558),
+        holding('2026-11-10', 8600),
+      ]);
+      const last = await build(db).days(Q);
+      expect(last.closing).toMatchObject({
+        value: '8600.00',
+        ledgerValue: '8558.00',
+        costAdj: '42.00',
+      });
+      const still = primed();
+      still.answer('period', []);
+      still.answer('valuation', [holding('2026-10-31', 8000), holding('2026-11-10', 8600)]);
+      const none = await build(still).days(Q);
+      expect(none.closing).toMatchObject({ ledgerValue: '8000.00', costAdj: '600.00' });
+    });
+
+    it('a month closes on the engine’s value of its last day, the last one at To', async () => {
+      const db = primed();
+      db.answer('fy', [{ name: '2026-2027', begin: '2026-04-01', end: '2027-03-31' }]);
+      db.answer('opening', [openingRow({ q: dec(0), v: dec(0), lots: 0 })]);
+      db.answer('period', [periodRow('2026-04', 168, 4000)]);
+      db.answer('valuation', [
+        holding('2026-04-30', 4000),
+        holding('2026-05-31', 4100),
+        holding('2026-06-10', 4150),
+      ]);
+      const data = await build(db).months({
+        companyId: COMPANY,
+        branchId: BRANCH,
+        itemId: ITEM,
+        to: '2026-06-10',
+      });
+      expect(data.months.map((m) => m.closingValue)).toEqual(['4000.00', '4100.00', '4150.00']);
+      expect(data.yearToDate.closingValue).toBe('4150.00');
+      expect(datesOf(db.of('valuation')[0].values)).toEqual([
+        '2026-03-31',
+        '2026-04-30',
+        '2026-05-31',
+        '2026-06-10',
+      ]);
     });
 
     it('months run from the financial year of `to`, every month, the last one partial', async () => {

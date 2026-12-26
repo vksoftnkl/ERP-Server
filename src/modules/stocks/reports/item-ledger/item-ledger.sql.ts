@@ -29,7 +29,7 @@ export interface LedgerSqlScope {
   lotId: string | null;
   /** Value at cost without tax (`_wot` columns). */
   wot: boolean;
-  /** D17 — revaluation rows (opening and period) only at All godowns with Bucket = All or Saleable. */
+  /** D17 — revaluation rows (listed in the period) only at All godowns with Bucket = All or Saleable. */
   withRevaluations: boolean;
   /** Row filter: report type codes; empty = all. */
   types: string[];
@@ -108,10 +108,11 @@ export function reportTypeCase(row: string, voucher: string, branchId: string): 
 }
 
 /**
- * The opening (D12): Σ every ledger row of the holding dated before `from`,
- * all years — an index-only range scan on `stock.ix_sml_item_ledger` (every
+ * The opening QUANTITY (D12): Σ every ledger row of the holding dated before
+ * `from`, all years — an index-only range scan on `stock.ix_sml_item_ledger` (every
  * column read here is in its key or INCLUDE list). `lots` = lots whose
- * opening quantity is not 0. `rv` = revaluation value before `from` (D17).
+ * opening quantity is not 0. The opening VALUE is not a row sum: it is the
+ * stock engine's at `from` − 1 (reports/common/stock-valuation.sql.ts).
  * `after_q` = the holding's rows dated after `to` (the tie check's
  * future-dated documents), the same index.
  */
@@ -119,22 +120,13 @@ export function openingSql(s: LedgerSqlScope, withAfter: boolean): Prisma.Sql {
   return Prisma.sql`
     WITH ol AS (
       SELECT l.sml_lot_id AS lot,
-             SUM(l.sml_signed_base_qty) AS q,
-             SUM(l.sml_direction * ${costValueCol('l', s.wot)}) AS v
+             SUM(l.sml_signed_base_qty) AS q
         FROM stock.stock_ledger l
        WHERE ${ledgerScopeWhere('l', s)}
          AND l.sml_doc_date < ${s.from}::date
        GROUP BY l.sml_lot_id)
     SELECT COALESCE((SELECT SUM(q) FROM ol), 0) AS q,
-           COALESCE((SELECT SUM(v) FROM ol), 0) AS v,
            (SELECT COUNT(*) FROM ol WHERE q <> 0)::int AS lots,
-           ${
-             s.withRevaluations
-               ? Prisma.sql`(SELECT COALESCE(SUM(${revalValueCol('r', s.wot)}), 0)
-                               FROM stock.stock_cost_revaluation r
-                              WHERE ${revalScopeWhere('r', s)} AND r.scr_doc_date < ${s.from}::date)`
-               : Prisma.sql`0::numeric`
-           } AS rv,
            ${
              withAfter
                ? Prisma.sql`(SELECT COALESCE(SUM(a.sml_signed_base_qty), 0)
@@ -539,17 +531,17 @@ export function stockNowSql(s: LedgerSqlScope): Prisma.Sql {
 }
 
 /**
- * D17's note: the revaluation rows a godown / bucket choice leaves out. With
- * them out, the opening drops every one dated before `from` (openingSql's `rv`)
- * and the period every one in `from` … `to` — so the count is all of them up to
- * `to`, on the same scope (lot included) as those two.
+ * D17's note: the revaluation rows a godown / bucket choice leaves out of the
+ * period's list (their effect on the scope's value is in Cost adj.). Those dated
+ * before `from` are not left out: the opening is the engine's value, which has
+ * them in the pool rate.
  */
 export function revaluationsLeftOutSql(s: LedgerSqlScope): Prisma.Sql {
   return Prisma.sql`
     SELECT COUNT(*)::int AS n
       FROM stock.stock_cost_revaluation r
      WHERE ${revalScopeWhere('r', s)}
-       AND r.scr_doc_date <= ${s.to}::date`;
+       AND r.scr_doc_date BETWEEN ${s.from}::date AND ${s.to}::date`;
 }
 
 /**

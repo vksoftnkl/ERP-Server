@@ -9,9 +9,9 @@ import { readSalesSettings } from '../../../sales/posting/sales.settings';
 import { resolveItemTaxRates } from '../../../Inventory/utils/item-tax-rate.helper';
 import { trackedAsOf } from '../../cost-price-bulk/cost-price-bulk.rules';
 import {
-  itemValuationSql,
+  itemValuationAtDatesSql,
   valueInScope,
-  type ValuedHoldingRow,
+  type DatedHoldingRow,
 } from '../common/stock-valuation.sql';
 import {
   ITEM_LEDGER_DEFAULT_LIMIT,
@@ -149,9 +149,7 @@ interface ScopeLookupRow {
 
 export interface OpeningRow {
   q: Dec;
-  v: Dec;
   lots: number;
-  rv: Dec;
   after_q: Dec;
 }
 
@@ -280,7 +278,7 @@ interface PeriodDbRow {
   v_out: Dec;
 }
 
-/** P2-IL — the closing value by the engine's rule, and the in-scope rows dated after `to`. */
+/** P2-IL — the closing value by the engine's rule, and the number of in-scope rows dated after `to`. */
 export interface EngineClosing {
   value: Dec;
   rowsAfter: number;
@@ -482,11 +480,16 @@ export class ItemLedgerService {
       const stock = await db.$queryRaw<StockNowDbRow[]>(stockNowSql(scope.sql));
       const leftOut = await this.revaluationsLeftOut(db, scope);
       const walk = await this.walkInName(db, walkIn);
-      const engine = await this.engineClosing(db, scope, tieChecked);
       const s = summaryOf(agg);
       const f = scope.unit.factor;
-      const opening = openingBlock(scope, open);
-      const closing = closingBlock(scope, open, s, engine.value);
+      const valueAt = await this.engineValues(db, scope, [dayBefore(q.from), q.to]);
+      const openV = valueAt(dayBefore(q.from));
+      const engine = {
+        value: valueAt(q.to),
+        rowsAfter: tieChecked ? await this.rowsAfter(db, scope) : 0,
+      };
+      const opening = openingBlock(scope, open, openV);
+      const closing = closingBlock(scope, open, s, engine.value, openV.plus(s.v_all));
       const stockNow = stockNowBlock(today, stock, f);
       return {
         head: headOf(scope, { order, rights, leftOut, showReversed: scope.sql.showReversed }),
@@ -496,7 +499,7 @@ export class ItemLedgerService {
         tiles: tilesOf(agg),
         tie: tieOf(tieChecked, open, s, stock, f, engine),
         periodTie: periodTieOf(open, s),
-        rows: rows.map((r) => toRow(r, scope, walk, openingBase(open))),
+        rows: rows.map((r) => toRow(r, scope, walk, { q: dec(open.q), v: openV })),
         page: {
           page,
           limit,
@@ -522,11 +525,14 @@ export class ItemLedgerService {
       const agg = await db.$queryRaw<AggRow[]>(summarySql(scope.sql));
       const rows = await db.$queryRaw<PeriodDbRow[]>(periodSql(scope.sql, 'day'));
       const leftOut = await this.revaluationsLeftOut(db, scope);
-      const engine = await this.engineClosing(db, scope, false);
       const s = summaryOf(agg);
       const f = scope.unit.factor;
+      // A day closes on the engine's value of that day — what the Vouchers tab closes on with
+      // To = that day, and the next one opens on.
+      const before = dayBefore(q.from);
+      const valueAt = await this.engineValues(db, scope, [before, ...rows.map((r) => r.k), q.to]);
+      const lastDay = rows.length ? rows[rows.length - 1].k : before;
       let runQ = dec(open.q);
-      let runV = dec(open.v).plus(open.rv);
       return {
         head: headOf(scope, {
           order: 'asc',
@@ -534,12 +540,11 @@ export class ItemLedgerService {
           leftOut,
           showReversed: scope.sql.showReversed,
         }),
-        opening: openingBlock(scope, open),
-        closing: closingBlock(scope, open, s, engine.value),
+        opening: openingBlock(scope, open, valueAt(before)),
+        closing: closingBlock(scope, open, s, valueAt(q.to), valueAt(lastDay)),
         days: rows.map((r) => {
           const openingQty = runQ;
           runQ = runQ.plus(r.q_all);
-          runV = runV.plus(r.v_all);
           return {
             date: r.k,
             docs: r.docs,
@@ -549,7 +554,7 @@ export class ItemLedgerService {
             closingQty: qtyIn(runQ, f),
             valueIn: money(r.v_in),
             valueOut: money(r.v_out),
-            closingValue: money(runV),
+            closingValue: money(valueAt(r.k)),
           };
         }),
         totals: totalsOf(s, f),
@@ -582,8 +587,11 @@ export class ItemLedgerService {
       const f = scope.unit.factor;
       const byMonth = new Map(rows.map((r) => [r.k, r]));
       const all = monthsBetween(fy.begin, q.to);
+      // As on /days: a month closes on the engine's value of its last day (the last one at `to`).
+      const before = dayBefore(fy.begin);
+      const closesOn = (m: string): string => (monthEnd(m) < q.to ? monthEnd(m) : q.to);
+      const valueAt = await this.engineValues(db, scope, [before, ...all.map(closesOn)]);
       let runQ = dec(open.q);
-      let runV = dec(open.v).plus(open.rv);
       let docs = 0;
       let inward = dec(0);
       let outward = dec(0);
@@ -591,7 +599,6 @@ export class ItemLedgerService {
         const r = byMonth.get(m);
         const openingQty = runQ;
         runQ = runQ.plus(r?.q_all ?? 0);
-        runV = runV.plus(r?.v_all ?? 0);
         docs += r?.docs ?? 0;
         inward = inward.plus(r?.q_in ?? 0);
         outward = outward.plus(r?.q_out ?? 0);
@@ -605,7 +612,7 @@ export class ItemLedgerService {
           closingQty: qtyIn(runQ, f),
           valueIn: money(r?.v_in ?? 0),
           valueOut: money(r?.v_out ?? 0),
-          closingValue: money(runV),
+          closingValue: money(valueAt(closesOn(m))),
           partial: i === all.length - 1 && q.to < monthEnd(m),
         };
       });
@@ -617,14 +624,14 @@ export class ItemLedgerService {
           showReversed: scope.sql.showReversed,
         }),
         fy,
-        opening: openingBlock(scope, open),
+        opening: openingBlock(scope, open, valueAt(before)),
         months,
         yearToDate: {
           docs,
           inwardQty: qtyIn(inward, f),
           outwardQty: qtyIn(outward, f),
           closingQty: qtyIn(runQ, f),
-          closingValue: money(runV),
+          closingValue: money(valueAt(q.to)),
         },
       };
     });
@@ -659,7 +666,8 @@ export class ItemLedgerService {
       );
       const leftOut = await this.revaluationsLeftOut(db, scope);
       const walk = await this.walkInName(db, walkIn);
-      const engine = await this.engineClosing(db, scope, false);
+      const valueAt = await this.engineValues(db, scope, [dayBefore(q.from), q.to]);
+      const openV = valueAt(dayBefore(q.from));
       const head = headOf(scope, { order, rights, leftOut, showReversed: scope.sql.showReversed });
       return {
         head,
@@ -676,10 +684,10 @@ export class ItemLedgerService {
           types: scope.sql.types,
           showReversed: scope.sql.showReversed,
         }),
-        opening: openingBlock(scope, open),
-        closing: closingBlock(scope, open, s, engine.value),
+        opening: openingBlock(scope, open, openV),
+        closing: closingBlock(scope, open, s, valueAt(q.to), openV.plus(s.v_all)),
         totals: totalsOf(s, scope.unit.factor),
-        rows: rows.map((r) => toRow(r, scope, walk, openingBase(open))),
+        rows: rows.map((r) => toRow(r, scope, walk, { q: dec(open.q), v: openV })),
         totalRows: rows.length,
       };
     });
@@ -808,34 +816,47 @@ export class ItemLedgerService {
   }
 
   /**
-   * P2-IL (Stock Summary Q3) — the closing value by the stock engine's rule:
-   * every holding of the item at the branch up to `to` (all godowns, buckets,
-   * lots: the pool needs them), valued at its pool rate, summed over the
-   * scope (godown, bucket, lot). `rowsAfter` (only for the tie) counts the
-   * in-scope rows dated after `to`: with any, stock_balance's value includes
-   * them and the value tie is not checked.
+   * The value of the scope by the stock engine's rule at each of `dates`
+   * (P2-IL, Stock Summary Q3 / D18): every holding of the item at the branch
+   * up to that date (all godowns, buckets, lots: the pool needs them), valued
+   * at its pool rate, summed over the scope (godown, bucket, lot). The one
+   * source of every opening and closing value of this report.
    */
-  private async engineClosing(
+  private async engineValues(
     db: Db,
     scope: ResolvedScope,
-    withAfter: boolean,
-  ): Promise<EngineClosing> {
+    dates: readonly string[],
+  ): Promise<(date: string) => Dec> {
     const s = scope.sql;
-    const rows = await db.$queryRaw<ValuedHoldingRow[]>(
-      itemValuationSql({
+    const rows = await db.$queryRaw<DatedHoldingRow[]>(
+      itemValuationAtDatesSql({
         companyId: s.companyId,
         branchId: s.branchId,
         itemId: s.itemId,
-        asOf: s.to,
+        dates: [...new Set(dates)],
         wot: s.wot,
       }),
     );
-    const { value } = valueInScope(rows, {
-      godownId: s.godownId,
-      bucket: s.bucket,
-      lotId: s.lotId,
-    });
-    if (!withAfter) return { value, rowsAfter: 0 };
+    const byDate = new Map<string, DatedHoldingRow[]>();
+    for (const r of rows) {
+      const at = byDate.get(r.d);
+      if (at) at.push(r);
+      else byDate.set(r.d, [r]);
+    }
+    return (date) =>
+      valueInScope(byDate.get(date) ?? [], {
+        godownId: s.godownId,
+        bucket: s.bucket,
+        lotId: s.lotId,
+      }).value;
+  }
+
+  /**
+   * The in-scope rows dated after `to` (only for the tie): with any,
+   * stock_balance's value includes them and the value tie is not checked.
+   */
+  private async rowsAfter(db: Db, scope: ResolvedScope): Promise<number> {
+    const s = scope.sql;
     const [after] = await db.$queryRaw<{ n: number }[]>`
       SELECT COUNT(*)::int AS n
         FROM stock.stock_ledger a
@@ -845,7 +866,7 @@ export class ItemLedgerService {
          ${s.godownId ? Prisma.sql`AND a.sml_godown_id = ${s.godownId}::uuid` : Prisma.empty}
          ${s.bucket ? Prisma.sql`AND a.sml_bucket = ${s.bucket}` : Prisma.empty}
          ${s.lotId ? Prisma.sql`AND a.sml_lot_id = ${s.lotId}::uuid` : Prisma.empty}`;
-    return { value, rowsAfter: after?.n ?? 0 };
+    return after?.n ?? 0;
   }
 
   private async revaluationsLeftOut(db: Db, scope: ResolvedScope): Promise<number> {
@@ -977,9 +998,14 @@ export function headOf(
   };
 }
 
-export function openingBlock(scope: ResolvedScope, open: OpeningRow): OpeningBlock {
+/** The opening: its value is the engine's closing of the day before `from`, as the Stock Summary's. */
+export function openingBlock(
+  scope: ResolvedScope,
+  open: OpeningRow,
+  engineValue: Num,
+): OpeningBlock {
   const q = dec(open.q);
-  const v = dec(open.v).plus(open.rv);
+  const v = dec(engineValue);
   return {
     date: scope.sql.from,
     closingOf: dayBefore(scope.sql.from),
@@ -998,19 +1024,19 @@ export function summaryOf(agg: readonly AggRow[]): AggRow {
 
 /**
  * The closing at `to`. P2-IL: `value` is the stock engine's valuation of the
- * holding (`engineValue`, reports/common/stock-valuation.sql.ts); the ledger
- * rows' own sum stays as `ledgerValue` and the difference is `costAdj`.
- * Without `engineValue` (a caller that has none) the value is the row sum.
+ * holding (reports/common/stock-valuation.sql.ts); `ledgerValue` is where the
+ * tab's own rows end (opening + in − out on Vouchers; the last day's closing on
+ * Day-wise) and `costAdj` is what is left between the two.
  */
 export function closingBlock(
   scope: ResolvedScope,
   open: OpeningRow,
   s: AggRow,
-  engineValue?: Num | null,
+  engineValue: Num,
+  ledgerValue: Num,
 ): ClosingBlock {
   const q = dec(open.q).plus(s.q_all);
-  const ledgerValue = dec(open.v).plus(open.rv).plus(s.v_all);
-  const v = engineValue === undefined || engineValue === null ? ledgerValue : dec(engineValue);
+  const v = dec(engineValue);
   return {
     date: scope.sql.to,
     qty: qtyIn(q, scope.unit.factor),
@@ -1178,19 +1204,18 @@ export function tieOf(
 /**
  * The Period-total tie line: opening + received − issued = closing, quantity
  * and value, on the exact base numbers (before `qtyIn` / `money` round them),
- * over the very sums `openingBlock`, `totalsOf` and `closingBlock` print. Both
+ * over the very sums `openingBlock`, `totalsOf` and `closingBlock` print; for
+ * the value (`closing.ledgerValue`) the opening is on both sides. Both
  * null when a row filter hides any row — the totals then cover only the rows
  * shown and are not meant to meet the closing.
  */
 export function periodTieOf(open: OpeningRow, s: AggRow): PeriodTie {
   if (Number(s.n_shown) !== Number(s.n_all)) return { qtyEqual: null, valueEqual: null };
   const openQ = dec(open.q);
-  const openV = dec(open.v).plus(open.rv);
   const closeQ = openQ.plus(s.q_all);
-  const closeV = openV.plus(s.v_all);
   return {
     qtyEqual: openQ.plus(dec(s.q_in)).minus(dec(s.q_out)).equals(closeQ),
-    valueEqual: openV.plus(dec(s.v_in)).minus(dec(s.v_out)).equals(closeV),
+    valueEqual: dec(s.v_in).minus(dec(s.v_out)).equals(dec(s.v_all)),
   };
 }
 
@@ -1298,10 +1323,6 @@ export function toRow(
 export interface OpeningBase {
   q: Dec;
   v: Dec;
-}
-
-export function openingBase(open: OpeningRow): OpeningBase {
-  return { q: dec(open.q), v: dec(open.v).plus(open.rv) };
 }
 
 function clean(v: string | null | undefined): string | null {

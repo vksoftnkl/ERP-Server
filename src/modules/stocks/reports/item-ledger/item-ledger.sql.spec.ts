@@ -77,21 +77,15 @@ describe('item-ledger SQL', () => {
       expect(text).not.toMatch(/sml_acc_year/);
       expect(sql.values).toContain('2026-11-01');
       expect(sql.values).toContain('2026-11-10');
-      expect(text).toContain('stock.stock_cost_revaluation');
     });
 
-    it('drops the revaluation and after-`to` parts when not wanted', () => {
-      const text = flat(openingSql(scope({ withRevaluations: false }), false).text);
-      expect(text).not.toContain('stock_cost_revaluation');
-      expect(text).toContain('0::numeric AS rv');
-      expect(text).toContain('0::numeric AS after_q');
+    it('drops the after-`to` part when not wanted', () => {
+      expect(flat(openingSql(scope(), false).text)).toContain('0::numeric AS after_q');
     });
 
-    it('picks the cost basis by column, never by a parameter', () => {
-      expect(openingSql(scope({ wot: true }), false).text).toContain('l.sml_cost_value_wot');
-      const withTax = openingSql(scope({ wot: false }), false).text;
-      expect(withTax).toContain('l.sml_cost_value)');
-      expect(withTax).not.toContain('sml_cost_value_wot');
+    it('is quantities only: the opening value is the engine’s (stock-valuation.sql.ts)', () => {
+      const text = openingSql(scope(), true).text;
+      expect(text).not.toMatch(/cost_value|stock_cost_revaluation/);
     });
   });
 
@@ -237,14 +231,13 @@ describe('item-ledger SQL', () => {
     expect(flat(stockNowSql(scope({ wot: false })).text)).toContain('b.sbl_stock_value AS value');
   });
 
-  it('the revaluations-left-out note counts every one up to `to` (the opening drops the earlier ones too)', () => {
+  it('the revaluations-left-out note counts the period’s (the opening’s engine value has the earlier ones)', () => {
     const sql = revaluationsLeftOutSql(scope({ withRevaluations: false, lotId: LOT }));
     const text = flat(sql.text);
-    expect(text).toContain('r.scr_doc_date <= $');
-    expect(text).not.toContain('BETWEEN');
+    expect(text).toMatch(/r\.scr_doc_date BETWEEN \$\d+::date AND \$\d+::date/);
     expect(text).toContain('r.scr_lot_id = $');
     expect(sql.values).toContain('2026-11-10');
-    expect(sql.values).not.toContain('2026-11-01');
+    expect(sql.values).toContain('2026-11-01');
   });
 
   it('the small statements', () => {

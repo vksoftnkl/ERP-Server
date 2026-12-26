@@ -33,8 +33,10 @@ lower-cased by the DTOs, so an upper-case uuid is the same id. No HTTP cache.
 
 ## The rules (where they live)
 
-- **Opening** (D12) = Σ every ledger row of the holding before `from`, all
-  years — `openingSql`, an index-only range scan on `ix_sml_item_ledger`.
+- **Opening** (D12): the quantity = Σ every ledger row of the holding before
+  `from`, all years — `openingSql`, an index-only range scan on
+  `ix_sml_item_ledger`. The value is NOT that sum: it is the engine's value at
+  `from` − 1, see "Values" below.
 - **Scope vs row filters** (D16): godown / bucket / lot define the holding
   (opening, balance, closing follow); `types` / `showReversed` only set
   `shown` — balances never move, the totals are "of the rows shown".
@@ -51,9 +53,10 @@ lower-cased by the DTOs, so an upper-case uuid is the same id. No HTTP cache.
 - **Branch outward** is an issue here, with the transit state; branch inward
   is a receipt "← from-branch".
 - **REVALUED** (D17): `stock_cost_revaluation` rows, value only, only at All
-  godowns with Bucket = All / Saleable; otherwise they are out of the opening
-  AND the period, and `head.revaluationsLeftOut` counts every one dated up to
-  `to`.
+  godowns with Bucket = All / Saleable; otherwise they are out of the list, and
+  `head.revaluationsLeftOut` counts the period's. Their effect on the value is
+  still there: before `from` in the opening's pool rate, in the period in
+  `costAdj`.
 - **Party**: a sale bill to the walk-in (`sales.default_customer_id`,
   resolved for company + branch) or to no customer is "Counter (cash)" unless
   the cashier typed another name (D6); purchases show the supplier and the
@@ -65,18 +68,28 @@ lower-cased by the DTOs, so an upper-case uuid is the same id. No HTTP cache.
   after `to` against Σ `stock_balance.sbl_on_hand_qty` in scope. Since P2-IL
   also the value: `tie.stockNowValue` / `tie.valueEqual` (null when an in-scope
   row is dated after `to`); `tie.equal` stays the quantity.
-- **Closing value = the stock engine's rule** (P2-IL, Stock Summary Q3,
-  2026-11-14): `closing.value` / `closing.rate` = the holding in scope valued
-  at the branch pool's rate (`reports/common/stock-valuation.sql.ts`, the
-  Stock Summary's own helper), as `stock_balance` stores it. New keys:
-  `closing.ledgerValue` (the rows' own sum — the running balance's last
-  figure, the old `closing.value`) and `closing.costAdj` (= value −
-  ledgerValue: re-averaging across buckets, a negative lot at its last cost
-  rate, revaluations outside the scope). The opening, the running balance, the
-  Day-wise / Month-wise chains and `yearToDate` stay the ledger's sums. Print
-  head: + `closing_ledger_value`, `cost_adj`.
+- **Values = the stock engine's rule, at both ends** (P2-IL, Stock Summary Q3 /
+  D18; the opening since 2026-12-26): `engineValues` values the holding in scope
+  at the branch pool's rate (`reports/common/stock-valuation.sql.ts`, the rule
+  the Stock Summary uses, here at several dates in one statement).
+  - `opening.value` / `rate` = the value at `from` − 1, so it equals the closing
+    of a report ending that day and the Stock Summary's opening.
+  - `closing.value` / `rate` = the value at `to`, as `stock_balance` stores it.
+  - `closing.ledgerValue` = opening value + the period's rows, the last
+    `balanceValue`: the running value starts from the opening and moves by each
+    row's own cost value. The engine re-averages per day and pool, not per
+    voucher, so what it adds stands once, in `closing.costAdj` (= value −
+    ledgerValue): opening + in − out + cost adj. = closing.
+  - **Day-wise / Month-wise**: each day / month closes on the engine's value of
+    its last day (what Vouchers closes on with that `to`); `yearToDate` = the
+    closing. In `/days`, `ledgerValue` is the last day's closing, so `costAdj` is
+    only what came after it (another godown's receipt re-averaging the pool);
+    mostly 0, and the screen then shows no Cost adj. line on these two tabs.
+  - A REVALUED row is in "value in" here, while the Stock Summary has it inside
+    its Cost adj. (D11): with one in the period the two cost adj. differ by it.
+  - Print head: `closing_ledger_value`, `cost_adj`.
 - **periodTie**: opening + received − issued = closing (`qtyEqual`) and the
-  same for value (`valueEqual`), decided on the exact base numbers before the
+  same for value, up to `closing.ledgerValue` (`valueEqual`), decided on the exact base numbers before the
   Qty-in unit and the 3 / 2 dp rounding, so a unit of 12 cannot show a false
   "≠". Both null when a row filter hides any row (`rowsShown` < `rows`).
 

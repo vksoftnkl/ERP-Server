@@ -46,8 +46,11 @@ export interface PoolValuationOptions {
    */
   prefix: string;
   companyId: string;
-  /** The books are read up to and including this date (`YYYY-MM-DD`). */
-  asOf: string;
+  /**
+   * The books are read up to and including this date: `YYYY-MM-DD`, or a date
+   * column of the enclosing query (`itemValuationAtDatesSql`).
+   */
+  asOf: string | Prisma.Sql;
   /** Cost without tax (`_wot` columns) or with tax. */
   wot: boolean;
 }
@@ -83,6 +86,7 @@ export function poolValuationCtes(o: PoolValuationOptions): Prisma.Sql {
   const rate = ident(`${o.prefix}_rate`);
   const val = ident(`${o.prefix}_val`);
   const scrValue = Prisma.raw(o.wot ? 'r.scr_value_wot' : 'r.scr_value');
+  const asOf = typeof o.asOf === 'string' ? Prisma.sql`${o.asOf}::date` : o.asOf;
   const lastRate = Prisma.raw(o.wot ? 'x.sml_cost_rate_wot' : 'x.sml_cost_rate');
   return Prisma.sql`
     ${pol} AS MATERIALIZED (
@@ -94,7 +98,7 @@ export function poolValuationCtes(o: PoolValuationOptions): Prisma.Sql {
           branchId: Prisma.raw('k.branch'),
           itemId: Prisma.raw('k.item'),
           itemGroupId: Prisma.raw('itm.item_group_id'),
-          onDate: Prisma.sql`${o.asOf}::date`,
+          onDate: asOf,
         })}),
     ${rv} AS MATERIALIZED (
       SELECT r.scr_branch_id AS branch, r.scr_item_id AS item,
@@ -104,7 +108,7 @@ export function poolValuationCtes(o: PoolValuationOptions): Prisma.Sql {
         JOIN ${pol} p ON p.branch = r.scr_branch_id AND p.item = r.scr_item_id
        WHERE r.scr_company_id = ${o.companyId}::uuid
          AND r.scr_is_deleted = false
-         AND r.scr_doc_date <= ${o.asOf}::date
+         AND r.scr_doc_date <= ${asOf}
        GROUP BY 1, 2, 3),
     ${hp} AS MATERIALIZED (
       SELECT x.branch, x.item, x.lot, x.godown, x.bucket, x.q, x.v, p.vm,
@@ -129,7 +133,7 @@ export function poolValuationCtes(o: PoolValuationOptions): Prisma.Sql {
                        AND (pl.pool_lot IS NULL OR x.sml_lot_id = pl.pool_lot)
                        AND x.sml_is_deleted = false
                        AND x.sml_is_reversal = false
-                       AND x.sml_doc_date <= ${o.asOf}::date
+                       AND x.sml_doc_date <= ${asOf}
                        AND NOT EXISTS (
                          SELECT 1 FROM stock.stock_ledger y
                           WHERE y.sml_reverses_id = x.sml_id AND y.sml_acc_year = x.sml_acc_year
@@ -150,7 +154,7 @@ export function poolValuationCtes(o: PoolValuationOptions): Prisma.Sql {
          AND t.pool_lot IS NOT DISTINCT FROM x.pool_lot)`;
 }
 
-/** One valued holding of one item (the Item Ledger's closing, P2-IL). */
+/** One valued holding of one item. */
 export interface ValuedHoldingRow {
   lot: string;
   godown: string;
@@ -195,6 +199,60 @@ export function itemValuationSql(s: {
       wot: s.wot,
     })}
     SELECT lot, godown, bucket, q, vm, rate, value FROM iv_val`;
+}
+
+/** One valued holding of one item at one of the dates asked. */
+export interface DatedHoldingRow extends ValuedHoldingRow {
+  /** `YYYY-MM-DD`. */
+  d: string;
+}
+
+/**
+ * `itemValuationSql` at SEVERAL dates in one statement (the Item Ledger's
+ * opening, closing and every day / month end): the same `poolValuationCtes`,
+ * run once per date. The ledger is read once, up to the last date, and summed
+ * per holding and day (`dh`), so a date costs the item's holding-days and not
+ * its ledger rows.
+ */
+export function itemValuationAtDatesSql(s: {
+  companyId: string;
+  branchId: string;
+  itemId: string;
+  /** `YYYY-MM-DD`, each once. */
+  dates: readonly string[];
+  wot: boolean;
+}): Prisma.Sql {
+  const v = Prisma.raw(s.wot ? 'l.sml_cost_value_wot' : 'l.sml_cost_value');
+  const last = s.dates.reduce((a, b) => (a > b ? a : b));
+  return Prisma.sql`
+    WITH dh AS MATERIALIZED (
+      SELECT l.sml_lot_id AS lot, l.sml_godown_id AS godown, l.sml_bucket::text AS bucket,
+             l.sml_doc_date AS d,
+             SUM(l.sml_signed_base_qty) AS q, SUM(l.sml_direction * ${v}) AS v
+        FROM stock.stock_ledger l
+       WHERE l.sml_company_id = ${s.companyId}::uuid
+         AND l.sml_branch_id = ${s.branchId}::uuid
+         AND l.sml_item_id = ${s.itemId}::uuid
+         AND l.sml_is_deleted = false
+         AND l.sml_doc_date <= ${last}::date
+       GROUP BY 1, 2, 3, 4)
+    SELECT t.d::text AS d, x.lot, x.godown, x.bucket, x.q, x.vm, x.rate, x.value
+      FROM unnest(${[...s.dates]}::date[]) AS t(d)
+     CROSS JOIN LATERAL (
+      WITH ih AS (
+        SELECT ${s.branchId}::uuid AS branch, ${s.itemId}::uuid AS item, lot, godown, bucket,
+               SUM(q) AS q, SUM(v) AS v
+          FROM dh
+         WHERE dh.d <= t.d
+         GROUP BY 3, 4, 5),
+      ${poolValuationCtes({
+        holdings: 'ih',
+        prefix: 'iv',
+        companyId: s.companyId,
+        asOf: Prisma.raw('t.d'),
+        wot: s.wot,
+      })}
+      SELECT lot, godown, bucket, q, vm, rate, value FROM iv_val) x`;
 }
 
 /**

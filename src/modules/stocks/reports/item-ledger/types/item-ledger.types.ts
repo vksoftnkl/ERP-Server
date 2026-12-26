@@ -128,9 +128,9 @@ export interface ReportHead {
   showReversed: boolean;
   types: string[];
   /**
-   * D17: the revaluation rows dated up to `to` (before `from` AND in the
-   * period) that the opening, the rows and the closing leave out because a
-   * godown or a bucket other than Saleable / All is chosen. 0 when they are in.
+   * D17: the period's revaluation rows that the list leaves out because a godown
+   * or a bucket other than Saleable / All is chosen (their effect on the scope's
+   * value is in `closing.costAdj`). 0 when they are in.
    */
   revaluationsLeftOut: number;
   rights: ReportRights;
@@ -141,6 +141,7 @@ export interface OpeningBlock {
   /** The day before `date`: the opening is the closing of this day. */
   closingOf: string;
   qty: string;
+  /** The stock engine's valuation at `closingOf`: the closing.value of a report ending that day. */
   value: string;
   rate: string | null;
   /** Lots with a non-zero opening quantity. */
@@ -158,13 +159,18 @@ export interface ClosingBlock {
    */
   value: string;
   rate: string | null;
-  /** P2-IL, new: Σ of the ledger rows in scope (opening + every period row) — the running balance's last figure. */
+  /**
+   * P2-IL, new: where the tab's own rows end. Vouchers and /export: opening.value
+   * + every period row, the last `balanceValue`. /days: the last day's
+   * `closingValue` (the opening when no day moved).
+   */
   ledgerValue: string;
   /**
-   * P2-IL, new: value − ledgerValue — re-averaging across buckets / godowns,
-   * a negative pool at its last cost rate, revaluations outside the scope.
-   * opening.value + totals.valueIn − totals.valueOut + costAdj = value when no
-   * row filter hides a row.
+   * P2-IL, new: value − ledgerValue — the PERIOD's re-averaging across buckets /
+   * godowns, a negative pool at its last cost rate, revaluations outside the
+   * scope. Vouchers and /export: opening.value + totals.valueIn − totals.valueOut
+   * + costAdj = value when no row filter hides a row. /days: only what came after
+   * the last day listed, as each day's closing already holds its own.
    */
   costAdj: string;
 }
@@ -309,7 +315,7 @@ export interface TieCheck {
  */
 export interface PeriodTie {
   qtyEqual: boolean | null;
-  /** opening + in − out (+ closing.costAdj) = closing value, on the exact numbers. */
+  /** opening + in − out = closing.ledgerValue of the Vouchers tab, on the exact numbers. */
   valueEqual: boolean | null;
 }
 
