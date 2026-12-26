@@ -3,6 +3,7 @@ import { assertMenuRight, loadRights, type MenuRight } from '../../common/postin
 import { RequestContextService } from '../../common/request-context/request-context.service';
 import { throwUnprocessable, type ModuleErrorDetail } from '../../common/utils/module-shared.utils';
 import { PrismaService } from '../../database/prisma/prisma.service';
+import { businessDateNowFromCutoff, readDayCutoff } from '../../modules/txn-date/business-day';
 import type { SaveStockConversionDto } from '../../modules/stocks/stock-conversion/dto/save-stock-conversion.dto';
 import { StockCleaningService, type CleaningDay, type CleaningSetup } from '../../modules/stocks/stock-conversion/stock-cleaning.service';
 import { SCV_RIGHT_PREFIX, ScvErrorCode, STOCK_CONVERSION_MENU_ID } from '../../modules/stocks/stock-conversion/stock-conversion.constants';
@@ -11,7 +12,6 @@ import { StockConversionService } from '../../modules/stocks/stock-conversion/st
 import { MobileErrorCode } from '../common/mobile-error-codes';
 import {
   assertMobileCompany,
-  databaseToday,
   requireMobileAccYear,
   requireMobileBranchOfCompany,
   requireMobileLogin,
@@ -38,8 +38,10 @@ export interface MobileCleaningOpen {
   branch: Named;
   /** The branches this login may change to; empty = its own branch, fixed. */
   branches: Named[];
-  /** The server's day: a phone with a wrong clock still shows and saves the right one. */
+  /** The server's business day for this branch: a phone with a wrong clock still shows and saves the right one. */
   today: string;
+  /** The branch's day cut-off, 'HH:MM' (till.day_cutoff): before it, the business day is still yesterday. For the phone offline. */
+  dayStart: string;
   accYear: string;
   /** May this login save a cleaning (Create and Post on menu 43)? */
   canSave: boolean;
@@ -93,7 +95,9 @@ export class MobileCleaningService {
     const branch = { id: picked.id, name: picked.name };
     const companyId = company.id;
     const branchId = branch.id;
-    const today = await databaseToday(this.prisma);
+    // the day the date rule judges a document on (owner 26-12-2026): a cleaning at 2 AM belongs to the day before
+    const dayStart = await readDayCutoff(this.prisma, { companyId, branchId });
+    const today = await businessDateNowFromCutoff(this.prisma, dayStart);
     const accYear = await requireMobileAccYear(this.prisma, companyId, today, 'docDate');
     const q = { companyId, branchId, accYear, docDate: today };
     const [rights, setup, day] = await Promise.all([
@@ -106,6 +110,7 @@ export class MobileCleaningService {
       branch,
       branches,
       today,
+      dayStart,
       accYear,
       canSave: rights.create && rights.post,
       setup,

@@ -23,9 +23,9 @@ const DTO: MobileCleaningSaveDto = {
   toGodownId: 'g-cut',
 };
 
-function make(o: { rights?: object; device?: object | null; branches?: object[]; userId?: string | null; draft?: boolean; named?: object[]; cleaner?: boolean; posted?: boolean; made?: object | null } = {}) {
+function make(o: { rights?: object; device?: object | null; branches?: object[]; userId?: string | null; draft?: boolean; named?: object[]; cleaner?: boolean; posted?: boolean; made?: object | null; now?: string; cutoffs?: Record<string, string> } = {}) {
   const prisma = {
-    $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
+    $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const sql = strings.join('?');
       if (sql.includes('FROM fixed.device_master')) return o.device === null ? [] : [o.device ?? DEV];
       if (sql.includes('FROM public.user_menus')) return [o.rights ?? ALL];
@@ -33,7 +33,13 @@ function make(o: { rights?: object; device?: object | null; branches?: object[];
       if (sql.includes('FROM public.companys')) return [{ compId: CO, compGstApplicable: true }];
       if (sql.includes('FROM public.branch_master')) return o.branches ?? [{ brId: BR, preferred: true, isDefault: true }];
       if (sql.includes('FROM public.employee_master')) return o.cleaner === false ? [] : [{ ok: 1 }];
-      if (sql.includes('CURRENT_DATE')) return [{ today: '2026-12-25' }];
+      // the setting's value by branch (values[1]); none = unset
+      if (sql.includes('fn_app_settings_effective')) return [{ v: o.cutoffs?.[values[1] as string] }];
+      // the shop's clock less the cut-off, as the database works it out
+      if (sql.includes('now()')) {
+        const [h, m] = (values[0] as string).split(':').map(Number);
+        return [{ d: new Date(Date.parse(`${o.now ?? '2026-12-25T12:00'}Z`) - (h * 60 + m) * 60_000).toISOString().slice(0, 10) }];
+      }
       if (sql.includes('FROM public.fiscal_years')) return [{ name: '2026-2027' }];
       throw new Error(`unscripted read: ${sql}`);
     }),
@@ -59,11 +65,28 @@ const code = async (p: Promise<unknown>): Promise<string> => {
 };
 
 describe('MobileCleaningService', () => {
-  it("open reads the phone's own branch on the server's day", async () => {
+  it("open reads the phone's own branch on the business day", async () => {
     const { service, cleaning } = make();
     const r = await service.open({ deviceUid: 'VKSHOP-1', branchId: BR2 });
-    expect(r).toMatchObject({ company: { id: CO, name: 'Acme' }, branch: { id: BR, name: 'Main' }, branches: [], today: '2026-12-25', accYear: '2026-2027', canSave: true });
+    expect(r).toMatchObject({ company: { id: CO, name: 'Acme' }, branch: { id: BR, name: 'Main' }, branches: [], today: '2026-12-25', dayStart: '04:00', accYear: '2026-2027', canSave: true });
     expect(cleaning.day).toHaveBeenCalledWith({ companyId: CO, branchId: BR, accYear: '2026-2027', docDate: '2026-12-25' });
+  });
+
+  it.each([
+    ['2026-12-26T02:00', '2026-12-25'],
+    ['2026-12-26T03:59', '2026-12-25'],
+    ['2026-12-26T04:00', '2026-12-26'],
+  ])('open at %s is the business day %s', async (now, day) => {
+    const { service, cleaning } = make({ now });
+    await expect(service.open({ deviceUid: 'x' })).resolves.toMatchObject({ today: day, dayStart: '04:00' });
+    expect(cleaning.day).toHaveBeenCalledWith(expect.objectContaining({ docDate: day }));
+    expect(cleaning.setup).toHaveBeenCalledWith(expect.objectContaining({ docDate: day }));
+  });
+
+  it("open uses the picked branch's own cut-off", async () => {
+    const o = { device: { ...DEV, devBranchId: null }, now: '2026-12-26T02:00', cutoffs: { [BR2]: '01:30' } };
+    await expect(make(o).service.open({ deviceUid: 'x', branchId: BR2 })).resolves.toMatchObject({ today: '2026-12-26', dayStart: '01:30' });
+    await expect(make(o).service.open({ deviceUid: 'x', branchId: BR })).resolves.toMatchObject({ today: '2026-12-25', dayStart: '04:00' });
   });
 
   it('open says canSave false without Post, and refuses without View', async () => {

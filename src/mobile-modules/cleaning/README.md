@@ -3,9 +3,10 @@
 The shop app's cleaning entry (meat shop step 4). A cleaning **is** a Stock Conversion (Make, menu 43); this module adds only
 what a phone cannot know: its device, company, branch and accounting year. Phones reach it over plain HTTP (`/mobile/`).
 
-- `GET /api/v1/mobile/cleaning/open?deviceUid=` — `company`, `branch`, `today`, `accYear`, `canSave`, `setup` and `day`
+- `GET /api/v1/mobile/cleaning/open?deviceUid=` — `company`, `branch`, `today`, `dayStart`, `accYear`, `canSave`, `setup` and `day`
   (the shapes of `/stock/cleaning/setup` and `/day`). View on menu 43. The branch is the login's own. A login without one gets
   `branch: null` and `branches` of every active company to pick from ("Branch (Company)"), and sends its pick as `branchId`; the company's default branch is never guessed.
+  `today` is the branch's business day, not the calendar day; `dayStart` is its cut-off 'HH:MM' (`till.day_cutoff`, default '04:00'), so a phone offline works out the same day.
 - `POST /api/v1/mobile/cleaning/save` — saves and posts one cleaning. Create (Edit when `clientUuid` names a draft) and Post on
   menu 43. `clientUuid` is the entry's id, so the same save sent again answers the posted entry and writes nothing.
   - **Already posted answers first**: after the login, before the phone, branch, rights, cleaner, bird and date checks. The entry
