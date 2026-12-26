@@ -21,6 +21,11 @@ interface Line {
   cost: number;
   /** The offer a free line belongs to. */
   freeOf?: string;
+  qty?: number;
+  /** The cost price on the line: without GST, with GST. */
+  costPreTax?: number;
+  costPrice?: number;
+  service?: boolean;
   /** Filled by `bill`. */
   id?: string;
 }
@@ -59,7 +64,13 @@ describeDb('Coupon Report on the database (rolled back)', () => {
   const [walkIn, cust1, cust2, cust3, custY] = Array.from({ length: 5 }, () => randomUUID());
   const [hq, clerkB, noRight, onlyView] = Array.from({ length: 4 }, () => randomUUID());
   let item: { item: string; unit: string; godown: string; level: number };
-  let pongal: Coupon, next: Coupon, free: Coupon, quick1: Coupon, quick2: Coupon, unused: Coupon;
+  let pongal: Coupon,
+    next: Coupon,
+    free: Coupon,
+    quick1: Coupon,
+    quick2: Coupon,
+    unused: Coupon,
+    noStock: Coupon;
   let serial = 1000;
 
   // ─── writing the ZT data ──────────────────────────────────────────────────
@@ -143,10 +154,12 @@ describeDb('Coupon Report on the database (rolled back)', () => {
       await tx.$executeRaw`
         INSERT INTO sales.sale_bill_item (sbi_id, sbi_bill_id, sbi_company_id, sbi_branch_id, sbi_acc_year, sbi_line_no,
                sbi_item_id, sbi_item_unit_id, sbi_price_level, sbi_godown_id, sbi_created_by, sbi_taxable_amt,
-               sbi_cogs_amt, sbi_is_free, sbi_scheme_id)
+               sbi_cogs_amt, sbi_is_free, sbi_scheme_id, sbi_net_qty, sbi_cost_pre_tax, sbi_cost_price, sbi_tax_perc,
+               sbi_is_service)
         VALUES (${l.id}::uuid, ${id}::uuid, ${comp}::uuid, ${branchId}::uuid, ${year}, ${i + 1}, ${item.item}::uuid,
                 ${item.unit}::uuid, ${item.level}, ${item.godown}::uuid, 'ZT', ${l.sales}::numeric, ${l.cost}::numeric,
-                ${!!l.freeOf}, ${l.freeOf ?? null}::uuid)`;
+                ${!!l.freeOf}, ${l.freeOf ?? null}::uuid, ${l.qty ?? 1}::numeric, ${l.costPreTax ?? null}::numeric,
+                ${l.costPrice ?? null}::numeric, 18, ${!!l.service})`;
     }
     return { id, year, date, branchId, custId, lines };
   }
@@ -190,7 +203,7 @@ describeDb('Coupon Report on the database (rolled back)', () => {
   async function giveBack(
     b: Bill,
     on: string,
-    lines: Array<{ of: Line; sales: number; cost: number }>,
+    lines: Array<{ of: Line; sales: number; cost: number; qty?: number }>,
     status = 'POSTED',
   ): Promise<void> {
     const id = randomUUID();
@@ -207,10 +220,12 @@ describeDb('Coupon Report on the database (rolled back)', () => {
       await tx.$executeRaw`
         INSERT INTO sales.sale_return_item (sri_return_id, sri_company_id, sri_branch_id, sri_acc_year, sri_line_no,
                sri_item_id, sri_item_unit_id, sri_godown_id, sri_price_level, sri_created_by, sri_bill_item_id,
-               sri_bill_acc_year, sri_taxable_amt, sri_cogs_amt, sri_is_free, sri_scheme_id)
+               sri_bill_acc_year, sri_taxable_amt, sri_cogs_amt, sri_is_free, sri_scheme_id,
+               sri_return_qty)
         VALUES (${id}::uuid, ${co}::uuid, ${b.branchId}::uuid, ${year}, ${i + 1}, ${item.item}::uuid,
                 ${item.unit}::uuid, ${item.godown}::uuid, ${item.level}, 'ZT', ${l.of.id}::uuid, ${b.year},
-                ${l.sales}::numeric, ${l.cost}::numeric, ${!!l.of.freeOf}, ${l.of.freeOf ?? null}::uuid)`;
+                ${l.sales}::numeric, ${l.cost}::numeric, ${!!l.of.freeOf}, ${l.of.freeOf ?? null}::uuid,
+                ${l.qty ?? 1}::numeric)`;
     }
   }
 
@@ -387,6 +402,34 @@ describeDb('Coupon Report on the database (rolled back)', () => {
     const late = await bill('2027-03-31', A, cust1, [{ sales: 5000, cost: 1 }]);
     const lateUse = await use(next, n[2], late, 50);
     await takeBack(lateUse, next, n[2], late, 50, '2027-04-01');
+
+    // August: items sold without stock cost
+    noStock = await coupon({ code: 'NOSTOCK', benefit: 'FREE_ITEM' });
+    const sold = async (day: string, lines: Line[]): Promise<Bill> => {
+      const id = await number(noStock, {
+        made: '2027-08-01T10:00:00',
+        given: '2027-08-01',
+      });
+      const b = await bill(day, A, cust1, lines);
+      await use(noStock, id, b, 50);
+      return b;
+    };
+    await sold('2027-08-02', [
+      { sales: 1922.04, cost: 0, qty: 10, costPreTax: 177.97, costPrice: 210 },
+    ]);
+    // only the price with 18 % GST is known; the stock cost of the other line stays
+    await sold('2027-08-03', [
+      { sales: 300, cost: 0, qty: 2, costPreTax: 0, costPrice: 118 },
+      { sales: 90, cost: 60, costPreTax: 999 },
+    ]);
+    await sold('2027-08-04', [{ sales: 50, cost: 0 }]);
+    await sold('2027-08-05', [{ sales: 70, cost: 0, costPreTax: 30, service: true }]);
+    // the coupon's own free item, and 1 of 4 given back
+    const some = await sold('2027-08-06', [
+      { sales: 400, cost: 0, qty: 4, costPreTax: 50 },
+      { sales: 0, cost: 0, qty: 1, costPreTax: 20, freeOf: noStock.schemeId },
+    ]);
+    await giveBack(some, '2027-08-07', [{ of: some.lines[0], sales: 100, cost: 0, qty: 1 }]);
 
     // another company, same days
     const theirs = await coupon({ comp: otherCo, code: 'THEIRS', season: 'ZT THEIRS' });
@@ -721,5 +764,19 @@ describeDb('Coupon Report on the database (rolled back)', () => {
     ]) {
       expect(await refusal(report().summary({ from, to }))).toEqual([400, 'CPNREP_DATES']);
     }
+  });
+
+  it('sold without stock cost: the cost price on the bill line counts, and the bill says so', async () => {
+    const { d } = await assertAgrees({ from: '2027-08-01', to: '2027-08-31' });
+    const one = d.get(noStock.lcbId);
+    const seen = one?.bills.map((b) => [b.date.slice(8), b.cost, b.gifts, b.profit, b.costFrom]);
+    expect(seen).toEqual([
+      ['06', '150.00', '20.00', '130.00', 'PRICE'],
+      ['05', '0.00', '0.00', '70.00', null],
+      ['04', '0.00', '0.00', '50.00', 'NONE'],
+      ['03', '260.00', '0.00', '130.00', 'PRICE'],
+      ['02', '1779.70', '0.00', '142.34', 'PRICE'],
+    ]);
+    expect(one?.gain).toMatchObject({ costPriceBills: 3, noCostBills: 1 });
   });
 });

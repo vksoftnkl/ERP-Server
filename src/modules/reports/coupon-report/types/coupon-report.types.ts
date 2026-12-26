@@ -19,6 +19,12 @@ export type HiddenRowKey = keyof typeof HIDDEN_ROWS;
 /** FIRST = first bill with us, BEFORE = came before, NO_NAME = walk-in customer. */
 export type CustomerKind = 'FIRST' | 'BEFORE' | 'NO_NAME';
 
+/**
+ * Where a bill's cost comes from when a line was sold without stock cost. PRICE = the cost price on the bill line was
+ * used; NONE = a line has no cost price either, so its cost is 0 and the gain too high; null = all from the stock.
+ */
+export type CostFrom = 'PRICE' | 'NONE' | null;
+
 type Dec = Prisma.Decimal;
 
 // ─── what the database answers ────────────────────────────────────────────────
@@ -68,6 +74,7 @@ export interface BillFigures extends Figures {
   /** More than one number of this row on the bill: joined with ", ". */
   couponNo: string;
   used: number;
+  costFrom: CostFrom;
 }
 
 export interface BranchName {
@@ -136,10 +143,17 @@ export interface BillRow {
   cost: string;
   gifts: string;
   profit: string;
+  costFrom: CostFrom;
 }
 
 export interface DetailPayload extends CouponName {
-  gain: MoneyFigures & { bills: number; averageBill: string };
+  /** Bills by costFrom: PRICE and NONE. */
+  gain: MoneyFigures & {
+    bills: number;
+    averageBill: string;
+    costPriceBills: number;
+    noCostBills: number;
+  };
   branches: BranchRow[];
   customers: CustomerRow[];
   bills: BillRow[];

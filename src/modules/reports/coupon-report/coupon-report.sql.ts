@@ -59,6 +59,16 @@ const STANDING = Prisma.sql`
        AND r.lct_acc_year >= t.lct_acc_year AND NOT r.lct_is_deleted)`;
 
 /**
+ * What a bill line cost when it was sold without stock (sbi_cogs_amt 0: sold before any purchase, so the stock had no
+ * cost): the cost price without GST that the bill line itself keeps, times the quantity. A service has no cost.
+ */
+const NO_STOCK_COST = Prisma.sql`(i.sbi_cogs_amt = 0 AND NOT i.sbi_is_service)`;
+const costPrice = (line: string): Prisma.Sql => {
+  const l = Prisma.raw(line);
+  return Prisma.sql`COALESCE(NULLIF(${l}.sbi_cost_pre_tax, 0), ${l}.sbi_cost_price / (1 + COALESCE(${l}.sbi_tax_perc, 0) / 100), 0)`;
+};
+
+/**
  * CTE `shares`: one row per use, with its part of the bill it was used on.
  *
  * A bill with two coupons is divided by the amount of each (lct_amount; for a free item its selling value). A part is
@@ -112,22 +122,33 @@ function sharesCte(f: ReportFilter): Prisma.Sql {
            round(m.sales * a.cum / a.tot, 2) - round(m.sales * (a.cum - a.amt) / a.tot, 2) AS sales,
            round(m.cost * a.cum / a.tot, 2) - round(m.cost * (a.cum - a.amt) / a.tot, 2) AS cost,
            round(m.gifts * a.own_cum / a.own_tot, 2)
-             - round(m.gifts * (a.own_cum - a.amt) / a.own_tot, 2) AS gifts
+             - round(m.gifts * (a.own_cum - a.amt) / a.own_tot, 2) AS gifts,
+           m.price_cost, m.no_cost
       FROM bill_uses a
      CROSS JOIN LATERAL (
             SELECT COALESCE(sum(l.sales), 0) AS sales,
                    -- a free line of another offer is no gift of a coupon: it stays in the cost of goods
                    COALESCE(sum(l.cost) FILTER (WHERE l.gift_of IS NULL OR l.gift_of <> ALL (a.bill_schemes)), 0) AS cost,
-                   COALESCE(sum(l.cost) FILTER (WHERE l.gift_of = a.scheme_id), 0) AS gifts
-              FROM (SELECT i.sbi_taxable_amt AS sales, i.sbi_cogs_amt AS cost,
-                           CASE WHEN i.sbi_is_free THEN i.sbi_scheme_id END AS gift_of
+                   COALESCE(sum(l.cost) FILTER (WHERE l.gift_of = a.scheme_id), 0) AS gifts,
+                   bool_or(l.price_cost) AS price_cost, bool_or(l.no_cost) AS no_cost
+              FROM (SELECT i.sbi_taxable_amt AS sales,
+                           CASE WHEN ${NO_STOCK_COST} THEN round(i.sbi_net_qty * ${costPrice('i')}, 2) ELSE i.sbi_cogs_amt END AS cost,
+                           CASE WHEN i.sbi_is_free THEN i.sbi_scheme_id END AS gift_of,
+                           ${NO_STOCK_COST} AND ${costPrice('i')} > 0 AS price_cost,
+                           ${NO_STOCK_COST} AND ${costPrice('i')} = 0 AS no_cost
                       FROM sales.sale_bill_item i
                      WHERE i.sbi_bill_id = a.bill_id AND i.sbi_acc_year = a.yr AND NOT i.sbi_is_deleted
                     UNION ALL
-                    SELECT -i.sri_taxable_amt, -i.sri_cogs_amt, CASE WHEN i.sri_is_free THEN i.sri_scheme_id END
+                    -- a return of such a line gives back the same cost price
+                    SELECT -i.sri_taxable_amt,
+                           -CASE WHEN i.sri_cogs_amt = 0 AND s.sbi_cogs_amt = 0 AND NOT s.sbi_is_service
+                                 THEN round(i.sri_return_qty * ${costPrice('s')}, 2) ELSE i.sri_cogs_amt END,
+                           CASE WHEN i.sri_is_free THEN i.sri_scheme_id END, false, false
                       FROM sales.sale_return r
                       JOIN sales.sale_return_item i
                         ON i.sri_return_id = r.sr_id AND i.sri_acc_year = r.sr_acc_year AND NOT i.sri_is_deleted
+                      -- LEFT: a return line need not name its bill line
+                      LEFT JOIN sales.sale_bill_item s ON s.sbi_id = i.sri_bill_item_id AND s.sbi_acc_year = a.yr
                      WHERE r.sr_bill_id = a.bill_id AND r.sr_bill_acc_year = a.yr AND r.sr_acc_year >= a.yr
                        AND r.sr_status = 'POSTED' AND r.sr_is_against_bill AND NOT r.sr_is_deleted) l) m
      WHERE a.asked
@@ -154,6 +175,7 @@ export function billsSql(f: ReportFilter, walkIns: string[]): Prisma.Sql {
     SELECT q.bill_id AS "billId", q.yr AS "accYear", to_char(q.bill_date, 'YYYY-MM-DD') AS date, q.bill_no AS "billNo",
            q.branch_id AS "branchId", q.cust_name AS customer, q.codes AS "couponNo", q.used,
            q.sales, q.discount, q.cost, q.gifts,
+           CASE WHEN q.no_cost THEN 'NONE' WHEN q.price_cost THEN 'PRICE' END AS "costFrom",
            CASE WHEN q.cust_id IS NULL OR q.cust_id = ANY(${walkIns}::uuid[]) THEN 'NO_NAME'
                 -- Every accounting year on purpose: a customer of last year is not new.
                 WHEN EXISTS (
@@ -165,7 +187,8 @@ export function billsSql(f: ReportFilter, walkIns: string[]): Prisma.Sql {
       FROM (
         SELECT s.bill_id, s.yr, s.bill_date, s.bill_time, s.bill_no, s.branch_id, s.cust_id, s.cust_name,
                string_agg(n.lcp_code, ', ' ORDER BY n.lcp_code) AS codes, count(*)::int AS used,
-               sum(s.sales) AS sales, sum(s.discount) AS discount, sum(s.cost) AS cost, sum(s.gifts) AS gifts
+               sum(s.sales) AS sales, sum(s.discount) AS discount, sum(s.cost) AS cost, sum(s.gifts) AS gifts,
+               bool_or(s.price_cost) AS price_cost, bool_or(s.no_cost) AS no_cost
           FROM shares s
           JOIN sales.loyalty_coupon n ON n.lcp_id = s.lct_lcp_id
          GROUP BY s.bill_id, s.yr, s.bill_date, s.bill_time, s.bill_no, s.branch_id, s.cust_id, s.cust_name

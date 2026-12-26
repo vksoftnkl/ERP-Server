@@ -217,6 +217,8 @@ export function buildDetail(input: DetailInput): DetailPayload {
     gain: {
       bills: bills.length,
       averageBill: average(all.sales, bills.length),
+      costPriceBills: bills.filter((b) => b.costFrom === 'PRICE').length,
+      noCostBills: bills.filter((b) => b.costFrom === 'NONE').length,
       ...moneyOf(all, printMessage),
     },
     branches,
@@ -274,5 +276,6 @@ function billRow(b: BillFigures, names: ReadonlyMap<string, string>): BillRow {
     cost: money(b.cost),
     gifts: money(b.gifts),
     profit: money(b.sales.minus(b.cost).minus(b.gifts)),
+    costFrom: b.costFrom,
   };
 }

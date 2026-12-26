@@ -20,6 +20,7 @@ const bill = (n: number, p: Partial<BillFigures> = {}): BillFigures => ({
   discount: d(1),
   cost: d(6),
   gifts: d(1),
+  costFrom: null,
   ...p,
 });
 

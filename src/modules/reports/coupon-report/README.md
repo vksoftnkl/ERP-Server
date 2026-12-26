@@ -11,7 +11,9 @@
   take-backs from the bill's year upwards; "came before" reads every year on purpose.
 - The bill and its lines are read per bill (LATERAL). Joined as whole sets a year took 39 s instead of 0.6 s: the planner
   knows nothing about the size of a CTE.
-- No LEFT JOIN is used.
+- **A line sold without stock cost** (`sbi_cogs_amt` 0, not a service) costs the cost price without GST on the bill line x
+  quantity; a return gives the same back. The bill says so in `costFrom` (owner, 26-12).
+- One LEFT JOIN: a return line need not name its bill line.
 
 Specs: `npx jest coupon-report`. The SQL itself is proved by `coupon-report.db.spec.ts`, which writes a ZT company in one
 transaction and rolls it back: `COUPON_REPORT_DB=1 npx jest coupon-report.db`.
