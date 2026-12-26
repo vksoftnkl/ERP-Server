@@ -1,3 +1,4 @@
+import type { BillCouponRef } from '../bill-draft-coupons';
 import type { BillDeliveryBlock, BillGodownSlip } from '../bill-delivery-read';
 import type { BillVoucherTypeBlock } from '../bill-voucher-type.helper';
 import { SaleBill, SaleBillItem } from '@prisma/client';
@@ -79,8 +80,14 @@ export const BILL_STATUS_CANCELLED = 'CANCELLED';
 export type BillPayload = Omit<
   SaleBill,
   // sbDraftCheques is /post's scratch (notes 48) — echoed per tender row as
-  // `cheque`, never as a header field.
-  'sbCreatedOn' | 'sbModifiedOn' | 'sbBillDatetime' | 'sbSyncDate' | 'sbBillSlno' | 'sbDraftCheques'
+  // `cheque`, never as a header field. sbDraftCoupons is the same for `sbCoupons`.
+  | 'sbCreatedOn'
+  | 'sbModifiedOn'
+  | 'sbBillDatetime'
+  | 'sbSyncDate'
+  | 'sbBillSlno'
+  | 'sbDraftCheques'
+  | 'sbDraftCoupons'
 > & {
   sbCreatedOn?: string;
   sbModifiedOn?: string | null;
@@ -90,6 +97,8 @@ export type BillPayload = Omit<
   items?: BillItemPayload[];
   charges?: BillChargePayload[];
   tenders?: BillTenderPayload[];
+  /** The coupons on the bill; lcbName only once it is posted. */
+  sbCoupons: (BillCouponRef & { lcbName: string | null })[];
   // ── HANDOVER §2.7 — the blocks a GET carries ─────────────────────────────
   posting?: PostingBlock;
   locks?: LocksBlock;

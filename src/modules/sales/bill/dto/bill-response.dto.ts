@@ -1,3 +1,4 @@
+import { SaveBillCouponDto } from './save-bill-coupon.dto';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 // A bill's applied charges are plain txn_charge_detail rows (cdDocType =
 // 'INVOICE' — a bill IS the tax invoice), so the response model is the
@@ -237,6 +238,8 @@ export class BillItemPayloadDto {
   sbiBillSchQty!: number;
   @ApiProperty()
   sbiBillSchAmt!: number;
+  @ApiProperty({ description: 'The coupon part of sbiBillSchAmt, without GST' })
+  sbiCouponAmt!: number;
   @ApiProperty()
   sbiAddlDisc1Perc!: number;
   @ApiProperty()
@@ -612,6 +615,8 @@ export class BillPayloadDto {
   charges!: ChargeDetailPayloadDto[];
   @ApiProperty({ type: TenderDetailPayloadDto, isArray: true })
   tenders!: TenderDetailPayloadDto[];
+  @ApiProperty({ type: SaveBillCouponDto, isArray: true })
+  sbCoupons!: SaveBillCouponDto[];
 }
 export class BillCancelledLineDto {
   @ApiProperty({ format: 'uuid' })

@@ -204,6 +204,10 @@ model SaleBill {
   /// the receipt's avh_draft_lines: /post copies it into acc_pdc_register and
   /// clears it to NULL. Nothing else reads it.
   sbDraftCheques     Json?     @map("sb_draft_cheques")
+  /// Coupons (26-12-2026) — a bill that is not posted yet keeps its coupon codes here:
+  /// [{ lcpCode, amount }]. The coupon is not reserved. /bills/post writes
+  /// sales.loyalty_coupon_txn and sets this to NULL.
+  sbDraftCoupons     Json?     @map("sb_draft_coupons")
   sbApprovedOn       DateTime? @db.Timestamptz(6) @map("sb_approved_on")
   sbApprovedBy       String?   @db.Uuid @map("sb_approved_by")
   sbVersionNo        Int       @default(1) @map("sb_version_no")

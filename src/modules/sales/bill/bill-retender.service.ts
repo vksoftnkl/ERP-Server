@@ -13,6 +13,7 @@ import {
   TenderSrcDocType,
   TenderSrcModule,
 } from '../../accountsModule/tenderDetail/types/tender-detail-api.types';
+import { CouponUseService } from '../coupon/coupon-use.service';
 import { LoyaltyLedgerService } from '../posting/loyalty-ledger.service';
 import { SalesContextService } from '../posting/sales-context.service';
 import { VoucherPostingService } from '../../../common/posting/voucher-posting.service';
@@ -86,7 +87,40 @@ export class BillRetenderService {
     private readonly audit: AuditLogService,
     private readonly recompute: BillBalanceRecomputeService,
     private readonly till: TillSessionService,
+    private readonly coupons: CouponUseService,
   ) {}
+
+  /** How the bill is paid once these rows are voided and the new ones added, for a coupon's "paid by". */
+  private async paymentAfter(
+    tx: Prisma.TransactionClient,
+    bill: SaleBill,
+    voidIds: string[],
+    added: SaveTenderDetailDto[],
+  ): Promise<{ tenderTypes: number[]; other: boolean }> {
+    const rows = await this.tenders.getByDocument(
+      TenderSrcModule.SALES,
+      TenderSrcDocType.SALE_BILL,
+      bill.sbId,
+      tx,
+    );
+    const masters = await tx.accTenderMaster.findMany({
+      where: { tndId: { in: added.flatMap((t) => t.tdTenderId ?? []) } },
+      select: { tndId: true, tndTypeId: true },
+    });
+    const typeOf = new Map(masters.map((m) => [m.tndId, Number(m.tndTypeId)]));
+    const paid = [
+      ...rows
+        .filter((t) => !t.tdIsVoided && !voidIds.includes(t.tdId))
+        .map((t) => ({ type: Number(t.tdTenderTypeId), amount: num(t.tdAmount) })),
+      ...added.map((t) => ({
+        type: Number(typeOf.get(t.tdTenderId ?? '') ?? t.tdTenderTypeId ?? 0),
+        amount: num(t.tdAmount),
+      })),
+    ].filter((t) => t.amount > 0);
+    const settled = paid.filter((t) => !ON_ACCOUNT_TENDER_TYPES.includes(t.type));
+    const total = settled.reduce((sum, t) => sum + t.amount, 0);
+    return { tenderTypes: settled.map((t) => t.type), other: total + 0.005 < num(bill.sbBillAmt) };
+  }
 
   async retender(dto: RetenderBillDto): Promise<BillPayload> {
     const now = new Date();
@@ -182,6 +216,24 @@ export class BillRetenderService {
           SALES_ERROR_CODES.RETENDER_AMOUNT_MISMATCH,
           'tenders',
         );
+      }
+
+      // A draft has not used its coupon yet: its post checks the payment.
+      if (bill.sbStatus === 'POSTED') {
+        const reason = await this.coupons.paymentReason(
+          tx,
+          {
+            companyId: bill.sbCompanyId,
+            branchId: bill.sbBranchId,
+            accYear: bill.sbAccYear,
+            billId: bill.sbId,
+          },
+          ctx.businessToday,
+          () => this.paymentAfter(tx, bill, voidIds, dto.tenders),
+        );
+        if (reason) {
+          throwSalesRefused(reason.message, reason.code, 'sbCoupons', { params: reason.params });
+        }
       }
 
       const actor = ctx.actor;

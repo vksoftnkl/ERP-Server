@@ -39,6 +39,7 @@ import { BillRetenderService } from './bill-retender.service';
 import { BillVoidService } from './bill-void.service';
 import { BillVoucherTypeService } from './bill-voucher-type.service';
 import { BillAutoChargesService, type AutoChargesAnswer } from './bill-auto-charges.service';
+import type { CouponCheckAnswer } from '../coupon/coupon-use.service';
 import { BillAutoChargesDto } from './dto/bill-auto-charges.dto';
 import { BillVoucherTypeChoicesQueryDto } from './dto/bill-voucher-type-choices.dto';
 import { SaveBillDto } from './dto/save-bill.dto';
@@ -150,6 +151,24 @@ export class BillController {
     @Body() dto: ValidateBillDto,
   ): Promise<BillSuccessResponse<{ enabled: boolean; points: number }>> {
     return this.ok('Points worked out', await this.lifecycle.pointsPreview(dto));
+  }
+
+  // ── Coupons step 3 ────────────────────────────────────────────────────────
+  @Post('coupon-check')
+  @Version(API_VERSION)
+  @ApiOperation({
+    summary: 'What the coupons in sbCoupons do to the bill on screen. Writes nothing.',
+    description:
+      'The whole bill payload, as /bills/validate, with sbCoupons [{ lcpCode }]. A coupon that does ' +
+      'not work answers ok false with its reason; the call itself is still a success. Coupon parts ' +
+      'already in the lines are taken out first, so asking twice gives the same answer. Right: View ' +
+      'on Sales Bill, else 403 SALES_RIGHT_VIEW.',
+  })
+  @ApiCreatedResponse({
+    description: '{ coupons[], lines[], freeLines[], totals, customerCoupons[] }',
+  })
+  async couponCheck(@Body() dto: ValidateBillDto): Promise<BillSuccessResponse<CouponCheckAnswer>> {
+    return this.ok('Coupons checked', await this.lifecycle.couponCheck(dto));
   }
 
   // ── Sales Bill R3 ─────────────────────────────────────────────────────────

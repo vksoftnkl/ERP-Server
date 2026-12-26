@@ -38,7 +38,8 @@ const COUPON_FIELDS = [
   'compId', 'branchId', 'accYear', 'lcpId', 'lcbId', 'custId', 'memberId', 'txnType',
   'rowNo', 'amount', 'txnDate', 'billAmount', 'percentApplied', 'srcModule', 'srcDocType',
   'srcDocId', 'srcAccYear', 'srcDocRefno', 'tenderId', 'tenderAccYear', 'reversalOfId',
-  'reversalOfAccYear', 'reversalReason', 'approvedBy', 'remarks', 'createdBy',
+  'reversalOfAccYear', 'reversalReason', 'approvedBy', 'userId', 'sessionId', 'deviceId',
+  'remarks', 'createdBy',
 ] as const; // prettier-ignore
 
 const sqlOf = (call: unknown[]) => (call[0] as TemplateStringsArray).join('?');

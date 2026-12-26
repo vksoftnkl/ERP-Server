@@ -62,6 +62,7 @@ describe('BillReadService', () => {
   let statutory: { limit: jest.Mock };
   let loyalty: { preview: jest.Mock };
   let service: BillReadService;
+  let ofCoupons: jest.Mock;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -87,6 +88,7 @@ describe('BillReadService', () => {
     transportBand = { read: jest.fn().mockResolvedValue(null) };
     statutory = { limit: jest.fn().mockResolvedValue({ value: 30 }) };
     loyalty = { preview: jest.fn() };
+    ofCoupons = jest.fn().mockResolvedValue([]);
     service = new BillReadService(
       prisma as unknown as PrismaService,
       salesContext as never,
@@ -96,6 +98,7 @@ describe('BillReadService', () => {
       loyalty as never,
       // Delivery tracking §8.4: the readers behind the bill's delivery block.
       { linesOfBills: jest.fn().mockResolvedValue([]) } as never,
+      { ofBill: ofCoupons } as never,
     );
   });
 

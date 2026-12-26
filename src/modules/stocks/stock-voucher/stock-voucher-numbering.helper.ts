@@ -107,7 +107,7 @@ export async function resolveDeviceCode(
  * pg_locks on PG 18). count() over the void value is evaluated, returns 1, and
  * is a type Prisma can read back. Do not move the call back into a CTE.
  */
-async function lockSlnoScope(
+export async function lockStockVoucherSlno(
   tx: Prisma.TransactionClient,
   scope: StockVoucherNumberScope,
 ): Promise<void> {
@@ -138,7 +138,7 @@ export async function nextStockVoucherSlno(
   tx: Prisma.TransactionClient,
   scope: StockVoucherNumberScope,
 ): Promise<bigint> {
-  await lockSlnoScope(tx, scope);
+  await lockStockVoucherSlno(tx, scope);
   const rows = await tx.$queryRaw<Array<{ next_slno: bigint }>>`
     SELECT COALESCE(MAX(svh_slno), 0) + 1 AS next_slno
     FROM stock.stock_voucher

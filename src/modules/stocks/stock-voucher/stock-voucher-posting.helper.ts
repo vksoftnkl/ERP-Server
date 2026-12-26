@@ -2189,6 +2189,55 @@ export async function lockVoucherItems(
     `,
   );
 }
+/** The goods a sales document may move: its lines, what it posted before, its orders' reservations. */
+export interface DocumentGoods {
+  companyId: string;
+  branchId: string;
+  /** Of its stock vouchers: `svh_link_src_doc_type` / `_id` / the year. */
+  docType: string;
+  docId: string;
+  accYear: string;
+  itemIds: readonly string[];
+  /** Orders by id, and by order LINE id (a line may name either). */
+  orderIds: readonly string[];
+  orderLineIds: readonly string[];
+}
+/**
+ * The per-item locks of a WHOLE document in one sorted call, before it draws a voucher serial:
+ * the serial is one lock per company and year, so a cancel that took it first and then asked for
+ * its item deadlocked with a post that held the item (40P01, 26-12-2026). The engine and the
+ * reservations re-take these locks later, which an advisory lock allows. An order's reservations
+ * are re-summed as a whole (refreshReserved), so all their items belong to the set.
+ */
+export async function lockDocumentItems(
+  tx: Prisma.TransactionClient,
+  goods: DocumentGoods,
+): Promise<void> {
+  const orders = [...goods.orderIds];
+  await lockHoldingItems(
+    tx,
+    Prisma.sql`
+      SELECT ${goods.companyId}::uuid AS company_id, ${goods.branchId}::uuid AS branch_id, x AS item_id
+        FROM unnest(${[...goods.itemIds]}::uuid[]) x
+      UNION ALL
+      SELECT svi.svi_company_id, svi.svi_branch_id, svi.svi_item_id
+        FROM stock.stock_voucher svh
+        JOIN stock.stock_voucher_item svi
+          ON svi.svi_voucher_id = svh.svh_id AND svi.svi_acc_year = svh.svh_acc_year
+       WHERE svh.svh_link_src_module = 'SALES' AND svh.svh_link_src_doc_type = ${goods.docType}
+         AND svh.svh_link_src_doc_id = ${goods.docId}::uuid AND svh.svh_acc_year = ${goods.accYear}::bpchar
+         AND svh.svh_status = 'POSTED' AND svh.svh_is_deleted = false AND svi.svi_is_deleted = false
+      UNION ALL
+      SELECT r.srv_company_id, r.srv_branch_id, r.srv_item_id
+        FROM stock.stock_reservation r
+       WHERE r.srv_src_doc_type = 'SALES_ORDER' AND r.srv_is_deleted = false
+         AND r.srv_src_doc_id IN (SELECT unnest(${orders}::uuid[])
+                                  UNION
+                                  SELECT soi.soi_order_id FROM sales.sale_order_item soi
+                                   WHERE soi.soi_id = ANY(${[...orders, ...goods.orderLineIds]}::uuid[]))
+    `,
+  );
+}
 /**
  * A zero balance row for every holding that has none yet, `ON CONFLICT DO
  * NOTHING` — so a reservation or a transit can exist before the holding's

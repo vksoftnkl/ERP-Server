@@ -6,7 +6,11 @@ import { RequestContextService } from '../../../common/request-context/request-c
 import { TxnStatusDocType } from 'src/common/txn-status-log/txn-status-log.helper';
 import { StockPostingService } from '../../stocks/posting/stock-posting.service';
 import { StockVoucherSource } from '../../stocks/posting/stock-voucher.source';
-import { nextStockVoucherSlno } from '../../stocks/stock-voucher/stock-voucher-numbering.helper';
+import {
+  lockStockVoucherSlno,
+  nextStockVoucherSlno,
+} from '../../stocks/stock-voucher/stock-voucher-numbering.helper';
+import { lockDocumentItems } from '../../stocks/stock-voucher/stock-voucher-posting.helper';
 import type { StockVoucherTypeRules } from '../../stocks/stock-voucher/types/stock-voucher.types';
 import { throwSalesRefused } from './sales.errors';
 import { SALES_ERROR_CODES } from './types/posting.types';
@@ -259,6 +263,44 @@ export class SalesStockService {
     }
   }
 
+  /**
+   * Every lock on goods a bill or a return needs, taken ONCE: after its header, coupons, orders
+   * and challans, before any voucher serial. Lock order of all its verbs: stock number of the
+   * device (post / amend only; every stock document draws it before its items), all items in one
+   * sorted call, voucher serial.
+   */
+  async lockGoods(
+    tx: Prisma.TransactionClient,
+    doc: Pick<
+      SalesStockDoc,
+      'docType' | 'docId' | 'accYear' | 'companyId' | 'branchId' | 'deviceId' | 'direction' | 'txnType'
+    >,
+    goods: { itemIds: string[]; orderIds?: string[]; orderLineIds?: string[] },
+    verb: 'post' | 'cancel',
+  ): Promise<void> {
+    // No registered device: post() refuses it by its code if stock really moves.
+    const deviceId = verb === 'post' ? await this.registeredDevice(tx, doc.deviceId) : null;
+    if (deviceId) {
+      await lockStockVoucherSlno(tx, {
+        companyId: doc.companyId,
+        branchId: doc.branchId,
+        accYear: doc.accYear,
+        voucherType: this.rules(doc).voucherType,
+        deviceId,
+      });
+    }
+    await lockDocumentItems(tx, {
+      companyId: doc.companyId,
+      branchId: doc.branchId,
+      docType: doc.docType,
+      docId: doc.docId,
+      accYear: doc.accYear,
+      itemIds: goods.itemIds.filter(isUuid),
+      orderIds: (goods.orderIds ?? []).filter(isUuid),
+      orderLineIds: (goods.orderLineIds ?? []).filter(isUuid),
+    });
+  }
+
   /** Reverse the movement the shadow made. A shadow that never posted is a no-op. */
   async cancel(
     tx: Prisma.TransactionClient,
@@ -329,22 +371,31 @@ export class SalesStockService {
    * this used to fall back to could never have satisfied the column.
    */
   private async shadowDevice(tx: Prisma.TransactionClient, doc: SalesStockDoc): Promise<string> {
-    const candidates = [doc.deviceId?.trim(), this.requestContext.getDeviceId()].filter(isUuid);
-    if (candidates.length > 0) {
-      const rows = await tx.$queryRaw<{ dev_id: string }[]>`
-        SELECT dev_id FROM fixed.device_master
-         WHERE dev_id = ANY(${candidates}::uuid[]) AND dev_is_deleted = false`;
-      const live = new Set(rows.map((r) => r.dev_id));
-      const hit = candidates.find((c) => live.has(c));
-      if (hit) {
-        return hit;
-      }
+    const hit = await this.registeredDevice(tx, doc.deviceId);
+    if (hit) {
+      return hit;
     }
     throwSalesRefused(
       `${DISPLAY_NAME[doc.docType]} ${doc.refno} cannot move stock: its device (${doc.deviceId ?? 'none'}) is not a registered device and the session has no counter`,
       SALES_ERROR_CODES.DEVICE_UNREGISTERED,
       'deviceId',
     );
+  }
+
+  /** The document's device, else the session's counter: the first that is registered. */
+  async registeredDevice(
+    tx: Prisma.TransactionClient,
+    deviceId: string | null,
+  ): Promise<string | null> {
+    const candidates = [deviceId?.trim(), this.requestContext.getDeviceId()].filter(isUuid);
+    if (candidates.length === 0) {
+      return null;
+    }
+    const rows = await tx.$queryRaw<{ dev_id: string }[]>`
+      SELECT dev_id FROM fixed.device_master
+       WHERE dev_id = ANY(${candidates}::uuid[]) AND dev_is_deleted = false`;
+    const live = new Set(rows.map((r) => r.dev_id));
+    return candidates.find((c) => live.has(c)) ?? null;
   }
 
   private async units(

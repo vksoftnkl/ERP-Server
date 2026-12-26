@@ -64,7 +64,11 @@ const harness = (opts: {
   const runGuards = jest.fn(async () => undefined);
   const svc = Object.create(BillLifecycleService.prototype) as Record<string, unknown>;
   Object.assign(svc, {
-    prisma: { $transaction: jest.fn(async (cb: (t: typeof tx) => Promise<unknown>) => cb(tx)) },
+    prisma: {
+      $transaction: jest.fn(async (cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
+      saleBill: { findFirst: jest.fn(async () => ({ sbStatus: 'POSTED', sbDraftCoupons: null })) },
+    },
+    coupons: { ofBill: jest.fn(async () => []) },
     salesContext: {
       resolve: jest.fn(async () => ({ rights: { override: false }, settings: {} })),
       values: jest.fn(async () => ({

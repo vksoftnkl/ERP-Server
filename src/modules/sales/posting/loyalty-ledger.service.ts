@@ -2258,7 +2258,7 @@ export class LoyaltyLedgerService {
    * so a batch re-counted before its vouchers are re-summed counts a status
    * that is about to change.
    */
-  private async writeCouponTxnRows(
+  async writeCouponTxnRows(
     tx: Prisma.TransactionClient,
     rows: CouponTxnRowInput[],
   ): Promise<number> {
@@ -2271,13 +2271,14 @@ export class LoyaltyLedgerService {
         ${r.compId}::uuid, ${r.branchId}::uuid, ${r.accYear}::char(9),
         ${r.lcpId}::uuid, ${r.lcbId}::uuid, ${r.custId ?? null}::uuid,
         ${r.memberId ?? null}::uuid, ${r.txnType}, ${r.rowNo}::int,
-        ${dec(r.amount, 2)}::numeric, ${r.txnDate}::date,
-        ${dec(r.billAmount ?? 0, 2)}::numeric, ${dec(r.percentApplied ?? 0, 2)}::numeric,
+        ${dec(Number(r.amount), 2)}::numeric, ${r.txnDate}::date,
+        ${dec(Number(r.billAmount ?? 0), 2)}::numeric, ${dec(Number(r.percentApplied ?? 0), 3)}::numeric,
         ${r.srcModule ?? null}, ${r.srcDocType ?? null}, ${r.srcDocId ?? null}::uuid,
         ${r.srcAccYear ?? null}::char(9), ${r.srcDocRefno ?? null},
         ${r.tenderId ?? null}::uuid, ${r.tenderAccYear ?? null}::char(9),
         ${r.reversalOfId ?? null}::uuid, ${r.reversalOfAccYear ?? null}::char(9),
         ${r.reversalReason ?? null}, ${r.approvedBy ?? null}::uuid,
+        ${r.userId ?? null}::uuid, ${r.sessionId ?? null}::uuid, ${r.deviceId ?? null}::uuid,
         ${r.remarks ?? null}, ${r.createdBy ?? 'SYSTEM'}
       )`,
     );
@@ -2294,6 +2295,7 @@ export class LoyaltyLedgerService {
         lct_tender_id, lct_tender_acc_year,
         lct_reversal_of_id, lct_reversal_of_acc_year,
         lct_reversal_reason, lct_approved_by,
+        lct_user_id, lct_session_id, lct_device_id,
         lct_remarks, lct_created_by
       )
       VALUES ${Prisma.join(values)}`;
@@ -2309,7 +2311,11 @@ export class LoyaltyLedgerService {
    * `14`'s recompute — plain sums, because a coupon movement is an amount and
    * the type carries the sign.
    *
-   * It must NOT set `lcp_status` beyond the three ARITHMETIC states. EXPIRED,
+   * A coupon (face value 0) has no value to use up: it is REDEEMED while a
+   * DISCOUNT on a bill stands, and goes back to ISSUED, or MADE when it was
+   * never given, once that use is taken back.
+   *
+   * It must NOT set `lcp_status` beyond the ARITHMETIC states. EXPIRED,
    * CANCELLED and BLOCKED are decisions owned by the admin path and by
    * `couponExpiryRun()`, and a recompute that wrote one would resurrect a
    * cancelled voucher the next time anything touched it.
@@ -2325,11 +2331,19 @@ export class LoyaltyLedgerService {
          SET lcp_used_value   = COALESCE(s.used, 0),
              lcp_topup_value  = COALESCE(s.topup, 0),
              lcp_use_count    = COALESCE(s.use_count, 0),
-             lcp_last_used_on = s.last_used_on,
+             lcp_last_used_on = CASE
+                 WHEN c.lcp_face_value = 0 AND COALESCE(s.discount, 0) <= 0 THEN NULL
+                 ELSE s.last_used_on
+             END,
              lcp_status       = CASE
-                 -- Only the three arithmetic states. A decision state is left
+                 -- Only the arithmetic states. A decision state is left
                  -- exactly as the admin path or the sweep set it.
                  WHEN c.lcp_status IN ('EXPIRED','CANCELLED','BLOCKED') THEN c.lcp_status
+                 WHEN c.lcp_face_value = 0 AND COALESCE(s.topup,0) = 0 THEN CASE
+                     WHEN COALESCE(s.discount, 0) > 0 THEN 'REDEEMED'
+                     WHEN c.lcp_given_on IS NOT NULL THEN 'ISSUED'
+                     ELSE 'MADE'
+                 END
                  WHEN (c.lcp_face_value + COALESCE(s.topup,0) - COALESCE(s.used,0)) <= 0 THEN 'REDEEMED'
                  WHEN COALESCE(s.used, 0) > 0 THEN 'PARTIAL'
                  ELSE 'ISSUED'
@@ -2340,9 +2354,13 @@ export class LoyaltyLedgerService {
               SELECT SUM(t.lct_amount) FILTER (
                        WHERE t.lct_txn_type IN ('REDEEM','EXPIRE','CANCEL'))        AS used,
                      SUM(t.lct_amount) FILTER (WHERE t.lct_txn_type = 'TOPUP')      AS topup,
+                     SUM(t.lct_amount) FILTER (WHERE t.lct_txn_type = 'DISCOUNT')   AS discount,
                      COUNT(*) FILTER (
-                       WHERE t.lct_txn_type = 'REDEEM' AND t.lct_amount > 0)        AS use_count,
-                     MAX(t.lct_txn_date)                                            AS last_used_on
+                       WHERE t.lct_txn_type = 'REDEEM' AND t.lct_amount > 0)
+                     + COALESCE(SUM(SIGN(t.lct_amount)) FILTER (
+                       WHERE t.lct_txn_type = 'DISCOUNT'), 0)                       AS use_count,
+                     MAX(t.lct_txn_date) FILTER (
+                       WHERE t.lct_txn_type <> 'DISCOUNT' OR t.lct_amount > 0)      AS last_used_on
                 FROM sales.loyalty_coupon_txn t
                WHERE t.lct_lcp_id     = k.coupon_id
                  AND t.lct_is_deleted = false
@@ -2351,7 +2369,11 @@ export class LoyaltyLedgerService {
   }
 
   /**
-   * `lcb_issued_count` / `lcb_redeemed_count`.
+   * `lcb_issued_count` / `lcb_redeemed_count`. A coupon number that is made
+   * but not given (`MADE`, or blocked before it was given) is not issued.
+   *
+   * `lcb_modified_on` stays: it is the version the Coupons screen saves
+   * against, and a use on a bill does not change the coupon.
    *
    * The issue cap `lcb_max_issue_count` is checked by the service when it
    * ISSUES, never here: a recompute reports, it does not refuse. Two tills
@@ -2370,11 +2392,11 @@ export class LoyaltyLedgerService {
     await tx.$executeRaw`
       UPDATE sales.loyalty_coupon_batch b
          SET lcb_issued_count   = COALESCE(s.issued, 0),
-             lcb_redeemed_count = COALESCE(s.redeemed, 0),
-             lcb_modified_on    = now()
+             lcb_redeemed_count = COALESCE(s.redeemed, 0)
         FROM unnest(${ids}::uuid[]) AS k(batch_id)
         LEFT JOIN LATERAL (
-              SELECT COUNT(*)                                                  AS issued,
+              SELECT COUNT(*) FILTER (
+                       WHERE c.lcp_face_value > 0 OR c.lcp_given_on IS NOT NULL) AS issued,
                      COUNT(*) FILTER (WHERE c.lcp_status = 'REDEEMED')         AS redeemed
                 FROM sales.loyalty_coupon c
                WHERE c.lcp_lcb_id     = k.batch_id
@@ -2594,13 +2616,13 @@ interface CouponTxnRowInput {
   lcbId: string;
   custId?: string | null;
   memberId?: string | null;
-  txnType: 'REDEEM' | 'TOPUP' | 'CANCEL' | 'EXPIRE';
+  txnType: 'REDEEM' | 'TOPUP' | 'CANCEL' | 'EXPIRE' | 'DISCOUNT';
   rowNo: number;
   /** POSITIVE. The TYPE carries the meaning; only a reversal is negative. */
-  amount: number;
+  amount: number | Prisma.Decimal;
   txnDate: string;
-  billAmount?: number;
-  percentApplied?: number;
+  billAmount?: number | Prisma.Decimal;
+  percentApplied?: number | Prisma.Decimal;
   srcModule?: string | null;
   srcDocType?: string | null;
   srcDocId?: string | null;
@@ -2612,6 +2634,9 @@ interface CouponTxnRowInput {
   reversalOfAccYear?: string | null;
   reversalReason?: string | null;
   approvedBy?: string | null;
+  userId?: string | null;
+  sessionId?: string | null;
+  deviceId?: string | null;
   remarks?: string | null;
   createdBy?: string | null;
 }

@@ -6,6 +6,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma, SaleBill } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { throwSalesNotFound } from 'src/common/utils/module-service.utils';
+import { CouponUseService } from '../coupon/coupon-use.service';
 import { LoyaltyLedgerService } from '../posting/loyalty-ledger.service';
 import { SalesContextService } from '../posting/sales-context.service';
 import { SalesDocBlocksService } from '../posting/sales-doc-blocks.service';
@@ -56,6 +57,7 @@ export class BillReadService {
     private readonly loyalty: LoyaltyLedgerService,
     // Delivery tracking §8.4 items 5 / 6.
     private readonly deliveryPending: DeliveryPendingService,
+    private readonly coupons: CouponUseService,
   ) {}
 
   /** §2.7 — add `posting`, `locks`, `rights`, `sources`, `tempCredits`, `transport`. */
@@ -65,8 +67,18 @@ export class BillReadService {
     client?: Prisma.TransactionClient,
   ): Promise<BillPayload> {
     const c = client ?? this.prisma;
-    const [counts, rights, sources, tempCredits, adjustments, transport, batches, voucherType, delivery] =
-      await Promise.all([
+    const [
+      counts,
+      rights,
+      sources,
+      tempCredits,
+      adjustments,
+      transport,
+      batches,
+      voucherType,
+      delivery,
+      sbCoupons,
+    ] = await Promise.all([
         this.lockCounts(c, bill),
         this.salesContext.rights(SALES_MENU_ID.SALE_BILL, c),
         this.sources(c, bill),
@@ -86,6 +98,7 @@ export class BillReadService {
         billVoucherTypeBlock(c, bill),
         // Delivery tracking §8.4 item 5.
         billDeliveryRead(c as Prisma.TransactionClient, this.deliveryPending, bill),
+        this.couponsOf(c as Prisma.TransactionClient, bill, payload),
       ]);
     const { posting, locks } = await this.docBlocks.build(
       {
@@ -106,6 +119,7 @@ export class BillReadService {
     );
     return {
       ...payload,
+      sbCoupons,
       items: payload.items?.map((item) => {
         const batch =
           item.sbiBatchNo && batches.get(batchDetailKey(item.sbiItemId, item.sbiBatchNo));
@@ -146,6 +160,23 @@ export class BillReadService {
       sbLrDate: transport?.lrDate ?? null,
       sbDistanceKm: transport?.distanceKm ?? null,
     };
+  }
+
+  /** A posted bill's coupons are the uses it wrote; any other bill has them in the payload already. */
+  private async couponsOf(
+    c: Prisma.TransactionClient,
+    bill: SaleBill,
+    payload: BillPayload,
+  ): Promise<BillPayload['sbCoupons']> {
+    if (bill.sbStatus !== 'POSTED') return payload.sbCoupons;
+    const keys = {
+      companyId: bill.sbCompanyId,
+      branchId: bill.sbBranchId,
+      accYear: bill.sbAccYear,
+      billId: bill.sbId,
+    };
+    const uses = await this.coupons.ofBill(c, keys, isoToday());
+    return uses.map(({ lcpCode, amount, lcbName }) => ({ lcpCode, amount, lcbName }));
   }
 
   /** Flow §11 — a return locks its bill; an allocation against its balance row locks it too. */

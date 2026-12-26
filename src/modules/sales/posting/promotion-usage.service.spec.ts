@@ -134,6 +134,11 @@ describe('PromotionUsageService', () => {
     // 2026-10-19 is a Monday.
     it.each([
       [{}, []],
+      // The offer behind a coupon is no ordinary offer, live or not.
+      [
+        { prm_coupon_batch_id: 'lcb', prm_status: 'SUSPENDED' },
+        [`${SALES_ERROR_CODES.COUPON_NOT_OFFER} works only with its coupon number`],
+      ],
       [{ prm_status: 'SUSPENDED' }, [`${LIVE} is stopped`]],
       [{ prm_is_active: false }, [`${LIVE} is stopped`]],
       [{ start_date: '2026-10-20' }, [`${LIVE} has not started`]],

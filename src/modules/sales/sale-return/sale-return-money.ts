@@ -150,6 +150,8 @@ export interface BillLineCopy {
   isService: boolean;
   schemeId: string | null;
   schemeName: string | null;
+  /** The coupon in the line's bill offer: refunded with it, but no benefit of the offer. */
+  couponAmt?: Dec;
   priceLevel: number | null;
   eanCode: string | null;
   lotId: string | null;

@@ -32,6 +32,8 @@ import { ChargeCarryService } from '../posting/charge-carry.service';
 import { DcFulfilmentService } from '../posting/dc-fulfilment.service';
 import { DocRegisterService } from '../../../common/posting/doc-register.service';
 import { GstGatewayService } from '../posting/gst-gateway.service';
+import { type CouponCheckAnswer, CouponUseService } from '../coupon/coupon-use.service';
+import { COUPON_REASONS } from '../coupon/coupon-use.rule';
 import { LoyaltyLedgerService } from '../posting/loyalty-ledger.service';
 import { PromotionUsageService } from '../posting/promotion-usage.service';
 import { SalesContextService, type SalesCallContext } from '../posting/sales-context.service';
@@ -114,8 +116,10 @@ import {
 } from './bill-auto-charges.reader';
 import { BillAutoChargesService } from './bill-auto-charges.service';
 import { BillService } from './bill.service';
+import { couponInputOf, couponPartsWrong } from './bill-coupons';
 import { assertBooksReconcile } from '../../accountsModule/reconcile/books-reconcile.guard';
 import { readDraftCheques } from './bill-cheque-details';
+import { fillCouponParts, readDraftCoupons } from './bill-draft-coupons';
 import { retireCounterAllocations, syncCounterAllocations } from './bill-counter-allocation.helper';
 import {
   assertBillPdcHeld,
@@ -234,6 +238,7 @@ export class BillLifecycleService {
     private readonly deliveryPending: DeliveryPendingService,
     // Sales Bill R3: the freight / loading / unloading save check.
     private readonly autoCharges: BillAutoChargesService,
+    private readonly coupons: CouponUseService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -252,6 +257,7 @@ export class BillLifecycleService {
     // A charge row that does not say its cdType takes its master's, as the
     // save gives it — so this dry run and the post read the same sign.
     const chargeTypes = await this.bills.chargeTypesOf(this.prisma, dto.charges);
+    await this.keepCoupons(dto);
     // P4: the source links as the save will store them, so /validate = /post.
     await resolveSourceLines(
       this.prisma as unknown as Prisma.TransactionClient,
@@ -368,6 +374,88 @@ export class BillLifecycleService {
       const earn = await this.loyalty.earn(tx, { ...source, memberId }, { memberId, dryRun: true });
       return { enabled: true, points: earn.points };
     });
+  }
+
+  /** POST /bills/coupon-check: what the coupons do to the bill on screen, or why they do not work. */
+  async couponCheck(dto: ValidateBillDto): Promise<CouponCheckAnswer> {
+    const ctx = await this.salesContext.resolve(
+      { companyId: dto.sbCompanyId, branchId: dto.sbBranchId, deviceId: dto.sbDeviceId },
+      SALES_MENU_ID.SALE_BILL,
+    );
+    if (!ctx.rights.view) {
+      await assertRight(this.prisma, ctx.userId, SALES_MENU_ID.SALE_BILL, 'view');
+    }
+    const masters = await this.tenderMasters(
+      this.prisma,
+      (dto.tenders ?? []).map((t) => t.tdTenderId),
+    );
+    const chargeTypes = await this.bills.chargeTypesOf(this.prisma, dto.charges);
+    await this.keepCoupons(dto);
+    const snap = snapshotFromDto(dto, masters, chargeTypes, ctx.businessToday);
+    return this.coupons.preview(
+      this.prisma as unknown as Prisma.TransactionClient,
+      this.couponInput(snap, ctx, true),
+    );
+  }
+
+  private couponInput(snap: BillSnapshot, ctx: SalesCallContext, dryRun: boolean) {
+    return couponInputOf(snap, {
+      day: ctx.businessToday,
+      defaultCustomerId: ctx.settings.defaultCustomerId,
+      roundOffStep: ctx.settings.roundOffStep,
+      dryRun,
+    });
+  }
+
+  /**
+   * What the save leaves as stored when the client does not send it: the round off step, and the coupons (with the
+   * coupon parts of the lines it names) of a client that does not know them. So the check reads what the save will.
+   */
+  private async keepCoupons(dto: ValidateBillDto): Promise<void> {
+    if (!dto.sbId || (dto.sbCoupons && dto.sbRoundOffStep !== undefined)) {
+      return;
+    }
+    const bill = await this.prisma.saleBill.findFirst({
+      where: {
+        sbId: dto.sbId,
+        sbAccYear: dto.sbAccYear,
+        sbCompanyId: dto.sbCompanyId,
+        sbBranchId: dto.sbBranchId,
+        sbIsDeleted: false,
+      },
+      select: { sbStatus: true, sbDraftCoupons: true, sbRoundOffStep: true },
+    });
+    if (bill) {
+      dto.sbRoundOffStep ??= num(bill.sbRoundOffStep);
+    }
+    if (dto.sbCoupons) {
+      return;
+    }
+    const kept =
+      bill?.sbStatus === BILL_STATUS_POSTED
+        ? await this.coupons.ofBill(
+            this.prisma as unknown as Prisma.TransactionClient,
+            {
+              companyId: dto.sbCompanyId,
+              branchId: dto.sbBranchId,
+              accYear: dto.sbAccYear,
+              billId: dto.sbId,
+            },
+            isoToday(),
+          )
+        : readDraftCoupons(bill?.sbDraftCoupons);
+    if (kept.length === 0) {
+      return;
+    }
+    dto.sbCoupons = kept.map(({ lcpCode, amount }) => ({ lcpCode, amount }));
+    const lines = await this.prisma.saleBillItem.findMany({
+      where: { sbiBillId: dto.sbId, sbiAccYear: dto.sbAccYear, sbiIsDeleted: false },
+      select: { sbiId: true, sbiCouponAmt: true },
+    });
+    const partOf = new Map(lines.map((l) => [l.sbiId, num(l.sbiCouponAmt)]));
+    for (const item of dto.items ?? []) {
+      item.sbiCouponAmt ??= partOf.get(item.sbiId ?? '');
+    }
   }
 
   /** The stored bill behind a /validate when it is POSTED; {} for a new bill or a draft. */
@@ -529,6 +617,15 @@ export class BillLifecycleService {
     void _post;
     this.bills.prepareSave(saveDto);
     const now = new Date();
+    if (saveDto.sbCoupons?.length) {
+      // Before the save draws the bill number: a counter that waits for a coupon must not hold the number back.
+      if (saveDto.sbId) {
+        await this.bills.lockHeader(tx, { ...saveDto, sbId: saveDto.sbId });
+      }
+      const { sbCompanyId: companyId, sbBranchId: branchId, sbAccYear: accYear } = saveDto;
+      const codes = saveDto.sbCoupons.map((c) => c.lcpCode);
+      await this.coupons.lock(tx, { companyId, branchId, accYear, billId: null }, codes, isoToday());
+    }
     const saved = saveDto.sbId
       ? await this.bills.updateBillInTx(tx, saveDto)
       : await this.bills.createBillInTx(tx, saveDto);
@@ -589,6 +686,10 @@ export class BillLifecycleService {
     }
     // Voucher Types decision 64: an offline site posts Sales Bill (3) bills only.
     assertBillTypeAtSite(bill, { offlineSite: isOfflineSite(this.config) });
+    const codes = readDraftCoupons(bill.sbDraftCoupons).map((c) => c.lcpCode);
+    if (codes.length > 0) {
+      await this.coupons.lock(tx, couponKeysOf(bill), codes, ctx.businessToday);
+    }
     // The till (TILL_DESIGN.md §7.4): on a counter's device the bill posts
     // in the live session, stamped on the bill and its tender rows BEFORE
     // the snapshot and the voucher read them. Any other device posts as
@@ -754,10 +855,16 @@ export class BillLifecycleService {
     const items = await tx.saleBillItem.findMany({
       where: { sbiBillId: bill.sbId, sbiAccYear: bill.sbAccYear, sbiIsDeleted: false },
     });
+    const hasCoupon = await this.coupons.lock(tx, couponKeysOf(bill), [], ctx.businessToday);
     // The source orders first, before the unwind's stock writes (lock order:
     // sale_order, then stock — lockSourceOrders).
     await lockBillOrders(tx, [bill], [items]);
+    // Then its goods, before the reversal draws the company's voucher serial.
+    await lockBillGoods(this.stock, tx, bill, [sourceOf(bill)], items.map(goodsOf), 'cancel');
     const reversal = await this.unwind(tx, bill, items, ctx, reason, now);
+    if (hasCoupon) {
+      await this.coupons.reverse(tx, couponKeysOf(bill), await this.couponStamp(tx, bill, ctx), reason);
+    }
     const cancelled = await tx.saleBill.update({
       where: { sbId_sbAccYear: { sbId: bill.sbId, sbAccYear: bill.sbAccYear } },
       data: { sbStatus: BILL_STATUS_CANCELLED, sbModifiedOn: now, sbModifiedBy: ctx.actorName },
@@ -896,6 +1003,17 @@ export class BillLifecycleService {
         bill.sbBranchId,
         bill.sbAccYear,
       );
+      fillCouponParts(dto);
+      // A client that does not know coupons keeps those of the bill.
+      if (!dto.sbCoupons && before.sbCoupons?.length > 0) {
+        dto.sbCoupons = before.sbCoupons.map(({ lcpCode, amount }) => ({ lcpCode, amount }));
+      }
+      await this.coupons.lock(
+        tx,
+        couponKeysOf(bill),
+        (dto.sbCoupons ?? []).map((c) => c.lcpCode),
+        ctx.businessToday,
+      );
 
       // 0 · the source orders, old and new, locked BEFORE the unwind's stock
       //     writes (lock order: sale_order, then stock — lockSourceOrders).
@@ -909,6 +1027,15 @@ export class BillLifecycleService {
         ['SALES_ORDER', 'DELIVERY_CHALLAN'],
       );
       await lockBillOrders(tx, [bill, dto], [priorItems, dto.items ?? priorItems]);
+      // Then the goods of both, old and new lines in one call.
+      await lockBillGoods(
+        this.stock,
+        tx,
+        bill,
+        [sourceOf(bill), sourceOf(dto)],
+        [...priorItems, ...(dto.items ?? [])].map(goodsOf),
+        'post',
+      );
       // What the bill, as POSTED, holds of its orders' charge rows: its re-post may take that
       // much again though the order has since dropped the row (bill-carried-rows.ts).
       const heldCarry = heldBeforeOf(await readBillCarriedRows(tx, bill.sbId));
@@ -1363,6 +1490,26 @@ export class BillLifecycleService {
       priorCustId: opts.priorCustId,
       stillPosted: opts.stillPosted,
     });
+    // The goods right after the orders: before the offers' rows and any voucher serial.
+    if (!g.dryRun && snap.sbId) {
+      await lockBillGoods(
+        this.stock,
+        tx,
+        {
+          sbId: snap.sbId,
+          sbCompanyId: snap.companyId,
+          sbBranchId: snap.branchId,
+          sbAccYear: snap.accYear,
+          sbDeviceId: snap.deviceId,
+        },
+        [{ srcDocType: snap.srcDocType, srcDocId: snap.srcDocId }],
+        snap.items,
+        'post',
+      );
+    }
+
+    // 9b · coupons: judged before the offers, which must know what belongs to a coupon.
+    await this.guardCoupons(tx, snap, ctx, g);
 
     // 10 · offers: on now, for this customer, within their limits (owner 25-12: an offer that
     // has ended by the time the bill is saved is refused; an offline shop is only told).
@@ -1377,6 +1524,10 @@ export class BillLifecycleService {
       });
       for (const issue of issues) {
         const line = snap.items.find((i) => i.schemeId === issue.schemeId)?.lineNo;
+        if (issue.code === SALES_ERROR_CODES.COUPON_NOT_OFFER) {
+          refuse(g, issue.code, 'A coupon works only with its number', { field: 'sbCoupons', line });
+          continue;
+        }
         const msg = `Offer ${issue.name} ${issue.reason}`;
         const note = { field: 'sbiSchemeId', line, params: { offer: issue.name, reason: issue.reason } };
         if (isOfflineSite(this.config)) {
@@ -2504,6 +2655,20 @@ export class BillLifecycleService {
     if (applied.length > 0) {
       await this.promo.record(tx, this.promoDoc(snap, refno), applied);
     }
+    // An amend: the use written before is taken back, then the bill's coupons are used anew.
+    if (opts.revisionNo !== undefined) {
+      const stamp = await this.couponStamp(tx, bill, ctx);
+      await this.coupons.reverse(tx, couponKeysOf(bill), stamp, 'Bill amended');
+    }
+    if (snap.couponUses?.length) {
+      const isWalkIn = snap.custId === ctx.settings.defaultCustomerId;
+      await this.coupons.record(tx, couponKeysOf(bill), snap.couponUses, {
+        ...(await this.couponStamp(tx, bill, ctx)),
+        billRefno: refno,
+        custId: isWalkIn ? null : snap.custId,
+        billAmt: snap.billAmt,
+      });
+    }
     await this.assertCarriedSources(tx, bill.sbId, snap, opts.heldCarry);
     await this.takeOrderCharges(tx, snap, ctx.rights.override, opts.heldCarry?.amounts);
 
@@ -2533,6 +2698,8 @@ export class BillLifecycleService {
         sbRevisionNo: revisionNo,
         // The draft's cheque details are in the register now (step 3b).
         sbDraftCheques: Prisma.DbNull,
+        // The coupons are in loyalty_coupon_txn now.
+        sbDraftCoupons: Prisma.DbNull,
         sbHasDc: snap.items.some((i) => i.srcDocType === 'DELIVERY_CHALLAN'),
         sbModifiedOn: now,
         sbModifiedBy: ctx.actorName,
@@ -3261,6 +3428,41 @@ export class BillLifecycleService {
     return created.ablId;
   }
 
+  /** The coupons on the bill, under the locks taken at the start of a save; a dry run takes none. */
+  private async guardCoupons(
+    tx: Prisma.TransactionClient,
+    snap: BillSnapshot,
+    ctx: SalesCallContext,
+    g: SalesGuardContext,
+  ): Promise<void> {
+    const asked = (snap.coupons ?? []).length > 0;
+    const r = asked ? await this.coupons.judge(tx, this.couponInput(snap, ctx, g.dryRun)) : null;
+    snap.couponUses = r?.uses ?? [];
+    snap.couponSchemeIds = r?.schemeIds ?? [];
+    const refusals = r?.refusals ?? [];
+    if (refusals.length === 0 && couponPartsWrong(snap)) {
+      refusals.push(COUPON_REASONS.changed());
+    }
+    for (const { code, message, params, rule, status } of refusals) {
+      refuse(g, code, message, { field: 'sbCoupons', params, rule, status });
+    }
+    for (const { code, message, params } of r?.warnings ?? []) {
+      info(g, code, message, { field: 'sbCoupons', params });
+    }
+  }
+
+  /** Who and where, for a coupon's row in loyalty_coupon_txn. */
+  private async couponStamp(tx: Prisma.TransactionClient, bill: SaleBill, ctx: SalesCallContext) {
+    return {
+      day: ctx.businessToday,
+      billRefno: bill.sbBillRefno,
+      userId: isUuid(ctx.actor) ? ctx.userId : null,
+      sessionId: isUuid(bill.sbSessionId) ? bill.sbSessionId : null,
+      deviceId: await this.stock.registeredDevice(tx, bill.sbDeviceId),
+      actor: ctx.actor,
+    };
+  }
+
   private promoDoc(snap: BillSnapshot, refno?: string | null) {
     return {
       docId: snap.sbId ?? '00000000-0000-0000-0000-000000000000',
@@ -3287,21 +3489,31 @@ export class BillLifecycleService {
         qty: num(i.sbiBillQty),
         schDiscAmt: num(i.sbiSchDiscAmt),
         billSchAmt: num(i.sbiBillSchAmt),
+        couponAmt: num(i.sbiCouponAmt),
         isFree: i.sbiIsFree,
         freeType: i.sbiFreeType,
       })),
     });
   }
 
+  /** What each offer gave. A coupon is no offer: its part of a line and its free item are left out. */
   private promoApplied(snap: {
     items: Pick<
       BillSnapshot['items'][number],
-      'schemeId' | 'taxableAmt' | 'qty' | 'schDiscAmt' | 'billSchAmt' | 'isFree' | 'freeType'
+      | 'schemeId'
+      | 'taxableAmt'
+      | 'qty'
+      | 'schDiscAmt'
+      | 'billSchAmt'
+      | 'couponAmt'
+      | 'isFree'
+      | 'freeType'
     >[];
+    couponSchemeIds?: string[];
   }): PromotionApplied[] {
     const by = new Map<string, PromotionApplied>();
     for (const i of snap.items) {
-      if (!i.schemeId) {
+      if (!i.schemeId || (i.isFree && snap.couponSchemeIds?.includes(i.schemeId))) {
         continue;
       }
       const a = by.get(i.schemeId) ?? {
@@ -3314,7 +3526,7 @@ export class BillLifecycleService {
       };
       a.baseAmount = round2(a.baseAmount + i.taxableAmt);
       a.baseQty += i.qty;
-      a.benefitAmt = round2(a.benefitAmt + i.schDiscAmt + i.billSchAmt);
+      a.benefitAmt = round2(a.benefitAmt + i.schDiscAmt + i.billSchAmt - (i.couponAmt ?? 0));
       if (i.isFree && i.freeType === 'SCHEME') {
         a.freeQty += i.qty;
       }
@@ -3707,6 +3919,13 @@ export class BillLifecycleService {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Stands in for a bill not saved yet: no bill has it, so `sb_id <> NIL_UUID` leaves every bill in. */
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+const couponKeysOf = (bill: SaleBill) => ({
+  companyId: bill.sbCompanyId,
+  branchId: bill.sbBranchId,
+  accYear: bill.sbAccYear,
+  billId: bill.sbId,
+});
+
 function isUuid(v: string | null | undefined): v is string {
   return !!v && UUID.test(v);
 }
@@ -3879,6 +4098,69 @@ async function lockBillOrders(
   );
   // Then the challans: headers, then lines.
   await lockChallanLines(tx, dcLineIds);
+}
+
+interface GoodsSource {
+  srcDocType: string | null;
+  srcDocId: string | null;
+}
+interface GoodsLine extends GoodsSource {
+  itemId: string;
+  srcItemId: string | null;
+}
+
+const sourceOf = (h: {
+  sbSrcDocType?: string | null;
+  sbSrcDocId?: string | null;
+}): GoodsSource => ({
+  srcDocType: h.sbSrcDocType ?? null,
+  srcDocId: h.sbSrcDocId ?? null,
+});
+
+const goodsOf = (l: {
+  sbiItemId: string;
+  sbiSrcDocType?: string | null;
+  sbiSrcDocId?: string | null;
+  sbiSrcItemId?: string | null;
+}): GoodsLine => ({
+  itemId: l.sbiItemId,
+  srcDocType: l.sbiSrcDocType ?? null,
+  srcDocId: l.sbiSrcDocId ?? null,
+  srcItemId: l.sbiSrcItemId ?? null,
+});
+
+/** SalesStockService.lockGoods for a bill: its lines, and the orders whose reservations it moves. */
+async function lockBillGoods(
+  stock: SalesStockService,
+  tx: Prisma.TransactionClient,
+  bill: Pick<SaleBill, 'sbId' | 'sbAccYear' | 'sbCompanyId' | 'sbBranchId'> & {
+    sbDeviceId: string | null;
+  },
+  headers: GoodsSource[],
+  lines: GoodsLine[],
+  verb: 'post' | 'cancel',
+): Promise<void> {
+  const ofOrders = <T extends GoodsSource>(rows: T[]) =>
+    rows.filter((r) => r.srcDocType === 'SALES_ORDER');
+  await stock.lockGoods(
+    tx,
+    {
+      docType: 'SALE_BILL',
+      docId: bill.sbId,
+      accYear: bill.sbAccYear,
+      companyId: bill.sbCompanyId,
+      branchId: bill.sbBranchId,
+      deviceId: bill.sbDeviceId,
+      direction: 'OUT',
+      txnType: 'SALE',
+    },
+    {
+      itemIds: lines.map((l) => l.itemId),
+      orderIds: ofOrders<GoodsSource>([...headers, ...lines]).map((r) => r.srcDocId ?? ''),
+      orderLineIds: ofOrders(lines).map((l) => l.srcItemId ?? ''),
+    },
+    verb,
+  );
 }
 
 /**

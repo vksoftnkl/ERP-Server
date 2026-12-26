@@ -277,6 +277,12 @@ export class SaveBillItemDto {
   @ApiPropertyOptional()
   @OptionalNumber()
   sbiBillSchAmt?: string | number;
+  @ApiPropertyOptional({
+    description:
+      'The coupon part of sbiBillSchAmt, without GST: lines[].couponAmt of /bills/coupon-check',
+  })
+  @OptionalNumber(0)
+  sbiCouponAmt?: string | number;
   @ApiPropertyOptional()
   @OptionalNumber()
   sbiAddlDisc1Perc?: string | number;

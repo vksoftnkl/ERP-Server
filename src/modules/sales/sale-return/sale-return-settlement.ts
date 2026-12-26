@@ -488,8 +488,17 @@ export function schemeShorts(
     }
     const paid = lines.filter((l) => !l.copy.isFree);
     const byValue = (scheme.applyOn ?? '').toUpperCase() === 'BILL_AMOUNT';
-    const valueOf = (l: (typeof money.billLines)[number]) =>
-      scheme.includeTax ? l.netAmt : l.parts.taxableAmt;
+    // The offer was given on the value before the coupon: a coupon part is put back.
+    const valueOf = (l: (typeof money.billLines)[number]) => {
+      const coupon = l.copy.couponAmt ?? ZERO;
+      if (!scheme.includeTax) {
+        return l.parts.taxableAmt.plus(coupon);
+      }
+      const gst = l.parts.taxableAmt.gt(0)
+        ? l.netAmt.dividedBy(l.parts.taxableAmt)
+        : l.percent.taxPerc.plus(l.percent.cessPerc).dividedBy(100).plus(1);
+      return l.netAmt.plus(coupon.times(coupon.isZero() ? 1 : gst));
+    };
     const pool = byValue ? money.billLines.filter((l) => !l.copy.isFree) : paid;
     const before = pool.reduce((t, l) => t.plus(byValue ? valueOf(l) : baseOf(l)), ZERO);
     const after = pool.reduce(
@@ -516,7 +525,10 @@ export function schemeShorts(
     let kept = ZERO;
     for (const l of paid) {
       kept = kept.plus(
-        l.parts.schDiscAmt.plus(l.parts.billSchAmt).times(leftShare(l.billItemId, baseOf(l))),
+        l.parts.schDiscAmt
+          .plus(l.parts.billSchAmt)
+          .minus(l.copy.couponAmt ?? ZERO)
+          .times(leftShare(l.billItemId, baseOf(l))),
       );
     }
     for (const l of lines.filter((x) => x.copy.isFree)) {

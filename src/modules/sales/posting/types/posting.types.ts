@@ -205,6 +205,11 @@ export const SALES_ERROR_CODES = {
   LOYALTY_CAP: 'SALES_LOYALTY_CAP',
   PROMO_NOT_LIVE: 'SALES_PROMO_NOT_LIVE',
   PROMO_LIMIT: 'SALES_PROMO_LIMIT',
+  /**
+   * The offer behind a coupon sent as an ordinary offer, without the coupon's number. The other
+   * SALES_COUPON_* refusals of a bill are made in coupon/coupon-use.rule.ts (COUPON_REASONS).
+   */
+  COUPON_NOT_OFFER: 'SALES_COUPON_NOT_OFFER',
   DC_LINE_OVER: 'SALES_DC_LINE_OVER',
   /**
    * NOT in HANDOVER §9's table — added here because flow §7 describes the
@@ -339,6 +344,8 @@ export interface SalesRefusal {
    * e.g. SALES_BILL_DC_MISMATCH rule=PARTY (challan plan §7.7).
    */
   rule?: string;
+  /** Picks a `status=<value>` wording variant, e.g. SALES_COUPON_BLOCKED status=CANCELLED. */
+  status?: string;
 }
 
 /**

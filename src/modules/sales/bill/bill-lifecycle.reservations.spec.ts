@@ -1,5 +1,6 @@
 import { Prisma, type SaleBill, type SaleBillItem } from '@prisma/client';
 import { HttpException } from '@nestjs/common';
+import * as guards from '../posting/sales.guards';
 import { createGuardContext, SALES_ERROR_CODES } from '../posting/types/posting.types';
 import { BillLifecycleService, orderLineQtys } from './bill-lifecycle.service';
 
@@ -530,13 +531,15 @@ describe('BillLifecycleService.cancelIn — lock order', () => {
             sbiSrcDocType: 'SALES_ORDER',
             sbiSrcDocId: SO_A,
             sbiSrcItemId: '019c6f6c-be87-7a11-8905-36092c46cc01',
+            sbiItemId: 'item-1',
           },
         ]),
       },
     } as unknown as Prisma.TransactionClient;
     const unwind = jest.fn().mockRejectedValue(new HttpException('stop here', 418));
+    const lockGoods = jest.fn();
     const svc = Object.create(BillLifecycleService.prototype) as Record<string, unknown>;
-    Object.assign(svc, { assertUnwindable: jest.fn(), unwind });
+    Object.assign(svc, { stock: { lockGoods }, coupons: { lock: jest.fn(async () => false) }, assertUnwindable: jest.fn(), unwind });
 
     await expect(
       (svc as unknown as { cancelIn: (...a: unknown[]) => Promise<unknown> }).cancelIn(
@@ -556,9 +559,61 @@ describe('BillLifecycleService.cancelIn — lock order', () => {
       [SO_A],
       ['019c6f6c-be87-7a11-8905-36092c46cc01'],
     ]);
-    expect(queryRaw.mock.invocationCallOrder[lockCall]).toBeLessThan(
-      unwind.mock.invocationCallOrder[0],
-    );
+    // Deadlock of 26-12-2026: orders, then every item, then the unwind (which draws the voucher serial).
+    expect(queryRaw.mock.invocationCallOrder[lockCall]).toBeLessThan(lockGoods.mock.invocationCallOrder[0]);
+    expect(lockGoods.mock.invocationCallOrder[0]).toBeLessThan(unwind.mock.invocationCallOrder[0]);
+    expect(lockGoods).toHaveBeenCalledTimes(1);
+    expect(lockGoods.mock.calls[0].slice(2)).toEqual([
+      { itemIds: ['item-1'], orderIds: [SO_A, SO_A], orderLineIds: ['019c6f6c-be87-7a11-8905-36092c46cc01'] },
+      'cancel',
+    ]);
+  });
+});
+
+/** Deadlock of 26-12-2026: a post holds the orders, then the goods, before the offers' rows. */
+describe('BillLifecycleService.runGuards — lock order', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const run = async (dryRun: boolean) => {
+    const calls: string[] = [];
+    jest.spyOn(guards, 'assertAccYearWritable').mockResolvedValue(undefined as never);
+    jest.spyOn(guards, 'assertVoucherPartitionExists').mockResolvedValue(undefined as never);
+    jest.spyOn(guards, 'loadDayClosed').mockResolvedValue(false as never);
+    const lockGoods = jest.fn(async (..._a: unknown[]) => void calls.push('goods'));
+    const svc = Object.create(BillLifecycleService.prototype) as Record<string, unknown>;
+    Object.assign(svc, {
+      stock: { lockGoods },
+      guardSources: jest.fn(async () => void calls.push('orders')),
+      guardCoupons: jest.fn(async () => {
+        calls.push('coupons and offers');
+        throw new Error('stop here');
+      }),
+    });
+    // The guards before the sources read other tables: all of them answer empty here.
+    const empty = { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) };
+    const tx = new Proxy({}, { get: (_t, k) => (k === '$queryRaw' ? jest.fn(async () => []) : empty) });
+    const snap = {
+      sbId: 'b1', companyId: 'c', branchId: 'b', accYear: '2026-2027', deviceId: 'd', billDate: '2026-12-26',
+      custId: null, srcDocType: null, srcDocId: null, salesmanId: [], tenders: [], charges: [], billAmt: 0, taxAmt: 0,
+      items: [{ itemId: 'item-1', lineNo: 1, srcDocType: 'SALES_ORDER', srcDocId: SO_A, srcItemId: 'l1' }],
+    };
+    await (svc as unknown as { runGuards: (...a: unknown[]) => Promise<void> })
+      .runGuards(tx, snap, { settings: {}, businessToday: '2026-12-26' }, { dryRun, refusals: [], warnings: [], overrides: [] }, {})
+      .catch((e: Error) => calls.push(e.message));
+    return { calls, lockGoods };
+  };
+
+  it('a post locks the goods after the orders and before the offers', async () => {
+    const { calls, lockGoods } = await run(false);
+    expect(calls).toEqual(['orders', 'goods', 'coupons and offers', 'stop here']);
+    expect(lockGoods.mock.calls[0].slice(2)).toEqual([
+      { itemIds: ['item-1'], orderIds: [SO_A], orderLineIds: ['l1'] },
+      'post',
+    ]);
+  });
+
+  it('/validate locks no goods', async () => {
+    expect((await run(true)).calls).toEqual(['orders', 'coupons and offers', 'stop here']);
   });
 });
 
@@ -572,13 +627,14 @@ describe('BillLifecycleService.amend — lock order', () => {
         findMany: jest
           .fn()
           .mockResolvedValue([
-            { sbiSrcDocType: 'SALES_ORDER', sbiSrcDocId: SO_A, sbiSrcItemId: null },
+            { sbiItemId: 'old', sbiSrcDocType: 'SALES_ORDER', sbiSrcDocId: SO_A, sbiSrcItemId: null },
           ]),
       },
     };
     const unwind = jest.fn().mockRejectedValue(new HttpException('stop here', 418));
     const svc = Object.create(BillLifecycleService.prototype) as Record<string, unknown>;
-    Object.assign(svc, {
+    const lockGoods = jest.fn();
+    Object.assign(svc, { stock: { lockGoods }, coupons: { lock: jest.fn(async () => false) },
       prisma: { $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)) },
       bills: {
         lockHeader: jest.fn().mockResolvedValue({
@@ -609,7 +665,7 @@ describe('BillLifecycleService.amend — lock order', () => {
         sbAccYear: '2026-2027',
         baseRevision: 1,
         editRemark: 'more',
-        items: [{ sbiSrcDocType: 'SALES_ORDER', sbiSrcDocId: SO_B, sbiSrcItemId: NEW_LINE }],
+        items: [{ sbiItemId: 'new', sbiSrcDocType: 'SALES_ORDER', sbiSrcDocId: SO_B, sbiSrcItemId: NEW_LINE }],
       }),
     ).rejects.toThrow('stop here');
 
@@ -617,9 +673,14 @@ describe('BillLifecycleService.amend — lock order', () => {
       (c[0] as TemplateStringsArray).join('?').includes('FOR UPDATE OF h'),
     );
     expect(queryRaw.mock.calls[lockCall].slice(1)).toEqual([[SO_A, SO_B], [NEW_LINE]]);
-    expect(queryRaw.mock.invocationCallOrder[lockCall]).toBeLessThan(
-      unwind.mock.invocationCallOrder[0],
-    );
+    expect(queryRaw.mock.invocationCallOrder[lockCall]).toBeLessThan(lockGoods.mock.invocationCallOrder[0]);
+    // Old and new items in ONE call, before the unwind.
+    expect(lockGoods.mock.invocationCallOrder[0]).toBeLessThan(unwind.mock.invocationCallOrder[0]);
+    expect(lockGoods).toHaveBeenCalledTimes(1);
+    expect(lockGoods.mock.calls[0].slice(2)).toEqual([
+      { itemIds: ['old', 'new'], orderIds: [SO_A, SO_B], orderLineIds: ['', NEW_LINE] },
+      'post',
+    ]);
   });
 });
 

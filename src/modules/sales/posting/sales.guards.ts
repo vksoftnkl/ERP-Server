@@ -99,6 +99,8 @@ export function refuse(
     params?: SalesMessageParams;
     /** A `rule=<value>` wording variant of the code. */
     rule?: string;
+    /** A `status=<value>` wording variant of the code. */
+    status?: string;
   } = {},
 ): void {
   ctx.refusals.push({
@@ -109,6 +111,7 @@ export function refuse(
     statutory: opts.statutory,
     ...(opts.params === undefined ? {} : { params: opts.params }),
     ...(opts.rule === undefined ? {} : { rule: opts.rule }),
+    ...(opts.status === undefined ? {} : { status: opts.status }),
   });
   if (ctx.throwOnRefusal) {
     throwSalesRefused(message, code, opts.field ?? 'document', {
@@ -116,6 +119,7 @@ export function refuse(
       ...(opts.statutory === undefined ? {} : { statutory: opts.statutory }),
       ...(opts.params === undefined ? {} : { params: opts.params }),
       ...(opts.rule === undefined ? {} : { rule: opts.rule }),
+      ...(opts.status === undefined ? {} : { status: opts.status }),
     });
   }
 }

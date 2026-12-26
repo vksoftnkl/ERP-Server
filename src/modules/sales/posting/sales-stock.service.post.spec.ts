@@ -2,12 +2,16 @@ import { ConflictException, HttpException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { StockVoucherSource } from '../../stocks/posting/stock-voucher.source';
-import { nextStockVoucherSlno } from '../../stocks/stock-voucher/stock-voucher-numbering.helper';
+import {
+  lockStockVoucherSlno,
+  nextStockVoucherSlno,
+} from '../../stocks/stock-voucher/stock-voucher-numbering.helper';
 import { TxnStatusDocType } from '../../../common/txn-status-log/txn-status-log.helper';
 import { SalesStockService, type SalesStockDoc, type SalesStockLine } from './sales-stock.service';
 import { SALES_ERROR_CODES } from './types/posting.types';
 
 jest.mock('../../stocks/stock-voucher/stock-voucher-numbering.helper', () => ({
+  lockStockVoucherSlno: jest.fn(),
   nextStockVoucherSlno: jest.fn(),
 }));
 
@@ -147,6 +151,44 @@ describe('SalesStockService — post / cancel', () => {
 
   const post = (tx: ReturnType<typeof routedTx>, d: SalesStockDoc = doc(), actor = ACTOR) =>
     service.post(tx as unknown as Prisma.TransactionClient, d, actor, POSTED_ON);
+
+  // Deadlock of 26-12-2026: one lock order for post, amend and cancel.
+  describe('lockGoods', () => {
+    const lockNo = lockStockVoucherSlno as jest.Mock;
+    const goods = { itemIds: [ITEM, ''], orderIds: ['', DOC_ID], orderLineIds: [LOT_ID] };
+    const run = async (verb: 'post' | 'cancel', devices?: unknown[]) => {
+      lockNo.mockReset();
+      const tx = {
+        $queryRaw: jest.fn(async (strings: TemplateStringsArray, ..._v: unknown[]) =>
+          strings.join('?').includes('fixed.device_master') ? (devices ?? [{ dev_id: DEVICE_ID }]) : [],
+        ),
+      };
+      await service.lockGoods(tx as never, doc(), goods, verb);
+      const at = tx.$queryRaw.mock.calls.findIndex(([s]) => s.join('?').includes('pg_advisory_xact_lock'));
+      return { tx, at };
+    };
+
+    it('takes the device’s stock number, then all items in one sorted statement', async () => {
+      const { tx, at } = await run('post');
+      expect(lockNo.mock.calls[0][1]).toMatchObject({ voucherType: 'ISSUE', deviceId: DEVICE_ID });
+      expect(lockNo.mock.invocationCallOrder[0]).toBeLessThan(tx.$queryRaw.mock.invocationCallOrder[at]);
+      const [strings, ...values] = tx.$queryRaw.mock.calls[at];
+      const sql = Prisma.sql(strings, ...values);
+      expect(sql.sql).toContain('ORDER BY 1, 2, 3');
+      expect(sql.sql).toContain('stock.stock_reservation');
+      expect(sql.values).toEqual([
+        COMPANY_ID, BRANCH_ID, [ITEM], 'SALE_BILL', DOC_ID, '2026-2027', [DOC_ID], [DOC_ID, LOT_ID],
+      ]);
+      expect(tx.$queryRaw.mock.calls.filter(([s]) => s.join('?').includes('advisory'))).toHaveLength(1);
+    });
+
+    it('a cancel draws no number, and an unregistered device does not refuse here', async () => {
+      expect((await run('cancel')).at).toBe(0);
+      expect(lockNo).not.toHaveBeenCalled();
+      expect((await run('post', [])).at).toBe(1);
+      expect(lockNo).not.toHaveBeenCalled();
+    });
+  });
 
   describe('post', () => {
     it('moves nothing, and reads nothing, for a document with only services or zero lines', async () => {

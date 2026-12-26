@@ -31,6 +31,7 @@ import {
 import { SaveChargeDetailDto } from '../../../master/charge-detail/dto/save-charge-detail.dto';
 import { SaveTenderDetailDto } from '../../../accountsModule/tenderDetail/dto/save-tender-detail.dto';
 import { SaveBillAdjustmentDto } from './save-bill-adjustment.dto';
+import { SaveBillCouponDto } from './save-bill-coupon.dto';
 import { SaveBillItemDto } from './save-bill-item.dto';
 // An array of uuids: undefined leaves the column untouched, null/'' clears it
 // to an empty array, and a non-array/non-string input is left for IsUUID to
@@ -694,6 +695,19 @@ export class SaveBillDto {
   @ValidateNested({ each: true })
   @Type(() => SaveChargeDetailDto)
   charges?: SaveChargeDetailDto[];
+  @ApiPropertyOptional({
+    type: SaveBillCouponDto,
+    isArray: true,
+    description:
+      'The coupons on the bill, by number (at most 20). [] takes them off. Omit the property to leave the coupons of ' +
+      'a saved bill as they are; on a new bill it means no coupon.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => SaveBillCouponDto)
+  sbCoupons?: SaveBillCouponDto[] | null;
   @ApiPropertyOptional({
     type: SaveTenderDetailDto,
     isArray: true,

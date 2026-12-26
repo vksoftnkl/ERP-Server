@@ -15347,6 +15347,10 @@ model SaleBill {
   /// the receipt's avh_draft_lines: /post copies it into acc_pdc_register and
   /// clears it to NULL. Nothing else reads it.
   sbDraftCheques     Json?     @map("sb_draft_cheques")
+  /// Coupons (26-12-2026) — a bill that is not posted yet keeps its coupon codes here:
+  /// [{ lcpCode, amount }]. The coupon is not reserved. /bills/post writes
+  /// sales.loyalty_coupon_txn and sets this to NULL.
+  sbDraftCoupons     Json?     @map("sb_draft_coupons")
   sbApprovedOn       DateTime? @db.Timestamptz(6) @map("sb_approved_on")
   sbApprovedBy       String?   @db.Uuid @map("sb_approved_by")
   sbVersionNo        Int       @default(1) @map("sb_version_no")
@@ -15506,6 +15510,8 @@ model SaleBillItem {
   sbiBillSchPerc     Decimal   @default(0) @db.Decimal(15, 4) @map("sbi_bill_sch_perc")
   sbiBillSchQty      Decimal   @default(0) @db.Decimal(15, 3) @map("sbi_bill_sch_qty")
   sbiBillSchAmt      Decimal   @default(0) @db.Decimal(15, 2) @map("sbi_bill_sch_amt")
+  /// How much of sbiBillSchAmt is the coupon, without GST. Part of that amount, never added to it.
+  sbiCouponAmt       Decimal   @default(0) @db.Decimal(18, 2) @map("sbi_coupon_amt")
   sbiAddlDisc1Perc   Decimal   @default(0) @db.Decimal(15, 4) @map("sbi_addl_disc1_perc")
   sbiAddlDisc1Amt    Decimal   @default(0) @db.Decimal(15, 2) @map("sbi_addl_disc1_amt")
   sbiAddlDisc2Perc   Decimal   @default(0) @db.Decimal(15, 4) @map("sbi_addl_disc2_perc")

@@ -109,6 +109,8 @@ describe('BillLifecycleService — freight / loading / unloading (Sales Bill R3)
     };
     const svc = Object.create(BillLifecycleService.prototype) as Record<string, unknown>;
     Object.assign(svc, {
+      stock: { lockGoods: jest.fn() },
+      coupons: { lock: jest.fn(async () => false) },
       prisma: { $transaction: jest.fn(async (cb: (t: unknown) => unknown) => cb(tx)) },
       bills: {
         lockHeader: jest.fn(async () => ({ ...BILL, sbStatus: 'POSTED', sbRevisionNo: 1 })),
@@ -161,6 +163,8 @@ describe('BillLifecycleService — freight / loading / unloading (Sales Bill R3)
     };
     const svc = Object.create(BillLifecycleService.prototype) as Record<string, unknown>;
     Object.assign(svc, {
+      stock: { lockGoods: jest.fn() },
+      coupons: { lock: jest.fn(async () => false) },
       assertUnwindable: jest.fn(),
       unwind: jest.fn(async () => {
         throw new Error('unwinding');

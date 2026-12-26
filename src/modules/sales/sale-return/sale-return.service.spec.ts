@@ -271,7 +271,7 @@ describe('SaleReturnService', () => {
     cancel: jest.Mock;
     retire: jest.Mock;
   };
-  let stock: { post: jest.Mock; cancel: jest.Mock };
+  let stock: { lockGoods: jest.Mock; post: jest.Mock; cancel: jest.Mock };
   let blocks: { build: jest.Mock; gstRows: jest.Mock };
   let transportBand: { write: jest.Mock };
   let loyalty: {
@@ -489,6 +489,7 @@ describe('SaleReturnService', () => {
       cancel: jest.fn().mockResolvedValue(undefined),
     };
     stock = {
+      lockGoods: jest.fn().mockResolvedValue(undefined),
       // The engine books each line at the cost it was quoted (the bill's 320.00 a unit).
       post: jest.fn(
         async (
@@ -4350,6 +4351,30 @@ describe('SaleReturnService', () => {
         expect(first).toBeLessThan(rd.lockBillCharges.mock.invocationCallOrder[0]);
         expect(first).toBeLessThan(legs.reverseLegs.mock.invocationCallOrder[0]);
         expect(first).toBeLessThan(stock.cancel.mock.invocationCallOrder[0]);
+        // Deadlock of 26-12-2026: all goods in one call before the unwind draws a voucher serial.
+        const goods = stock.lockGoods.mock.invocationCallOrder[0];
+        expect(rd.lockBillCharges.mock.invocationCallOrder[0]).toBeLessThan(goods);
+        expect(goods).toBeLessThan(legs.reverseLegs.mock.invocationCallOrder[0]);
+      });
+
+      it('cancel and post lock the goods after the bill and before any voucher serial', async () => {
+        await service.post({ ...KEYS } as never);
+        expect(stock.lockGoods.mock.calls[0][3]).toBe('post');
+        expect(stock.lockGoods.mock.calls[0][2].itemIds.length).toBeGreaterThan(0);
+        expect(rd.lockBillCharges.mock.invocationCallOrder[0]).toBeLessThan(
+          stock.lockGoods.mock.invocationCallOrder[0],
+        );
+        expect(stock.lockGoods.mock.invocationCallOrder[0]).toBeLessThan(
+          stock.post.mock.invocationCallOrder[0],
+        );
+
+        stock.lockGoods.mockClear();
+        row = srRow({ srStatus: 'POSTED', srPostedVoucherId: VOUCHER_ID });
+        await service.cancel({ ...KEYS, reason: 'Wrong' } as never);
+        expect(stock.lockGoods.mock.calls[0][3]).toBe('cancel');
+        expect(stock.lockGoods.mock.invocationCallOrder[0]).toBeLessThan(
+          legs.reverseLegs.mock.invocationCallOrder[0],
+        );
       });
 
       it('locks nothing of a bill for a return with none', async () => {

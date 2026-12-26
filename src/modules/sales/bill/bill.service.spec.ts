@@ -1038,6 +1038,15 @@ describe('BillService', () => {
       );
     });
 
+    it('a bill with a coupon and no round off step stores the step of the settings', async () => {
+      await service.save(baseDto({ sbCoupons: [{ lcpCode: 'PG1' }] }));
+      await service.save(baseDto({ sbCoupons: [{ lcpCode: 'PG1' }], sbRoundOffStep: 5 }));
+      await service.save(baseDto());
+
+      const steps = prisma.saleBill.create.mock.calls.map((c) => c[0].data.sbRoundOffStep);
+      expect(steps).toEqual([1, 5, undefined]);
+    });
+
     it('ignores a client-supplied slno and refno — voucher type 22 forbids manual numbers', async () => {
       await service.save(baseDto({ sbBillSlno: 7, sbBillRefno: 'HAND-WRITTEN' }));
 

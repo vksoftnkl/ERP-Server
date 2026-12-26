@@ -15,6 +15,7 @@ import { AppModule } from './app.module';
 import { createClientInfoMiddleware } from './common/client-info/client-info.middleware';
 import { FileLoggerService } from './common/logging/file-logger.service';
 import { phoneRoutesOnly, servePlainHttpOnTlsServer } from './common/phone-http/phone-http';
+import { GracefulShutdown } from './common/shutdown/graceful-shutdown';
 import { createHouseValidationPipe } from './common/validation/house-validation';
 import { PrismaService } from './database/prisma/prisma.service';
 import { runStartupDatabaseTasks } from './database/seed/startup-seed';
@@ -131,7 +132,10 @@ async function bootstrap(): Promise<void> {
     logger,
   });
   const swaggerModuleDocs = swaggerModuleDocuments;
-  app.enableShutdownHooks();
+  // First of all middleware: it counts the running requests, and refuses new ones once the server stops.
+  const shutdown = new GracefulShutdown(app);
+  shutdown.listen();
+  app.use(shutdown.middleware);
   // Part B Step 2: read the X-App-* / X-Device-* headers into request.clientInfo
   // and log every 4xx/5xx (except 401/404) with the client's platform + build.
   // Registered first, before the body parser and every route, so it sees every

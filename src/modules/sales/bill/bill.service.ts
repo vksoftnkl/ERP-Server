@@ -1,3 +1,4 @@
+import { fillCouponParts, readDraftCoupons, toDraftCouponsJson } from './bill-draft-coupons';
 import { Injectable } from '@nestjs/common';
 import { businessTodayFor } from '../../txn-date/business-day';
 import { assertPosDeliveryMode, resolveBillDeliveryMode } from './bill-delivery.helper';
@@ -374,6 +375,7 @@ const BILL_ITEM_OPTIONAL_FIELDS = [
   'sbiBillSchPerc',
   'sbiBillSchQty',
   'sbiBillSchAmt',
+  'sbiCouponAmt',
   'sbiAddlDisc1Perc',
   'sbiAddlDisc1Amt',
   'sbiAddlDisc2Perc',
@@ -573,6 +575,7 @@ export class BillService {
   prepareSave(saveBillDto: SaveBillDto): void {
     this.ensureBillValuesAreAllowed(saveBillDto);
     stripServerOwned(saveBillDto);
+    fillCouponParts(saveBillDto);
     // N1 (challan plan §5.4): two or more challans → no header source.
     applyChallanSourceRule(saveBillDto);
   }
@@ -960,6 +963,10 @@ export class BillService {
     // P6 N6: the lines' sources resolved before the two-challan rule reads them.
     await this.resolveLineSources(tx, saveBillDto);
     this.applyOptionalFields(data, saveBillDto);
+    if (saveBillDto.sbCoupons?.length) {
+      // The step the coupon check worked with, not the column's default.
+      data.sbRoundOffStep ??= settings.roundOffStep;
+    }
     // R3 (A2-9): the calc types of the day, and the mark of an R3 bill.
     Object.assign(
       data,
@@ -2574,6 +2581,10 @@ export class BillService {
     // names no source, whatever the client sent (an order header is kept).
     applyChallanSourceRule(dto);
     applyPresentFields(data, dto, BILL_OPTIONAL_FIELDS, BILL_DATE_TRANSFORMS);
+    // The coupon numbers wait here until /post uses them. No key = as they were.
+    if (dto.sbCoupons) {
+      data.sbDraftCoupons = toDraftCouponsJson(dto.sbCoupons);
+    }
   }
   // One batched read of the godowns the bill's lines point at, keyed by gdl_id.
   // Empty on the create/update paths, which do not resolve display names — see
@@ -2624,6 +2635,7 @@ export class BillService {
     const {
       // Scratch for /post, never part of the answer.
       sbDraftCheques: _draftCheques,
+      sbDraftCoupons,
       sbCreatedOn,
       sbModifiedOn,
       sbBillDatetime,
@@ -2645,6 +2657,7 @@ export class BillService {
       // JSON has no bigint and res.json() throws on one.
       sbBillSlno: sbBillSlno?.toString() ?? null,
       items: items ? items.map((item) => this.toItemPayload(item, lineContext)) : [],
+      sbCoupons: readDraftCoupons(sbDraftCoupons).map((c) => ({ ...c, lcbName: null })),
       charges: charges ?? [],
       // A TEMP_CR row's parked details come back decoded, as the DTO took them.
       // A CHEQUE row's details come back as `cheque` (notes 48), in the shape

@@ -123,6 +123,7 @@ export interface LockLine {
   splDiscQty: Dec;
   splDiscAmt: Dec;
   schDiscAmt: Dec;
+  /** The bill offer alone, and sbi_net_gross before a coupon: a percent charge is priced without the coupon. */
   billSchAmt: Dec;
   netGross: Dec | null;
   netAmt: Dec;
@@ -967,9 +968,13 @@ export interface StoredBillLine {
   sbiSplDiscAmt: Prisma.Decimal;
   sbiSchDiscAmt: Prisma.Decimal;
   sbiBillSchAmt: Prisma.Decimal;
+  sbiCouponAmt: Prisma.Decimal;
   sbiNetGross: Prisma.Decimal | null;
   sbiNetAmt: Prisma.Decimal;
 }
+
+const beforeCoupon = (netGross: Num, coupon: Num): Dec | null =>
+  decOrNull(netGross)?.plus(dec(coupon)) ?? null;
 
 export function lockLineOfStored(row: StoredBillLine): LockLine {
   return {
@@ -1000,8 +1005,8 @@ export function lockLineOfStored(row: StoredBillLine): LockLine {
     splDiscQty: dec(row.sbiSplDiscQty),
     splDiscAmt: dec(row.sbiSplDiscAmt),
     schDiscAmt: dec(row.sbiSchDiscAmt),
-    billSchAmt: dec(row.sbiBillSchAmt),
-    netGross: decOrNull(row.sbiNetGross),
+    billSchAmt: dec(row.sbiBillSchAmt).minus(dec(row.sbiCouponAmt)),
+    netGross: beforeCoupon(row.sbiNetGross, row.sbiCouponAmt),
     netAmt: dec(row.sbiNetAmt),
   };
 }
@@ -1035,6 +1040,7 @@ export interface DtoBillLine {
   sbiSplDiscAmt?: Num;
   sbiSchDiscAmt?: Num;
   sbiBillSchAmt?: Num;
+  sbiCouponAmt?: Num;
   sbiNetGross?: Num;
   sbiNetAmt?: Num;
 }
@@ -1066,8 +1072,8 @@ export function lockLineOfDto(row: DtoBillLine, index: number, headerLevel: numb
     splDiscQty: dec(row.sbiSplDiscQty),
     splDiscAmt: dec(row.sbiSplDiscAmt),
     schDiscAmt: dec(row.sbiSchDiscAmt),
-    billSchAmt: dec(row.sbiBillSchAmt),
-    netGross: decOrNull(row.sbiNetGross),
+    billSchAmt: dec(row.sbiBillSchAmt).minus(dec(row.sbiCouponAmt)),
+    netGross: beforeCoupon(row.sbiNetGross, row.sbiCouponAmt),
     netAmt: dec(row.sbiNetAmt),
   };
 }

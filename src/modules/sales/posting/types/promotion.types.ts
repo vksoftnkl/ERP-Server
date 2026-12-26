@@ -65,7 +65,7 @@ export interface PromotionCheckOptions {
 
 /** One offer the bill may not have, in words: `${name} ${reason}`. */
 export interface PromotionIssue {
-  code: 'SALES_PROMO_NOT_LIVE' | 'SALES_PROMO_LIMIT';
+  code: 'SALES_PROMO_NOT_LIVE' | 'SALES_PROMO_LIMIT' | 'SALES_COUPON_NOT_OFFER';
   schemeId: string;
   name: string;
   reason: string;

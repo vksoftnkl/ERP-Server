@@ -15,6 +15,7 @@ import { BillAutoChargesService } from './bill-auto-charges.service';
 import { SaleOrderModule } from '../sale-order/sale-order.module';
 import { QuotationModule } from '../quotation/quotation.module';
 import { SalesPostingModule } from '../posting/posting.module';
+import { CouponModule } from '../coupon/coupon.module';
 import { BillBalanceModule } from '../../accountsModule/billBalance/bill-balance.module';
 import { TillModule } from '../../till/till.module';
 import { DeliveryCoreModule } from '../delivery/core/delivery-core.module';
@@ -47,6 +48,8 @@ import { DeliveryCoreModule } from '../delivery/core/delivery-core.module';
     TillModule,
     // Delivery tracking: the bill's computed delivery status and the D6 guards.
     DeliveryCoreModule,
+    // The coupons on a bill: checked, used and given back with it.
+    CouponModule,
   ],
   controllers: [BillController],
   providers: [

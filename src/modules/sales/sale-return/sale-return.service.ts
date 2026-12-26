@@ -1346,6 +1346,8 @@ export class SaleReturnService {
     let row = row0;
     const mode = ((row.srSettleMode as string | null) ?? 'ADJUST').toUpperCase();
     const { items, money, ms } = await this.lockAndWorkOut(tx, row, ctx);
+    // Goods next, before any balance or voucher serial (an amend holds them already).
+    await this.lockGoods(tx, row, items.map((i) => i.sriItemId as string), 'post');
     const g = createGuardContext({
       overrides: opts.overrides,
       canOverride: ctx.rights.override,
@@ -2596,6 +2598,7 @@ export class SaleReturnService {
       // The session check first: assertUnwindable may cancel the IRN / e-way bill on its way through.
       await this.assertRefundSessionOpen(tx, row);
       await this.assertUnwindable(tx, row, dto.reason, 'cancel');
+      await this.lockGoods(tx, row, [], 'cancel');
       const reversal = await this.unwind(tx, row, ctx.actor, ctx.actorName, dto.reason, now);
       await this.store.setStatus(tx, row, 'CANCELLED', {}, ctx.actor, now);
       // Delivery tracking: every live RETURN event is reversed; the bill follows.
@@ -2697,6 +2700,8 @@ export class SaleReturnService {
       await this.assertUnwindable(tx, row, dto.editRemark, 'amend');
       // Notes 89 — the return as /get answered it before the amend.
       const before = await this.documentOf(tx, keys);
+      // The goods of the old and the new lines in one call, before the unwind.
+      await this.lockGoods(tx, row, (dto.items ?? []).map((i) => i.sriItemId), 'post');
       await this.unwind(
         tx,
         row,
@@ -2894,6 +2899,31 @@ export class SaleReturnService {
       await this.reader.lockBillLines(tx, bill);
       await this.reader.lockBillCharges(tx, bill);
     }
+  }
+
+  /** SalesStockService.lockGoods: these items and those the posted return brought in. */
+  private lockGoods(
+    tx: Prisma.TransactionClient,
+    row: DocRow,
+    itemIds: string[],
+    verb: 'post' | 'cancel',
+  ): Promise<void> {
+    const keys = this.store.keysOf(row);
+    return this.stock.lockGoods(
+      tx,
+      {
+        docType: 'SALE_RETURN',
+        docId: keys.id,
+        accYear: keys.accYear,
+        companyId: keys.companyId,
+        branchId: keys.branchId,
+        deviceId: row.srDeviceId as string | null,
+        direction: 'IN',
+        txnType: 'SALE_RETURN',
+      },
+      { itemIds },
+      verb,
+    );
   }
 
   private async refreshBillOf(

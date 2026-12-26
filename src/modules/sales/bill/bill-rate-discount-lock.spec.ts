@@ -813,6 +813,21 @@ describe('bill rate / discount lock — adapters and the throw', () => {
     expect(() => throwRateDiscountRefusals([])).not.toThrow();
   });
 
+  it('sees the line as it was before a coupon', () => {
+    const l = lockLineOfDto(
+      {
+        sbiItemId: ITEM,
+        sbiItemUnitId: UNIT,
+        sbiBillSchAmt: 30,
+        sbiCouponAmt: 20,
+        sbiNetGross: 170,
+      },
+      0,
+      1,
+    );
+    expect([l.billSchAmt.toNumber(), l.netGross?.toNumber()]).toEqual([10, 190]);
+  });
+
   it('reads DTO money as strings or numbers and takes the bill level when the line has none', () => {
     const l = lockLineOfDto(
       { sbiItemId: ITEM, sbiItemUnitId: UNIT, sbiRate: '12.50', sbiNetQty: 3, sbiMaxPrice: 0 },

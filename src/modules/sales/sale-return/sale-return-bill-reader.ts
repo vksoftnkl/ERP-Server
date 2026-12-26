@@ -246,7 +246,7 @@ const LINE_COLUMNS = Prisma.sql`
   bi.sbi_addl_disc1_perc, bi.sbi_addl_disc2_perc, bi.sbi_cash_disc_perc,
   bi.sbi_tax_perc, bi.sbi_cgst_perc, bi.sbi_sgst_perc, bi.sbi_igst_perc, bi.sbi_cess_perc, bi.sbi_acess_perc,
   bi.sbi_hsn_code, bi.sbi_tax_id, bi.sbi_is_tax_incl, bi.sbi_is_free, bi.sbi_free_type, bi.sbi_is_service,
-  bi.sbi_scheme_id, bi.sbi_scheme_name, bi.sbi_price_level, bi.sbi_ean_code, bi.sbi_lot_id,
+  bi.sbi_scheme_id, bi.sbi_scheme_name, bi.sbi_coupon_amt, bi.sbi_price_level, bi.sbi_ean_code, bi.sbi_lot_id,
   bi.sbi_batch_no, bi.sbi_batch_date, bi.sbi_expiry_date, bi.sbi_serial_no, bi.sbi_salesman_id,
   bi.sbi_promo_usage_id, bi.sbi_qty_price_id, bi.sbi_size, bi.sbi_size_uom`;
 
@@ -352,6 +352,7 @@ export function lineFactsOf(r: LineRow): BillLineFacts {
       isService: r.sbi_is_service === true,
       schemeId: str(r.sbi_scheme_id),
       schemeName: str(r.sbi_scheme_name),
+      couponAmt: dec(r.sbi_coupon_amt),
       priceLevel:
         r.sbi_price_level === null || r.sbi_price_level === undefined
           ? null

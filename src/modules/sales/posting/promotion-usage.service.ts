@@ -207,6 +207,7 @@ export class PromotionUsageService {
              to_char(s.prm_valid_to_time, 'HH24:MI:SS')               AS to_time,
              to_char(now() AT TIME ZONE 'Asia/Kolkata', 'HH24:MI:SS') AS now_time,
              s.prm_max_uses_total, s.prm_max_uses_per_cust, s.prm_budget_amount,
+             s.prm_coupon_batch_id,
              b.prb_is_exclude                                         AS branch_exclude,
              p.prp_is_exclude                                         AS party_exclude,
              COALESCE(u.uses, 0)      AS uses,
@@ -279,6 +280,7 @@ interface SchemeCheckRow {
   prm_max_uses_total: number;
   prm_max_uses_per_cust: number;
   prm_budget_amount: Prisma.Decimal;
+  prm_coupon_batch_id: string | null;
   branch_exclude: boolean | null;
   party_exclude: boolean | null;
   uses: number;
@@ -299,6 +301,10 @@ function judge(
   const limit = (reason: string) => ({ code: SALES_ERROR_CODES.PROMO_LIMIT, reason });
   if (!s) {
     return notLive('is not an offer of this company');
+  }
+  // The offer behind a coupon. The bill leaves out those of its own coupons before it asks.
+  if (s.prm_coupon_batch_id) {
+    return { code: SALES_ERROR_CODES.COUPON_NOT_OFFER, reason: 'works only with its coupon number' };
   }
 
   if (!had) {

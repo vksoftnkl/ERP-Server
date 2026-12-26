@@ -70,6 +70,7 @@ export function throwSalesRefusals(message: string, refusals: SalesRefusal[]): n
       ...(r.statutory === undefined ? {} : { statutory: r.statutory }),
       ...(r.params === undefined ? {} : { params: r.params }),
       ...(r.rule === undefined ? {} : { rule: r.rule }),
+      ...(r.status === undefined ? {} : { status: r.status }),
     })),
   );
 }

@@ -129,6 +129,7 @@ describe('BillRetenderService', () => {
     $executeRaw: jest.Mock;
     accTempCredit: { findMany: jest.Mock; updateMany: jest.Mock };
     saleBill: { update: jest.Mock };
+    accTenderMaster: { findMany: jest.Mock };
   };
   let prisma: { $transaction: jest.Mock };
   let bills: { lockHeader: jest.Mock; getById: jest.Mock };
@@ -141,6 +142,7 @@ describe('BillRetenderService', () => {
   let recompute: { recomputeBills: jest.Mock };
   let till: { resolveForMoney: jest.Mock; logMoneyDoc: jest.Mock };
   let service: BillRetenderService;
+  let coupons: { paymentReason: jest.Mock };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -171,6 +173,7 @@ describe('BillRetenderService', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       saleBill: { update: jest.fn().mockResolvedValue({}) },
+      accTenderMaster: { findMany: jest.fn().mockResolvedValue([]) },
     };
     prisma = { $transaction: jest.fn(async (callback: (t: unknown) => unknown) => callback(tx)) };
     bills = {
@@ -200,6 +203,7 @@ describe('BillRetenderService', () => {
       resolveForMoney: jest.fn().mockResolvedValue(null),
       logMoneyDoc: jest.fn().mockResolvedValue(undefined),
     };
+    coupons = { paymentReason: jest.fn().mockResolvedValue(null) };
     service = new BillRetenderService(
       prisma as unknown as PrismaService,
       bills as never,
@@ -210,6 +214,7 @@ describe('BillRetenderService', () => {
       audit as never,
       recompute as never,
       till as never,
+      coupons as never,
     );
   });
 
@@ -336,6 +341,20 @@ describe('BillRetenderService', () => {
       lockRows = [lockedRow({ td_tender_type_id: TENDER_TYPE.CHEQUE, apd_status: 'HELD' })];
 
       await expect(service.retender(dto())).resolves.toEqual({ sbId: BILL_ID });
+    });
+
+    it('refuses a payment the bill’s coupon does not allow, asked over kept and new rows', async () => {
+      coupons.paymentReason.mockImplementation(async (_tx, _bill, _day, paid) => {
+        expect(await paid()).toEqual({
+          tenderTypes: [TENDER_TYPE.CASH, TENDER_TYPE.CASH],
+          other: expect.any(Boolean),
+        });
+        return { code: 'SALES_COUPON_PAID_BY', message: 'UPI only', params: { how: 'UPI' } };
+      });
+      await expect(service.retender(dto())).rejects.toMatchObject({
+        response: { errors: [expect.objectContaining({ code: 'SALES_COUPON_PAID_BY' })] },
+      });
+      expect(legs.postLegs).not.toHaveBeenCalled();
     });
 
     it('refuses new tenders that do not add up to what was voided', async () => {

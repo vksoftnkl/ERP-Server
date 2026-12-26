@@ -16,6 +16,8 @@ import {
   splitRegisterCharges,
 } from '../posting/sales-leg.sources';
 import type { ChargeLegInput } from '../posting/types/sales-leg.types';
+import type { CouponUse } from '../coupon/coupon-use.service';
+import { type BillCouponRef, readDraftCoupons } from './bill-draft-coupons';
 import { decodeTempCredit, type TempCreditDetails } from './bill-temp-credit';
 
 /**
@@ -44,6 +46,9 @@ export interface BillSnapshotItem {
   qty: number;
   /** sbi_net_qty: the quantity in the ORDER line's own terms (what soi_pending_qty counts in). */
   netQty?: number;
+  /** sbi_case_qty and sbi_length_qty: with `qty` they make the net quantity. */
+  caseQty?: number;
+  lengthQty?: number;
   isFree: boolean;
   freeType: string | null;
   isService: boolean;
@@ -83,6 +88,16 @@ export interface BillSnapshotItem {
   serialNo: string | null;
   toBaseFactor: number | null;
   weightQty: number | null;
+  /** sbi_coupon_amt: the coupon part of `billSchAmt`, without GST. */
+  couponAmt?: number;
+  /** What a coupon is worked out on (sbi_net_gross, sbi_chrg_before_tax, sbi_chrg_after_tax ...). */
+  netGross?: number;
+  chargeBefore?: number;
+  chargeAfter?: number;
+  cessPerUnit?: number;
+  acessPerc?: number;
+  acessPerUnit?: number;
+  costPreTax?: number | null;
 }
 
 /**
@@ -195,6 +210,14 @@ export interface BillSnapshot {
    * from stored rows leave it undefined — their band is in txn_transport_detail.
    */
   transport?: { transporterId: string | null; transporterName: string | null; lrNo: string | null };
+  /** sb_price_level and sb_round_off_step. */
+  priceLevel?: number;
+  roundOffStep?: number | null;
+  /** The coupons on the bill, by number. */
+  coupons?: BillCouponRef[];
+  /** Set by the coupon check: the uses to write, and the hidden offers of these coupons. */
+  couponUses?: CouponUse[];
+  couponSchemeIds?: string[];
 }
 
 export function snapshotFromRows(
@@ -260,6 +283,9 @@ export function snapshotFromRows(
     noteAdjAmt: num(bill.sbNoteAdjAmt),
     paidAmt: num(bill.sbPaidAmt),
     tenderAmt: num(bill.sbTenderAmt),
+    priceLevel: bill.sbPriceLevel,
+    roundOffStep: decimalOrNull(bill.sbRoundOffStep),
+    coupons: readDraftCoupons(bill.sbDraftCoupons),
     items: items.map((i) => ({
       sbiId: i.sbiId,
       lineNo: i.sbiLineNo,
@@ -272,6 +298,8 @@ export function snapshotFromRows(
       bucket: i.sbiBucket ?? 'SALEABLE',
       qty: num(i.sbiBillQty),
       netQty: num(i.sbiNetQty),
+      caseQty: num(i.sbiCaseQty),
+      lengthQty: num(i.sbiLengthQty),
       isFree: i.sbiIsFree,
       freeType: i.sbiFreeType,
       isService: i.sbiIsService,
@@ -311,6 +339,14 @@ export function snapshotFromRows(
       serialNo: i.sbiSerialNo,
       toBaseFactor: num(i.sbiToBaseFactor) || null,
       weightQty: i.sbiWeightQty === null ? null : num(i.sbiWeightQty),
+      couponAmt: num(i.sbiCouponAmt),
+      netGross: num(i.sbiNetGross),
+      chargeBefore: num(i.sbiChrgBeforeTax),
+      chargeAfter: num(i.sbiChrgAfterTax),
+      cessPerUnit: num(i.sbiCessPerUnit),
+      acessPerc: num(i.sbiAcessPerc),
+      acessPerUnit: num(i.sbiAcessPerUnit),
+      costPreTax: decimalOrNull(i.sbiCostPreTax),
     })),
     charges: charges.map((c) => ({
       cdId: c.cdId,
@@ -345,6 +381,10 @@ export function snapshotFromRows(
       }),
     })),
   });
+}
+
+function decimalOrNull(v: Prisma.Decimal | string | number | null | undefined): number | null {
+  return v === null || v === undefined ? null : num(v);
 }
 
 /** A tender master row, for a `/validate` body whose tender rows carry only `tdTenderId`. */
@@ -448,6 +488,12 @@ export function snapshotFromDto(
     noteAdjAmt: num(dto.sbNoteAdjAmt),
     paidAmt: num(dto.sbPaidAmt),
     tenderAmt: num(dto.sbTenderAmt),
+    priceLevel: dto.sbPriceLevel,
+    roundOffStep: decimalOrNull(dto.sbRoundOffStep),
+    coupons: (dto.sbCoupons ?? []).map((c) => ({
+      lcpCode: c.lcpCode,
+      amount: decimalOrNull(c.amount),
+    })),
     items: (dto.items ?? []).map((i, idx) => ({
       sbiId: i.sbiId ?? null,
       lineNo: i.sbiLineNo ?? idx + 1,
@@ -460,6 +506,8 @@ export function snapshotFromDto(
       bucket: i.sbiBucket ?? 'SALEABLE',
       qty: num(i.sbiBillQty),
       netQty: num(i.sbiNetQty),
+      caseQty: num(i.sbiCaseQty),
+      lengthQty: num(i.sbiLengthQty),
       isFree: i.sbiIsFree ?? false,
       freeType: i.sbiFreeType ?? null,
       isService: i.sbiIsService ?? false,
@@ -501,6 +549,14 @@ export function snapshotFromDto(
       toBaseFactor: num(i.sbiToBaseFactor) || null,
       weightQty:
         i.sbiWeightQty === null || i.sbiWeightQty === undefined ? null : num(i.sbiWeightQty),
+      couponAmt: num(i.sbiCouponAmt),
+      netGross: num(i.sbiNetGross),
+      chargeBefore: num(i.sbiChrgBeforeTax),
+      chargeAfter: num(i.sbiChrgAfterTax),
+      cessPerUnit: num(i.sbiCessPerUnit),
+      acessPerc: num(i.sbiAcessPerc),
+      acessPerUnit: num(i.sbiAcessPerUnit),
+      costPreTax: decimalOrNull(i.sbiCostPreTax),
     })),
     charges: (dto.charges ?? []).map((c) => {
       const type = chargeTypeOf(c.cdType ?? (c.cdChgId ? chargeTypes.get(c.cdChgId) : undefined));

@@ -327,6 +327,35 @@ describe('schemeShorts (D47)', () => {
     ]);
   });
 
+  it('a bill offer is judged on the value before the coupon', () => {
+    const offer: SchemeFacts = {
+      ...scheme,
+      applyOn: 'BILL_AMOUNT',
+      benefit: 'DISC_AMT',
+      slabs: [{ exceeds: D(1000), upto: ZERO, benefit: 'DISC_AMT' }],
+    };
+    // 1,050.00 less a 100.00 coupon: the offer was earned on 1,050.00.
+    const line = bl({
+      parts: { taxableAmt: D(950), billSchAmt: D(150) },
+      copy: { ...paid.copy, couponAmt: D(100) },
+      netAmt: D(1121),
+    } as never);
+    const kept = (s: SchemeFacts, qty: number) =>
+      schemeShorts(
+        { billLines: [line] as never, prior: new Map(), lines: [ret(qty)], emptiesBill: false },
+        new Map([['prm-1', s]]),
+      ).map((x) => S(x.keptValue));
+
+    // 8 of 10 left = 840.00: 80 % of the offer's own 50.00 stays with the customer.
+    expect(kept(offer, 2)).toEqual(['40']);
+    // With GST: 1,239.00 on the bill, 1,115.10 left.
+    const withGst = { ...offer, includeTax: true };
+    expect(kept(withGst, 1)).toEqual([]);
+    expect(kept({ ...withGst, slabs: [{ ...offer.slabs[0], exceeds: D(1130) }] }, 1)).toEqual([
+      '45',
+    ]);
+  });
+
   it('is quiet when the free goods come back too, when the scheme still holds, or when the bill is emptied', () => {
     const scheme1 = new Map([['prm-1', scheme]]);
     expect(
