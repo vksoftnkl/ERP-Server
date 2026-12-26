@@ -242,6 +242,8 @@ VALUES
     -- 306 Godown Stock Position (20261117100000_delivery_tracking, plan-delivery-tracking-p1 Q1):
     -- per godown, what is on the shelf = owned + billed not delivered, today only.
     ,( 306,  300, 'Godown Stock Position'                , NULL                  , true ,  30.00, NULL, NULL, NULL, true , false)
+    -- 327 Meat Day Report (20261226160000_meat_shop_step8_meat_day_report): birds and meat, one line per day and shift. Verbs below.
+    ,( 327,  300, 'Meat Day Report'                      , NULL                  , true ,  40.00, NULL, NULL, NULL, true , false)
     -- 308 Payment Reminders (after Party Outstanding) and 309 WhatsApp Log (20261119100000_whatsapp,
     -- plan whatsapp/whatsapp-plan-v1-2026-11-17.md §3.4, decision 19): seeded HIDDEN; the deferred
     -- Qt phase shows them. Verbs below.
@@ -513,6 +515,13 @@ UPDATE fixed.menu_master m
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,PRINT,EXPORT}'
  WHERE menu_id = 302
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- 327 Meat Day Report (20261226160000_meat_shop_step8_meat_day_report) is a read-only report like 302. No user_menus
+-- rows: the admin ticks them. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,PRINT,EXPORT}'
+ WHERE menu_id = 327
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- 192 Branch Outward (notes 160 B / 20261027110000_transfers_notes_160): CANCEL is

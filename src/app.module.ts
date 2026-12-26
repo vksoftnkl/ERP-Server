@@ -129,6 +129,7 @@ import { SellingPriceBulkModule } from './modules/stocks/selling-price-bulk/sell
 import { CostPriceBulkModule } from './modules/stocks/cost-price-bulk/cost-price-bulk.module';
 import { ItemLedgerModule } from './modules/stocks/reports/item-ledger/item-ledger.module';
 import { StockSummaryModule } from './modules/stocks/reports/stock-summary/stock-summary.module';
+import { MeatDayModule } from './modules/stocks/reports/meat-day/meat-day.module';
 import { GodownPositionModule } from './modules/stocks/reports/godown-position/godown-position.module';
 import { MasterLookupModule } from './modules/master-lookup/master-lookup.module';
 import { BatchPrefixModule } from './modules/master/batch-prefix/batch-prefix.module';
@@ -353,6 +354,8 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     ItemLedgerModule,
     // Stock Summary (menu 302), /stock/reports/summary/*.
     StockSummaryModule,
+    // Meat Day Report (menu 327), /stock/reports/meat-day/*.
+    MeatDayModule,
     // Godown Stock Position (menu 306), /stock/reports/godown-position/*.
     GodownPositionModule,
     MasterLookupModule,

@@ -14,6 +14,34 @@ const unique = (ids: readonly (string | null | undefined)[]): string[] => [
   ...new Set(ids.filter((id): id is string => !!id)),
 ];
 
+/**
+ * Every posted receipt of these live birds at the branch up to the day: item_id, kg, birds (both of the ones that arrived ALIVE),
+ * refno, doc_date, at. The last of them gives "kg a bird" (lastArrivals; the Meat Day Report reads them all at once).
+ */
+export function birdArrivalsSql(
+  s: { companyId: string; branchId: string; onDate: string },
+  list: readonly string[],
+  years: readonly string[],
+): Prisma.Sql {
+  return Prisma.sql`SELECT l.gri_item_id AS item_id, l.gri_received_qty * l.gri_to_base_factor AS kg, l.gri_received_count AS birds,
+                     h.grn_refno AS refno, h.grn_doc_date AS doc_date, h.grn_doc_datetime AS at
+                FROM purchase.pur_grn_item l
+                JOIN purchase.pur_grn h ON h.grn_id = l.gri_grn_id AND h.grn_acc_year = l.gri_acc_year
+               WHERE l.gri_item_id = ANY(${[...list]}::uuid[]) AND l.gri_acc_year = ANY(${[...years]}::bpchar[])
+                 AND l.gri_received_count > 0 AND NOT l.gri_is_deleted
+                 AND h.grn_company_id = ${s.companyId}::uuid AND h.grn_branch_id = ${s.branchId}::uuid
+                 AND h.grn_status = 'POSTED' AND NOT h.grn_is_deleted AND h.grn_doc_date <= ${s.onDate}::date
+              UNION ALL
+              SELECT l.pii_item_id, l.pii_received_qty * l.pii_to_base_factor, l.pii_received_count,
+                     h.pi_refno, h.pi_doc_date, h.pi_doc_datetime
+                FROM purchase.pur_invoice_item l
+                JOIN purchase.pur_invoice h ON h.pi_id = l.pii_pi_id AND h.pi_acc_year = l.pii_acc_year
+               WHERE l.pii_item_id = ANY(${[...list]}::uuid[]) AND l.pii_acc_year = ANY(${[...years]}::bpchar[])
+                 AND l.pii_received_count > 0 AND NOT l.pii_is_deleted
+                 AND h.pi_company_id = ${s.companyId}::uuid AND h.pi_branch_id = ${s.branchId}::uuid
+                 AND h.pi_status = 'POSTED' AND NOT h.pi_is_deleted AND h.pi_doc_date <= ${s.onDate}::date`;
+}
+
 /** What the entry needs of an item (made, input, scrap or broken). */
 export interface ScvItemFact {
   itemId: string;
@@ -212,23 +240,7 @@ export class StockConversionGateway {
     const years = [`${from - 1}-${from}`, s.accYear.trim()];
     const rows = await client.$queryRaw<Array<{ itemId: string; perCount: Prisma.Decimal; refno: string; docDate: string }>>`
       SELECT DISTINCT ON (a.item_id) a.item_id AS "itemId", a.kg / a.birds AS "perCount", a.refno, a.doc_date::text AS "docDate"
-        FROM (SELECT l.gri_item_id AS item_id, l.gri_received_qty * l.gri_to_base_factor AS kg, l.gri_received_count AS birds,
-                     h.grn_refno AS refno, h.grn_doc_date AS doc_date, h.grn_doc_datetime AS at
-                FROM purchase.pur_grn_item l
-                JOIN purchase.pur_grn h ON h.grn_id = l.gri_grn_id AND h.grn_acc_year = l.gri_acc_year
-               WHERE l.gri_item_id = ANY(${list}::uuid[]) AND l.gri_acc_year = ANY(${years}::bpchar[])
-                 AND l.gri_received_count > 0 AND NOT l.gri_is_deleted
-                 AND h.grn_company_id = ${s.companyId}::uuid AND h.grn_branch_id = ${s.branchId}::uuid
-                 AND h.grn_status = 'POSTED' AND NOT h.grn_is_deleted AND h.grn_doc_date <= ${s.onDate}::date
-              UNION ALL
-              SELECT l.pii_item_id, l.pii_received_qty * l.pii_to_base_factor, l.pii_received_count,
-                     h.pi_refno, h.pi_doc_date, h.pi_doc_datetime
-                FROM purchase.pur_invoice_item l
-                JOIN purchase.pur_invoice h ON h.pi_id = l.pii_pi_id AND h.pi_acc_year = l.pii_acc_year
-               WHERE l.pii_item_id = ANY(${list}::uuid[]) AND l.pii_acc_year = ANY(${years}::bpchar[])
-                 AND l.pii_received_count > 0 AND NOT l.pii_is_deleted
-                 AND h.pi_company_id = ${s.companyId}::uuid AND h.pi_branch_id = ${s.branchId}::uuid
-                 AND h.pi_status = 'POSTED' AND NOT h.pi_is_deleted AND h.pi_doc_date <= ${s.onDate}::date) a
+        FROM (${birdArrivalsSql(s, list, years)}) a
        WHERE a.kg > 0
        ORDER BY a.item_id, a.doc_date DESC, a.at DESC`;
     return new Map(rows.map((r) => [r.itemId, { perCount: D(r.perCount).toDecimalPlaces(6), refno: r.refno, docDate: r.docDate }]));

@@ -61,13 +61,21 @@ export function earlierVersionSql(
                           FROM stock.stock_voucher old
                           JOIN stock.stock_ledger was ON was.sml_src_doc_id = old.svh_id AND was.sml_src_acc_year = old.svh_acc_year
                          WHERE old.svh_link_src_doc_id = ${h.docId}
-                           AND old.svh_link_src_doc_type <> 'STOCK_VOUCHER'
-                           AND old.svh_status = 'CANCELLED'
+                           AND ${replacedVersionSql('old')}
                            AND was.sml_company_id = ${h.companyId} AND was.sml_branch_id = ${h.branchId}
                            AND was.sml_godown_id = ${h.godownId} AND was.sml_item_id = ${h.itemId}
                            AND was.sml_lot_id = ${h.lotId} AND was.sml_bucket = ${h.bucket}
                            AND was.sml_is_deleted = false
                            AND was.sml_doc_datetime <= ${at}::timestamptz)`;
+}
+
+/**
+ * A voucher that is a since replaced (or cancelled) version of its document: the one rule of earlierVersionSql. The Meat Day
+ * Report uses it to count a document's movements from its first version on, so that report and count see the same time.
+ */
+export function replacedVersionSql(voucher: string): Prisma.Sql {
+  const v = Prisma.raw(voucher);
+  return Prisma.sql`${v}.svh_link_src_doc_type <> 'STOCK_VOUCHER' AND ${v}.svh_status = 'CANCELLED'`;
 }
 
 /**

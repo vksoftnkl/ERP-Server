@@ -210,10 +210,12 @@ export class PhysicalStockVoucherController {
       await this.requireRight('post', 'post a physical count');
     }
     const internals = await this.meatSheet.internalsOf(dto);
+    // a stored draft posted now is counted now, unless a time comes with it
+    const hooks = dto.header.svhId && !dto.header.docDatetime ? this.meatSheet.postingTime : undefined;
     const data = await this.meatSheet.onDocument(
       await withUndeliveredOnDocument(
         this.prisma,
-        await this.stockVoucherService.save(PHYSICAL_RULES, dto as unknown as SaveStockVoucherDto, undefined, internals),
+        await this.stockVoucherService.save(PHYSICAL_RULES, dto as unknown as SaveStockVoucherDto, hooks, internals),
       ),
     );
     const saved = dto.header.svhId ? 'updated' : 'created';
@@ -324,6 +326,7 @@ export class PhysicalStockVoucherController {
       dto.companyId,
       dto.branchId,
       dto.userId,
+      this.meatSheet.postingTime,
     );
     return {
       success: true,

@@ -52,6 +52,8 @@ const cancelResult = (rowsReversed: number): StockVoucherCancelResult =>
     cancelledOn: '2026-06-30T18:00:00Z',
   }) as unknown as StockVoucherCancelResult;
 
+const POSTING_TIME = {};
+
 describe('PhysicalStockVoucherController', () => {
   let service: {
     post: jest.Mock;
@@ -97,6 +99,7 @@ describe('PhysicalStockVoucherController', () => {
       internalsOf: jest.fn(async () => ({})),
       onSheet: jest.fn(async (_q: unknown, page: unknown) => page),
       onDocument: jest.fn(async (doc: unknown) => doc),
+      postingTime: POSTING_TIME,
     };
     controller = new PhysicalStockVoucherController(
       service as unknown as StockVoucherService,
@@ -267,6 +270,23 @@ describe('PhysicalStockVoucherController', () => {
       const [rules, sent] = service.save.mock.calls[0] as [StockVoucherTypeRules, unknown];
       expect(rules.voucherType).toBe('PHYSICAL');
       expect(sent).toBe(dto);
+    });
+  });
+
+  describe('the count time of a stored draft that is posted', () => {
+    const hookOf = async (header: object) => {
+      service.save.mockResolvedValue({ header: {}, lines: [], rowsPosted: 0 });
+      await controller.save({ header, lines: [] } as never);
+      return service.save.mock.calls[0][2];
+    };
+    it('Save & Post of a stored draft: the posting time', async () => expect(await hookOf({ svhId: SVH_ID, status: 'POSTED' })).toBe(POSTING_TIME));
+    it('a new sheet in one go: as before', async () => expect(await hookOf({ status: 'POSTED' })).toBeUndefined());
+    it('a time sent with the save wins', async () =>
+      expect(await hookOf({ svhId: SVH_ID, status: 'POSTED', docDatetime: '2026-12-24T21:00:00+05:30' })).toBeUndefined());
+    it('the post route: the posting time', async () => {
+      service.post.mockResolvedValue(postResult([], 0));
+      await controller.post({ ...REF, userId: USER_ID } as never);
+      expect(service.post.mock.calls[0][6]).toBe(POSTING_TIME);
     });
   });
 

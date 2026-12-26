@@ -8,6 +8,7 @@ import { StockConversionGateway } from '../stock-conversion/stock-conversion.gat
 import type {
   PagedResult,
   StockCountSheetRow,
+  StockPostHooks,
   StockSaveInternals,
   StockVoucherPayload,
 } from '../stock-voucher/types/stock-voucher.types';
@@ -153,8 +154,37 @@ export class MeatSheetService {
       return header.svhId ? { countShift: null, birds } : {};
     }
     const [dayStart, shift2Start] = await Promise.all([readDayCutoff(this.prisma, header), this.shift2Start(header)]);
-    return { countShift: countShiftAt(header.docDatetime ? new Date(header.docDatetime) : new Date(), dayStart, shift2Start), birds };
+    const at = header.docDatetime ? new Date(header.docDatetime) : ((await this.storedTime(header)) ?? new Date());
+    return { countShift: countShiftAt(at, dayStart, shift2Start), birds };
   }
+
+  /** The time a stored sheet already has: a save that sends none keeps it, so the shift must follow it and not the clock. */
+  private async storedTime(header: SavePhysicalStockVoucherDto['header']): Promise<Date | null> {
+    if (!header.svhId) return null;
+    const [row] = await this.prisma.$queryRaw<{ at: Date }[]>`
+      SELECT svh_doc_datetime AS "at" FROM stock.stock_voucher WHERE svh_id = ${header.svhId}::uuid AND svh_acc_year = ${header.accYear}::bpchar`;
+    return row?.at ?? null;
+  }
+
+  /**
+   * A count saved as a draft and posted later is compared with the stock at the POSTING, so that is its count time; on a meat
+   * sheet the shift follows. Under the post's own locks, before the ledger rows take the time. The document date stays. Left
+   * alone: a sheet whose save sent a time of its own (without one, both columns take the same now() at the insert).
+   */
+  readonly postingTime: StockPostHooks = {
+    beforePost: async (tx, svhId) => {
+      const [sheet] = await tx.$queryRaw<{ companyId: string; branchId: string; at: string; meat: boolean }[]>`
+        SELECT svh_company_id AS "companyId", svh_branch_id AS "branchId", clock_timestamp()::text AS "at", svh_count_shift IS NOT NULL AS "meat"
+          FROM stock.stock_voucher
+         WHERE svh_id = ${svhId}::uuid AND svh_voucher_type = 'PHYSICAL' AND svh_doc_datetime = svh_created_on`;
+      if (!sheet) return;
+      const shift = sheet.meat
+        ? countShiftAt(new Date(sheet.at), await readDayCutoff(tx, sheet), await this.shift2Start(sheet, tx))
+        : null;
+      await tx.$executeRaw`
+        UPDATE stock.stock_voucher SET svh_doc_datetime = ${sheet.at}::timestamptz, svh_count_shift = ${shift}::smallint WHERE svh_id = ${svhId}::uuid`;
+    },
+  };
 
   async names(itemIds: readonly string[], client: Client = this.prisma): Promise<Map<string, string>> {
     const rows = await client.$queryRaw<{ id: string; name: string }[]>`
