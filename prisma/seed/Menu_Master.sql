@@ -308,6 +308,12 @@ VALUES
     ,( 325,   17, 'Sales Agents'                         , NULL                  , true ,  80.00, NULL, NULL, NULL, true , false)
     -- 326 Coupons (20261225233000_coupons_step2_screen), under 66 Offers. Verbs below.
     ,( 326,   66, 'Coupons'                              , NULL                  , true ,  20.00, NULL, NULL, NULL, true , false)
+    -- 328, 329 under 66 Offers; 330 under 6 Reports with 331 under it (20261226110000_coupons_steps_4_to_9). Verbs below.
+    -- 327 is kept for the Meat Day Report.
+    ,( 328,   66, 'Quick Coupon'                         , NULL                  , true ,  30.00, NULL, NULL, NULL, true , false)
+    ,( 329,   66, 'Birthday and Wedding Coupons'         , NULL                  , true ,  40.00, NULL, NULL, NULL, true , false)
+    ,( 330,    6, 'Sales Reports'                        , NULL                  , true ,  12.00, NULL, NULL, NULL, true , false)
+    ,( 331,  330, 'Coupon Report'                        , NULL                  , true ,  10.00, NULL, NULL, NULL, true , false)
     ,( 296,    2, 'Reorder → PO'                         , NULL                  , true ,   2.50, NULL, NULL, NULL, true , false)
 ON CONFLICT (menu_id) DO NOTHING;
 
@@ -709,6 +715,24 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT}'
  WHERE menu_id = 326
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+
+-- Coupons steps 4 to 9 (20261226110000_coupons_steps_4_to_9). No user_menus rows: the admin ticks them. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE,PRINT}'
+ WHERE menu_id = 328
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,CREATE,EDIT,PRINT}'
+ WHERE menu_id = 329
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW}'
+ WHERE menu_id = 330
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,PRINT,EXPORT}'
+ WHERE menu_id = 331
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

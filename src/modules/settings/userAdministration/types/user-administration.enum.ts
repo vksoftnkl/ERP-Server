@@ -72,6 +72,11 @@ export enum UserAdminErrorCode {
   /** Review step 6 (400, field usrMaxDiscPerc): not a number from 0 to 100 (null / "" = no limit). */
   MAX_DISC_INVALID = 'USER_MAX_DISC_INVALID',
   /**
+   * Coupons step 4 (400, field usrMaxCouponAmt): not a number of 0 or more
+   * (null / "" = not set: the user cannot give a Quick Coupon).
+   */
+  MAX_COUPON_INVALID = 'USER_MAX_COUPON_INVALID',
+  /**
    * Txn date rule P0 (400, field usrBackDateDays): not a whole number from 0 to 999
    * (null / "" = no day limit).
    */

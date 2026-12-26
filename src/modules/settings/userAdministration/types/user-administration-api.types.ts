@@ -78,6 +78,11 @@ export interface UserAdminPayload {
   usrEditRate: boolean;
   /** Review step 6: max discount % on a Sale Bill as a decimal string ("12.50"); null = no limit. */
   usrMaxDiscPerc: string | null;
+  /**
+   * Coupons step 4: the highest Quick Coupon amount this user may give, a decimal string
+   * ("200.00"); null = not set, the user cannot give a Quick Coupon.
+   */
+  usrMaxCouponAmt: string | null;
   /** Txn date rule P0: "Back date days" with usrEditDate (null = no day limit; null without the tick). */
   usrBackDateDays: number | null;
   usrDesktopLogin: boolean;

@@ -66,6 +66,7 @@ import { VouchersModule } from './modules/accountsModule/vouchers/vouchers.modul
 import { IssuedChequesModule } from './modules/accountsModule/issuedCheques/issued-cheques.module';
 import { LedgerStatementModule } from './modules/reports/ledger-statement/ledger-statement.module';
 import { LoyaltyStatusModule } from './modules/reports/loyalty-status/loyalty-status.module';
+import { CouponReportModule } from './modules/reports/coupon-report/coupon-report.module';
 import { ReportsPartyOutstandingModule } from './modules/reports/party-outstanding/party-outstanding.module';
 import { DaySummaryModule } from './modules/reports/day-summary/day-summary.module';
 import { TenderDayBookModule } from './modules/reports/tender-day-book/tender-day-book.module';
@@ -141,6 +142,7 @@ import { PromotionLoyaltyPointsModule } from './modules/sales/loyalty/promotion-
 import { LoyaltyMembersModule } from './modules/sales/loyalty/members/loyalty-members.module';
 import { PromotionSchemeModule } from './modules/sales/promotion-scheme/promotion-scheme.module';
 import { CouponModule } from './modules/sales/coupon/coupon.module';
+import { QuickCouponModule } from './modules/sales/quick-coupon/quick-coupon.module';
 import { PrintTemplateAssignmentModule } from './modules/settings/print-template-assignment/print-template-assignment.module';
 import { PrintRenderModule } from './modules/settings/print-render/print-render.module';
 import { ItemStockBalanceModule } from './modules/stocks/itemstockbalance/itemStockBalanceModule';
@@ -283,6 +285,8 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     PriceListModule,
     ReportsPartyOutstandingModule,
     LoyaltyStatusModule,
+    // Coupon Report (menu 331), /reports/coupon-report/*.
+    CouponReportModule,
     LedgerMapModule,
     SupplierGroupModule,
     SuppliersModule,
@@ -366,6 +370,7 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     LoyaltyMembersModule,
     PromotionSchemeModule,
     CouponModule,
+    QuickCouponModule,
     PrintTemplateAssignmentModule,
     PrintRenderModule,
     GodownsMasterModule,

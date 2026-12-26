@@ -36,6 +36,14 @@ model LoyaltyCoupon {
   lcpSerialNo         Int?                                                             @map("lcp_serial_no")
   lcpGivenOn          DateTime? @db.Date                                               @map("lcp_given_on")
   lcpGivenBy          String?   @db.VarChar(50)                                        @map("lcp_given_by")
+
+  /// Coupons step 8 (20261226110000): the birthday or wedding day this coupon is for. All three are NULL on any
+  /// other coupon; when set, lcpCustId is set too (ck_lcp_occasion). Written on the main server only: ux_lcp_occasion
+  /// (company, customer, occasion, year; partial, DB-only) could otherwise be broken by two offline shops.
+  /// NULL | BIRTHDAY | WEDDING
+  lcpOccasion         String?   @db.VarChar(10)                                        @map("lcp_occasion")
+  lcpOccasionOn       DateTime? @db.Date                                               @map("lcp_occasion_on")
+  lcpOccasionYear     Int?      @db.SmallInt                                           @map("lcp_occasion_year")
   lcpValidFrom        DateTime? @db.Date                                 @map("lcp_valid_from")
   lcpValidUpto        DateTime? @db.Date                                 @map("lcp_valid_upto")
 
@@ -138,7 +146,7 @@ model LoyaltyCoupon {
   //
   // CHECK constraints (DB-only): ck_lcp_acc_year, ck_lcp_src_acc_year,
   //   ck_lcp_src_doc, ck_lcp_code_shape, ck_lcp_status, ck_lcp_cancel,
-  //   ck_lcp_validity, ck_lcp_issue_amount, ck_lcp_face
+  //   ck_lcp_validity, ck_lcp_issue_amount, ck_lcp_face, ck_lcp_occasion
 
   // ── Promotion usage (20260921180000) ────────────────────────────────────
   // When a campaign was coupon-gated, the code that unlocked it.

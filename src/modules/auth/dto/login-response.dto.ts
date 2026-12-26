@@ -66,6 +66,17 @@ export class LoginResponseDto {
   })
   usrMaxDiscPerc!: string | null;
   @ApiProperty({
+    type: String,
+    nullable: true,
+    example: '200.00',
+    description:
+      'Coupons step 4: the highest Quick Coupon amount this user may give ' +
+      '(user_master.usr_max_coupon_amt) as a decimal string, at login / refresh. null = not ' +
+      'set: the user cannot give a Quick Coupon. For the window only; the server reads the ' +
+      'table again at every coupon.',
+  })
+  usrMaxCouponAmt!: string | null;
+  @ApiProperty({
     example: true,
     description:
       'Txn date rule P0: the user\'s "Change date" tick (user_master.usr_edit_date) at login / ' +

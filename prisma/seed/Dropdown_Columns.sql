@@ -444,9 +444,10 @@ SELECT v.* FROM (VALUES
     ,('01a2129c-8800-7000-8000-000000000883', 88, 3, 'Regional Name'    , 'sup_region_name'       , NULL                  , 'Text'   , 10.00 , 'Left' , false, false, 'system')
     -- ============ CUSTOMERS - THIS COMPANY (id 89) ============
     ,('01a2129c-8900-7000-8000-000000000890', 89, 0, '#'               , 'cus_id'                , NULL                  , 'Text'   , 10.00 , 'Left' , false, false, 'system')
-    ,('01a2129c-8900-7000-8000-000000000891', 89, 1, 'Customer'        , 'cus_name'              , NULL                  , 'Text'   , 55.00 , 'Left' , true , true , 'system')
-    ,('01a2129c-8900-7000-8000-000000000892', 89, 2, 'Area'            , 'area'                  , NULL                  , 'Text'   , 25.00 , 'Left' , true , true , 'system')
-    ,('01a2129c-8900-7000-8000-000000000893', 89, 3, 'Level'           , 'level'                 , NULL                  , 'Text'   , 20.00 , 'Left' , true , false, 'system')
+    ,('01a2129c-8900-7000-8000-000000000891', 89, 1, 'Customer'        , 'cus_name'              , NULL                  , 'Text'   , 42.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8900-7000-8000-000000000892', 89, 2, 'Area'            , 'area'                  , NULL                  , 'Text'   , 20.00 , 'Left' , true , true , 'system')
+    ,('01a2129c-8900-7000-8000-000000000893', 89, 3, 'Level'           , 'level'                 , NULL                  , 'Text'   , 16.00 , 'Left' , true , false, 'system')
+    ,('01a2129c-8900-7000-8000-000000000894', 89, 4, 'Mobile'          , 'mobile'                , NULL                  , 'Text'   , 22.00 , 'Left' , true , true , 'system')
     -- ============ EMPLOYEES BY BILL ROLE (id 95) ============
     ,('01a1b2c0-9500-7000-8000-000000000950', 95, 0, '#'                  , 'emp_id'           , NULL                  , 'Text'   , 10.00 , 'Left'  , false, false, 'system')
     ,('01a1b2c0-9500-7000-8000-000000000951', 95, 1, 'Name'               , 'emp_name'         , NULL                  , 'Text'   , 40.00 , 'Left'  , true , true , 'system')

@@ -13,7 +13,7 @@ model WaTemplate {
   watName        String    @db.VarChar(60)                           @map("wat_name")
   /// ^[a-z]{2}(_[A-Z]{2})?$ (ck_wat_lang): en, ta, en_US.
   watLang        String    @db.VarChar(8)                            @map("wat_lang")
-  /// BILL | ORDER | RECEIPT | REMINDER | TEST (ck_wat_purpose).
+  /// BILL | ORDER | RECEIPT | REMINDER | TEST | COUPON (ck_wat_purpose).
   watPurpose     String    @db.VarChar(10)                           @map("wat_purpose")
   /// UTILITY / MARKETING / AUTHENTICATION, as Meta files it (Meta may move one).
   watCategory    String?   @db.VarChar(20)                           @map("wat_category")

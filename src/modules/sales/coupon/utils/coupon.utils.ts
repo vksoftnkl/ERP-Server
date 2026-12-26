@@ -8,6 +8,15 @@ export const LCB_MEASURE_ON = ['BILL', 'ITEMS'] as const;
 export const LCB_PAID_BY = ['ANY', 'CASH', 'CARD', 'UPI'] as const;
 export const LCB_BELOW_COST = ['REFUSE', 'WARN', 'ALLOW'] as const;
 export const LCB_GIVE_BY = ['HAND', 'BILL', 'BIRTHDAY', 'WEDDING', 'QUICK'] as const;
+/** The kinds NexERP makes a batch for by itself, for one customer each. */
+export const NEXERP_GIVE_BY = ['QUICK', 'BIRTHDAY', 'WEDDING'] as const;
+/**
+ * A batch NexERP made (CouponPersonalService), not a person on the Coupons screen. Only NexERP writes
+ * lcb_is_transferable = false; the screen can choose the same "given by" but has no key for that column.
+ */
+export function isMadeByNexErp(c: { lcbGiveBy: string; lcbIsTransferable: boolean }): boolean {
+  return !c.lcbIsTransferable && (NEXERP_GIVE_BY as readonly string[]).includes(c.lcbGiveBy);
+}
 
 /** Numbers made, given or blocked in one press. */
 export const MAX_RANGE = 10000;

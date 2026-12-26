@@ -260,6 +260,7 @@ export class AuthService {
       device_type: device?.devDeviceType ?? null,
       mustChangePassword: user.usrMustChangePassword === true,
       ...rateLockOf(user),
+      usrMaxCouponAmt: maxCouponAmtOf(user),
       ...dateRightOf(user),
       serverTime: istIso(Date.now()),
       clockStop,
@@ -312,6 +313,7 @@ export class AuthService {
         usrMustChangePassword: true,
         usrEditRate: true,
         usrMaxDiscPerc: true,
+        usrMaxCouponAmt: true,
         usrEditDate: true,
         usrBackDateDays: true,
       },
@@ -371,6 +373,7 @@ export class AuthService {
       device_type: null,
       mustChangePassword,
       ...rateLockOf(user),
+      usrMaxCouponAmt: maxCouponAmtOf(user),
       ...dateRightOf(user),
       serverTime: istIso(Date.now()),
       // The clocks are judged at login only; a refresh never carries a stop.
@@ -944,6 +947,16 @@ function rateLockOf(
         ? null
         : new Prisma.Decimal(user.usrMaxDiscPerc).toFixed(2),
   };
+}
+
+/**
+ * Coupons step 4: the user's highest Quick Coupon amount at login / refresh, for the window
+ * only. null = not set, so no Quick Coupon (never "no limit").
+ */
+function maxCouponAmtOf(user: Pick<UserMaster, 'usrMaxCouponAmt'>): string | null {
+  return user.usrMaxCouponAmt === null || user.usrMaxCouponAmt === undefined
+    ? null
+    : new Prisma.Decimal(user.usrMaxCouponAmt).toFixed(2);
 }
 
 /**

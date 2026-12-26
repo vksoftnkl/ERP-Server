@@ -1426,6 +1426,72 @@ describe('CustomerService', () => {
     });
   });
 
+  describe('cusWaOffers: agreed to get offers on WhatsApp (coupons step 4)', () => {
+    const AGREED_ON = new Date('2026-12-01T05:00:00.000Z');
+    const agreed = (overrides: Partial<Customer> = {}) =>
+      customerRow({ cusWaOffers: true, cusWaOffersOn: AGREED_ON, cusWaOffersBy: 'x', ...overrides });
+    const update = (overrides: Partial<SaveCustomerDto> = {}) =>
+      service.save(createDto({ cusId: CUS_ID, ...overrides }));
+    const STAMPED = { cusWaOffersOn: expect.any(Date), cusWaOffersBy: USER_ID };
+    const expectNoStamp = (data: Record<string, unknown>) => {
+      expect(data).not.toHaveProperty('cusWaOffersOn');
+      expect(data).not.toHaveProperty('cusWaOffersBy');
+    };
+
+    it('a create with the tick stamps who and when; without it or with false, no stamp', async () => {
+      const saved = await service.save(createDto({ cusWaOffers: true }));
+      expect(createdData()).toMatchObject({ cusWaOffers: true, ...STAMPED });
+      expect(saved.cusWaOffers).toBe(true);
+
+      for (const dto of [createDto(), createDto({ cusWaOffers: false })]) {
+        prisma.customer.create.mockClear();
+        await service.save(dto);
+        expectNoStamp(createdData());
+      }
+    });
+
+    it('an update stamps a change both ways and records it in the history', async () => {
+      prisma.customer.findFirst.mockResolvedValue(customerRow());
+      await update({ cusWaOffers: true });
+      expect(updatedData()).toMatchObject({ cusWaOffers: true, ...STAMPED });
+      expect(auditEntry()).toMatchObject({
+        originalRecord: { cusWaOffers: false },
+        modifiedRecord: { cusWaOffers: true },
+      });
+
+      prisma.customer.update.mockClear();
+      prisma.customer.findFirst.mockResolvedValue(agreed());
+      await update({ cusWaOffers: false });
+      expect(updatedData()).toMatchObject({ cusWaOffers: false, ...STAMPED });
+    });
+
+    it('the same value again keeps the first stamp; an old client that omits the key changes nothing', async () => {
+      prisma.customer.findFirst.mockResolvedValue(agreed());
+      await update({ cusWaOffers: true });
+      expectNoStamp(updatedData());
+
+      prisma.customer.update.mockClear();
+      await update();
+      expect(updatedData()).not.toHaveProperty('cusWaOffers');
+      expectNoStamp(updatedData());
+    });
+
+    it('a customer brought back on its ledger is judged against its old row', async () => {
+      prisma.accLedgerMaster.findFirst.mockResolvedValue({
+        ledId: LEDGER_ID,
+        ledName: 'Ravi Stores',
+        ledLedgerType: 'PARTY',
+      });
+      prisma.customer.findUnique.mockResolvedValue(agreed({ cusId: LEDGER_ID, cusIsDeleted: true }));
+      await service.save(createDto({ cusLinkLedId: LEDGER_ID, cusWaOffers: true }));
+      expectNoStamp(updatedData());
+
+      prisma.customer.update.mockClear();
+      await service.save(createDto({ cusLinkLedId: LEDGER_ID, cusWaOffers: false }));
+      expect(updatedData()).toMatchObject({ cusWaOffers: false, ...STAMPED });
+    });
+  });
+
   describe('getById', () => {
     it('refuses an id with no live customer', async () => {
       const refusal = await refusalOf(service.getById(CUS_ID));

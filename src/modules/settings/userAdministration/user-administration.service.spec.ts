@@ -50,6 +50,7 @@ const userRow = (overrides: Partial<UserMaster> = {}): UserMaster => ({
   usrEditEntry: false,
   usrEditRate: false,
   usrMaxDiscPerc: null,
+  usrMaxCouponAmt: null,
   usrBackDateDays: null,
   usrDesktopLogin: true,
   usrWebLogin: true,

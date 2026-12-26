@@ -28,13 +28,14 @@ const GUARDED = ['loyalty_ledger', 'loyalty_coupon_txn', 'loyalty_coupon'] as co
 const OWNER = join('modules', 'sales', 'posting', 'loyalty-ledger.service.ts');
 
 /**
- * Coupons (steps 2 to 5) make, give and block their numbers in these files. Those are decisions, not movements: the
+ * Coupons (steps 2 to 4) make, give and block their numbers in these files. Those are decisions, not movements: the
  * coupon has face value 0, nothing is used, so there is no row for `loyalty_coupon_txn` and nothing to recompute.
  * What a USE leaves on the coupon stays the service's alone; the last test here holds these files to that.
  */
 const COUPON_NUMBER_WRITERS = [
   'modules/sales/coupon/coupon.service.ts',
   'modules/sales/coupon/coupon-give.service.ts',
+  'modules/sales/quick-coupon/coupon-personal.service.ts',
 ];
 
 /** The columns `recomputeCoupons` works out, and the two states only it may set. */

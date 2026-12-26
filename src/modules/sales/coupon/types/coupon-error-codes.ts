@@ -57,4 +57,6 @@ export enum CouponErrorCode {
   CUSTOMER_LIMIT = 'COUPON_CUSTOMER_LIMIT',
   /** The customer does not exist or is another company's. */
   CUSTOMER_NOT_FOUND = 'COUPON_CUSTOMER_NOT_FOUND',
+  /** A quick, birthday or wedding coupon: only Block works on it here. */
+  MADE_BY_NEXERP = 'COUPON_MADE_BY_NEXERP',
 }

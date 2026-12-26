@@ -51,6 +51,9 @@ are provisioned and kept in sync together.
 - Optional fields are copied only when actually present on the payload
   ([`applyOptionalFields`](customer.service.ts) via `applyPresentFields`); on update, area / group /
   company / price-level ids fall back to the existing row when the key is absent.
+- `cusWaOffers` ("Agreed to get offers on WhatsApp") left out keeps the stored value. When it
+  changes, either way, the server stamps `cus_wa_offers_on` / `_by`; the same value again keeps the
+  first stamp. The customer import never sets it: the permission must come from the customer.
 - The whole create and the whole update each run in a single Prisma `$transaction`, so the customer
   write and its linked-ledger write are atomic.
 

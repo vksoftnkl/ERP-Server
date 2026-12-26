@@ -187,6 +187,16 @@ export class UserAdminPayloadDto {
   })
   usrMaxDiscPerc!: string | null;
 
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: '200.00',
+    description:
+      'Highest Quick Coupon amount this user may give; null = not set, the user cannot give a ' +
+      'Quick Coupon (not "no limit")',
+  })
+  usrMaxCouponAmt!: string | null;
+
   @ApiProperty({
     type: Number,
     nullable: true,

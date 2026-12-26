@@ -5642,7 +5642,7 @@ SELECT x.when_text,
        x.when_sort
   FROM used_on x
  ORDER BY x.when_at DESC, x.kind, x.doc_refno, x.doc_line_no$seed$)
-    ,(222, 'MAIN LIST - WHATSAPP LOG', 'WhatsApp Log (menu 309): one row per send try, newest first. Tokens (send every one; '''' = no filter): p_company_id, p_branch_id, p_from, p_to (yyyy-MM-dd, on the IST send date), p_kind ('''' / BILL / ORDER / RECEIPT / REMINDER / TEST), p_status ('''' / SKIPPED / SENDING / SENT / DELIVERED / READ / FAILED), p_party_id (led_id). Reason = the plain line of wml_error_code (fixed.error_message, en), else the relay / Meta words; with no error, the language note. Note = the document is now cancelled (read at run time).', 'sort_key'         , 'Descending', 'Desktop', true , false, 'system', $seed$SELECT l.wml_id,
+    ,(222, 'MAIN LIST - WHATSAPP LOG', 'WhatsApp Log (menu 309): one row per send try, newest first. Tokens (send every one; '''' = no filter): p_company_id, p_branch_id, p_from, p_to (yyyy-MM-dd, on the IST send date), p_kind ('''' / BILL / ORDER / RECEIPT / REMINDER / COUPON / TEST), p_status ('''' / SKIPPED / SENDING / SENT / DELIVERED / READ / FAILED), p_party_id (led_id). Reason = the plain line of wml_error_code (fixed.error_message, en), else the relay / Meta words; with no error, the language note. Note = the document is now cancelled (read at run time).', 'sort_key'         , 'Descending', 'Desktop', true , false, 'system', $seed$SELECT l.wml_id,
        l.wml_acc_year,
        l.wml_company_id,
        l.wml_branch_id,
@@ -5651,6 +5651,7 @@ SELECT x.when_text,
                        WHEN 'ORDER' THEN 'Sales order'
                        WHEN 'RECEIPT' THEN 'Receipt'
                        WHEN 'REMINDER' THEN 'Payment reminder'
+                       WHEN 'COUPON' THEN 'Coupon'
                        WHEN 'TEST' THEN 'Test message'
                        ELSE l.wml_kind END AS kind_text,
        CASE WHEN l.wml_src_doc_refno IS NOT NULL THEN l.wml_src_doc_refno

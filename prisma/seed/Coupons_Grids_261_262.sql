@@ -7,7 +7,7 @@ INSERT INTO fixed.grid_details
         grid_status, grid_is_deleted, grid_created_by, grid_sql)
 VALUES
 (261, 'MAIN LIST - COUPONS',
- 'Coupons master, menu 326, with the count of its numbers. Tokens: icompany_id, icoupon_state = RUNNING|INACTIVE|EXPIRED|DELETED.',
+ 'Coupons master, menu 326, with the count of its numbers. Tokens: icompany_id, icoupon_state = RUNNING|INACTIVE|EXPIRED|DELETED|QUICK.',
  'lcb_name', 'Ascending', 'Desktop', true, false, 'system',
 $g261$SELECT b.lcb_id, b.lcb_code, b.lcb_name,
        CASE WHEN p.prm_status = 'DRAFT'            THEN 'Draft'
@@ -43,7 +43,9 @@ $g261$SELECT b.lcb_id, b.lcb_code, b.lcb_name,
         WHERE c.lcp_lcb_id = b.lcb_id AND c.lcp_is_deleted = b.lcb_is_deleted) n
  WHERE b.lcb_comp_id::text = 'icompany_id'
    AND b.lcb_value_type = 'SCHEME'
+   AND ('icoupon_state' = 'QUICK') = (NOT b.lcb_is_transferable AND b.lcb_give_by IN ('QUICK', 'BIRTHDAY', 'WEDDING'))
    AND CASE 'icoupon_state'
+            WHEN 'QUICK'    THEN NOT b.lcb_is_deleted
             WHEN 'DELETED'  THEN b.lcb_is_deleted
             WHEN 'INACTIVE' THEN NOT b.lcb_is_deleted AND p.prm_status IN ('SUSPENDED', 'CLOSED')
             WHEN 'EXPIRED'  THEN NOT b.lcb_is_deleted AND b.lcb_valid_upto < CURRENT_DATE

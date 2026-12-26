@@ -233,6 +233,18 @@ describe('AuthService login state (review step 6)', () => {
     expect(await login(RIGHT)).toMatchObject({ usrEditRate: true, usrMaxDiscPerc: '12.50' });
   });
 
+  it("answers the user's highest Quick Coupon amount (decimal string; null = not set)", async () => {
+    expect(await login(RIGHT)).toMatchObject({ usrMaxCouponAmt: null });
+    prisma.userMaster.findFirst.mockResolvedValue(
+      user({ usrMaxCouponAmt: new Prisma.Decimal('200') }),
+    );
+    expect(await login(RIGHT)).toMatchObject({ usrMaxCouponAmt: '200.00' });
+    prisma.userMaster.findFirst.mockResolvedValue(
+      user({ usrMaxCouponAmt: new Prisma.Decimal(0) }),
+    );
+    expect(await login(RIGHT)).toMatchObject({ usrMaxCouponAmt: '0.00' });
+  });
+
   describe('refresh', () => {
     const refreshWith = async (pwc: boolean | undefined, flag: boolean) => {
       const verify = (service as unknown as { tokenService: { verifyRefreshToken: jest.Mock } })
@@ -267,14 +279,17 @@ describe('AuthService login state (review step 6)', () => {
         usrMustChangePassword: false,
         usrEditRate: false,
         usrMaxDiscPerc: new Prisma.Decimal(7),
+        usrMaxCouponAmt: new Prisma.Decimal('99.5'),
       });
       expect(await service.refresh('refresh-token')).toMatchObject({
         usrEditRate: false,
         usrMaxDiscPerc: '7.00',
+        usrMaxCouponAmt: '99.50',
       });
       expect(prisma.userMaster.findFirst.mock.calls[0][0].select).toMatchObject({
         usrEditRate: true,
         usrMaxDiscPerc: true,
+        usrMaxCouponAmt: true,
       });
     });
 

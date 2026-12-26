@@ -75,6 +75,11 @@ model UserMaster {
   // answers 400 USER_BACK_DATE_DAYS_INVALID first).
   usrBackDateDays        Int?      @db.SmallInt @map("usr_back_date_days")
 
+  // ── Coupons step 4 (20261226110000) ──────────────────────────────────────────────────
+  // Highest Quick Coupon amount this user may give. NULL = may not give one (the opposite of
+  // usrMaxDiscPerc, where NULL = no limit). 0 or more (ck_usr_max_coupon_amt, DB-only).
+  usrMaxCouponAmt        Decimal?  @db.Decimal(18, 2) @map("usr_max_coupon_amt")
+
   // ── Relations ──────────────────────────────────────────────────────────────
   userMenus              UserMenus[]
   deviceMasters          DeviceMaster[]

@@ -16,17 +16,17 @@ model WaMessageLog {
   wmlCompanyId       String    @db.Uuid                                  @map("wml_company_id")
   /// The document's branch; the sender's branch for reminders.
   wmlBranchId        String?   @db.Uuid                                  @map("wml_branch_id")
-  /// BILL | ORDER | RECEIPT | REMINDER | TEST (ck_wml_kind).
+  /// BILL | ORDER | RECEIPT | REMINDER | TEST | COUPON (ck_wml_kind).
   wmlKind            String    @db.VarChar(10)                           @map("wml_kind")
-  /// ON_POST | MANUAL | BULK | RETRY | TEST (ck_wml_trigger).
+  /// ON_POST | MANUAL | BULK | RETRY | TEST | AUTO (ck_wml_trigger).
   wmlTrigger         String    @db.VarChar(8)                            @map("wml_trigger")
   /// One bulk send.
   wmlBatchId         String?   @db.Uuid                                  @map("wml_batch_id")
 
-  // ── The document (BILL / ORDER / RECEIPT have one: ck_wml_doc) ─────────
-  /// NULL | SALE_BILL | SALES_ORDER | RECEIPT (ck_wml_src_doc_type).
+  // ── The document (BILL / ORDER / RECEIPT / COUPON have one: ck_wml_doc) ─
+  /// NULL | SALE_BILL | SALES_ORDER | RECEIPT | COUPON (ck_wml_src_doc_type).
   wmlSrcDocType      String?   @db.VarChar(30)                           @map("wml_src_doc_type")
-  /// sb_id / so_id / avh_voucher_id.
+  /// sb_id / so_id / avh_voucher_id / lcp_id.
   wmlSrcDocId        String?   @db.Uuid                                  @map("wml_src_doc_id")
   /// The document's own year.
   wmlSrcAccYear      String?   @db.Char(9)                               @map("wml_src_acc_year")

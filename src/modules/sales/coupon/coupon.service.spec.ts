@@ -997,6 +997,27 @@ describe('CouponService', () => {
     });
   });
 
+  describe('a coupon NexERP made for one customer', () => {
+    const range = { lcb_id: LCB_ID, from_no: 1001, to_no: 1001 };
+    const calls: [string, () => Promise<unknown>][] = [
+      ['save', () => service.save({ lcb_id: LCB_ID, lcb_name: 'RENAMED' } as SaveCouponDto)],
+      ['remove', () => service.remove(LCB_ID)],
+      ['makeNumbers', () => service.makeNumbers(range)],
+      ['giveNumbers', () => service.giveNumbers({ ...range, cust_id: CUST_ID })],
+    ];
+    for (const kind of ['QUICK', 'BIRTHDAY', 'WEDDING']) {
+      it.each(calls)(`${kind}: %s is refused`, async (_, call) => {
+        stored = batchRow({ lcbGiveBy: kind, lcbIsTransferable: false });
+        await expectRefused(call(), 409, 'lcb_id', CouponErrorCode.MADE_BY_NEXERP);
+      });
+    }
+
+    it('one a person made on the Coupons screen stays open, whatever it is given by', async () => {
+      stored = batchRow({ lcbGiveBy: 'QUICK', lcbIsTransferable: true });
+      await expect(service.makeNumbers(range)).resolves.toMatchObject({ count: 1 });
+    });
+  });
+
   describe('blockNumbers', () => {
     const block = () =>
       service.blockNumbers({ lcb_id: LCB_ID, from_no: 1001, to_no: 1002, reason: 'Bundle lost' });
@@ -1027,6 +1048,12 @@ describe('CouponService', () => {
       expect(tx.$queryRaw.mock.invocationCallOrder[locks]).toBeLessThan(
         tx.loyaltyCoupon.findMany.mock.invocationCallOrder[0],
       );
+    });
+
+    it('blocks a coupon NexERP made for one customer too', async () => {
+      stored = batchRow({ lcbGiveBy: 'QUICK', lcbIsTransferable: false });
+      numbers = [numberRow(1001, 'ISSUED'), numberRow(1002, 'ISSUED')];
+      await expect(block()).resolves.toMatchObject({ count: 2 });
     });
 
     it('blocks the number in every branch that holds it', async () => {

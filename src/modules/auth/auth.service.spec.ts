@@ -43,6 +43,7 @@ const LEGACY_LOGIN_RESPONSE = {
   // Review step 6: the user's own rate / discount lock, off the user row (additive).
   usrEditRate: false,
   usrMaxDiscPerc: null,
+  usrMaxCouponAmt: null,
   // Txn date rule P0: the Change date tick + its days, the server's time, no clock stop.
   usrEditDate: false,
   usrBackDateDays: null,
@@ -154,6 +155,7 @@ const makeUser = (overrides: Partial<UserMaster> = {}): UserMaster => ({
   usrEditEntry: false,
   usrEditRate: false,
   usrMaxDiscPerc: null,
+  usrMaxCouponAmt: null,
   usrBackDateDays: null,
   usrDesktopLogin: true,
   usrWebLogin: true,
@@ -351,6 +353,7 @@ describe('AuthService', () => {
       mustChangePassword: false,
       usrEditRate: false,
       usrMaxDiscPerc: null,
+      usrMaxCouponAmt: null,
       usrEditDate: false,
       usrBackDateDays: null,
       serverTime: expect.any(String),
@@ -453,6 +456,7 @@ describe('AuthService', () => {
       mustChangePassword: false,
       usrEditRate: false,
       usrMaxDiscPerc: null,
+      usrMaxCouponAmt: null,
       usrEditDate: false,
       usrBackDateDays: null,
       serverTime: expect.any(String),

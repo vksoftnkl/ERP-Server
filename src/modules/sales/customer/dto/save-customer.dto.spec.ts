@@ -172,6 +172,21 @@ describe('SaveCustomerDto', () => {
     });
   });
 
+  it('takes cusWaOffers as a yes / no only: null is not sent, "false" is false', () => {
+    const sent = (cusWaOffers: unknown) => {
+      const dto = toDto({ ...REQUIRED, cusLinkLedId: LEDGER_ID, cusWaOffers });
+      return validateSync(dto).length > 0 ? 'refused' : dto.cusWaOffers;
+    };
+    expect([true, false, null, 'false', 'maybe', 1].map(sent)).toEqual([
+      true,
+      false,
+      undefined,
+      false,
+      'refused',
+      'refused',
+    ]);
+  });
+
   it('refuses a cusLinkLedId that is not a uuid', () => {
     expect(erroredFields({ ...REQUIRED, cusLinkLedId: 'ledger-1' })).toContain('cusLinkLedId');
   });

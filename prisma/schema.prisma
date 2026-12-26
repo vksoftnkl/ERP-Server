@@ -10961,6 +10961,11 @@ model UserMaster {
   // answers 400 USER_BACK_DATE_DAYS_INVALID first).
   usrBackDateDays        Int?      @db.SmallInt @map("usr_back_date_days")
 
+  // ── Coupons step 4 (20261226110000) ──────────────────────────────────────────────────
+  // Highest Quick Coupon amount this user may give. NULL = may not give one (the opposite of
+  // usrMaxDiscPerc, where NULL = no limit). 0 or more (ck_usr_max_coupon_amt, DB-only).
+  usrMaxCouponAmt        Decimal?  @db.Decimal(18, 2) @map("usr_max_coupon_amt")
+
   // ── Relations ──────────────────────────────────────────────────────────────
   userMenus              UserMenus[]
   deviceMasters          DeviceMaster[]
@@ -11226,17 +11231,17 @@ model WaMessageLog {
   wmlCompanyId       String    @db.Uuid                                  @map("wml_company_id")
   /// The document's branch; the sender's branch for reminders.
   wmlBranchId        String?   @db.Uuid                                  @map("wml_branch_id")
-  /// BILL | ORDER | RECEIPT | REMINDER | TEST (ck_wml_kind).
+  /// BILL | ORDER | RECEIPT | REMINDER | TEST | COUPON (ck_wml_kind).
   wmlKind            String    @db.VarChar(10)                           @map("wml_kind")
-  /// ON_POST | MANUAL | BULK | RETRY | TEST (ck_wml_trigger).
+  /// ON_POST | MANUAL | BULK | RETRY | TEST | AUTO (ck_wml_trigger).
   wmlTrigger         String    @db.VarChar(8)                            @map("wml_trigger")
   /// One bulk send.
   wmlBatchId         String?   @db.Uuid                                  @map("wml_batch_id")
 
-  // ── The document (BILL / ORDER / RECEIPT have one: ck_wml_doc) ─────────
-  /// NULL | SALE_BILL | SALES_ORDER | RECEIPT (ck_wml_src_doc_type).
+  // ── The document (BILL / ORDER / RECEIPT / COUPON have one: ck_wml_doc) ─
+  /// NULL | SALE_BILL | SALES_ORDER | RECEIPT | COUPON (ck_wml_src_doc_type).
   wmlSrcDocType      String?   @db.VarChar(30)                           @map("wml_src_doc_type")
-  /// sb_id / so_id / avh_voucher_id.
+  /// sb_id / so_id / avh_voucher_id / lcp_id.
   wmlSrcDocId        String?   @db.Uuid                                  @map("wml_src_doc_id")
   /// The document's own year.
   wmlSrcAccYear      String?   @db.Char(9)                               @map("wml_src_acc_year")
@@ -11347,7 +11352,7 @@ model WaTemplate {
   watName        String    @db.VarChar(60)                           @map("wat_name")
   /// ^[a-z]{2}(_[A-Z]{2})?$ (ck_wat_lang): en, ta, en_US.
   watLang        String    @db.VarChar(8)                            @map("wat_lang")
-  /// BILL | ORDER | RECEIPT | REMINDER | TEST (ck_wat_purpose).
+  /// BILL | ORDER | RECEIPT | REMINDER | TEST | COUPON (ck_wat_purpose).
   watPurpose     String    @db.VarChar(10)                           @map("wat_purpose")
   /// UTILITY / MARKETING / AUTHENTICATION, as Meta files it (Meta may move one).
   watCategory    String?   @db.VarChar(20)                           @map("wat_category")
@@ -12997,6 +13002,14 @@ model LoyaltyCoupon {
   lcpSerialNo         Int?                                                             @map("lcp_serial_no")
   lcpGivenOn          DateTime? @db.Date                                               @map("lcp_given_on")
   lcpGivenBy          String?   @db.VarChar(50)                                        @map("lcp_given_by")
+
+  /// Coupons step 8 (20261226110000): the birthday or wedding day this coupon is for. All three are NULL on any
+  /// other coupon; when set, lcpCustId is set too (ck_lcp_occasion). Written on the main server only: ux_lcp_occasion
+  /// (company, customer, occasion, year; partial, DB-only) could otherwise be broken by two offline shops.
+  /// NULL | BIRTHDAY | WEDDING
+  lcpOccasion         String?   @db.VarChar(10)                                        @map("lcp_occasion")
+  lcpOccasionOn       DateTime? @db.Date                                               @map("lcp_occasion_on")
+  lcpOccasionYear     Int?      @db.SmallInt                                           @map("lcp_occasion_year")
   lcpValidFrom        DateTime? @db.Date                                 @map("lcp_valid_from")
   lcpValidUpto        DateTime? @db.Date                                 @map("lcp_valid_upto")
 
@@ -13099,7 +13112,7 @@ model LoyaltyCoupon {
   //
   // CHECK constraints (DB-only): ck_lcp_acc_year, ck_lcp_src_acc_year,
   //   ck_lcp_src_doc, ck_lcp_code_shape, ck_lcp_status, ck_lcp_cancel,
-  //   ck_lcp_validity, ck_lcp_issue_amount, ck_lcp_face
+  //   ck_lcp_validity, ck_lcp_issue_amount, ck_lcp_face, ck_lcp_occasion
 
   // ── Promotion usage (20260921180000) ────────────────────────────────────
   // When a campaign was coupon-gated, the code that unlocked it.

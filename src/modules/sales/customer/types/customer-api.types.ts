@@ -73,6 +73,8 @@ export interface CustomerPayload {
   cusAllowPromotion: boolean;
   cusAllowLoyalty: boolean;
   cusAllowDiscount: boolean;
+  /** Coupons step 4: agreed to get offers on WhatsApp. */
+  cusWaOffers: boolean;
   cusSortOrder: number;
   cusRegionName: string | null;
   cusRegionAddr1: string | null;

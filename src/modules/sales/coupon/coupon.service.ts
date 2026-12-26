@@ -38,6 +38,7 @@ import {
   collectCouponErrors,
   couponCodeOf,
   couponStatusOf,
+  isMadeByNexErp,
   schemeCodeOf,
   workingDays,
 } from './utils/coupon.utils';
@@ -92,7 +93,7 @@ export class CouponService {
     const compId = this.companyId();
     return this.prisma
       .$transaction(async (tx) => {
-        const old = dto.lcb_id ? await this.lock(tx, dto.lcb_id) : null;
+        const old = dto.lcb_id ? await this.lockOwn(tx, dto.lcb_id) : null;
         const before = old ? await this.payload(tx, old) : null;
         this.assertNotChanged(dto, before);
 
@@ -162,7 +163,7 @@ export class CouponService {
 
   async remove(lcbId: string): Promise<{ lcb_id: string; deleted: true }> {
     return this.prisma.$transaction(async (tx) => {
-      const row = await this.lock(tx, lcbId);
+      const row = await this.lockOwn(tx, lcbId);
       const before = await this.payload(tx, row);
       if (before.numbers.given > 0) {
         this.conflict(
@@ -201,7 +202,7 @@ export class CouponService {
   async makeNumbers(dto: CouponRangeDto): Promise<CouponNumbersResult> {
     this.assertRange(dto);
     return this.prisma.$transaction(async (tx) => {
-      const c = await this.lock(tx, dto.lcb_id);
+      const c = await this.lockOwn(tx, dto.lcb_id);
       const there = await tx.loyaltyCoupon.findMany({
         where: this.rangeWhere(dto),
         select: { lcpSerialNo: true },
@@ -252,7 +253,7 @@ export class CouponService {
   async giveNumbers(dto: GiveCouponsDto): Promise<CouponNumbersResult> {
     this.assertRange(dto);
     return this.prisma.$transaction(async (tx) => {
-      const c = await this.lock(tx, dto.lcb_id);
+      const c = await this.lockOwn(tx, dto.lcb_id);
       const scheme = await this.schemeOf(tx, c.lcbId);
       if (couponStatusOf(scheme.prmStatus) !== 'ACTIVE') {
         this.conflict('lcb_id', 'only an active coupon can be given', CouponErrorCode.NOT_ACTIVE);
@@ -704,6 +705,18 @@ export class CouponService {
   private async lock(tx: Tx, lcbId: string): Promise<LoyaltyCouponBatch> {
     await tx.$queryRaw`SELECT 1 FROM sales.loyalty_coupon_batch WHERE lcb_id = ${lcbId}::uuid FOR UPDATE`;
     return this.require(tx, lcbId);
+  }
+
+  /**
+   * `lock`, for everything but Block: a batch NexERP made itself is not changed here. Its last date and amount are
+   * promised to the customers who hold its coupons.
+   */
+  private async lockOwn(tx: Tx, lcbId: string): Promise<LoyaltyCouponBatch> {
+    const row = await this.lock(tx, lcbId);
+    if (isMadeByNexErp(row)) {
+      this.conflict('lcb_id', 'NexERP made this coupon', CouponErrorCode.MADE_BY_NEXERP);
+    }
+    return row;
   }
 
   private async schemeOf(client: Tx | PrismaService, lcbId: string) {

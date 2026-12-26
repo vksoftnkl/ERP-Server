@@ -49,6 +49,8 @@ export const GENERATED_PASSWORD_LENGTH = 8;
 /** No 0/O, 1/l/I: a generated password is read out to the user, often over the phone. */
 const GENERATED_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
 const MAX_DISC_PERC_MAX = new Prisma.Decimal(100);
+/** The most usr_max_coupon_amt, numeric(18,2), can hold. */
+const MAX_COUPON_AMT_MAX = new Prisma.Decimal('9999999999999999.99');
 
 type UserAdminWriteClient = SettingsWriteClient;
 
@@ -552,6 +554,7 @@ export class UserAdministrationService {
     }
     assertPasswordLength(dto.usrPassword, 'usrPassword');
     const maxDiscPerc = parseMaxDiscPerc(dto.usrMaxDiscPerc);
+    const maxCouponAmt = parseMaxCouponAmt(dto.usrMaxCouponAmt);
     const backDateDays = parseBackDateDays(dto.usrBackDateDays);
 
     try {
@@ -575,7 +578,7 @@ export class UserAdministrationService {
           usrCreatedBy: this.requestContextService.getUserId() ?? DEFAULT_ACTOR,
         };
 
-        this.applyOptionalUserFields(data, dto, maxDiscPerc);
+        this.applyOptionalUserFields(data, dto, maxDiscPerc, maxCouponAmt);
         // Txn date rule P0: the days count only with the tick; a new user's tick defaults off.
         data.usrBackDateDays = dto.usrEditDate === true ? (backDateDays ?? null) : null;
         await this.applyPin(data, dto);
@@ -622,6 +625,7 @@ export class UserAdministrationService {
       assertPasswordLength(dto.usrPassword, 'usrPassword');
     }
     const maxDiscPerc = parseMaxDiscPerc(dto.usrMaxDiscPerc);
+    const maxCouponAmt = parseMaxCouponAmt(dto.usrMaxCouponAmt);
     const backDateDays = parseBackDateDays(dto.usrBackDateDays);
 
     try {
@@ -665,7 +669,7 @@ export class UserAdministrationService {
           data.usrMustChangePassword = true;
         }
 
-        this.applyOptionalUserFields(data, dto, maxDiscPerc);
+        this.applyOptionalUserFields(data, dto, maxDiscPerc, maxCouponAmt);
         // Txn date rule P0: tick off (sent or stored) → NULL; an omitted key keeps the stored days.
         const tickAfter = dto.usrEditDate !== undefined ? dto.usrEditDate : existing.usrEditDate;
         if (!tickAfter) {
@@ -1045,14 +1049,17 @@ export class UserAdministrationService {
   }
 
   /**
-   * `maxDiscPerc` is parseMaxDiscPerc's answer for the DTO: undefined = key omitted (keep).
+   * `maxDiscPerc` and `maxCouponAmt` are the parsers' answers for the DTO: undefined = key
+   * omitted (keep).
    */
   private applyOptionalUserFields(
     data: Prisma.UserMasterUncheckedCreateInput | Prisma.UserMasterUncheckedUpdateInput,
     dto: SaveUserAdministrationDto,
     maxDiscPerc: Prisma.Decimal | null | undefined,
+    maxCouponAmt: Prisma.Decimal | null | undefined,
   ): void {
     if (maxDiscPerc !== undefined) data.usrMaxDiscPerc = maxDiscPerc;
+    if (maxCouponAmt !== undefined) data.usrMaxCouponAmt = maxCouponAmt;
     if (dto.usrCompanyId !== undefined) data.usrCompanyId = dto.usrCompanyId;
     if (dto.usrBranchId !== undefined) data.usrBranchId = dto.usrBranchId;
     if (dto.usrEmployeeId !== undefined) data.usrEmployeeId = dto.usrEmployeeId;
@@ -1203,6 +1210,10 @@ export class UserAdministrationService {
         record.usrMaxDiscPerc === null || record.usrMaxDiscPerc === undefined
           ? null
           : new Prisma.Decimal(record.usrMaxDiscPerc).toFixed(2),
+      usrMaxCouponAmt:
+        record.usrMaxCouponAmt === null || record.usrMaxCouponAmt === undefined
+          ? null
+          : new Prisma.Decimal(record.usrMaxCouponAmt).toFixed(2),
       usrBackDateDays:
         record.usrEditDate && record.usrBackDateDays !== null && record.usrBackDateDays !== undefined
           ? Number(record.usrBackDateDays)
@@ -1378,13 +1389,7 @@ export function parseMaxDiscPerc(value: unknown): Prisma.Decimal | null | undefi
   if (value === null || (typeof value === 'string' && value.trim() === '')) {
     return null;
   }
-  let parsed: Prisma.Decimal | null = null;
-  if (
-    (typeof value === 'number' && Number.isFinite(value)) ||
-    (typeof value === 'string' && /^\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*$/.test(value))
-  ) {
-    parsed = new Prisma.Decimal(typeof value === 'string' ? value.trim() : value);
-  }
+  const parsed = plainDecimalOf(value);
   if (parsed === null || parsed.isNegative() || parsed.gt(MAX_DISC_PERC_MAX)) {
     throwSettingsBadRequest<UserAdminErrorDetail>('Wrong discount limit', [
       {
@@ -1396,6 +1401,44 @@ export function parseMaxDiscPerc(value: unknown): Prisma.Decimal | null | undefi
   }
   const rounded = parsed.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   // 99.999 rounds to 100.00 (allowed); -0.001 was refused above.
+  return rounded;
+}
+
+/** A JSON number, or a plain decimal string (no exponent, no commas), as a Decimal; else null. */
+function plainDecimalOf(value: unknown): Prisma.Decimal | null {
+  if (
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    (typeof value === 'string' && /^\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*$/.test(value))
+  ) {
+    return new Prisma.Decimal(typeof value === 'string' ? value.trim() : value);
+  }
+  return null;
+}
+
+/**
+ * Coupons step 4: usrMaxCouponAmt as the column will hold it. undefined = the key was omitted
+ * (keep the stored value); null or "" = not set, so the user cannot give a Quick Coupon (unlike
+ * usrMaxDiscPerc, where empty is no limit); else a number of 0 or more, kept to 2 decimals
+ * (numeric(18,2), ck_usr_max_coupon_amt). Anything else: 400 USER_MAX_COUPON_INVALID.
+ */
+export function parseMaxCouponAmt(value: unknown): Prisma.Decimal | null | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null || (typeof value === 'string' && value.trim() === '')) {
+    return null;
+  }
+  const amount = plainDecimalOf(value);
+  const rounded = amount?.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (!amount || !rounded || amount.isNegative() || rounded.gt(MAX_COUPON_AMT_MAX)) {
+    throwSettingsBadRequest<UserAdminErrorDetail>('Wrong coupon limit', [
+      {
+        field: 'usrMaxCouponAmt',
+        message: 'Highest coupon amount must be 0 or more, or empty for not set',
+        code: UserAdminErrorCode.MAX_COUPON_INVALID,
+      },
+    ]);
+  }
   return rounded;
 }
 

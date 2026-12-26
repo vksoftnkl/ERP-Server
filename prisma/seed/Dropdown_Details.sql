@@ -870,7 +870,8 @@ ORDER BY e.emp_name$seed$, NULL)
     ,(89, 'CUSTOMERS - THIS COMPANY', 'Price List (menu 317, plan-price-list-2026-12-14 decision 20) Customer picker (F8 More filters, WhatsApp popup + Customer F2): this company''s customers and the shared ones (cus_company_id NULL), active, not deleted, by name, with area and price level. Dropdown 39 CUSTOMERS stays for the other forms. Param icompany_id, always sent; compared as text, never cast.', 'cus_name'           , 'asc'      , 10, true , 0   , 'Desktop', 'cus_name'          , 'system', $seed$SELECT c.cus_id,
        c.cus_name,
        COALESCE(a.arm_name, '') AS area,
-       COALESCE(p.ipl_name, '') AS level
+       COALESCE(p.ipl_name, '') AS level,
+       COALESCE(NULLIF(btrim(c.cus_whatsapp_no), ''), NULLIF(btrim(c.cus_phone1), ''), NULLIF(btrim(c.cus_phone2), ''), '') AS mobile
   FROM sales.customers c
   LEFT JOIN sales.area_master a ON a.arm_id = c.cus_area_id
   LEFT JOIN inventory.item_price_levels p ON p.ipl_id = c.cus_price_level_id

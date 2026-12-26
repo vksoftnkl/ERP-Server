@@ -267,6 +267,19 @@ export class SaveUserAdministrationDto {
   @IsOptional()
   usrMaxDiscPerc?: string | number | null;
 
+  // Coupons step 4: judged by the service (USER_MAX_COUPON_INVALID), as usrMaxDiscPerc is.
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: '200.00',
+    description:
+      'Highest Quick Coupon amount this user may give: 0 or more, at most 2 decimals kept. ' +
+      'null or "" = not set, the user cannot give a Quick Coupon (not "no limit"). Omit the key ' +
+      'to keep the stored value. A string or a number. 400 USER_MAX_COUPON_INVALID otherwise.',
+  })
+  @IsOptional()
+  usrMaxCouponAmt?: string | number | null;
+
   // Txn date rule P0 (TD-04): judged by the service (USER_BACK_DATE_DAYS_INVALID), not here, so a
   // number, a string, null or "" all reach it.
   @ApiPropertyOptional({

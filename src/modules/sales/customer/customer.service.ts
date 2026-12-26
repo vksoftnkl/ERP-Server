@@ -171,6 +171,7 @@ const CUSTOMER_OPTIONAL_FIELDS = [
   'cusAllowPromotion',
   'cusAllowLoyalty',
   'cusAllowDiscount',
+  'cusWaOffers',
   'cusSortOrder',
   'cusRegionName',
   'cusRegionAddr1',
@@ -264,6 +265,20 @@ function toLedgerItCollectionFlags(saveCustomerDto: SaveCustomerDto): {
     flags.tds = itcollType === 'TDS';
   }
   return flags;
+}
+// Coupons step 4: who changed "agreed to get offers on WhatsApp", and when. Only a real change
+// is stamped (either way), so a later save of the same customer keeps the day the customer agreed.
+function stampWaOffers(
+  data: Prisma.CustomerUncheckedCreateInput | Prisma.CustomerUncheckedUpdateInput,
+  stored: boolean,
+  changedOn: Date | string | undefined,
+  changedBy: string | null | undefined,
+): void {
+  if (data.cusWaOffers === undefined || data.cusWaOffers === stored) {
+    return;
+  }
+  data.cusWaOffersOn = changedOn;
+  data.cusWaOffersBy = changedBy;
 }
 type CustomerWriteClient = SalesWriteClient;
 @Injectable()
@@ -569,6 +584,7 @@ export class CustomerService {
           throw error;
         }
         data.cusId = ledger.ledId;
+        stampWaOffers(data, false, now, createdBy);
         // Nothing else to link. Because cus_id IS led_id, a customer id and a
         // party-ledger id are the same value, and every module that needs the
         // ledger for a customer already has it — the receipt takes ONE partyId
@@ -640,6 +656,8 @@ export class CustomerService {
         },
       ]);
     }
+    // A customer brought back from deleted may have agreed before.
+    stampWaOffers(data, previous?.cusWaOffers ?? false, data.cusCreatedOn, data.cusCreatedBy);
     let saved: Customer;
     if (previous) {
       // The row keeps its original creation stamp. D3: no billed column is touched.
@@ -856,6 +874,7 @@ export class CustomerService {
           cusModifiedBy: modifiedBy,
         };
         this.applyOptionalFields(data, saveCustomerDto);
+        stampWaOffers(data, existing.cusWaOffers, now, modifiedBy);
         data.cusGstType = gstType;
         if (normalizedName !== undefined) {
           data.cusName = normalizedName;
@@ -1452,6 +1471,7 @@ export class CustomerService {
       cusAllowPromotion: record.cusAllowPromotion,
       cusAllowLoyalty: record.cusAllowLoyalty,
       cusAllowDiscount: record.cusAllowDiscount,
+      cusWaOffers: record.cusWaOffers,
       cusSortOrder: record.cusSortOrder,
       cusRegionName: record.cusRegionName,
       cusRegionAddr1: record.cusRegionAddr1,

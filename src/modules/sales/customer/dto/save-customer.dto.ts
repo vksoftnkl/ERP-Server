@@ -239,6 +239,15 @@ export class SaveCustomerDto {
   cusAllowDiscount?: boolean;
 
   @ApiPropertyOptional({
+    default: false,
+    description:
+      'Coupons step 4: the customer agreed to get offers on WhatsApp. Omitted or null keeps the ' +
+      'stored value (false on a create). When it changes the server stamps who and when.',
+  })
+  @OptionalNotNullBoolean()
+  cusWaOffers?: boolean;
+
+  @ApiPropertyOptional({
     type: Number,
     default: 0,
     minimum: 0,

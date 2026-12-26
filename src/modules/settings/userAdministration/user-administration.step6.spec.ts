@@ -5,6 +5,7 @@ import {
   GENERATED_PASSWORD_LENGTH,
   UserAdministrationService,
   generatePassword,
+  parseMaxCouponAmt,
   parseMaxDiscPerc,
 } from './user-administration.service';
 
@@ -89,6 +90,7 @@ describe('UserAdministrationService — review step 6', () => {
     usrPasswordHash: 'hashed:old',
     usrPinHash: null,
     usrMaxDiscPerc: null,
+    usrMaxCouponAmt: null,
     usrCreatedOn: STAMP,
     ...overrides,
   });
@@ -216,6 +218,67 @@ describe('UserAdministrationService — review step 6', () => {
       expect(prisma.userMaster.update.mock.calls[1][0].data).toMatchObject({
         usrMaxDiscPerc: null,
       });
+    });
+  });
+
+  describe('highest Quick Coupon amount (coupons step 4)', () => {
+    it.each([
+      [undefined, undefined],
+      [null, null],
+      ['', null],
+      ['  ', null],
+      [0, '0'],
+      ['200', '200'],
+      [' 99.505 ', '99.51'],
+      [100000, '100000'],
+      ['9999999999999999.99', '9999999999999999.99'],
+    ])('%p → %p', (value, expected) => {
+      const parsed = parseMaxCouponAmt(value);
+      expect(parsed === undefined || parsed === null ? parsed : parsed.toString()).toBe(expected);
+    });
+
+    it.each([-1, '-0.001', 'ten', '1,000', '1e2', true, {}, Number.NaN, '9999999999999999.995'])(
+      'refuses %p with 400 USER_MAX_COUPON_INVALID on usrMaxCouponAmt',
+      async (value) => {
+        const { status, error } = await refusalOf(
+          service.save({
+            usrId: USER_ID,
+            usrLoginName: 'zt.cashier',
+            usrMaxCouponAmt: value as never,
+          }),
+        );
+        expect(status).toBe(400);
+        expect(error).toMatchObject({
+          field: 'usrMaxCouponAmt',
+          code: UserAdminErrorCode.MAX_COUPON_INVALID,
+        });
+        expect(prisma.userMaster.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('a create stores it and answers it as "200.00"; left out, it stays not set', async () => {
+      const payload = await service.save({
+        usrLoginName: 'zt.cashier',
+        usrPassword: 'abcd',
+        usrMaxCouponAmt: 200,
+      });
+      expect(payload.usrMaxCouponAmt).toBe('200.00');
+      const without = await service.save({ usrLoginName: 'zt.cashier', usrPassword: 'abcd' });
+      expect(prisma.userMaster.create.mock.calls[1][0].data).not.toHaveProperty('usrMaxCouponAmt');
+      expect(without.usrMaxCouponAmt).toBeNull();
+    });
+
+    it('an old client that omits the key keeps the stored amount; null clears it; both are in the history', async () => {
+      target = user({ usrMaxCouponAmt: new Prisma.Decimal(200) });
+      await service.save({ usrId: USER_ID, usrLoginName: 'zt.cashier' });
+      expect(prisma.userMaster.update.mock.calls[0][0].data).not.toHaveProperty('usrMaxCouponAmt');
+      audit.logEntityChange.mockClear();
+      await service.save({ usrId: USER_ID, usrLoginName: 'zt.cashier', usrMaxCouponAmt: null });
+      expect(prisma.userMaster.update.mock.calls[1][0].data).toMatchObject({
+        usrMaxCouponAmt: null,
+      });
+      expect(auditCall().originalRecord).toMatchObject({ usrMaxCouponAmt: '200.00' });
+      expect(auditCall().modifiedRecord).toMatchObject({ usrMaxCouponAmt: null });
     });
   });
 

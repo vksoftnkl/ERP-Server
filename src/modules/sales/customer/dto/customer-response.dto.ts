@@ -129,6 +129,9 @@ export class CustomerPayloadDto {
   @ApiProperty()
   cusAllowDiscount!: boolean;
 
+  @ApiProperty({ description: 'The customer agreed to get offers on WhatsApp' })
+  cusWaOffers!: boolean;
+
   @ApiProperty()
   cusSortOrder!: number;
 
