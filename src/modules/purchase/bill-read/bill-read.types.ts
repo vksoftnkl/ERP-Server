@@ -39,7 +39,8 @@ export interface BrLayout {
 
 /** A line cell is null when the bill has no such column; a Cell with value null when the column is there but nothing was read on the row. */
 export type BrLineCells = Record<BrLineKey, BrCell | null>;
-export interface BrLine { lineNo: number; page: number; slPrinted: number | null; cells: BrLineCells }
+/** charge = a charge printed as a line (bill-read.charges.ts isChargeLine): the bill's Charges, not its items. */
+export interface BrLine { lineNo: number; page: number; slPrinted: number | null; cells: BrLineCells; charge?: boolean }
 
 export interface BrSuggest { cell: string; value: BrValue }
 export interface BrCheck { code: string; level: 'ERROR' | 'LOOK'; lineNo: number | null; cells: string[]; message: string; suggest?: BrSuggest }

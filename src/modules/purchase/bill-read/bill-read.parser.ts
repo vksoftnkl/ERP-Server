@@ -3,6 +3,7 @@ import { BR_LINE_KEYS } from './bill-read.types';
 import { pageRows, unionBox, type BrPageRows, type BrRow, type BrTok } from './bill-read.rows';
 import { brKey, parseBillDate, parseExpiry, parsePercent, readNumber, type BrNumberRead } from './bill-read.text';
 import { readPageTable, readPageTableByLayout, splitQtyUnit, UNIT_WORDS, type BrCol, type BrPageTable, type BrRawLine } from './bill-read.table';
+import { isChargeLine } from './bill-read.charges';
 import { amountInWords, BR_CONF_OK, cellOf, decodeEInvoiceQr, emptyCell, findAckNo, findBillNoAndDate, findGstins, findIrn, findSupplierName, readSpot, readTotals, srcOf, type BrSrc, type BrTotalRead } from './bill-read.header';
 import { applyQr, BR, checkGstin, checkLineArithmetic, checkSerials, checkTotals, closeTotals, type BrTotalsWork, type BrWorkLine } from './bill-read.checks';
 import { runSteps, runStepsAsync } from './bill-read.yield';
@@ -252,6 +253,9 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
     const days = (Date.parse(`${opts.today}T00:00:00Z`) - Date.parse(`${header.billDate.value}T00:00:00Z`)) / 86400000;
     if (days < 0 || days > 400) { header.billDate.state = worse(header.billDate.state, 'LOOK'); checks.push({ code: BR.DATE_DOUBT, level: 'LOOK', lineNo: null, cells: ['billDate'], message: days < 0 ? `The bill date ${header.billDate.value} is after today.` : `The bill date ${header.billDate.value} is more than 400 days old.` }); }
   }
+
+  // charges printed as lines (owner 26-12): marked for the bill's Charges; they still count in the arithmetic above
+  for (const l of lines) if (isChargeLine(l)) l.charge = true;
 
   const general = layoutUsed === 'GENERAL' ? tables[0] : undefined;
   const supplierName = findSupplierName(headRows, ocr1.ocr);

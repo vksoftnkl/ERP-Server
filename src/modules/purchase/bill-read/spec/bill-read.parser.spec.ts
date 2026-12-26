@@ -147,6 +147,9 @@ describe('a head printed over two rows, quantities with their unit, charges as l
   it('the lines add up to the taxable value with the charge line', () => {
     expect(r.checks.map((c) => c.code)).not.toContain(BR.LINES_TOTAL);
   });
+  it('the charge line is marked for the bill\'s Charges (owner 26-12); the item lines are not', () => {
+    expect(r.lines.map((l) => !!l.charge)).toEqual([false, false, true]);
+  });
   it('a quantity glued to its unit is split only for a unit word', () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { unitWord, splitQtyUnit } = require('../bill-read.table') as typeof import('../bill-read.table');

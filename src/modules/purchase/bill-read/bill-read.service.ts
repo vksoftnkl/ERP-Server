@@ -6,6 +6,7 @@ import { PUR, purNotFound, purRefuse } from '../common/purchase.errors';
 import { supplierCompanyProblem, supplierRow, type Tx } from '../common/purchase-doc.helpers';
 import { assertNotUnknownSupplier, GRN_UNKNOWN_SUPPLIER_KEY } from '../common/purchase-unknown-supplier';
 import { supplierByName } from './bill-read.supplier';
+import { chargeByName } from './bill-read.charges';
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { PurchaseInvoiceService } from '../invoice/purchase-invoice.service';
 import type { GrnLinesQueryDto } from '../invoice/dto/save-purchase-invoice.dto';
@@ -65,6 +66,9 @@ export interface BillReadAnswer {
   waitingGrns: number;
   header: Record<BrHeaderKey, BrCell>;
   lines: { lineNo: number; page: number; cells: Record<BrLineKey, BrCell>; match: BillReadMatch }[];
+  /** Charges printed as lines (owner 26-12): out of `lines`, for the bill's Charges. chargeId = the one purchase charge of the
+   * master its words name (chargeByName), else null: the user picks it. */
+  charges: { lineNo: number; page: number; name: BrCell; amount: BrCell; chargeId: string | null; chargeName: string | null }[];
   checks: BrCheck[];
   layoutUsed: { id: string; kind: 'PDF' | 'SCAN'; version: number } | 'GENERAL' | 'GIVEN';
   detectedLayout: BrLayout | null;
@@ -181,15 +185,26 @@ export class PurchaseBillReadService {
       waitingGrns = new Set(pending.filter((l) => !l.isUnknownSupplier).map((l) => l.grnId)).size;
     }
 
+    // ── charges printed as lines: the bill's Charges, by the purchase charges of the master; the rest are its items ──
+    const chargeLines = parsed.lines.filter((l) => l.charge);
+    const chargeNos = new Set(chargeLines.map((l) => l.lineNo));
+    const master = chargeLines.length ? await this.purchaseCharges() : [];
+    const charges: BillReadAnswer['charges'] = chargeLines.map((l) => {
+      const fit = chargeByName(String(l.cells.name?.value ?? ''), master);
+      return { lineNo: l.lineNo, page: l.page, name: l.cells.name ?? blank(l.page, 'name'), amount: l.cells.amount ?? blank(l.page, 'amount'), chargeId: fit?.id ?? null, chargeName: fit?.name ?? null };
+    });
+    const items: BrParsed = { ...parsed, lines: parsed.lines.filter((l) => !l.charge) };
+
     // ── items, tax, unit ──
-    const matches = await this.matchLines(companyId, supplier.id, dto.accYear, parsed, checks, (page) => dto.pages[page - 1]?.source === 'OCR');
+    const matches = await this.matchLines(companyId, supplier.id, dto.accYear, items, checks, (page) => dto.pages[page - 1]?.source === 'OCR');
 
     return {
       supplier, duplicate, waitingGrns,
       header: Object.fromEntries(BR_HEADER_KEYS.map((k) => [k, parsed.header[k]])) as Record<BrHeaderKey, BrCell>,
-      lines: parsed.lines.map((l, i) => ({ lineNo: l.lineNo, page: l.page,
+      lines: items.lines.map((l, i) => ({ lineNo: l.lineNo, page: l.page,
         cells: Object.fromEntries(BR_LINE_KEYS.map((k) => [k, l.cells[k] ?? blank(l.page, k)])) as Record<BrLineKey, BrCell>, match: matches[i] })),
-      checks: [...parsed.checks, ...checks],
+      charges,
+      checks: [...parsed.checks.filter((c) => c.lineNo === null || !chargeNos.has(c.lineNo)), ...checks],
       layoutUsed, detectedLayout: parsed.detectedLayout, einvoice: parsed.einvoice,
     };
   }
@@ -205,6 +220,14 @@ export class PurchaseBillReadService {
     const out = [...holders];
     for (const b of byAddress) if (!out.some((o) => o.id.toLowerCase() === b.id.toLowerCase())) out.push(b);
     return out;
+  }
+
+  /** The purchase charges a supplier's bill can carry: switched on, purchase or both, added to the bill (not a deduction), on the bill. */
+  private async purchaseCharges(): Promise<{ id: string; name: string }[]> {
+    return this.prisma.$queryRaw<{ id: string; name: string }[]>`
+      SELECT c.chg_id::text AS id, c.chg_name AS name
+        FROM public.charge_master c
+       WHERE c.chg_is_active AND NOT COALESCE(c.chg_is_deleted, false) AND c.chg_module IN ('P', 'B') AND c.chg_type = 'ADD' AND COALESCE(c.chg_on_bill, true)`;
   }
 
   /** This company's live suppliers (and the shared ones), not the "supplier not known" placeholder of any company: to find one by its printed name. */

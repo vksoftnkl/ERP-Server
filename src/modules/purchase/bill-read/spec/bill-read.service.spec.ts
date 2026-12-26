@@ -32,7 +32,7 @@ const bill = (gstin = SUP) => page([
 ]);
 const dto = (over: Partial<ParseBillDto> = {}): ParseBillDto => ({ companyId: CO, branchId: BRANCH, accYear: '2026-2027', pages: [bill()], ...over } as ParseBillDto);
 
-interface World { suppliers: { sup_id: string; sup_name: string; sup_gst_no: string | null; sup_company_id: string | null }[]; addressGstin?: { id: string; name: string }[]; dup?: boolean; branchOk?: boolean; barcodeItems?: string[]; activeIds?: string[]; offItems?: string[] }
+interface World { suppliers: { sup_id: string; sup_name: string; sup_gst_no: string | null; sup_company_id: string | null }[]; addressGstin?: { id: string; name: string }[]; dup?: boolean; branchOk?: boolean; barcodeItems?: string[]; activeIds?: string[]; offItems?: string[]; charges?: { id: string; name: string }[] }
 function build(world: World, learned: Partial<BillReadLearnRepository> = {}) {
   const seen: { sql: string; values: unknown[] }[] = [];
   const D = (v: number) => new Prisma.Decimal(v);
@@ -62,6 +62,7 @@ function build(world: World, learned: Partial<BillReadLearnRepository> = {}) {
       { iuc_id: 'bread-pkt', item_id: BREAD, unit_name: 'Packet', unit_alias: 'Pkt', unit_code: 'PAC', unit_uqc: 'PAC', is_base: false, is_default: false },
       { iuc_id: 'cream-pcs', item_id: CREAM, unit_name: 'Pieces', unit_alias: 'Pcs', unit_code: 'PCS', unit_uqc: 'PCS', is_base: true, is_default: true }];
     if (sql.includes('psi_buy_uom_id AS uom')) return [];
+    if (sql.includes('FROM public.charge_master c')) return world.charges ?? [];
     if (sql.includes('FROM inventory.tax_rate_master')) return [{ tax_id: 'tax-5', pct: D(5) }, { tax_id: 'tax-12', pct: D(12) }, { tax_id: 'tax-18', pct: D(18) }];
     throw new Error(`unexpected query: ${sql.slice(0, 120)}`);
   });
@@ -251,10 +252,39 @@ describe('items, tax, unit', () => {
   });
 });
 
+describe('charges printed as lines (owner 26-12)', () => {
+  const withCharges = () => page([
+    [20, [['DEMO', 30], ['AGENCIES', 60]]],
+    [40, [['GSTIN:', 30], [SUP, 70], ['Bill', 420], ['No.', 445], ['DA-77', 470]]],
+    [55, [['Date', 420], [':', 445], ['16/12/2026', 455]]],
+    [100, [['Code', 30], ['Barcode', 70], ['Description', 160], ['HSN', 300], ['GST%', 360], ['Qty', 415], ['Unit', 445], ['Rate', 500], ['Amount', 570]]],
+    [120, [['8901000000017', 70], ['Green', 160], ['Tea', 190], ['090240', 300], ['5', 370], ['6', 418], ['NOS', 445], ['100.00', 495], ['600.00', 565]]],
+    [136, [['Packing', 140], ['&', 177], ['Forwarding', 184], ['Charges', 236], ['(GST)', 273], ['80.00', 567]]],   // as a real bill prints it
+    [152, [['Courier', 160], ['Charges', 200], ['50.00', 567]]]]);
+  it('go to `charges` with the printed amount, not to the lines; a charge of the master is named when its words fit one', async () => {
+    const { service, seen } = build({ suppliers: [ours], charges: [{ id: 'c-pf', name: 'Packing and Forwarding' }, { id: 'c-ins', name: 'Transit Insurance' }] });
+    const r = await service.parse(dto({ pages: [withCharges()] }));
+    expect(r.lines.map((l) => l.cells.name.value)).toEqual(['Green Tea']);
+    expect(r.charges.map((c) => [c.name.value, c.amount.value, c.chargeId, c.chargeName])).toEqual([['Packing & Forwarding', 80, 'c-pf', 'Packing and Forwarding'], ['Courier Charges', 50, null, null]]);
+    expect(r.charges.map((c) => c.lineNo)).toEqual([2, 3]);
+    expect(r.checks.filter((c) => c.lineNo === 2 || c.lineNo === 3)).toEqual([]);   // what the lines' arithmetic said of them goes with them
+    const sql = seen.find((q) => q.sql.includes('FROM public.charge_master c'))!.sql;
+    expect(sql).toContain("chg_module IN ('P', 'B')");
+    expect(sql).toContain("chg_type = 'ADD'");
+    expect(sql).toContain('COALESCE(c.chg_on_bill, true)');
+  });
+  it('a bill without charge lines does not ask the master', async () => {
+    const { service, seen } = build({ suppliers: [ours] });
+    await service.parse(dto());
+    expect(seen.some((q) => q.sql.includes('charge_master'))).toBe(false);
+  });
+});
+
 describe('the answer', () => {
   it('has every header and line cell of the contract; a column the bill does not print is an empty cell', async () => {
     const r = await build({ suppliers: [ours] }).service.parse(dto());
-    expect(Object.keys(r)).toEqual(['supplier', 'duplicate', 'waitingGrns', 'header', 'lines', 'checks', 'layoutUsed', 'detectedLayout', 'einvoice']);
+    expect(Object.keys(r)).toEqual(['supplier', 'duplicate', 'waitingGrns', 'header', 'lines', 'charges', 'checks', 'layoutUsed', 'detectedLayout', 'einvoice']);
+    expect(r.charges).toEqual([]);
     expect(Object.keys(r.header)).toEqual(['billNo', 'billDate', 'total', 'taxable', 'tax', 'roundOff', 'irn', 'ackNo']);
     expect(Object.keys(r.lines[0])).toEqual(['lineNo', 'page', 'cells', 'match']);
     expect(Object.keys(r.lines[0].cells)).toEqual(['name', 'code', 'barcode', 'hsn', 'qty', 'free', 'unit', 'mrp', 'rate', 'disc', 'gst', 'batch', 'expiry', 'amount']);
