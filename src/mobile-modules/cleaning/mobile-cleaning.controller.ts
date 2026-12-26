@@ -3,8 +3,9 @@ import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiTags, ApiUnauthor
 import { API_VERSION } from '../../common/constants/api-version';
 import { HttpErrorResponseDto } from '../../common/dto/http-error-response.dto';
 import { StockVoucherExceptionFilter } from '../../modules/stocks/stock-voucher/stock-voucher-exception.filter';
+import type { MobilePickBranch } from '../common/mobile-scope';
 import { MobileCleaningOpenQueryDto, MobileCleaningSaveDto } from './dto/mobile-cleaning.dto';
-import { MobileCleaningService, type MobileCleaningOpen, type MobileCleaningPickBranch, type MobileCleaningSaved } from './mobile-cleaning.service';
+import { MobileCleaningService, type MobileCleaningOpen, type MobileCleaningSaved } from './mobile-cleaning.service';
 
 type MobileSuccess<T> = { success: true; message: string; data: T };
 
@@ -24,7 +25,7 @@ export class MobileCleaningController {
   @Get('open')
   @Version(API_VERSION)
   @ApiOperation({ summary: "The phone's branch, its birds, staff and godowns, and today's cleanings, in one read; or the branches to pick from (branch null) when the login has none of its own" })
-  async open(@Query() q: MobileCleaningOpenQueryDto): Promise<MobileSuccess<MobileCleaningOpen | MobileCleaningPickBranch>> {
+  async open(@Query() q: MobileCleaningOpenQueryDto): Promise<MobileSuccess<MobileCleaningOpen | MobilePickBranch>> {
     return { success: true, message: 'Cleaning opened', data: await this.service.open(q) };
   }
 

@@ -782,6 +782,8 @@ describe('stock-voucher-posting.helper', () => {
       expect(inserts[0].values).toEqual(expect.arrayContaining([2, 'FEFO', LOT_B]));
       expect(decimalsOf(inserts[1])).toEqual(['1.5', '3', '0', '0']);
       expect(inserts[1].values).toEqual(expect.arrayContaining([3, LOT_C]));
+      // meat shop step 6: the birds stay on split 1, or a line over three lots would count them three times
+      for (const insert of inserts) expect(insert.sql).not.toContain('svi_count');
     });
 
     it('stops at the first lot that covers the line, and treats a zero factor as 1', async () => {

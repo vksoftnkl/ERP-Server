@@ -252,7 +252,7 @@ describe('DcReturnService', () => {
   let challanLines: Record<string, unknown>[];
   let legs: { postLegs: jest.Mock; reverseLegs: jest.Mock };
   let register: { registerIdOf: jest.Mock; write: jest.Mock; cancel: jest.Mock };
-  let stock: { post: jest.Mock; cancel: jest.Mock };
+  let stock: { post: jest.Mock; cancel: jest.Mock; lockGoods: jest.Mock };
   let blocks: { build: jest.Mock; gstRows: jest.Mock };
   let transportBand: { write: jest.Mock };
   let fulfilment: { recompute: jest.Mock };
@@ -356,6 +356,7 @@ describe('DcReturnService', () => {
       cancel: jest.fn().mockResolvedValue(undefined),
     };
     stock = {
+      lockGoods: jest.fn().mockResolvedValue(undefined),
       post: jest.fn().mockResolvedValue({ cogsTotal: 120, lotByLine: new Map<string, string>() }),
       cancel: jest.fn().mockResolvedValue(undefined),
     };
@@ -1256,6 +1257,13 @@ describe('DcReturnService', () => {
       expect(doc.lines[0]).toMatchObject({ qty: 4, costRate: 50.1259 });
     });
 
+    it('names the challan line, so a no-stock item brings back what the challan took (step 5)', async () => {
+      await service.post(KEYS);
+
+      const doc = stock.post.mock.calls[0][1] as { lines: { sourceLine: unknown }[] };
+      expect(doc.lines[0].sourceLine).toEqual({ id: DC_ITEM_ID, accYear: ACC_YEAR });
+    });
+
     it.each([
       ['RESTOCK', null, 'SALEABLE'],
       ['DAMAGED', null, 'DAMAGED'],
@@ -2009,6 +2017,12 @@ describe('DcReturnService', () => {
 
       const result = await service.cancel(cancelDto);
 
+      // Its goods are locked before the reversal draws the voucher serial (lock order).
+      expect(stock.lockGoods).toHaveBeenCalledTimes(1);
+      expect(stock.lockGoods.mock.calls[0][3]).toBe('cancel');
+      expect(stock.lockGoods.mock.invocationCallOrder[0]).toBeLessThan(
+        legs.reverseLegs.mock.invocationCallOrder[0],
+      );
       expect(legs.reverseLegs).toHaveBeenCalledWith(
         prisma,
         VOUCHER_ID,

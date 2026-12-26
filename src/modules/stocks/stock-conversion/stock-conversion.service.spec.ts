@@ -371,6 +371,7 @@ describe('StockConversionService', () => {
       store: { header: jest.fn(), children: jest.fn(), toNormal: jest.fn(), storedHeader: jest.fn(), totals: jest.fn(() => ({})), writeChildren },
     });
     jest.spyOn(svc, 'document').mockResolvedValue({ header: { refno: 'SCV/2026-2027/D9/00007' } } as never);
+    const at = new Date('2026-11-24T08:00:00Z');
     await svc.save({
       header: { accYear: '2026-2027', companyId: 'co', branchId: 'br', deviceId: 'dev', mode: 'MAKE', docDate: '2026-11-24', toGodownId: 'g' },
       items: [
@@ -378,7 +379,9 @@ describe('StockConversionService', () => {
         { lineNo: 2, itemId: 'B', qty: 1 },
         { lineNo: 3, itemId: 'C', qty: 1 },
       ],
-    } as never);
+    } as never, { docTime: at });
+    // meat shop step 6: the entry has the time it was made
+    expect(tx.stockConversion.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ scvDocDatetime: at }) }));
     expect(writeChildren).toHaveBeenCalledTimes(1);
     expect(stored).toEqual({
       lines: [

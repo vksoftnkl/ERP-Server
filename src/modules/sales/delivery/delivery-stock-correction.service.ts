@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { TxnStatusDocType } from 'src/common/txn-status-log/txn-status-log.helper';
+import { readNoStockNames } from '../../stocks/posting/no-stock-guard';
 import { StockPostingService } from '../../stocks/posting/stock-posting.service';
 import { StockVoucherSource } from '../../stocks/posting/stock-voucher.source';
 import { STOCK_ADJUSTMENT_RULES } from '../../stocks/stock-adjustment/stock-adjustment.rules';
@@ -146,6 +147,24 @@ export class DeliveryStockCorrectionService {
     const swaps = active.filter((l) => DeliveryStockCorrectionService.needs(l).swap);
     if (moves.length === 0 && swaps.length === 0) {
       return [];
+    }
+    if (!opts.undo) {
+      const corrected = [...moves, ...swaps];
+      const noStock = await readNoStockNames(
+        tx,
+        corrected.map((l) => l.itemId),
+      );
+      const cut = corrected.find((l) => noStock.has(l.itemId));
+      if (cut) {
+        const { itemName: item, inputName: input } = noStock.get(cut.itemId)!;
+        refuseWith(
+          C.SALES_DELIVERY_NO_STOCK_LINE,
+          `Line ${cut.lineNo}: ${item} has no stock of its own; its stock is ${input}'s`,
+          `lines[${cut.lineNo - 1}].itemId`,
+          { item, input },
+          cut.lineNo,
+        );
+      }
     }
     const units = await this.units(
       tx,

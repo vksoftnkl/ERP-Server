@@ -412,7 +412,13 @@ export class BillReadService {
              d.soi_is_free AS is_free, d.soi_free_type AS free_type,
              (im.item_is_service OR NOT (g.gdl_negative_stock IS FALSE
                                          AND c.comp_negstk_apl IS FALSE
-                                         AND im.item_allow_neg_stock IS FALSE)) AS allow_negative_stock
+                                         AND CASE WHEN im.item_stock_policy = 'NO_STOCK' THEN EXISTS (
+                                           -- No stock of its own: its inputs answer (as /item-price).
+                                           SELECT 1 FROM inventory.item_recipe_input r
+                                             JOIN inventory.item_master ri ON ri.item_id = r.iri_input_item_id
+                                            WHERE r.iri_item_id = im.item_id AND r.iri_is_deleted = false
+                                              AND r.iri_is_active AND NOT ri.item_allow_neg_stock)
+                                         ELSE im.item_allow_neg_stock IS FALSE END)) AS allow_negative_stock
         FROM sales.sale_order h
         JOIN sales.sale_order_item d ON d.soi_order_id = h.so_id AND d.soi_acc_year = h.so_acc_year AND d.soi_is_deleted = false
         JOIN inventory.item_master im ON im.item_id = d.soi_item_id

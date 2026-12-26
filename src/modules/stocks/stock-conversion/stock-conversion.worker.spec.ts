@@ -361,7 +361,7 @@ describe('StockConversionWorker — a Make', () => {
 
   it('refuses an input whose Stock policy became "No stock of its own" (SCV_INPUT_NO_STOCK, review N8) and a hamper inside a hamper (NIT 9)', async () => {
     const NS = fact({ itemId: 'ns', itemName: 'Gift Wrap', stockPolicy: 'NO_STOCK' });
-    const H2 = fact({ itemId: 'h2', itemName: 'Inner Hamper' });
+    const H2 = fact({ itemId: 'h2', itemName: 'Inner Hamper', stockPolicy: 'MAKE_WHEN_SHORT' });
     const H = fact({ itemId: 'h', itemName: 'Hamper' });
     const { w, client } = worker({
       ...picture4,

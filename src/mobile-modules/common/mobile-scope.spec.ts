@@ -1,6 +1,7 @@
 import { ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
 import {
   findMobileBranch,
+  mobileEntryTime,
   requireMobileBranchOfCompany,
   resolveMobileDevice,
   type MobileReadClient,
@@ -115,5 +116,19 @@ describe('resolveMobileDevice', () => {
     await expect(
       refusalCode(resolveMobileDevice(clientAnswering([device({ devIsActive: false })]), 'uid')),
     ).resolves.toBe('MOBILE_DEVICE_INACTIVE');
+  });
+});
+
+describe('mobileEntryTime', () => {
+  const now = new Date('2026-12-24T08:25:00Z');
+  it.each([
+    ['13 minutes ago', '2026-12-24T13:42:00+05:30', '2026-12-24T13:55:00+05:30', '2026-12-24T08:12:00.000Z'],
+    ['the phone says tomorrow in both', '2026-12-25T13:42:00+05:30', '2026-12-25T13:55:00+05:30', '2026-12-24T08:12:00.000Z'],
+    ['sent before it was made: now, never later', '2026-12-24T13:55:00+05:30', '2026-12-24T13:42:00+05:30', '2026-12-24T08:25:00.000Z'],
+  ])('%s', (_w, entryAt, sentAt, at) => expect(mobileEntryTime({ entryAt, sentAt }, now)?.toISOString()).toBe(at));
+
+  it('undefined from an app that does not send both', () => {
+    expect(mobileEntryTime({}, now)).toBeUndefined();
+    expect(mobileEntryTime({ entryAt: '2026-12-24T13:42:00+05:30', sentAt: null }, now)).toBeUndefined();
   });
 });

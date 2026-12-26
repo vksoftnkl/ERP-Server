@@ -2189,6 +2189,16 @@ export async function lockVoucherItems(
     `,
   );
 }
+/**
+ * The per-item locks of several documents saved in one transaction (dead birds + count), in one sorted call before the
+ * first of them is read or numbered. The documents take them again later, which an advisory lock allows.
+ */
+export async function lockItems(tx: Prisma.TransactionClient, companyId: string, branchId: string, itemIds: readonly string[]): Promise<void> {
+  await lockHoldingItems(
+    tx,
+    Prisma.sql`SELECT ${companyId}::uuid AS company_id, ${branchId}::uuid AS branch_id, x AS item_id FROM unnest(${[...itemIds]}::uuid[]) x`,
+  );
+}
 /** The goods a sales document may move: its lines, what it posted before, its orders' reservations. */
 export interface DocumentGoods {
   companyId: string;

@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { earlierVersionSql } from '../../../stocks/stock-voucher/count-at-time';
 
 /**
  * Plan §5.1 — THE definition of "billed not delivered", as SQL fragments every
@@ -78,7 +79,7 @@ export function lineUnitKgSql(i = 'i', u = 'u'): Prisma.Sql {
  * year), the ix_sde_bill_item INCLUDE index. Join it `LEFT JOIN LATERAL … ON true`
  * and read every column through COALESCE(…, 0).
  */
-export function lineEventSumsLateral(i = 'i'): Prisma.Sql {
+export function lineEventSumsLateral(i = 'i', at?: Date): Prisma.Sql {
   const I = Prisma.raw(i);
   return Prisma.sql`(SELECT SUM(e.sde_settle_qty)      AS settled_qty,
                  SUM(e.sde_settle_base_qty) AS settled_base,
@@ -87,7 +88,31 @@ export function lineEventSumsLateral(i = 'i'): Prisma.Sql {
             FROM sales.sale_delivery_event e
            WHERE e.sde_bill_item_id  = ${I}.sbi_id
              AND e.sde_bill_acc_year = ${I}.sbi_acc_year
-             AND e.sde_is_deleted    = false)`;
+             AND e.sde_is_deleted    = false${at ? Prisma.sql` AND e.sde_event_datetime <= ${at}::timestamptz` : Prisma.empty})`;
+}
+
+function openBillWhere(companyId: string, branchId: string, at?: Date): Prisma.Sql {
+  const open = Prisma.sql`b.sb_delivery_status IN ${OPEN_STATUSES_SQL}`;
+  if (!at) {
+    return open;
+  }
+  const billedBefore = earlierVersionSql(
+    {
+      docId: Prisma.raw('b.sb_id'),
+      companyId: Prisma.raw('b.sb_company_id'),
+      branchId: Prisma.raw('b.sb_branch_id'),
+      godownId: Prisma.raw('i.sbi_godown_id'),
+      itemId: Prisma.raw('i.sbi_item_id'),
+      lotId: Prisma.raw('i.sbi_lot_id'),
+      bucket: Prisma.raw(`COALESCE(i.sbi_bucket, 'SALEABLE')`),
+    },
+    Prisma.sql`${at}`,
+  );
+  return Prisma.sql`(b.sb_bill_datetime <= ${at}::timestamptz OR ${billedBefore})
+       AND (${open} OR b.sb_id IN (
+             SELECT x.sde_bill_id FROM sales.sale_delivery_event x
+              WHERE x.sde_company_id = ${companyId}::uuid AND x.sde_branch_id = ${branchId}::uuid
+                AND x.sde_event_datetime > ${at}::timestamptz))`;
 }
 
 /**
@@ -100,11 +125,16 @@ export function lineEventSumsLateral(i = 'i'): Prisma.Sql {
  *
  * `extra` narrows it further (fixed SQL over aliases b / i); used by BND
  * readers to limit godowns / items.
+ *
+ * `at` = as it stood at that moment (a meat count kept offline): bills and events later than it are left out, and a bill
+ * whose goods were given since, so that its cached status is closed by now, is looked at again. A bill amended since keeps
+ * the time of its first version (earlierVersionSql), as the stock it took does.
  */
 export function pendingLinesCte(
   companyId: string,
   branchId: string,
   extra: Prisma.Sql = Prisma.empty,
+  at?: Date,
 ): Prisma.Sql {
   return Prisma.sql`
     SELECT b.sb_id AS bill_id, b.sb_acc_year AS bill_acc_year, b.sb_bill_refno AS bill_refno,
@@ -123,10 +153,10 @@ export function pendingLinesCte(
       FROM sales.sale_bill b
       JOIN sales.sale_bill_item i ON i.sbi_bill_id = b.sb_id AND i.sbi_acc_year = b.sb_acc_year
       LEFT JOIN inventory.item_unit_conversion u ON u.iuc_id = i.sbi_item_unit_id
-      LEFT JOIN LATERAL ${lineEventSumsLateral()} ev ON true
+      LEFT JOIN LATERAL ${lineEventSumsLateral('i', at)} ev ON true
      WHERE b.sb_company_id = ${companyId}::uuid
        AND b.sb_branch_id  = ${branchId}::uuid
-       AND b.sb_delivery_status IN ${OPEN_STATUSES_SQL}
+       AND ${openBillWhere(companyId, branchId, at)}
        AND ${eligibleLineWhere()}
        AND i.sbi_bill_qty - COALESCE(ev.settled_qty, 0) <> 0
        ${extra}`;

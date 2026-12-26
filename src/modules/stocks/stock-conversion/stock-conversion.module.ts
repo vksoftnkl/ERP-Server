@@ -52,7 +52,7 @@ import { StockConversionWorker } from './stock-conversion.worker';
     StockCogsModeService,
     StockVoucherExceptionFilter,
   ],
-  // StockCleaningService: /mobile/cleaning (the shop app)
-  exports: [StockConversionService, StockCleaningService],
+  // StockCleaningService: /mobile/cleaning (the shop app); StockConversionGateway: the meat count's kg a bird
+  exports: [StockConversionService, StockCleaningService, StockConversionGateway],
 })
 export class StockConversionModule {}

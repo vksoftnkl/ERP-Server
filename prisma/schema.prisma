@@ -20402,6 +20402,9 @@ model StockVoucher {
   svhFreezeTo          DateTime? @db.Timestamptz(6)                  @map("svh_freeze_to")
   /// Which rate the lines are valued at — see the vocabulary above.
   svhRateSource        String?   @db.VarChar(20)                     @map("svh_rate_source")
+  /// Meat count (20261226130000): 1 = shift change, 2 = night (ck_svh_count_shift).
+  /// NULL on every other voucher.
+  svhCountShift        Int?      @db.SmallInt                        @map("svh_count_shift")
 
   svhRemarks           String?   @db.VarChar(250)                    @map("svh_remarks")
   svhIsDeleted         Boolean   @default(false)                     @map("svh_is_deleted")
@@ -20592,6 +20595,10 @@ model StockVoucherItem {
   sviShelfQty          Decimal?  @db.Decimal(18, 6)                  @map("svi_shelf_qty")
   /// The billed-not-delivered of the holding, re-read at every save.
   sviUndeliveredQty    Decimal   @default(0) @db.Decimal(18, 6)      @map("svi_undelivered_qty")
+  /// Birds of an item with "Count with weight" (20261226130000): counted on a
+  /// PHYSICAL line, dead on a DAMAGE line. NULL = not a counted item, or only
+  /// weighed. Not the kg: that stays in sviCountedQty / sviQty. ck_svi_count: >= 0.
+  sviCount             Int?                                          @map("svi_count")
 
   // ── Value ───────────────────────────────────────────────────────────────
   sviCostRate          Decimal   @default(0) @db.Decimal(18, 6)      @map("svi_cost_rate")

@@ -127,7 +127,34 @@ describe('MobileCleaningService', () => {
       header: expect.objectContaining({ newScvId: DTO.clientUuid, deviceId: 'dev-1', branchId: BR, mode: 'MAKE', post: true, packedByEmpId: 'emp', toGodownId: 'g-cut', confirmKgPerCount: false, confirmAboveLoss: false }),
       items: [{ lineNo: 1, itemId: 'meat', qty: 26.3, choices: [{ recipeLineNo: 2, inputItemId: 'bird' }] }],
       inputs: [{ inputItemId: 'bird', fromGodownId: 'g-live', count: 20, actualUsed: null }],
-    }, { phone: true });
+    }, { phone: true, docTime: undefined });
+  });
+
+  it('entryAt and sentAt give the cleaning its own time; one alone gives none', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-25T09:00:00Z') });
+    try {
+      const at = async (over: object) => {
+        const { service, conversion } = make();
+        await service.save({ ...DTO, ...over });
+        return (conversion.save.mock.calls[0][1] as { docTime?: Date }).docTime;
+      };
+      // the phone's clock is 40 minutes fast in both
+      expect(await at({ entryAt: '2026-12-25T13:40:00+05:30', sentAt: '2026-12-25T15:10:00+05:30' })).toEqual(new Date('2026-12-25T07:30:00Z'));
+      expect(await at({ entryAt: '2026-12-25T13:40:00+05:30' })).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("open never tells the stock: the birds' godowns stay, most first, without the kg", async () => {
+    const { service, cleaning } = make();
+    const item = { inputItemId: 'bird', stock: [{ godownId: 'a', godownName: 'A', kg: 12.345 }, { godownId: 'b', godownName: 'B', kg: 933.832 }] };
+    cleaning.setup.mockResolvedValue({ items: [item], staff: [], godowns: [] } as never);
+    const r = await service.open({ deviceUid: 'x' });
+    expect(r).toMatchObject({ setup: { items: [{ stock: [{ godownId: 'b', kg: null }, { godownId: 'a', kg: null }] }] } });
+    expect(JSON.stringify(r)).not.toMatch(/933\.832|12\.345/);
+    // the desktop's own setup is not changed by it
+    expect(item.stock[0]).toEqual({ godownId: 'a', godownName: 'A', kg: 12.345 });
   });
 
   it('weighed birds and the answers to the questions go along', async () => {

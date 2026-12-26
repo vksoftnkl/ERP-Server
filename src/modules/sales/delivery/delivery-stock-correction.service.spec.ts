@@ -41,13 +41,14 @@ const ln = (over: Partial<CorrectionLine> = {}): CorrectionLine => ({
 });
 
 /** A tx that records every shadow header / line written. */
-function harness() {
+function harness(noStock: unknown[] = []) {
   const headers: { type: string; from: string; to: string | null; reason: string | null; refno: string }[] = [];
   const lines: unknown[][] = [];
   let seq = 0;
   const tx = {
     $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const sql = strings.join('?');
+      if (sql.includes('string_agg')) return noStock;
       if (sql.includes('FROM stock.stock_reason_master')) {
         return [
           { srm_id: 'r-out', srm_code: 'RELOT_OUT' },
@@ -104,6 +105,19 @@ describe('DeliveryStockCorrectionService (plan §5 rows 12–13, decisions 38–
     const { tx, svc, posting } = harness();
     expect(await svc.post(tx as never, doc, [ln()], 'u', { undo: false })).toEqual([]);
     expect(posting.post).not.toHaveBeenCalled();
+  });
+
+  it('an item with no stock of its own: 422 naming its input, nothing written; a goods back is not judged', async () => {
+    const cut = [{ item_id: 'item', item_name: 'BONELESS', input_name: 'CLEANED MEAT' }];
+    const moved = [ln({ givingGodownId: G2, lineNo: 2 })];
+    const { tx, svc, posting, headers } = harness(cut);
+    await expect(svc.post(tx as never, doc, moved, 'u', { undo: false })).rejects.toMatchObject({
+      status: 422,
+      response: { errors: [{ code: 'SALES_DELIVERY_NO_STOCK_LINE', params: { item: 'BONELESS', input: 'CLEANED MEAT' } }] },
+    });
+    expect(headers).toEqual([]);
+    expect(await svc.post(tx as never, doc, moved, 'u', { undo: true })).toHaveLength(1);
+    expect(posting.post).toHaveBeenCalledTimes(1);
   });
 
   it('a different lot → ONE re-lot pair in the bill\'s godown (OUT given lot C, IN bill lot A), no transfer', async () => {

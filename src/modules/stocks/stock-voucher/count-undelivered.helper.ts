@@ -60,6 +60,8 @@ export async function readHoldingUndelivered(
     godownIds: readonly string[];
     itemIds: readonly string[];
     withBills?: boolean;
+    /** As it stood at that moment: a count kept offline (count-at-time.ts). Absent = now. */
+    at?: Date;
   },
 ): Promise<Map<string, HoldingUndelivered>> {
   const out = new Map<string, HoldingUndelivered>();
@@ -86,6 +88,7 @@ export async function readHoldingUndelivered(
       scope.branchId,
       Prisma.sql`AND i.sbi_godown_id = ANY(${[...new Set(scope.godownIds)]}::uuid[])
                  AND i.sbi_item_id = ANY(${[...new Set(scope.itemIds)]}::uuid[])`,
+      scope.at,
     )})
     SELECT op.bill_id, btrim(op.bill_acc_year) AS bill_acc_year, op.bill_refno,
            COALESCE(c.cus_name, op.cust_name) AS cust_name,

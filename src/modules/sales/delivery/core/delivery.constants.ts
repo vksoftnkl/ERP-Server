@@ -127,6 +127,11 @@ export const DELIVERY_ERROR_CODES = {
   DN_DRAFT_YEAR_CHANGED: 'DN_DRAFT_YEAR_CHANGED',
   /** S2: one line id sent twice in a body, or a line id of another note. 422. */
   DN_LINE_DUPLICATE: 'DN_LINE_DUPLICATE',
+  /**
+   * Meat shop step 5: another godown / lot given for an item with no stock of its own: its stock is
+   * its input's, so there is nothing of the item to move. 422, params item, input.
+   */
+  SALES_DELIVERY_NO_STOCK_LINE: 'SALES_DELIVERY_NO_STOCK_LINE',
 
   // Pending Deliveries / the bill
   DELIVERY_NOTHING_OPEN: 'DELIVERY_NOTHING_OPEN',

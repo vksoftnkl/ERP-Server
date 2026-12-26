@@ -12,25 +12,22 @@ import { StockConversionService } from '../../modules/stocks/stock-conversion/st
 import { MobileErrorCode } from '../common/mobile-error-codes';
 import {
   assertMobileCompany,
+  mobileEntryTime,
+  openMobileBranch,
   requireMobileAccYear,
   requireMobileBranchOfCompany,
   requireMobileLogin,
   resolveMobileDevice,
+  type MobilePickBranch,
+  type Named,
 } from '../common/mobile-scope';
 import type { MobileCleaningSaveDto } from './dto/mobile-cleaning.dto';
 
 type CleaningErrorDetail = ModuleErrorDetail & { params: Record<string, string>; rule?: string };
 
-interface Named {
-  id: string;
-  name: string;
-}
-
-/** The login has no branch of its own and none was picked yet: never guessed, a cleaning would land in the wrong shop. */
-export interface MobileCleaningPickBranch {
-  branch: null;
-  /** Every active company's branches, named "Branch (Company)" when there is more than one company. */
-  branches: Named[];
+/** The birds' godowns without the kg: whoever counts must not read the stock here (meat shop step 6, D8). */
+export interface MobileCleaningSetup extends Omit<CleaningSetup, 'items'> {
+  items: Array<Omit<CleaningSetup['items'][number], 'stock'> & { stock: Array<{ godownId: string; godownName: string; kg: null }> }>;
 }
 
 export interface MobileCleaningOpen {
@@ -45,7 +42,7 @@ export interface MobileCleaningOpen {
   accYear: string;
   /** May this login save a cleaning (Create and Post on menu 43)? */
   canSave: boolean;
-  setup: CleaningSetup;
+  setup: MobileCleaningSetup;
   day: CleaningDay;
 }
 
@@ -73,26 +70,13 @@ export class MobileCleaningService {
     private readonly conversion: StockConversionService,
   ) {}
 
-  async open(sent: { deviceUid: string; branchId?: string }): Promise<MobileCleaningOpen | MobileCleaningPickBranch> {
+  async open(sent: { deviceUid: string; branchId?: string }): Promise<MobileCleaningOpen | MobilePickBranch> {
     const userId = requireMobileLogin(this.requestContext.getUserId());
     await this.requireRight(userId, 'view', 'open the cleanings');
     const device = await resolveMobileDevice(this.prisma, sent.deviceUid);
-    // every company, not only the phone's: the save already posts for the company it is given
-    const all = await this.prisma.$queryRaw<Array<Named & { companyId: string; company: string }>>`
-      SELECT b.br_id AS "id", b.br_name AS "name", c.comp_id AS "companyId", c.comp_name AS "company"
-        FROM public.branch_master b
-        JOIN public.companys c ON c.comp_id = b.br_comp_id
-       WHERE b.br_is_active AND NOT b.br_is_deleted AND c.comp_is_active AND NOT c.comp_is_deleted
-       ORDER BY c.comp_name, c.comp_id, b.br_name, b.br_id`;
-    // a login writes its user's branch on the phone (null when the user has none), so this is the login's own branch
-    const own = all.find((b) => b.id === device.devBranchId);
-    const manyCompanies = all.some((b) => b.companyId !== all[0].companyId);
-    const branches =
-      own || all.length < 2 ? [] : all.map((b) => ({ id: b.id, name: manyCompanies ? `${b.name} (${b.company})` : b.name }));
-    const picked = own ?? (all.length === 1 ? all[0] : all.find((b) => b.id === sent.branchId));
-    if (!picked) return { branch: null, branches };
-    const company = { id: picked.companyId, name: picked.company };
-    const branch = { id: picked.id, name: picked.name };
+    const open = await openMobileBranch(this.prisma, device, sent.branchId);
+    if (open.branch === null) return open;
+    const { company, branch, branches } = open;
     const companyId = company.id;
     const branchId = branch.id;
     // the day the date rule judges a document on (owner 26-12-2026): a cleaning at 2 AM belongs to the day before
@@ -113,7 +97,7 @@ export class MobileCleaningService {
       dayStart,
       accYear,
       canSave: rights.create && rights.post,
-      setup,
+      setup: withoutKg(setup),
       day,
     };
   }
@@ -161,7 +145,7 @@ export class MobileCleaningService {
       items: [{ lineNo: 1, itemId: dto.itemId, qty: dto.cleanedKg, choices: [{ recipeLineNo, inputItemId: dto.inputItemId }] }],
       inputs: [{ inputItemId: dto.inputItemId, fromGodownId: dto.fromGodownId, count: dto.birds, actualUsed: dto.liveKg ?? null }],
     };
-    const { document } = await this.conversion.save(body, { phone: true });
+    const { document } = await this.conversion.save(body, { phone: true, docTime: mobileEntryTime(dto) });
     return answer(dto, document);
   }
 
@@ -199,6 +183,14 @@ export class MobileCleaningService {
   private async requireRight(userId: string, right: MenuRight, action: string): Promise<void> {
     await assertMenuRight(this.prisma, { userId, menuId: STOCK_CONVERSION_MENU_ID, right, codePrefix: SCV_RIGHT_PREFIX, action });
   }
+}
+
+/** The godown with the most of the bird stays first, so the phone can still offer it. */
+function withoutKg(setup: CleaningSetup): MobileCleaningSetup {
+  return {
+    ...setup,
+    items: setup.items.map((i) => ({ ...i, stock: [...i.stock].sort((a, b) => b.kg - a.kg).map((s) => ({ ...s, kg: null })) })),
+  };
 }
 
 /** The same answer for the save that posted it and for every resend. */

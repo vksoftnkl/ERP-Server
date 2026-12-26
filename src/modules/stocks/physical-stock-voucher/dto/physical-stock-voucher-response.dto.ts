@@ -211,6 +211,9 @@ export class PhysicalStockHeaderDto {
 
   @ApiProperty()
   isDeleted!: boolean;
+
+  @ApiPropertyOptional({ nullable: true, enum: [1, 2], description: 'Meat count only, filled by the server: 1 = shift change, 2 = night; null on any other sheet.' })
+  countShift!: number | null;
 }
 
 export class PhysicalStockLineDto {
@@ -374,6 +377,18 @@ export class PhysicalStockLineDto {
       'FILLED FROM THE MOMENT OF SAVE, unlike every other document type — it is where the book figure came from. So the screen cannot use it as the "reached the ledger" tick; use diffQty <> 0 plus status POSTED, or GET /stock/physical/variance.',
   })
   lotId!: string | null;
+
+  @ApiPropertyOptional({ nullable: true, description: 'Birds counted.' })
+  count!: number | null;
+
+  @ApiProperty({ description: 'Meat count: a live bird ("Count with weight"), so the line takes `count`.' })
+  countWithWeight!: boolean;
+
+  @ApiPropertyOptional({ nullable: true, description: "Kg a bird of the item's last receipt at the branch; null = none, or not a bird." })
+  perCount!: number | null;
+
+  @ApiProperty({ description: 'A live bird or its meat: Blind count stays on until the sheet is posted.' })
+  blindFixed!: boolean;
 
   @ApiPropertyOptional({ nullable: true })
   remarks!: string | null;
@@ -635,6 +650,15 @@ export class CountSheetRowDto {
   colourName!: string | null;
   @ApiPropertyOptional({ nullable: true })
   model!: string | null;
+
+  @ApiProperty({ description: 'Meat count: a live bird ("Count with weight"), so the line takes `count`.' })
+  countWithWeight!: boolean;
+
+  @ApiPropertyOptional({ nullable: true, description: "Kg a bird of the item's last receipt at the branch; null = none, or not a bird." })
+  perCount!: number | null;
+
+  @ApiProperty({ description: 'A live bird or its meat: Blind count stays on until the sheet is posted.' })
+  blindFixed!: boolean;
 }
 
 export class CountSheetDto {

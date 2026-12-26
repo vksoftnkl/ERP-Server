@@ -34,6 +34,7 @@ import type {
 } from '../stock-voucher/types/stock-voucher.types';
 import { PHYSICAL_DEFAULT_RATE_SOURCE } from '../stock-voucher/types/stock-voucher.types';
 import { SavePhysicalStockVoucherDto } from './dto/save-physical-stock-voucher.dto';
+import { MeatSheetService } from './meat-sheet.service';
 import {
   withUndeliveredOnDocument,
   withUndeliveredOnSheet,
@@ -104,7 +105,7 @@ const PHYSICAL_VCHR_TYPE_ID = 6;
  * included.
  */
 export const PHYSICAL_MENU_ID = 45;
-const PHYSICAL_RULES: StockVoucherTypeRules = {
+export const PHYSICAL_RULES: StockVoucherTypeRules = {
   voucherType: 'PHYSICAL',
   typeCode: 'PHY',
   displayName: 'Physical stock count',
@@ -144,6 +145,7 @@ export class PhysicalStockVoucherController {
     private readonly stockVoucherService: StockVoucherService,
     private readonly prisma: PrismaService,
     private readonly requestContext: RequestContextService,
+    private readonly meatSheet: MeatSheetService,
   ) {}
   @Get('count-sheet')
   @Version(API_VERSION)
@@ -162,10 +164,14 @@ export class PhysicalStockVoucherController {
     await this.requireRight('view', 'generate a count sheet');
     // Delivery tracking (addendum §5.3): each holding's Billed not delivered,
     // Physical = book + it, the bills behind it and the selling unit.
-    const data = await withUndeliveredOnSheet(
-      this.prisma,
-      { companyId: query.companyId, branchId: query.branchId, godownId: query.godownId },
-      await this.stockVoucherService.countSheet(PHYSICAL_RULES, query),
+    // Meat shop step 6: + which rows are live birds or their meat.
+    const data = await this.meatSheet.onSheet(
+      query,
+      await withUndeliveredOnSheet(
+        this.prisma,
+        { companyId: query.companyId, branchId: query.branchId, godownId: query.godownId },
+        await this.stockVoucherService.countSheet(PHYSICAL_RULES, query),
+      ),
     );
     return {
       success: true,
@@ -203,9 +209,12 @@ export class PhysicalStockVoucherController {
     if (dto.header.post === true || dto.header.status === 'POSTED') {
       await this.requireRight('post', 'post a physical count');
     }
-    const data = await withUndeliveredOnDocument(
-      this.prisma,
-      await this.stockVoucherService.save(PHYSICAL_RULES, dto as unknown as SaveStockVoucherDto),
+    const internals = await this.meatSheet.internalsOf(dto);
+    const data = await this.meatSheet.onDocument(
+      await withUndeliveredOnDocument(
+        this.prisma,
+        await this.stockVoucherService.save(PHYSICAL_RULES, dto as unknown as SaveStockVoucherDto, undefined, internals),
+      ),
     );
     const saved = dto.header.svhId ? 'updated' : 'created';
     return {
@@ -232,14 +241,16 @@ export class PhysicalStockVoucherController {
   ): Promise<StockVoucherSuccessResponse<StockVoucherPayload | StockVoucherListResult>> {
     await this.requireRight('view', 'view physical counts');
     if (query.svhId) {
-      const data = await withUndeliveredOnDocument(
-        this.prisma,
-        await this.stockVoucherService.getById(
-          PHYSICAL_RULES,
-          query.svhId,
-          query.accYear,
-          query.companyId,
-          query.branchId,
+      const data = await this.meatSheet.onDocument(
+        await withUndeliveredOnDocument(
+          this.prisma,
+          await this.stockVoucherService.getById(
+            PHYSICAL_RULES,
+            query.svhId,
+            query.accYear,
+            query.companyId,
+            query.branchId,
+          ),
         ),
       );
       return { success: true, message: 'Physical stock count fetched successfully', data };

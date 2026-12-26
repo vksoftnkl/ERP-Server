@@ -72,6 +72,11 @@ export interface ScvSaveOptions {
    * system.mobile_doc_max_days back, without the Change date right and past a closed till day (it takes no money).
    */
   phone?: boolean;
+  /**
+   * When it was cleaned, worked out by the server from the phone's entryAt / sentAt: the entry's own time and that of its
+   * stock movements, so a meat count taken in between compares rightly. The posting stamps stay now. Absent = now.
+   */
+  docTime?: Date;
 }
 
 /** One row of a shadow voucher. */
@@ -179,7 +184,7 @@ export class StockConversionService {
     const made = newId ? await this.alreadyMade(newId, doc) : null;
     if (made) return made;
     const work = async (tx: Tx) => {
-      const saved = await this.saveIn(tx, doc, actor, newId, phone);
+      const saved = await this.saveIn(tx, doc, actor, newId, phone, options.docTime);
       if (dto.header.post === true) {
         // SF2: the post's refusals inside this /save name the rows by the positions as sent (the
         // screen still shows a Qty-0 row then); /post names the stored 1..n numbers
@@ -191,6 +196,7 @@ export class StockConversionService {
           { confirmAboveLoss: dto.header.confirmAboveLoss === true, confirmBelowCost: dto.header.confirmBelowCost === true, confirmKgPerCount: dto.header.confirmKgPerCount === true },
           saved.sent,
           phone,
+          options.docTime,
         );
       }
       return saved;
@@ -239,7 +245,7 @@ export class StockConversionService {
   }
 
   /** Returns the entry and `sent`: its stored line numbers → the positions the request sent (SF2). */
-  private async saveIn(tx: Tx, doc: NormalDoc, actor: string, newId: string | null = null, phone = false): Promise<{ scvId: string; accYear: string; sent: LineNumbers }> {
+  private async saveIn(tx: Tx, doc: NormalDoc, actor: string, newId: string | null = null, phone = false, docTime?: Date): Promise<{ scvId: string; accYear: string; sent: LineNumbers }> {
     let stored: ScvHeaderRow | null = null;
     if (doc.scvId) {
       stored = await this.store.header(tx, doc.scvId, doc.accYear, true);
@@ -290,6 +296,7 @@ export class StockConversionService {
         where: { scvId_scvAccYear: { scvId, scvAccYear: doc.accYear } },
         data: {
           scvDocDate: new Date(`${doc.docDate}T00:00:00Z`),
+          ...(docTime ? { scvDocDatetime: docTime } : {}),
           scvToGodownId: doc.toGodownId,
           scvFromGodownId: doc.fromGodownId,
           scvPackedByEmpId: doc.packedByEmpId,
@@ -313,7 +320,7 @@ export class StockConversionService {
           scvSlno: doc.slno as bigint,
           scvRefno: refno as string,
           scvDocDate: new Date(`${doc.docDate}T00:00:00Z`),
-          scvDocDatetime: now,
+          scvDocDatetime: docTime ?? now,
           scvToGodownId: doc.toGodownId,
           scvFromGodownId: doc.fromGodownId,
           scvPackedByEmpId: doc.packedByEmpId,
@@ -407,6 +414,7 @@ export class StockConversionService {
     confirm: { confirmAboveLoss: boolean; confirmBelowCost: boolean; confirmKgPerCount: boolean },
     sent?: LineNumbers,
     phone = false,
+    docTime?: Date,
   ): Promise<ScvPriceNote[]> {
     const named = (problems: ScvProblem[]) => (sent ? renameProblems(problems, sent) : problems);
     const h = (await this.store.header(tx, scvId, accYear, true))!;
@@ -459,7 +467,7 @@ export class StockConversionService {
           mrp: l.lot?.mrp ?? null,
           salePrice: l.lot?.salePrice ?? null,
         }));
-    const outSvhId = await this.shadow(tx, REPACK_OUT_RULES, h, 'OUT', outRows, actor, postedOn, label);
+    const outSvhId = await this.shadow(tx, REPACK_OUT_RULES, h, 'OUT', outRows, actor, postedOn, label, docTime);
     const out = await this.gateway.ledgerSplits(tx, outSvhId, accYear);
     if (make) this.worker.recostMake(work, out);
     else this.worker.recostBreak(work, out);
@@ -518,7 +526,7 @@ export class StockConversionService {
       }),
     );
     const live = inRows.filter((r) => r.qty.greaterThan(0));
-    const inSvhId = live.length ? await this.shadow(tx, REPACK_IN_RULES, h, 'IN', live, actor, postedOn, label) : null;
+    const inSvhId = live.length ? await this.shadow(tx, REPACK_IN_RULES, h, 'IN', live, actor, postedOn, label, docTime) : null;
     const inLots = inSvhId ? await this.gateway.voucherLineLots(tx, inSvhId, accYear) : new Map<number, string | null>();
     const inLedger = inSvhId ? await this.gateway.ledgerSplits(tx, inSvhId, accYear) : [];
 
@@ -640,6 +648,8 @@ export class StockConversionService {
     actor: string,
     postedOn: Date,
     label: { srcModule: 'STOCK'; srcDocType: string; srcRefno: string },
+    /** svh_doc_datetime, which the ledger rows take; absent = the posting's own moment. */
+    docTime: Date = postedOn,
   ): Promise<string> {
     const slno = await nextStockVoucherSlno(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, voucherType: rules.voucherType, deviceId: h.deviceId });
     const total = sum(rows.map((r) => r.qty));
@@ -653,7 +663,7 @@ export class StockConversionService {
         svh_link_src_module, svh_link_src_doc_type, svh_link_src_doc_id, svh_link_src_acc_year,
         svh_line_count, svh_total_qty, svh_status, svh_rate_source, svh_remarks, svh_created_on, svh_created_by)
       VALUES (${h.companyId}::uuid, ${h.branchId}::uuid, ${h.accYear}::bpchar, ${h.deviceId}::uuid, ${h.sessionId}::uuid,
-        ${rules.voucherType}, ${slno}::bigint, ${`SCV-${side}/${h.refno}`}, ${h.docDate}::date, ${postedOn},
+        ${rules.voucherType}, ${slno}::bigint, ${`SCV-${side}/${h.refno}`}, ${h.docDate}::date, ${docTime},
         ${inward ? null : rows[0].godownId}::uuid, ${inward ? (h.mode === 'MAKE' ? h.toGodownId : rows[0].godownId) : null}::uuid,
         ${SCV_SRC_MODULE}, ${SCV_DOC_TYPE}, ${h.scvId}::uuid, ${h.accYear}::bpchar,
         ${lines}::int, ${total}::numeric, 'DRAFT', ${inward ? 'MANUAL' : 'AVG_COST'}, ${`Stock Conversion ${h.refno}`}, ${postedOn}, ${actor})

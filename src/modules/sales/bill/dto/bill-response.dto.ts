@@ -145,6 +145,13 @@ export class BillItemPayloadDto {
   })
   sbiAllowNegativeStock?: boolean | null;
   @ApiPropertyOptional({
+    description:
+      'Only on an item with Stock policy "No stock of its own", on GET: the inputs its stock is' +
+      " taken from, as /item-price's made_from (input_item_id, input_name, unit_name, qty_per_1," +
+      ' input_stock)',
+  })
+  sbiMadeFrom?: Record<string, unknown>[];
+  @ApiPropertyOptional({
     nullable: true,
     example: 'XL',
     description:

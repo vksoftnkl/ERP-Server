@@ -309,6 +309,15 @@ describe('StockAdjustmentService', () => {
 
   // ── save: what reaches the shared voucher service ─────────────────────────
   describe('save — mapping onto the shared voucher', () => {
+    it("inside a caller's transaction every read is on it, and what came with it goes on to the voucher", async () => {
+      const tx = { $queryRaw: queryRawOver(db) };
+      const internals = { tx: tx as never, newSvhId: SVH_ID, docTime: new Date(), birds: new Map([[1, 3]]) };
+      await service.save(dtoOf(), internals);
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect(tx.$queryRaw).toHaveBeenCalled();
+      expect(vouchers.save.mock.calls[0][3]).toBe(internals);
+    });
+
     it('saves a clean inward adjustment line as a magnitude with its direction', async () => {
       await service.save(
         dtoOf({}, [line({ costRate: 12.5, costRateWot: 10, taxPerc: 18, batchNo: 'B1' })]),

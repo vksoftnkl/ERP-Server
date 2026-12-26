@@ -214,6 +214,8 @@ describe('StockVoucherService', () => {
       // the numbering helper's advisory lock / MAX(slno) + 1 read as before.
       $queryRaw: jest.fn((strings: TemplateStringsArray) => {
         const sql = Array.isArray(strings) ? strings.join('?') : '';
+        // Meat shop step 5: no item here has "No stock of its own".
+        if (sql.includes("item_stock_policy = 'NO_STOCK'")) return Promise.resolve([]);
         if (sql.includes('FOR UPDATE')) {
           return Promise.resolve([
             {
@@ -3179,6 +3181,49 @@ describe('StockVoucherService', () => {
         // svi_diff_qty (GENERATED) = 118 − 120 = −2 = 158 − 160: shelf − Physical.
       });
 
+      describe('meat shop step 6 — what only the server hands in', () => {
+        const at = new Date('2026-06-30T08:12:00Z');
+        /** Every raw read as flat SQL with its values. */
+        const reads = () => client.$queryRaw.mock.calls.map(([s, ...v]) => Prisma.sql(s as TemplateStringsArray, ...(v as never[])));
+
+        it('without it: the stock now, no shift, no birds — any other sheet is written as before', async () => {
+          stubBnd([]);
+          await service.save(PHYSICAL_RULES, shelfLine(158));
+          expect(client.stockVoucher.create.mock.calls[0][0].data).not.toHaveProperty('svhCountShift');
+          expect(client.stockVoucher.create.mock.calls[0][0].data).not.toHaveProperty('svhId');
+          expect(createdLine()).not.toHaveProperty('sviCount');
+          expect(reads().some((q) => q.sql.includes('sml_doc_datetime') || q.values.some((v) => v instanceof Date))).toBe(false);
+        });
+
+        it('docTime: the book and the billed-not-delivered of that moment; its own id, shift and birds', async () => {
+          stubBnd([]);
+          await service.save(PHYSICAL_RULES, shelfLine(158), undefined, { newSvhId: SVH_ID, docTime: at, countShift: 2, birds: new Map([[1, 76]]) });
+          expect(client.stockVoucher.create.mock.calls[0][0].data).toMatchObject({ svhId: SVH_ID, svhDocDatetime: at, svhCountShift: 2 });
+          expect(createdLine().sviCount).toBe(76);
+          const book = reads().find((q) => q.sql.includes('JOIN stock.stock_lot slt'));
+          expect(book?.sql).toMatch(/sbl\.sbl_on_hand_qty, 0\) - COALESCE\(\([\s\S]*sml\.sml_doc_datetime > \?::timestamptz/);
+          expect(book?.values).toContain(at);
+          // an amended document counts from its first version on; both sides of the comparison say so
+          for (const q of [book, reads().find((x) => x.sql.includes('op.pending_qty, op.pending_base'))]) {
+            expect(q?.sql).toMatch(/svh_link_src_doc_type <> 'STOCK_VOUCHER'\s+AND old\.svh_status = 'CANCELLED'/);
+          }
+          const bnd = reads().find((q) => q.sql.includes('op.pending_qty, op.pending_base'));
+          expect(bnd?.values.filter((v) => v === at)).not.toHaveLength(0);
+        });
+
+        it('a caller\'s transaction is used for the save and the read back; none is opened', async () => {
+          stubBnd([]);
+          await service.save(PHYSICAL_RULES, shelfLine(158), undefined, { tx: client as unknown as Prisma.TransactionClient });
+          expect(client.$transaction).not.toHaveBeenCalled();
+          expect((service.getById as jest.Mock).mock.calls.at(-1)?.[5]).toBe(client);
+        });
+
+        it('the shift is written on a count only, whatever a caller asks', async () => {
+          await service.save(OPENING_RULES, payload(), undefined, { countShift: 1 });
+          expect(client.stockVoucher.create.mock.calls[0][0].data).not.toHaveProperty('svhCountShift');
+        });
+      });
+
       it('counted may be NEGATIVE: billed before the stock came (decision 68)', async () => {
         // book −6 (billed ahead), billed not delivered 10, the shelf holds 4.
         stubBnd([10], (sql) =>
@@ -4777,6 +4822,17 @@ describe('StockVoucherService', () => {
         service.validate(OPENING_RULES, SVH_ID, ACC_YEAR, COMPANY_ID, BRANCH_ID),
       ).resolves.toEqual([PROBLEM_ROW]);
       expect(client.$queryRaw.mock.calls[0].slice(1, 3)).toEqual([SVH_ID, ACC_YEAR]);
+    });
+
+    it.each([
+      [undefined, false],
+      [true, true],
+    ])('book at the time of the document (%s): the drift check reads the ledger for it: %s', async (atDocTime, reads) => {
+      client.stockVoucher.findUnique.mockResolvedValue(storedHeader());
+      client.$queryRaw.mockResolvedValue([]);
+      await service.validate(OPENING_RULES, SVH_ID, ACC_YEAR, COMPANY_ID, BRANCH_ID, undefined, atDocTime);
+      const [s, ...v] = client.$queryRaw.mock.calls[0];
+      expect(Prisma.sql(s as TemplateStringsArray, ...(v as never[])).sql.includes('sml.sml_doc_datetime > keyed.svh_doc_datetime')).toBe(reads);
     });
 
     it('reads the header and the lines through the transaction it is handed', async () => {

@@ -216,7 +216,7 @@ describe('DeliveryChallanService', () => {
   let audit: { logDocumentRevision: jest.Mock };
   let legs: { postLegs: jest.Mock; reverseLegs: jest.Mock };
   let register: { registerIdOf: jest.Mock; write: jest.Mock; cancel: jest.Mock; retire: jest.Mock };
-  let stock: { post: jest.Mock; cancel: jest.Mock };
+  let stock: { post: jest.Mock; cancel: jest.Mock; lockGoods: jest.Mock };
   let blocks: { build: jest.Mock; gstRows: jest.Mock };
   let transportBand: { write: jest.Mock };
   let fulfilment: { recompute: jest.Mock };
@@ -327,6 +327,7 @@ describe('DeliveryChallanService', () => {
       retire: jest.fn().mockResolvedValue(1),
     };
     stock = {
+      lockGoods: jest.fn().mockResolvedValue(undefined),
       post: jest.fn().mockResolvedValue({
         costByLine: new Map([[LINE_A, 412.345]]),
         lotByLine: new Map([[LINE_A, LOT_ID]]),
@@ -1323,6 +1324,10 @@ describe('DeliveryChallanService', () => {
 
       const firstLock = tx.$queryRaw.mock.calls.findIndex((c) => (c[0] as string[]).join('?').includes('FOR UPDATE OF h'));
       expect(tx.$queryRaw.mock.invocationCallOrder[firstLock]).toBeLessThan(store.lock.mock.invocationCallOrder[0]);
+      // Step 5: old and new goods in one call before the unwind draws the voucher serial.
+      expect(stock.lockGoods).toHaveBeenCalledTimes(1);
+      expect(stock.lockGoods.mock.calls[0][3]).toBe('post');
+      expect(stock.lockGoods.mock.invocationCallOrder[0]).toBeLessThan(legs.reverseLegs.mock.invocationCallOrder[0]);
       const postedAt = store.setStatus.mock.invocationCallOrder[store.setStatus.mock.calls.findIndex((c) => c[2] === 'POSTED')];
       expect(reservations.rederiveOrderLines.mock.invocationCallOrder.every((o) => o > postedAt)).toBe(true);
       expect(reservations.rederiveOrderLines).toHaveBeenCalledTimes(2);
@@ -1387,6 +1392,11 @@ describe('DeliveryChallanService', () => {
       const lockIdx = tx.$queryRaw.mock.calls.findIndex((c) => (c[0] as string[]).join('?').includes('FOR UPDATE OF h'));
       expect(lockIdx).toBeGreaterThanOrEqual(0);
       expect(tx.$queryRaw.mock.invocationCallOrder[lockIdx]).toBeLessThan(stock.cancel.mock.invocationCallOrder[0]);
+      // Step 5: orders, then its goods in one call, then the voucher serial and the stock.
+      expect(stock.lockGoods).toHaveBeenCalledTimes(1);
+      expect(stock.lockGoods.mock.calls[0][3]).toBe('cancel');
+      expect(tx.$queryRaw.mock.invocationCallOrder[lockIdx]).toBeLessThan(stock.lockGoods.mock.invocationCallOrder[0]);
+      expect(stock.lockGoods.mock.invocationCallOrder[0]).toBeLessThan(legs.reverseLegs.mock.invocationCallOrder[0]);
       expect(saleOrders.syncOrderFulfilment).toHaveBeenCalledWith(
         tx,
         { refs: [REF], reopenRemark: 'Reopened: challan DC2627D14-00009 cancelled' },

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, HttpException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
@@ -10,9 +10,25 @@ import {
   lockStockVoucherSlno,
   nextStockVoucherSlno,
 } from '../../stocks/stock-voucher/stock-voucher-numbering.helper';
-import { lockDocumentItems } from '../../stocks/stock-voucher/stock-voucher-posting.helper';
+import {
+  effectivePolicyLateral,
+  lockDocumentItems,
+} from '../../stocks/stock-voucher/stock-voucher-posting.helper';
 import type { StockVoucherTypeRules } from '../../stocks/stock-voucher/types/stock-voucher.types';
-import { throwSalesRefused } from './sales.errors';
+import { StockErrorCode } from '../../stocks/types/stock-error-codes';
+import {
+  holdingKey,
+  OPENED_QTY_DP,
+  openNoStockLines,
+  readNoStockItems,
+  readSoldFrom,
+  recipeLines,
+  type NoStockItem,
+  type SoldFrom,
+  type SourceLine,
+  type StockRow,
+} from './no-stock-lines';
+import { throwSalesRefusals, throwSalesRefused } from './sales.errors';
 import { SALES_ERROR_CODES } from './types/posting.types';
 import { round2 } from './sales-doc.utils';
 
@@ -45,8 +61,8 @@ export interface SalesStockLine {
   godownId: string;
   lotId?: string | null;
   bucket?: string | null;
-  qty: number;
-  freeQty?: number;
+  qty: number | Prisma.Decimal;
+  freeQty?: number | Prisma.Decimal;
   weightQty?: number | null;
   toBaseFactor?: number | null;
   batchNo?: string | null;
@@ -57,9 +73,13 @@ export interface SalesStockLine {
   /** What the document charged per unit (the ledger's `sml_doc_rate`). */
   rate?: number | null;
   /** A cost the line already carries (a return quotes the bill's). 0 = engine decides. */
-  costRate?: number | null;
+  costRate?: number | Prisma.Decimal | null;
+  /** Its without-GST rate, when the caller knows it. Else worked out from `taxPerc`. */
+  costRateWot?: Prisma.Decimal | null;
   taxPerc?: number | null;
   isService?: boolean;
+  /** On a return: the bill (or challan) line the goods were sold on. */
+  sourceLine?: SourceLine | null;
 }
 
 export interface SalesStockDoc {
@@ -99,6 +119,14 @@ export interface SalesStockResult {
   cogsTotal: number;
 }
 
+/** What this transaction read about its no-stock items, before it locked their inputs. */
+interface NoStockGoods {
+  /** Item → its Made from, or null for an item with stock of its own. */
+  items: Map<string, NoStockItem | null>;
+  /** Bill / challan line → what it took from stock, or null when it sold its own. */
+  sold: Map<string, SoldFrom | null>;
+}
+
 interface UnitRow {
   iuc_id: string;
   iuc_unit_id: string;
@@ -110,6 +138,13 @@ interface UnitRow {
 
 @Injectable()
 export class SalesStockService {
+  /**
+   * The Made from rows are read ONCE per transaction, before the item locks, and the post uses
+   * the very rows whose inputs were locked: a card saved in between cannot add an item that is
+   * not in the one sorted lock call.
+   */
+  private readonly noStock = new WeakMap<object, NoStockGoods>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly stockPosting: StockPostingService,
@@ -125,28 +160,33 @@ export class SalesStockService {
   ): Promise<SalesStockResult> {
     // Filtered by the SAME rounding the line will be stored at, so a line that
     // survives here is a line the engine will find a movement on.
-    const lines = doc.lines.filter(
+    const docLines = doc.lines.filter(
       (l) =>
         !l.isService &&
         decQty(l.qty)
           .plus(decQty(l.freeQty ?? 0))
           .greaterThan(0),
     );
-    if (lines.length === 0) {
-      return {
-        svhId: null,
-        rowsPosted: 0,
-        costByLine: new Map(),
-        rateByLine: new Map(),
-        lotByLine: new Map(),
-        cogsTotal: 0,
-      };
+    if (docLines.length === 0) {
+      return NOTHING_MOVED();
     }
 
-    const units = await this.units(
+    const docUnits = await this.units(
       tx,
-      lines.map((l) => l.itemUnitId),
+      docLines.map((l) => l.itemUnitId),
     );
+    const lines = await this.open(tx, doc, docLines, docUnits);
+    if (lines.length === 0) {
+      return NOTHING_MOVED();
+    }
+    const opened = lines.filter((l) => l.opened);
+    const units =
+      opened.length === 0
+        ? docUnits
+        : await this.units(
+            tx,
+            lines.map((l) => l.itemUnitId),
+          );
     const rules = this.rules(doc);
     const svhId = await this.writeShadow(tx, doc, lines, units, rules, actor, postedOn);
 
@@ -175,17 +215,24 @@ export class SalesStockService {
       // The assertion of §9: Σ stock rows must equal Σ line qty. The engine
       // skips a zero line, and we filtered those, so any gap means a line was
       // lost — refused loudly rather than reconciled.
-      const [sum] = await tx.$queryRaw<{ qty: Prisma.Decimal | null; rows: bigint }[]>`
-        SELECT SUM(sml_qty + sml_free_qty) AS qty, COUNT(*) AS rows
+      const openedNos = opened.map((l) => l.lineNo);
+      const [sum] = await tx.$queryRaw<
+        { qty: Prisma.Decimal | null; opened_qty?: Prisma.Decimal | null; rows: bigint }[]
+      >`
+        SELECT SUM(sml_qty + sml_free_qty) AS qty, COUNT(*) AS rows,
+               SUM(sml_qty + sml_free_qty) FILTER (WHERE sml_line_no = ANY(${openedNos}::int[])) AS opened_qty
           FROM stock.stock_ledger
          WHERE sml_src_doc_id = ${svhId}::uuid AND sml_acc_year = ${doc.accYear}::bpchar
            AND sml_is_reversal = false AND sml_is_deleted = false`;
       // Both sides in Decimal, and EQUAL rather than within a tolerance: the
       // expected total is summed from the very values `writeShadow` stored, so
       // any difference is a lost line and not a rounding artefact.
+      // Opened rows are held at six places, so they are compared apart from the others.
+      const gotOpened = new Prisma.Decimal(sum?.opened_qty ?? 0);
+      const expectedOpened = totalQtyOf(opened);
       const expected = totalQtyOf(lines);
-      const got = decQty(sum?.qty);
-      if (!expected.equals(got)) {
+      const got = decQty(new Prisma.Decimal(sum?.qty ?? 0).minus(gotOpened)).plus(gotOpened);
+      if (!expected.equals(got) || !expectedOpened.equals(gotOpened)) {
         throw new Error(
           `${SALES_ERROR_CODES.STOCK_QTY_MISMATCH}: ${doc.docType} ${doc.refno} moved ${got.toString()} against ${expected.toString()} on its lines`,
         );
@@ -217,7 +264,9 @@ export class SalesStockService {
          WHERE svi.svi_voucher_id = ${svhId}::uuid AND svi.svi_acc_year = ${doc.accYear}::bpchar
          GROUP BY svi.svi_line_no, svi.svi_lot_id`;
 
+      // An opened row's line is the document line it was opened from (same lineId).
       const byLineNo = new Map(lines.map((l) => [l.lineNo, l]));
+      const openedIds = new Set(opened.map((l) => l.lineId));
       const costByLine = new Map<string, number>();
       const lotByLine = new Map<string, string | null>();
       // Σ rate × base qty and Σ base qty per line, across the line's lot rows.
@@ -229,14 +278,24 @@ export class SalesStockService {
           continue;
         }
         const cost = round2(Number(r.cost ?? 0));
-        costByLine.set(line.lineId, cost);
-        lotByLine.set(line.lineId, r.svi_lot_id);
+        // ADDED UP: one line has a row per lot it was picked from, and per input it was opened into.
+        costByLine.set(line.lineId, round2((costByLine.get(line.lineId) ?? 0) + cost));
+        // A line of a no-stock item names no lot: the lot is its input's.
+        lotByLine.set(line.lineId, line.opened ? null : r.svi_lot_id);
         total += cost;
         const w = weighted.get(line.lineId) ?? { rq: new Prisma.Decimal(0), q: new Prisma.Decimal(0) };
         weighted.set(line.lineId, {
           rq: w.rq.plus(new Prisma.Decimal(r.rate_x_qty ?? 0)),
           q: w.q.plus(new Prisma.Decimal(r.base_qty ?? 0)),
         });
+      }
+      // The cost of one base unit of a no-stock item: all its inputs' cost over ITS quantity.
+      for (const l of docLines) {
+        const w = openedIds.has(l.lineId) ? weighted.get(l.lineId) : undefined;
+        if (w) {
+          const base = baseQtyOf(l, docUnits);
+          weighted.set(l.lineId, { rq: w.rq, q: base.qty.plus(base.free) });
+        }
       }
       const rateByLine = new Map<string, Prisma.Decimal>();
       for (const [lineId, w] of weighted) {
@@ -249,6 +308,9 @@ export class SalesStockService {
       }
       return { svhId, rowsPosted, costByLine, rateByLine, lotByLine, cogsTotal: round2(total) };
     } catch (error) {
+      if (opened.length > 0 && error instanceof HttpException) {
+        await this.refuseShortInputs(tx, doc, svhId, opened, error);
+      }
       // The engine's BLOCK verdict is a 409 in stock's vocabulary; a sales
       // client switches on SALES_STOCK_NEGATIVE.
       if (error instanceof ConflictException) {
@@ -275,9 +337,22 @@ export class SalesStockService {
       SalesStockDoc,
       'docType' | 'docId' | 'accYear' | 'companyId' | 'branchId' | 'deviceId' | 'direction' | 'txnType'
     >,
-    goods: { itemIds: string[]; orderIds?: string[]; orderLineIds?: string[] },
+    goods: {
+      itemIds: string[];
+      orderIds?: string[];
+      orderLineIds?: string[];
+      /** A return's bill (or challan) lines: what they took is what comes back. */
+      sourceLines?: (SourceLine | null)[];
+    },
     verb: 'post' | 'cancel',
   ): Promise<void> {
+    // A cancel moves back what the document posted, which lockDocumentItems reads itself.
+    const inputIds =
+      verb === 'post'
+        ? inputItemsOf(
+            (await this.readNoStock(tx, doc.docType, goods.itemIds, goods.sourceLines ?? [])).goods,
+          )
+        : [];
     // No registered device: post() refuses it by its code if stock really moves.
     const deviceId = verb === 'post' ? await this.registeredDevice(tx, doc.deviceId) : null;
     if (deviceId) {
@@ -295,10 +370,203 @@ export class SalesStockService {
       docType: doc.docType,
       docId: doc.docId,
       accYear: doc.accYear,
-      itemIds: goods.itemIds.filter(isUuid),
+      itemIds: [...goods.itemIds, ...inputIds].filter(isUuid),
       orderIds: (goods.orderIds ?? []).filter(isUuid),
       orderLineIds: (goods.orderLineIds ?? []).filter(isUuid),
     });
+  }
+
+  /** What these items are made of and what these source lines took — each read once per transaction. */
+  private async readNoStock(
+    tx: Prisma.TransactionClient,
+    docType: SalesStockDocType,
+    itemIds: readonly string[],
+    sourceLines: readonly (SourceLine | null | undefined)[],
+  ): Promise<{ goods: NoStockGoods; fresh: boolean }> {
+    const goods: NoStockGoods = this.noStock.get(tx) ?? { items: new Map(), sold: new Map() };
+    this.noStock.set(tx, goods);
+    const newItems = [...new Set(itemIds.filter(isUuid))].filter((id) => !goods.items.has(id));
+    const newLines = sourceLines.filter(
+      (l): l is SourceLine => !!l && isUuid(l.id) && !goods.sold.has(l.id),
+    );
+    if (newItems.length > 0) {
+      const found = await readNoStockItems(tx, newItems);
+      newItems.forEach((id) => goods.items.set(id, found.get(id) ?? null));
+    }
+    if (newLines.length > 0) {
+      const found = await readSoldFrom(tx, docType === 'DC_RETURN' ? 'CHALLAN' : 'BILL', newLines);
+      newLines.forEach((l) => goods.sold.set(l.id, found.get(l.id) ?? null));
+    }
+    return { goods, fresh: newItems.length + newLines.length > 0 };
+  }
+
+  /** The document's lines as the engine posts them: each no-stock line opened into its inputs. */
+  private async open(
+    tx: Prisma.TransactionClient,
+    doc: SalesStockDoc,
+    lines: SalesStockLine[],
+    units: Map<string, UnitRow>,
+  ): Promise<StockRow[]> {
+    const itemIds = lines.map((l) => l.itemId);
+    const sourceLines = lines.map((l) => l.sourceLine ?? null);
+    const { goods, fresh } = await this.readNoStock(tx, doc.docType, itemIds, sourceLines);
+    const noStock = live(itemIds, goods.items);
+    const soldFrom = live(
+      sourceLines.flatMap((l) => (l ? [l.id] : [])),
+      goods.sold,
+    );
+    if (noStock.size === 0 && soldFrom.size === 0) {
+      return lines;
+    }
+    if (fresh) {
+      // A document that did not lock its goods first (a challan's own post): the same one call.
+      await this.lockGoods(tx, doc, { itemIds, sourceLines }, 'post');
+    }
+    const choices = [...noStock.values()].flatMap((i) =>
+      recipeLines(i)
+        .filter((c) => c.length > 1)
+        .flat(),
+    );
+    return openNoStockLines({
+      lines,
+      baseOf: (l) => baseQtyOf(l, units),
+      noStock,
+      soldFrom,
+      onHand:
+        choices.length > 0 && doc.direction === 'OUT'
+          ? await this.onHand(
+              tx,
+              doc,
+              choices.map((c) => c.itemId),
+            )
+          : new Map(),
+      inward: doc.direction === 'IN',
+      refuse: (item) =>
+        throwSalesRefused(
+          `${item.itemName} has no stock of its own and no Made from row to take it from`,
+          SALES_ERROR_CODES.NO_STOCK_NO_RECIPE,
+          'items',
+          { params: { item: item.itemName } },
+        ),
+    });
+  }
+
+  /** Stock on hand of these items at the branch, by godown and bucket. Read under the item locks. */
+  private async onHand(
+    tx: Prisma.TransactionClient,
+    doc: SalesStockDoc,
+    itemIds: string[],
+  ): Promise<Map<string, Prisma.Decimal>> {
+    const rows = await tx.$queryRaw<
+      { item_id: string; godown_id: string; bucket: string; qty: Prisma.Decimal }[]
+    >`
+      SELECT sbl_item_id AS item_id, sbl_godown_id AS godown_id, sbl_bucket AS bucket,
+             SUM(sbl_on_hand_qty) AS qty
+        FROM stock.stock_balance
+       WHERE sbl_company_id = ${doc.companyId}::uuid AND sbl_branch_id = ${doc.branchId}::uuid
+         AND sbl_item_id = ANY(${[...new Set(itemIds)]}::uuid[]) AND sbl_is_deleted = false
+       GROUP BY sbl_item_id, sbl_godown_id, sbl_bucket`;
+    return new Map(
+      rows.map((r) => [holdingKey(r.item_id, r.godown_id, r.bucket), new Prisma.Decimal(r.qty)]),
+    );
+  }
+
+  /**
+   * The engine refused, and it is an input that is short: the cashier sold BONELESS, so the words
+   * name CLEANED MEAT and say how much of it this document needs. Returns when it is not that.
+   */
+  private async refuseShortInputs(
+    tx: Prisma.TransactionClient,
+    doc: SalesStockDoc,
+    svhId: string,
+    opened: StockRow[],
+    error: HttpException,
+  ): Promise<void> {
+    const body = error.getResponse() as { errors?: { code?: string; field?: string }[] };
+    const errors = Array.isArray(body?.errors) ? body.errors : [];
+    const negative = errors.some((e) => e.code === StockErrorCode.NEGATIVE_BLOCKED);
+    // A tracked input with no lot left is refused before anything moved, line by line.
+    const unpicked = new Set(
+      errors.filter((e) => e.code === StockErrorCode.PICK_NO_STOCK).map((e) => e.field),
+    );
+    const rows = negative ? opened : opened.filter((l) => unpicked.has(`lines.${l.lineNo}`));
+    if (rows.length === 0) {
+      return;
+    }
+    const short = await tx.$queryRaw<
+      {
+        item_id: string;
+        input: string;
+        godown: string | null;
+        unit: string | null;
+        decimals: number | null;
+        need: Prisma.Decimal;
+        on_hand: Prisma.Decimal | null;
+      }[]
+    >`
+      WITH need AS (
+        SELECT svi.svi_item_id, svi.svi_godown_id, svi.svi_bucket, svh.svh_doc_date,
+               SUM(svi.svi_base_qty + svi.svi_free_base_qty) AS qty
+          FROM stock.stock_voucher svh
+          JOIN stock.stock_voucher_item svi
+            ON svi.svi_voucher_id = svh.svh_id AND svi.svi_acc_year = svh.svh_acc_year
+           AND svi.svi_is_deleted = false
+         WHERE svh.svh_id = ${svhId}::uuid AND svh.svh_acc_year = ${doc.accYear}::bpchar
+           AND svi.svi_item_id = ANY(${[...new Set(rows.map((l) => l.itemId))]}::uuid[])
+         GROUP BY 1, 2, 3, 4
+      )
+      SELECT n.svi_item_id AS item_id, itm.item_name_en AS input, gdl.gdl_name AS godown,
+             u.unit_name AS unit, u.unit_decimal_count AS decimals, n.qty AS need,
+             -- The refused post has already taken its quantity off the balance.
+             COALESCE(b.qty, 0) + CASE WHEN ${negative}::boolean THEN n.qty ELSE 0 END AS on_hand
+        FROM need n
+        JOIN inventory.item_master itm ON itm.item_id = n.svi_item_id
+        -- LEFT: a name or a balance row that is missing must not hide the refusal.
+        LEFT JOIN inventory.item_unit_master u ON u.unit_id = itm.item_base_unit_id
+        LEFT JOIN inventory.godown_locations gdl ON gdl.gdl_id = n.svi_godown_id
+        LEFT JOIN LATERAL (
+          SELECT SUM(sbl_on_hand_qty) AS qty FROM stock.stock_balance
+           WHERE sbl_company_id = ${doc.companyId}::uuid AND sbl_branch_id = ${doc.branchId}::uuid
+             AND sbl_godown_id = n.svi_godown_id AND sbl_item_id = n.svi_item_id
+             AND sbl_bucket = n.svi_bucket AND sbl_is_deleted = false
+        ) b ON true
+        ${effectivePolicyLateral({
+          companyId: Prisma.sql`${doc.companyId}::uuid`,
+          branchId: Prisma.sql`${doc.branchId}::uuid`,
+          itemId: Prisma.raw('n.svi_item_id'),
+          itemGroupId: Prisma.raw('itm.item_group_id'),
+          onDate: Prisma.raw('n.svh_doc_date'),
+        })}
+       WHERE ${negative}::boolean = false
+          OR (b.qty < 0 AND COALESCE(stp.stp_allow_negative, 'ALLOW') = 'BLOCK')
+       ORDER BY itm.item_name_en`;
+    if (short.length === 0) {
+      return;
+    }
+    const word = doc.docType === 'DELIVERY_CHALLAN' ? 'challan' : 'bill';
+    const details = short.map((s) => {
+      const text = (q: Prisma.Decimal | null) => {
+        const d = new Prisma.Decimal(q ?? 0);
+        return `${d.toFixed(Math.max(s.decimals ?? 0, d.decimalPlaces()))} ${s.unit ?? ''}`.trim();
+      };
+      const params = {
+        input: s.input,
+        godown: s.godown ?? '',
+        onHand: text(s.on_hand),
+        need: text(s.need),
+        doc: word,
+      };
+      return {
+        field: 'items',
+        code: SALES_ERROR_CODES.STOCK_NEGATIVE,
+        message: `${params.input} in ${params.godown} has ${params.onHand}; this ${word} needs ${params.need} of it`,
+        params,
+        rule: opened.some((l) => l.itemId === s.item_id && l.opened?.hamper)
+          ? 'made_from_hamper'
+          : 'made_from',
+      };
+    });
+    throwSalesRefusals(details.map((d) => d.message).join('; '), details);
   }
 
   /** Reverse the movement the shadow made. A shadow that never posted is a no-op. */
@@ -432,7 +700,7 @@ export class SalesStockService {
   private async writeShadow(
     tx: Prisma.TransactionClient,
     doc: SalesStockDoc,
-    lines: SalesStockLine[],
+    lines: StockRow[],
     units: Map<string, UnitRow>,
     rules: StockVoucherTypeRules,
     actor: string,
@@ -477,10 +745,9 @@ export class SalesStockService {
 
     const values = lines.map((l) => {
       const u = units.get(l.itemUnitId)!;
-      const factor =
-        l.toBaseFactor && l.toBaseFactor > 0 ? l.toBaseFactor : Number(u.iuc_to_base_factor) || 1;
-      const qty = decQty(l.qty);
-      const free = decQty(l.freeQty ?? 0);
+      const factor = factorOf(l, u);
+      const { qty, free } = lineQty(l);
+      const base = baseQtyOf(l, units);
       return Prisma.sql`(
         ${svhId}::uuid, ${doc.companyId}::uuid, ${doc.branchId}::uuid, ${doc.tenantId ?? null}::uuid,
         ${doc.accYear}::bpchar, ${l.lineNo}::int, 1,
@@ -488,10 +755,10 @@ export class SalesStockService {
         ${l.godownId}::uuid, ${l.lotId ?? null}::uuid, ${l.bucket ?? 'SALEABLE'},
         ${l.batchNo ?? null}, ${l.batchDate ?? null}::date, ${l.expiryDate ?? null}::date,
         ${l.mrp ?? null}::numeric, ${l.rate ?? null}::numeric, ${l.serialNo ?? null},
-        ${qty}::numeric, ${decBase(qty.times(factor))}::numeric,
-        ${free}::numeric, ${decBase(free.times(factor))}::numeric,
+        ${qty}::numeric, ${base.qty}::numeric,
+        ${free}::numeric, ${base.free}::numeric,
         ${l.weightQty ?? 0}::numeric,
-        ${l.costRate ?? 0}::numeric, ${costRateWot(l)}::numeric, ${l.taxPerc ?? 0}::numeric,
+        ${l.costRate ?? 0}::numeric, ${l.costRateWot ?? costRateWot(l)}::numeric, ${l.taxPerc ?? 0}::numeric,
         ${now}, ${actor === '00000000-0000-0000-0000-000000000000' ? null : actor}
       )`;
     });
@@ -512,6 +779,16 @@ export class SalesStockService {
 
     return svhId;
   }
+}
+
+/** The lot a posted line keeps: the engine's; its own when the line moved nothing. */
+export function lotOf(
+  stock: Pick<SalesStockResult, 'lotByLine'>,
+  lineId: string,
+  own: string | null | undefined,
+): string | null {
+  const lot = stock.lotByLine.get(lineId);
+  return lot === undefined ? (own ?? null) : lot;
 }
 
 /**
@@ -552,7 +829,10 @@ function isUuid(v: string | null | undefined): v is string {
 const QTY_SCALE = 4;
 
 /** A quantity as a Decimal at the line scale. Never through a float. */
-function decQty(v: number | string | Prisma.Decimal | null | undefined): Prisma.Decimal {
+function decQty(
+  v: number | string | Prisma.Decimal | null | undefined,
+  dp: number = QTY_SCALE,
+): Prisma.Decimal {
   if (v === null || v === undefined || v === '') {
     return new Prisma.Decimal(0);
   }
@@ -563,7 +843,7 @@ function decQty(v: number | string | Prisma.Decimal | null | undefined): Prisma.
     return new Prisma.Decimal(0);
   }
   return d.isFinite()
-    ? d.toDecimalPlaces(QTY_SCALE, Prisma.Decimal.ROUND_HALF_UP)
+    ? d.toDecimalPlaces(dp, Prisma.Decimal.ROUND_HALF_UP)
     : new Prisma.Decimal(0);
 }
 
@@ -582,14 +862,66 @@ function decBase(v: Prisma.Decimal): Prisma.Decimal {
     : new Prisma.Decimal(0);
 }
 
+/** A line's quantities at the scale they are stored: four places, six on an opened row. */
+function lineQty(l: StockRow): { qty: Prisma.Decimal; free: Prisma.Decimal } {
+  const dp = l.opened ? OPENED_QTY_DP : QTY_SCALE;
+  return { qty: decQty(l.qty, dp), free: decQty(l.freeQty ?? 0, dp) };
+}
+
+function factorOf(l: SalesStockLine, u: UnitRow): number {
+  return l.toBaseFactor && l.toBaseFactor > 0 ? l.toBaseFactor : Number(u.iuc_to_base_factor) || 1;
+}
+
+/** The same quantities in base units, as `writeShadow` stores them. */
+function baseQtyOf(
+  l: StockRow,
+  units: Map<string, UnitRow>,
+): { qty: Prisma.Decimal; free: Prisma.Decimal } {
+  const factor = factorOf(l, units.get(l.itemUnitId)!);
+  const { qty, free } = lineQty(l);
+  return { qty: decBase(qty.times(factor)), free: decBase(free.times(factor)) };
+}
+
+/** Everything the no-stock items may take, every "or" choice included, and what sold lines took. */
+function inputItemsOf(goods: NoStockGoods): string[] {
+  return [
+    ...[...goods.items.values()].flatMap((i) => i?.inputs.map((x) => x.itemId) ?? []),
+    ...[...goods.sold.values()].flatMap((f) => f?.rows.map((x) => x.itemId) ?? []),
+  ];
+}
+
+/** The entries of `ids` that have a value. */
+function live<T>(ids: readonly string[], from: ReadonlyMap<string, T | null>): Map<string, T> {
+  const out = new Map<string, T>();
+  for (const id of ids) {
+    const v = from.get(id);
+    if (v) {
+      out.set(id, v);
+    }
+  }
+  return out;
+}
+
+const NOTHING_MOVED = (): SalesStockResult => ({
+  svhId: null,
+  rowsPosted: 0,
+  costByLine: new Map(),
+  rateByLine: new Map(),
+  lotByLine: new Map(),
+  cogsTotal: 0,
+});
+
 /**
  * What the document moves, summed in Decimal — rule 1 of §3a. Adding the lines
  * in float64 and rounding at the end is how a twenty-line document ends up a
  * paise-equivalent short of the ledger it just wrote.
  */
-function totalQtyOf(lines: readonly SalesStockLine[]): Prisma.Decimal {
+function totalQtyOf(lines: readonly StockRow[]): Prisma.Decimal {
   return lines.reduce(
-    (total, l) => total.plus(decQty(l.qty)).plus(decQty(l.freeQty ?? 0)),
+    (total, l) => {
+      const { qty, free } = lineQty(l);
+      return total.plus(qty).plus(free);
+    },
     new Prisma.Decimal(0),
   );
 }

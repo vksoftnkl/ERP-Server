@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { MobileBankModule } from './bank/mobile-bank.module';
 import { MobileBillModule } from './bill/mobile-bill.module';
 import { MobileCleaningModule } from './cleaning/mobile-cleaning.module';
+import { MobileMeatCountModule } from './meat-count/mobile-meat-count.module';
 import { MobileCustomerModule } from './customer/mobile-customer.module';
 import { MobileItemModule } from './item/mobile-item.module';
 import { MobileMeModule } from './me/mobile-me.module';
@@ -29,6 +30,7 @@ import { MobileVisitModule } from './visit/mobile-visit.module';
     MobileMeModule,
     MobileBankModule,
     MobileCleaningModule,
+    MobileMeatCountModule,
   ],
 })
 export class MobileModulesModule {}

@@ -45,6 +45,7 @@ import { StockPostingService } from '../posting/stock-posting.service';
 import { StockVoucherSource } from '../posting/stock-voucher.source';
 import { StockErrorCode } from '../types/stock-error-codes';
 import { DELIVERY_ERROR_CODES } from '../../sales/delivery/core/delivery.constants';
+import { bookAtSql } from './count-at-time';
 import {
   countedFromShelf,
   readHoldingUndelivered,
@@ -85,6 +86,7 @@ import {
   type StockVoucherTypeRules,
   type StockVarianceRow,
   type StockPostHooks,
+  type StockSaveInternals,
 } from './types/stock-voucher.types';
 const STOCK_VOUCHER_TABLE_NAME = 'stock_voucher';
 /**
@@ -319,6 +321,7 @@ interface HeaderRow {
   created_by_name: string | null;
   svh_modified_on: Date | null;
   svh_rate_source: string | null;
+  svh_count_shift: number | null;
   svh_remarks: string | null;
   svh_is_deleted: boolean;
   // Notes 153 — read on every type, mapped on a transfer only.
@@ -377,6 +380,7 @@ interface LineRow {
   svi_diff_qty: Prisma.Decimal | null;
   svi_shelf_qty: Prisma.Decimal | null;
   svi_undelivered_qty: Prisma.Decimal | null;
+  svi_count: number | null;
   svi_cost_rate: Prisma.Decimal;
   svi_cost_rate_wot: Prisma.Decimal;
   svi_landed_rate: Prisma.Decimal;
@@ -457,6 +461,8 @@ export class StockVoucherService {
     dto: SaveStockVoucherDto,
     /** Notes 151 #5 — run inside the save-and-post transaction, as post() runs them. */
     hooks?: StockPostHooks,
+    /** Meat shop step 6 — from inside the server only, never from a body. */
+    internals: StockSaveInternals = {},
   ): Promise<StockVoucherSaveResult> {
     const { header } = dto;
     const actor = this.actorOf(header.userId);
@@ -484,7 +490,7 @@ export class StockVoucherService {
     // CREATED row stamped LATER — and a day-end query ordering by time then
     // called every posted opening a draft. Both rows take this one.
     const postedOn = new Date();
-    const { svhId, rowsPosted, bookChanges, undeliveredChanges } = await this.prisma.$transaction(async (tx) => {
+    const work = async (tx: Prisma.TransactionClient) => {
       // Notes 143 #1 — THE ROW LOCK FIRST, and the DRAFT check under it. Read
       // without a lock, a save could pass its check, wait on a /post that held
       // the row, and then rewrite the lines and totals of a document that had
@@ -550,8 +556,8 @@ export class StockVoucherService {
         : null;
       const saved: SaveStockVoucherDto = batches ? { ...dto, lines: batches.lines } : dto;
       const { svhId: id, bookChanges, undeliveredChanges } = header.svhId
-        ? await this.updateDraft(tx, rules, saved, actor, postedOn)
-        : await this.createDraft(tx, rules, saved, actor, postedOn);
+        ? await this.updateDraft(tx, rules, saved, actor, postedOn, internals)
+        : await this.createDraft(tx, rules, saved, actor, postedOn, internals);
       // Addendum 2 E2 — each auto-numbered line's size / colour / model, once
       // its line has an id.
       if (batches) {
@@ -587,7 +593,7 @@ export class StockVoucherService {
       // Notes 151 #5 — the type's own rules, under the locks and over the
       // rows this save just wrote; the same hook post() runs.
       await hooks?.beforePost?.(tx, id);
-      await this.assertPostable(rules, id, header.accYear, header.companyId, header.branchId, tx);
+      await this.assertPostable(rules, id, header.accYear, header.companyId, header.branchId, tx, internals.docTime !== undefined);
       const posted = await this.stockPosting.post(
         tx,
         new StockVoucherSource({
@@ -622,14 +628,19 @@ export class StockVoucherService {
       // After the post, so the revision records the document this request left
       // behind — posted, with the engine's totals.
       await this.logRevision(tx, rules, id, header, before, actor, true);
-      return { svhId: id, rowsPosted: posted.rowsPosted, bookChanges, undeliveredChanges };
-    });
+      return { svhId: id, rowsPosted: posted.rowsPosted as number | null, bookChanges, undeliveredChanges };
+    };
+    const { svhId, rowsPosted, bookChanges, undeliveredChanges } = internals.tx
+      ? await work(internals.tx)
+      : await this.prisma.$transaction(work);
     const document = await this.getById(
       rules,
       svhId,
       header.accYear,
       header.companyId,
       header.branchId,
+      // not committed yet: only the caller's transaction can read it
+      internals.tx,
     );
     // Notes 150 #4 — each line says whether THIS save re-based its book figure,
     // so the screen's "stock moved since these lines were drawn" warning rests
@@ -1511,6 +1522,7 @@ export class StockVoucherService {
     actor: string,
     /** The request's one instant — see save(). */
     now: Date,
+    internals: StockSaveInternals,
   ): Promise<{
     svhId: string;
     bookChanges: StockBookChange[];
@@ -1533,6 +1545,7 @@ export class StockVoucherService {
     );
     const created = await tx.stockVoucher.create({
       data: {
+        ...(internals.newSvhId ? { svhId: internals.newSvhId } : {}),
         // svh_line_count / svh_total_qty / svh_total_value / svh_total_value_wot
         // are absent HERE but no longer absent from the document: they are
         // written from the payload by writeHeaderTotals, AFTER the lines. See
@@ -1556,7 +1569,8 @@ export class StockVoucherService {
         svhReasonId: header.reasonId ?? null,
         svhRateSource: this.resolveRateSource(rules, header),
         svhRemarks: header.remarks ?? null,
-        ...this.docDatetimeData(header),
+        ...this.docDatetimeData(header, internals.docTime),
+        ...this.countShiftData(rules, internals),
         ...this.linkSourceData(header),
         ...this.freezeData(header),
         ...this.loadingData(rules, header),
@@ -1579,7 +1593,7 @@ export class StockVoucherService {
       },
       select: { svhId: true, svhAccYear: true, svhRefno: true },
     });
-    const written = await this.replaceLines(tx, rules, dto, created.svhId, actor, header.createdBy, now);
+    const written = await this.replaceLines(tx, rules, dto, created.svhId, actor, header.createdBy, now, internals);
     await this.writeHeaderTotals(tx, rules, created.svhId, header, written);
     // The audit row is save()'s: one revision holding the whole document.
     // The first row of the voucher's trail. fromStatus NULL says the document
@@ -1846,6 +1860,7 @@ export class StockVoucherService {
     actor: string,
     /** The request's one instant — see save(). */
     now: Date,
+    internals: StockSaveInternals,
   ): Promise<{
     svhId: string;
     bookChanges: StockBookChange[];
@@ -1874,7 +1889,8 @@ export class StockVoucherService {
         svhReasonId: header.reasonId ?? null,
         svhRateSource: this.resolveRateSource(rules, header),
         svhRemarks: header.remarks ?? null,
-        ...this.docDatetimeData(header),
+        ...this.docDatetimeData(header, internals.docTime),
+        ...this.countShiftData(rules, internals),
         ...this.linkSourceData(header),
         ...this.freezeData(header),
         ...this.loadingData(rules, header),
@@ -1886,7 +1902,7 @@ export class StockVoucherService {
         svhModifiedBy: this.actorFor(header.modifiedBy, actor),
       },
     });
-    const written = await this.replaceLines(tx, rules, dto, svhId, actor, header.modifiedBy, now);
+    const written = await this.replaceLines(tx, rules, dto, svhId, actor, header.modifiedBy, now, internals);
     await this.writeHeaderTotals(tx, rules, svhId, header, written);
     // The audit row is save()'s: one revision holding the whole document.
     return {
@@ -1929,6 +1945,7 @@ export class StockVoucherService {
     author: string | null | undefined,
     /** The request's one instant — see save(). Stamps svi_modified_on on an updated line. */
     now: Date,
+    internals: StockSaveInternals,
   ): Promise<WrittenLines> {
     const { header, lines } = dto;
     const stored = header.svhId
@@ -1949,7 +1966,7 @@ export class StockVoucherService {
     }
     const isCount = rules.quantityMode === 'COUNT';
     const zeroCost = isCount || rules.zeroesLineCost === true;
-    const holdings = isCount ? await this.loadCountHoldings(tx, header, lines) : null;
+    const holdings = isCount ? await this.loadCountHoldings(tx, header, lines, internals.docTime) : null;
     // Delivery tracking (addendum §5.3): Billed not delivered of every counted
     // holding, RE-READ at every save in this transaction (svi_undelivered_qty
     // is its snapshot, as svi_book_qty is the book's).
@@ -1959,6 +1976,7 @@ export class StockVoucherService {
           branchId: header.branchId,
           godownIds: lines.map((line) => line.godownId),
           itemIds: lines.map((line) => line.itemId),
+          at: internals.docTime,
         })
       : null;
     const data = lines.map((line) => {
@@ -2073,6 +2091,7 @@ export class StockVoucherService {
         // COUNT only (the columns' defaults elsewhere): the typed shelf and the
         // BND snapshot it was reduced by.
         ...(isCount ? { sviShelfQty: shelf, sviUndeliveredQty: bnd as Prisma.Decimal } : {}),
+        ...(internals.birds?.has(line.lineNo) ? { sviCount: internals.birds.get(line.lineNo) ?? null } : {}),
         // §3.3 — 0 on a count, in both directions and on purpose. The overage
         // is valued from svh_rate_source inside fn_svh_post; the shortage is
         // left at 0 so the BEFORE trigger fn_sml_cost_default can stamp it from
@@ -2297,6 +2316,8 @@ export class StockVoucherService {
     tx: Prisma.TransactionClient,
     header: SaveStockVoucherDto['header'],
     lines: readonly SaveStockVoucherItemDto[],
+    /** A count kept offline: the book at the moment it was taken (bookAtSql), not now. */
+    at?: Date,
   ): Promise<Map<string, CountHolding>> {
     const lotIds = [...new Set(lines.map((line) => line.lotId).filter((id): id is string => !!id))];
     const rows = lotIds.length
@@ -2306,7 +2327,7 @@ export class StockVoucherService {
                  sbl.sbl_godown_id,
                  sbl.sbl_bucket,
                  sbl.sbl_base_uom_id,
-                 sbl.sbl_on_hand_qty,
+                 ${at ? bookAtSql('sbl', Prisma.sql`${at}`) : Prisma.sql`sbl.sbl_on_hand_qty`} AS sbl_on_hand_qty,
                  sbl.sbl_avg_cost_rate,
                  sbl.sbl_avg_cost_rate_wot,
                  sbl.sbl_batch_no,
@@ -2537,6 +2558,7 @@ export class StockVoucherService {
              svh.svh_freeze_stock,
              svh.svh_freeze_from,
              svh.svh_freeze_to,
+             svh.svh_count_shift,
              svh.svh_sync_date,
              svh.svh_status,
              svh.svh_line_count,
@@ -2676,6 +2698,7 @@ export class StockVoucherService {
              svi.svi_diff_qty,
              svi.svi_shelf_qty,
              svi.svi_undelivered_qty,
+             svi.svi_count,
              svi.svi_cost_rate,
              svi.svi_cost_rate_wot,
              svi.svi_landed_rate,
@@ -2775,6 +2798,8 @@ export class StockVoucherService {
     branchId: string,
     /** See loadHeaderOrThrow — the save-and-post path validates its own uncommitted draft. */
     tx?: Prisma.TransactionClient,
+    /** The count's book is the stock at svh_doc_datetime (StockSaveInternals.docTime): the drift check reads the same figure. */
+    bookAtDocTime = false,
   ): Promise<StockVoucherLineProblem[]> {
     // Presence check first: Q3 on a voucher that does not exist returns zero
     // rows, which reads identically to "no problems".
@@ -2927,7 +2952,7 @@ export class StockVoucherService {
       -- this should never fire; it is what tells you the freeze is not working.
       bal AS (
         SELECT keyed.svi_id,
-               sbl.sbl_on_hand_qty
+               ${bookAtDocTime ? bookAtSql('sbl', Prisma.raw('keyed.svh_doc_datetime')) : Prisma.sql`sbl.sbl_on_hand_qty`} AS sbl_on_hand_qty
           FROM keyed
           LEFT JOIN stock.stock_balance sbl
                  ON sbl.sbl_company_id = keyed.svh_company_id
@@ -3149,8 +3174,9 @@ export class StockVoucherService {
     companyId: string,
     branchId: string,
     tx?: Prisma.TransactionClient,
+    bookAtDocTime = false,
   ): Promise<void> {
-    const problems = (await this.validate(rules, svhId, accYear, companyId, branchId, tx)).filter(
+    const problems = (await this.validate(rules, svhId, accYear, companyId, branchId, tx, bookAtDocTime)).filter(
       (row) => row.problem !== null,
     );
     if (problems.length) {
@@ -4633,6 +4659,7 @@ export class StockVoucherService {
       freezeStock: row.svh_freeze_stock,
       freezeFrom: row.svh_freeze_from?.toISOString() ?? null,
       freezeTo: row.svh_freeze_to?.toISOString() ?? null,
+      ...(rules.quantityMode === 'COUNT' ? { countShift: row.svh_count_shift ?? null } : {}),
       syncDate: row.svh_sync_date?.toISOString() ?? null,
       status: row.svh_status as StockVoucherStatus,
       lineCount: row.svh_line_count,
@@ -4732,6 +4759,7 @@ export class StockVoucherService {
                   ),
           }
         : {}),
+      ...(rules.quantityMode === 'COUNT' || rules.voucherType === 'DAMAGE' ? { count: row.svi_count ?? null } : {}),
       costRate: toNumber(row.svi_cost_rate),
       costRateWot: toNumber(row.svi_cost_rate_wot),
       landedRate: toNumber(row.svi_landed_rate),
@@ -4813,10 +4841,17 @@ export class StockVoucherService {
    * must send the moment each was keyed — otherwise they all land at the same
    * instant and the order they were raised in is gone.
    */
-  private docDatetimeData(header: { docDatetime?: string | null }): {
+  private docDatetimeData(header: { docDatetime?: string | null }, docTime?: Date): {
     svhDocDatetime?: Date;
   } {
+    if (docTime) {
+      return { svhDocDatetime: docTime };
+    }
     return header.docDatetime ? { svhDocDatetime: new Date(header.docDatetime) } : {};
+  }
+  /** svh_count_shift, which the database does not tie to PHYSICAL: written on a COUNT only, whatever a caller asks. */
+  private countShiftData(rules: StockVoucherTypeRules, internals: StockSaveInternals): { svhCountShift?: number | null } {
+    return rules.quantityMode === 'COUNT' && internals.countShift !== undefined ? { svhCountShift: internals.countShift } : {};
   }
   /** The (module, docType, docId, year) source triple — all four or none. */
   private linkSourceData(header: {

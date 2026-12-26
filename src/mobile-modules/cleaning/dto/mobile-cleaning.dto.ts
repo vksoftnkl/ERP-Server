@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsBoolean, IsNotEmpty, IsOptional, Matches } from 'class-validator';
-import { NullableNumber, OptionalUuid, RequiredInteger, RequiredNumber, RequiredUuid, TrimmedString } from 'src/common/dto/dtoDecorators';
+import { NullableDateString, NullableNumber, OptionalUuid, RequiredInteger, RequiredNumber, RequiredUuid, TrimmedString } from 'src/common/dto/dtoDecorators';
 import { MOBILE_DEVICE_UID_MAX_LENGTH } from '../../item/dto/mobile-item.dto';
 
 /** GET /mobile/cleaning/open */
@@ -41,6 +41,14 @@ export class MobileCleaningSaveDto {
   @TrimmedString(10)
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'docDate must be YYYY-MM-DD' })
   docDate!: string;
+
+  @ApiPropertyOptional({ format: 'date-time', nullable: true, description: "When Save was pressed, on the phone's clock. With sentAt it gives the cleaning its own time; without both, the time it arrives." })
+  @NullableDateString()
+  entryAt?: string | null;
+
+  @ApiPropertyOptional({ format: 'date-time', nullable: true, description: "Now on the phone's clock, set at every send, a resend too." })
+  @NullableDateString()
+  sentAt?: string | null;
 
   @ApiProperty({ format: 'uuid', description: 'The meat made.' })
   @RequiredUuid()

@@ -128,6 +128,10 @@ model StockVoucherItem {
   sviShelfQty          Decimal?  @db.Decimal(18, 6)                  @map("svi_shelf_qty")
   /// The billed-not-delivered of the holding, re-read at every save.
   sviUndeliveredQty    Decimal   @default(0) @db.Decimal(18, 6)      @map("svi_undelivered_qty")
+  /// Birds of an item with "Count with weight" (20261226130000): counted on a
+  /// PHYSICAL line, dead on a DAMAGE line. NULL = not a counted item, or only
+  /// weighed. Not the kg: that stays in sviCountedQty / sviQty. ck_svi_count: >= 0.
+  sviCount             Int?                                          @map("svi_count")
 
   // ── Value ───────────────────────────────────────────────────────────────
   sviCostRate          Decimal   @default(0) @db.Decimal(18, 6)      @map("svi_cost_rate")

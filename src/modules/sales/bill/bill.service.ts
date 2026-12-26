@@ -130,6 +130,7 @@ import {
 } from './bill-rate-discount-lock';
 import { APPLY_QTY_PRICES_SETTING_KEY } from '../../Inventory/items-qty-price-master/qty-slab.rules';
 import type { QtyPriceSettingReader } from '../../Inventory/items-price-master/sale-line-price';
+import { readNoStockShown, type NoStockShown } from '../posting/no-stock-shown';
 import { loadSetOffCredits, splitSetOffs } from '../../../common/posting/bill-adjustment.helper';
 import { decodeTempCredit, encodeTempCreditTenders, toTempCreditDto } from './bill-temp-credit';
 import {
@@ -496,6 +497,7 @@ type SaleBillItemWithNames = SaleBillItem & {
     itemCategoryId: string | null;
     itemIsService: boolean;
     itemAllowNegStock: boolean;
+    itemStockPolicy?: string;
   } | null;
   itemUnitConversion?: { unit: { unit_name: string; unit_decimal_count: number } } | null;
 };
@@ -509,6 +511,8 @@ type LineGodown = { gdlName: string; gdlNegativeStock: boolean };
 type BillLineContext = {
   godownById: Map<string, LineGodown>;
   companyAllowsNegStock: boolean | null;
+  /** godown id → what its no-stock items can give there (meat shop step 5). */
+  noStockByGodown?: Map<string, Map<string, NoStockShown>>;
 };
 const EMPTY_LINE_CONTEXT: BillLineContext = {
   godownById: new Map(),
@@ -635,6 +639,7 @@ export class BillService {
                 // sbiAllowNegativeStock; see toItemPayload.
                 itemIsService: true,
                 itemAllowNegStock: true,
+                itemStockPolicy: true,
               },
             },
             itemUnitConversion: {
@@ -667,9 +672,10 @@ export class BillService {
     // sbi_godown_id has no FK to inventory.godown_locations either, so the
     // godown name cannot ride along on the `include` the way sbiItemName does —
     // it is resolved in one batched lookup over the bill's distinct godowns.
-    const [godownById, companyAllowsNegStock] = await Promise.all([
+    const [godownById, companyAllowsNegStock, noStockByGodown] = await Promise.all([
       this.resolveGodowns(record.items),
       this.resolveCompanyNegStock(record.sbCompanyId),
+      this.resolveNoStock(record),
     ]);
     // notes (48): a cheque row echoes its drawer / branch / IFSC / MICR from
     // the register row once posted, from the draft's scratch before that.
@@ -680,7 +686,7 @@ export class BillService {
     );
     const payload = this.toPayload(
       { ...record, charges, tenders },
-      { godownById, companyAllowsNegStock },
+      { godownById, companyAllowsNegStock, noStockByGodown },
       chequeById,
     );
     return this.billRead.decorate(record, payload);
@@ -2608,6 +2614,33 @@ export class BillService {
     );
   }
 
+  /** The bill's items with no stock of their own, at each godown they are sold from. */
+  private async resolveNoStock(
+    record: SaleBill & { items?: SaleBillItemWithNames[] },
+  ): Promise<Map<string, Map<string, NoStockShown>>> {
+    const byGodown = new Map<string, string[]>();
+    for (const i of record.items ?? []) {
+      if (i.item?.itemStockPolicy === 'NO_STOCK') {
+        byGodown.set(i.sbiGodownId, [...(byGodown.get(i.sbiGodownId) ?? []), i.sbiItemId]);
+      }
+    }
+    const shown = await Promise.all(
+      [...byGodown].map(
+        async ([godownId, itemIds]) =>
+          [
+            godownId,
+            await readNoStockShown(this.prisma, itemIds, {
+              companyId: record.sbCompanyId,
+              branchId: record.sbBranchId,
+              godownId,
+              withStock: true,
+            }),
+          ] as const,
+      ),
+    );
+    return new Map(shown);
+  }
+
   // company.comp_negstk_apl, the second of the three switches behind a line's
   // sbiAllowNegativeStock. A company row that is missing or retired is not a
   // "no" — the godown and the item still decide — so it answers null.
@@ -2682,7 +2715,8 @@ export class BillService {
     record: SaleBillItemWithNames,
     lineContext: BillLineContext = EMPTY_LINE_CONTEXT,
   ): BillItemPayload {
-    const { godownById, companyAllowsNegStock } = lineContext;
+    const { godownById, companyAllowsNegStock, noStockByGodown } = lineContext;
+    const noStock = noStockByGodown?.get(record.sbiGodownId)?.get(record.sbiItemId);
     const { sbiCreatedOn, sbiModifiedOn, sbiSyncDate, item, itemUnitConversion, ...rest } = record;
     return {
       ...rest,
@@ -2709,9 +2743,11 @@ export class BillService {
           !(
             godownById.get(record.sbiGodownId)?.gdlNegativeStock === false &&
             companyAllowsNegStock === false &&
-            item.itemAllowNegStock === false
+            (noStock?.allowNegStock ?? item.itemAllowNegStock) === false
           )
         : null,
+      // Meat shop step 5: /item-price's made_from, on a line of a no-stock item only.
+      ...(noStock ? { sbiMadeFrom: noStock.madeFrom } : {}),
     };
   }
 }

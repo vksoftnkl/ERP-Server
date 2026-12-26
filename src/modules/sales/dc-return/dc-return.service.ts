@@ -17,7 +17,7 @@ import { SalesDocBlocksService } from '../posting/sales-doc-blocks.service';
 import { SalesDocStore, type DocKeys, type DocRow, type DocSpec } from '../posting/sales-doc-store';
 import { buildCogsLegs } from '../posting/sales-leg.sources';
 import { VoucherPostingService } from '../../../common/posting/voucher-posting.service';
-import { SalesStockService } from '../posting/sales-stock.service';
+import { lotOf, SalesStockService } from '../posting/sales-stock.service';
 import { StatutoryService } from '../../../common/posting/statutory.service';
 import { TransportBandService } from '../posting/transport-band.service';
 import {
@@ -1505,6 +1505,11 @@ export class DcReturnService {
           // line's unit; the engine takes a stated cost per BASE unit.
           costRate: costPerBaseOf(i),
           taxPerc: num(i.sdriTaxPerc as Prisma.Decimal),
+          // A no-stock item: what the challan line took is what comes back.
+          sourceLine: {
+            id: i.sdriDcItemId as string,
+            accYear: String(i.sdriDcAccYear ?? row.sdrDcAccYear).trim(),
+          },
         })),
       },
       actor,
@@ -1512,7 +1517,7 @@ export class DcReturnService {
     );
     for (const i of moving) {
       await this.store.updateItem(tx, i, {
-        sdriLotId: stock.lotByLine.get(i.sdriId as string) ?? i.sdriLotId ?? null,
+        sdriLotId: lotOf(stock, i.sdriId as string, i.sdriLotId as string | null),
       });
     }
 
@@ -1771,6 +1776,22 @@ export class DcReturnService {
           reason: dto.reason,
         });
       }
+      // Its goods and its orders' reservations, before the reversal draws the voucher serial.
+      await this.stock.lockGoods(
+        tx,
+        {
+          docType: 'DC_RETURN',
+          docId: keys.id,
+          accYear: keys.accYear,
+          companyId: keys.companyId,
+          branchId: keys.branchId,
+          deviceId: row.sdrDeviceId as string | null,
+          direction: 'IN',
+          txnType: 'DC_RETURN',
+        },
+        { itemIds: [], orderLineIds: soiIds },
+        'cancel',
+      );
       let reversal: string | null = null;
       if (row.sdrPostedVoucherId) {
         const r = await this.legs.reverseLegs(

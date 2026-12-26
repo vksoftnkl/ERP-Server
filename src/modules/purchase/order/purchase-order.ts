@@ -25,6 +25,7 @@ import { TxnDateService } from 'src/modules/txn-date/txn-date.service';
 import { throwTxnDate } from 'src/modules/txn-date/txn-date.errors';
 import { dayOf, docDateRefusals } from '../common/purchase-doc-dates';
 import { assertNotUnknownSupplier } from '../common/purchase-unknown-supplier';
+import { noStockError, readNoStockNames } from '../../stocks/posting/no-stock-guard';
 
 /**
  * Purchase Order — menu 23 (plan §3.1). Posts nothing. "Post" CONFIRMS it (open
@@ -450,6 +451,13 @@ export class PurchaseOrderService {
     if (otherCompany) purRefuse(otherCompany.message, otherCompany.code, otherCompany.field);
     // Pending GRNs S-F (N4): the placeholder supplier (SUPPLIER NOT KNOWN) has no POs — save, confirm, amend, clone, merge
     await assertNotUnknownSupplier(tx, [{ id: h.supplierId, field: 'header.supplierId' }]);
+    // Meat shop step 5: an item with no stock of its own is never bought — a PO posts no stock, so it is judged here
+    const noStock = await readNoStockNames(tx, dto.lines.map((l) => l.itemId));
+    const keyed = dto.lines.flatMap((l, i) => {
+      const n = noStock.get(l.itemId);
+      return n ? [{ ...noStockError({ lineNo: l.lineNo, ...n }), field: `lines.${i}.itemId` }] : [];
+    });
+    if (keyed.length) purRefuseMany(keyed.map((e) => e.message).join('; '), keyed);
     let poId = h.poId ?? null;
     let slno: bigint, refno: string, isNew = false;
     let cur: Awaited<ReturnType<typeof tx.purOrder.findFirst>> = null;

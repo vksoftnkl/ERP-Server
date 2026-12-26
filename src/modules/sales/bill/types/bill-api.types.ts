@@ -1,3 +1,4 @@
+import type { MadeFromInput } from '../../posting/no-stock-shown';
 import type { BillCouponRef } from '../bill-draft-coupons';
 import type { BillDeliveryBlock, BillGodownSlip } from '../bill-delivery-read';
 import type { BillVoucherTypeBlock } from '../bill-voucher-type.helper';
@@ -192,6 +193,8 @@ export type BillItemPayload = Omit<
   // blocked only when the line's godown, the company AND the item all disallow
   // it. The same rule /item-price answers with when the line is first added.
   sbiAllowNegativeStock?: boolean | null;
+  // GET only, and only on an item with no stock of its own: the inputs it is taken from.
+  sbiMadeFrom?: MadeFromInput[];
   // Textile addendum 2 E3.3 — the size / colour / model of the line's batch
   // (stock.stock_batch_detail, by item + sbiBatchNo). Not sbiSize, the typed
   // dimension; nothing is stored on the line. GET only.

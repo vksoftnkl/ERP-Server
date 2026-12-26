@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsIn, IsOptional, Matches, ValidateNested } from 'class-validator';
 import {
   NullableDateString,
+  NullableInteger,
   NullableNumber,
   NullableStringStrict,
   NullableUuid,
@@ -145,6 +146,16 @@ export class SavePhysicalStockVoucherItemDto {
   })
   @NullableNumber()
   shelfQty?: string | number | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    minimum: 0,
+    description:
+      'Birds counted, on an item with "Count with weight" only (422 MEAT_COUNT_NOT_MEAT on any other). A note beside the ' +
+      'count: the kg is still shelfQty / countedQty. Absent leaves a stored line as it is, null clears it.',
+  })
+  @NullableInteger(0)
+  count?: number | null;
 
   @ApiPropertyOptional({
     format: 'uuid',

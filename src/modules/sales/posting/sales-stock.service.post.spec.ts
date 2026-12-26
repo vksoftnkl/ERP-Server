@@ -77,12 +77,22 @@ type Answers = {
   moved?: { qty: Prisma.Decimal | null; rows: bigint };
   costs?: unknown[];
   shadows?: unknown[];
+  /** Made from rows of the no-stock items (meat shop step 5). */
+  recipe?: unknown[];
+  soldFrom?: unknown[];
+  onHand?: unknown[];
+  short?: unknown[];
 };
 
 /** A `$queryRaw` that answers each of the service's statements by a needle in its SQL. */
 function routedTx(answers: Answers) {
   const queryRaw = jest.fn(async (strings: TemplateStringsArray) => {
     const sql = strings.join('?');
+    if (sql.includes('item_recipe_input')) return answers.recipe ?? [];
+    if (sql.includes('WITH sold AS')) return answers.soldFrom ?? [];
+    if (sql.includes('WITH need AS')) return answers.short ?? [];
+    if (sql.includes('SUM(sbl_on_hand_qty) AS qty')) return answers.onHand ?? [];
+    if (sql.includes('pg_advisory_xact_lock')) return [];
     if (sql.includes('inventory.item_unit_conversion')) {
       return (
         answers.units ?? [
@@ -185,7 +195,7 @@ describe('SalesStockService — post / cancel', () => {
     it('a cancel draws no number, and an unregistered device does not refuse here', async () => {
       expect((await run('cancel')).at).toBe(0);
       expect(lockNo).not.toHaveBeenCalled();
-      expect((await run('post', [])).at).toBe(1);
+      expect((await run('post', [])).at).toBe(2);
       expect(lockNo).not.toHaveBeenCalled();
     });
   });
@@ -498,6 +508,23 @@ describe('SalesStockService — post / cancel', () => {
         ]),
       );
       expect(result.cogsTotal).toBe(10.01);
+    });
+
+    // Meat step 5: costByLine.set kept only the LAST lot's cost, so a batch item picked from two
+    // lots stored a line cost below the bill's own total.
+    it('adds up the cost of a line taken from two lots', async () => {
+      const tx = routedTx({
+        moved: { qty: new Prisma.Decimal(3), rows: 2n },
+        costs: [
+          { svi_line_no: 1, svi_lot_id: LOT_ID, cost: new Prisma.Decimal('20'), rate_x_qty: new Prisma.Decimal('20'), base_qty: new Prisma.Decimal('2') },
+          { svi_line_no: 1, svi_lot_id: 'lot-2', cost: new Prisma.Decimal('13'), rate_x_qty: new Prisma.Decimal('13'), base_qty: new Prisma.Decimal('1') },
+        ],
+      });
+
+      const result = await post(tx, doc({ lines: [line({ qty: 3 })] }));
+
+      expect(result.cogsTotal).toBe(33);
+      expect(result.costByLine).toEqual(new Map([['line-1', 33]]));
     });
 
     // 2026-11-16: a challan stored the line TOTAL as its unit cost. The engine's

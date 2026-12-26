@@ -1,3 +1,4 @@
+import type { MeatSheetService } from './meat-sheet.service';
 import { PhysicalStockVoucherController } from './physical-stock-voucher.controller';
 import type { StockVoucherService } from '../stock-voucher/stock-voucher.service';
 import type { PrismaService } from 'src/database/prisma/prisma.service';
@@ -91,10 +92,17 @@ describe('PhysicalStockVoucherController', () => {
       list: jest.fn(),
       validate: jest.fn(),
     };
+    // Meat shop step 6: no meat on these sheets, so the save and its answer go through as they are
+    const meatSheet = {
+      internalsOf: jest.fn(async () => ({})),
+      onSheet: jest.fn(async (_q: unknown, page: unknown) => page),
+      onDocument: jest.fn(async (doc: unknown) => doc),
+    };
     controller = new PhysicalStockVoucherController(
       service as unknown as StockVoucherService,
       { $queryRaw: rightsRead } as unknown as PrismaService,
       { getUserId: () => USER_ID } as unknown as RequestContextService,
+      meatSheet as unknown as MeatSheetService,
     );
   });
 

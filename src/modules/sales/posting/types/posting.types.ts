@@ -219,6 +219,8 @@ export const SALES_ERROR_CODES = {
   CHARGE_OVER_CARRY: 'SALES_CHARGE_OVER_CARRY',
   ORDER_LINE_OVER: 'SALES_ORDER_LINE_OVER',
   STOCK_NEGATIVE: 'SALES_STOCK_NEGATIVE',
+  /** 422 — an item with no stock of its own is sold, and its card has no Made from row. params: item. */
+  NO_STOCK_NO_RECIPE: 'SALES_NO_STOCK_NO_RECIPE',
   EWAY_TRANSPORT_MISSING: 'SALES_EWAY_TRANSPORT_MISSING',
   /** A transport band with neither end (no from / to godown, no from / to name): ck_ttd_has_an_end. */
   TRANSPORT_NO_END: 'SALES_TRANSPORT_NO_END',

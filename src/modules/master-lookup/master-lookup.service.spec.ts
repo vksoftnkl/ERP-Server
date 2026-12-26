@@ -843,6 +843,50 @@ describe('MasterLookupService', () => {
       expect(result.item_uc_id).toBe('IUC-2');
       expect(result.sales_price).toBe(250);
     });
+    it('meat shop step 5: an item with no stock of its own answers with its input’s stock and setting', async () => {
+      mockItemPricePrisma(itemRow({ itemStockPolicy: 'NO_STOCK', itemAllowNegStock: false }), [
+        priceRow('IPM-1', 1, 115),
+      ]);
+      const raw = prisma as unknown as { $queryRaw: jest.Mock };
+      raw.$queryRaw.mockImplementation(async (s: TemplateStringsArray) => {
+        const sql = s.join('');
+        if (sql.includes('item_recipe_input')) {
+          return [
+            {
+              item_id: ITEM_ID,
+              item_name: 'BONELESS',
+              line_no: 1,
+              choice_no: 1,
+              input_id: 'MEAT',
+              input_name: 'CLEANED MEAT',
+              unit_name: 'KG',
+              base_iuc_id: 'IUC-M',
+              qty: new Prisma.Decimal('1.4'),
+            },
+          ];
+        }
+        return sql.includes('allow_neg')
+          ? [{ item_id: 'MEAT', allow_neg: true, qty: new Prisma.Decimal(42) }]
+          : [{ qty: null }];
+      });
+      const result = await service.getItemPriceLookup({
+        item_id: ITEM_ID,
+        price_level: 1,
+        acccyear: '2026-2027',
+      });
+      expect(result).toMatchObject({
+        stock: 30,
+        allow_negative_stock: true,
+        made_from: [
+          { input_item_id: 'MEAT', input_name: 'CLEANED MEAT', unit_name: 'KG', qty_per_1: 1.4, input_stock: 42 },
+        ],
+      });
+    });
+    it('any other item has no made_from key', async () => {
+      mockItemPricePrisma(itemRow({ itemStockPolicy: 'NORMAL' }), [priceRow('IPM-1', 1, 115)]);
+      const result = await service.getItemPriceLookup({ item_id: ITEM_ID, price_level: 1 });
+      expect(result).not.toHaveProperty('made_from');
+    });
     it('picks the highest-slno price row for a retail item', async () => {
       mockItemPricePrisma(itemRow({ itemRetailItem: true }), [
         priceRow('IPM-1', 1, 115),

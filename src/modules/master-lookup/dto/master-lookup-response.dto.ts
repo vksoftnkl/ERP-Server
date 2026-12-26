@@ -542,6 +542,21 @@ export class ItemPriceLookupPayloadDto {
   loyalty_pv!: number;
   @ApiProperty({ nullable: true, example: 0 })
   stock!: number | null;
+  @ApiPropertyOptional({
+    description:
+      'Only on an item with Stock policy "No stock of its own": the inputs its stock is taken' +
+      ' from. `stock` is then the godown stock of the scarcest input / qty_per_1.',
+    example: [
+      {
+        input_item_id: '019c6f6c-be87-7a11-8905-36092c46b007',
+        input_name: 'CLEANED MEAT',
+        unit_name: 'KG',
+        qty_per_1: 1.4,
+        input_stock: 42,
+      },
+    ],
+  })
+  made_from?: Record<string, unknown>[];
   @ApiProperty({ nullable: true, example: 0 })
   reorder_qty!: number | null;
   @ApiProperty({

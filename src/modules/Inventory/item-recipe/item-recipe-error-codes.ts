@@ -73,13 +73,13 @@ export const STOCK_POLICY_WORDS: Readonly<Record<StockPolicy, string>> = {
 };
 
 /**
- * N3 (user 2026-11-28): the bill honours MAKE_WHEN_SHORT / NO_STOCK only from kit phase C; until
- * then such an item sells from stock like NORMAL. The card answer carries this flag
+ * N3 (user 2026-11-28): the bill honours NO_STOCK since meat shop step 5 (its inputs' stock
+ * moves); MAKE_WHEN_SHORT only from kit phase C: until then it sells from stock like NORMAL. The card answer carries this flag
  * (`item_stock_policy_at_bill`) so the screen knows when to show its amber line. Flip it here
  * when phase C ships.
  */
 export function stockPolicyHonouredAtBill(policy: string | null | undefined): boolean {
-  return (policy ?? 'NORMAL') === 'NORMAL';
+  return (policy ?? 'NORMAL') === 'NORMAL' || policy === 'NO_STOCK';
 }
 
 /** The setting that names a branch's bulk godown (UUID, max scope BRANCH). */

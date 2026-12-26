@@ -144,6 +144,8 @@ export class ItemRecipeService {
    * Each input's cost per 1 of its base unit at a scope (plan §4.2): an input with a recipe (a
    * pack; one level, Q10) costs its own recipe cost, worked from ITS inputs' line costs (never
    * deeper); any other input its base-unit line cost (ItemRecipeGateway.baseLineCosts).
+   * A Normal input that is itself made (CLEANED MEAT from live birds, meat shop step 5) is taken
+   * from the shelf: its own stock cost at the branch, else its line cost, never its birds'.
    */
   async inputCosts(
     client: Client,
@@ -153,16 +155,26 @@ export class ItemRecipeService {
   ): Promise<{ costs: Map<string, InputCost>; items: Map<string, RecipeItemRecord> }> {
     const ids = unique(inputIds);
     const items = known ?? (await this.gateway.items(client, ids));
-    const withRecipe = ids.filter((id) => (items.get(id)?.recipeRowCount ?? 0) > 0);
+    const made = ids.filter((id) => (items.get(id)?.recipeRowCount ?? 0) > 0);
+    const fromShelf = made.filter((id) => endsChain(items.get(id)!));
+    const withRecipe = made.filter((id) => !fromShelf.includes(id));
     const innerRows = await this.gateway.recipeRows(client, withRecipe);
     const plain = ids.filter((id) => !withRecipe.includes(id));
     const lineCosts = await this.gateway.baseLineCosts(client, scope, [
       ...plain,
       ...innerRows.map((row) => row.inputItemId),
     ]);
+    const stockCosts =
+      fromShelf.length && scope.companyId && scope.branchId
+        ? await this.gateway.stockCosts(
+            client,
+            { companyId: scope.companyId, branchId: scope.branchId },
+            fromShelf,
+          )
+        : new Map<string, Prisma.Decimal>();
     const costs = new Map<string, InputCost>();
     for (const id of plain) {
-      const costWot = lineCosts.get(id)?.costWot ?? null;
+      const costWot = stockCosts.get(id) ?? lineCosts.get(id)?.costWot ?? null;
       costs.set(id, { costWot, source: costWot ? 'LINE' : 'NONE' });
     }
     for (const id of withRecipe) {
@@ -1288,13 +1300,24 @@ export interface LevelBreak {
 }
 
 /**
+ * Meat shop step 5: a made input that is not a pack and whose Stock policy is Normal has stock of
+ * its own, so it is taken from the shelf and the chain ends there (BONELESS from CLEANED MEAT,
+ * which was cleaned from LIVE BROILER).
+ */
+function endsChain(input: Pick<RecipeItemRecord, 'isPackOfInput' | 'stockPolicy'>): boolean {
+  return !input.isPackOfInput && (input.stockPolicy ?? 'NORMAL') === 'NORMAL';
+}
+
+/**
  * Q10 on one recipe row: an input with a recipe of its own under a pack, or a hamper (a recipe
- * that is not a pack) as an input. The card save (every row it leaves) and the restore (every
+ * that is not a pack, and not Normal: endsChain) as an input. The card save (every row it leaves) and the restore (every
  * row it brings back) both judge it.
  */
 export function inputLevelBreak(
   item: Pick<RecipeItemRecord, 'itemName' | 'isPackOfInput' | 'recipeRowCount'>,
-  input: Pick<RecipeItemRecord, 'itemName' | 'isPackOfInput' | 'recipeRowCount'> | undefined,
+  input:
+    | Pick<RecipeItemRecord, 'itemName' | 'isPackOfInput' | 'recipeRowCount' | 'stockPolicy'>
+    | undefined,
 ): LevelBreak | null {
   if (!input || input.recipeRowCount === 0) {
     return null;
@@ -1306,7 +1329,7 @@ export function inputLevelBreak(
       params: { input: input.itemName },
     };
   }
-  if (!input.isPackOfInput) {
+  if (!input.isPackOfInput && !endsChain(input)) {
     return {
       code: ItemRecipeErrorCode.INPUT_IS_HAMPER,
       message: `${input.itemName} is made from several items (a hamper); an input may be a pack, never a hamper.`,
@@ -1318,10 +1341,10 @@ export function inputLevelBreak(
 
 /**
  * Q10 on the live made items that take this item as an input, once it has a recipe: a pack's
- * input is bought (never made), and a hamper's input may be a pack, never a hamper.
+ * input is bought (never made), and a hamper's input may be a pack or have stock of its own.
  */
 export function usersLevelBreak(
-  item: Pick<RecipeItemRecord, 'itemName' | 'isPackOfInput'>,
+  item: Pick<RecipeItemRecord, 'itemName' | 'isPackOfInput' | 'stockPolicy'>,
   users: readonly RecipeUserRecord[],
 ): LevelBreak | null {
   const pack = users.find((u) => u.isPackOfInput);
@@ -1333,7 +1356,7 @@ export function usersLevelBreak(
     };
   }
   const hamper = users.find((u) => !u.isPackOfInput);
-  if (hamper && !item.isPackOfInput) {
+  if (hamper && !item.isPackOfInput && !endsChain(item)) {
     return {
       code: ItemRecipeErrorCode.IS_HAMPER_INPUT,
       message: `${item.itemName} goes into ${hamper.itemName}; with several inputs it would be a hamper inside a hamper.`,

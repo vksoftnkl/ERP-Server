@@ -19,6 +19,7 @@ import type {
   StockLedgerSourceLabel,
 } from '../stock-voucher/stock-voucher-posting.helper';
 import { StockAccountsPostingService } from './stock-accounts-posting.service';
+import { assertOnlyPutRight, noStockLinesOf } from './no-stock-guard';
 import { StockVoucherSource } from './stock-voucher.source';
 
 /** What `post()` reports: the engine's result plus the accounts voucher, if one was written. */
@@ -93,6 +94,9 @@ export class StockPostingService {
     opts: { actor: string; postedOn: Date; ledgerSource?: StockLedgerSourceLabel },
   ): Promise<StockPostOutcome> {
     await this.assertNotFrozen(tx, source);
+    // Meat shop step 5: a sales document opens such a line into its inputs instead.
+    const noStock =
+      opts.ledgerSource?.srcModule === 'SALES' ? [] : await noStockLinesOf(tx, source);
 
     const result = await postStockVoucher(tx, {
       rules: source.rules,
@@ -102,6 +106,7 @@ export class StockPostingService {
       postedOn: opts.postedOn,
       ledgerSource: opts.ledgerSource,
     });
+    await assertOnlyPutRight(tx, source, noStock);
 
     let accountsVoucherId: string | null = null;
     if (!opts.ledgerSource && result.status === 'POSTED') {

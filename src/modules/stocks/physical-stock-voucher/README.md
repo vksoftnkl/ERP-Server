@@ -275,3 +275,14 @@ holdings cancels as before, subject to the never-negative rule.)
    every line whose book figure moved (`bookChanges[]`), so the screen can confirm.
 6. **Revaluation remains a gap.** Say so before someone tries to fix a costing
    error by counting.
+
+## Birds and meat (meat shop step 6, `meat-sheet.service.ts`)
+
+- Sheet rows and document lines carry `countWithWeight` (a live bird: the line takes `count`, the birds, stored in
+  `svi_count`), `perCount` (kg a bird of its last receipt) and `blindFixed` (a bird or its meat). False / null on every other
+  item; a sheet without such items is saved exactly as before. A `count` on anything but a live bird: `MEAT_COUNT_NOT_MEAT`.
+- `header.countShift` (`svh_count_shift`) is filled by the server when a line is a bird or meat: 1 = shift change, 2 = night,
+  split halfway between shift 2's start and the end of the business day. The database does not tie it to PHYSICAL; the
+  service writes it on a COUNT only.
+- The phone's count (`/mobile/meat-count`) is the same document, compared with the stock at the time it was taken
+  (`stock-voucher/count-at-time.ts`). A sheet saved here still compares with the stock now.

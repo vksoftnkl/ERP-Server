@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { StockVoucherModule } from '../stock-voucher/stock-voucher.module';
+import { StockConversionModule } from '../stock-conversion/stock-conversion.module';
+import { MeatSheetService } from './meat-sheet.service';
 import { PhysicalStockVoucherController } from './physical-stock-voucher.controller';
 /**
  * The PHYSICAL COUNT half of the stock voucher engine: one controller over the
@@ -15,7 +17,11 @@ import { PhysicalStockVoucherController } from './physical-stock-voucher.control
  * against them knows nothing about svi_counted_qty or the engine.
  */
 @Module({
-  imports: [StockVoucherModule],
+  // StockConversionModule: the kg a bird of the last receipt (StockConversionGateway), as a cleaning reads it
+  imports: [StockVoucherModule, StockConversionModule],
   controllers: [PhysicalStockVoucherController],
+  providers: [MeatSheetService],
+  // /mobile/meat-count (the shop app)
+  exports: [MeatSheetService],
 })
 export class PhysicalStockVoucherModule {}

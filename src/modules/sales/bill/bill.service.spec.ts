@@ -1,3 +1,4 @@
+import * as noStockShown from '../posting/no-stock-shown';
 import {
   BadRequestException,
   ConflictException,
@@ -2288,6 +2289,31 @@ describe('BillService', () => {
         prisma.saleBill.findFirst.mockResolvedValue(billWithItem({ itemAllowNegStock: true }));
 
         expect((await getLine())?.sbiAllowNegativeStock).toBe(true);
+      });
+
+      it('meat shop step 5: a line of a no-stock item answers with its inputs, and names them', async () => {
+        blockGodownAndCompany();
+        prisma.saleBill.findFirst.mockResolvedValue(
+          billWithItem({ itemAllowNegStock: true, itemStockPolicy: 'NO_STOCK' }),
+        );
+        const meat = { input_item_id: 'meat', input_name: 'CLEANED MEAT', unit_name: 'KG', qty_per_1: 1.4 };
+        const spy = jest.spyOn(noStockShown, 'readNoStockShown').mockResolvedValue(
+          new Map([[ITEM_MASTER_ID, { stock: 30, allowNegStock: false, madeFrom: [{ ...meat, input_stock: 42 }] }]]),
+        );
+
+        const got = await getLine();
+        expect(got?.sbiAllowNegativeStock).toBe(false);
+        expect(got?.sbiMadeFrom).toEqual([{ ...meat, input_stock: 42 }]);
+        expect(spy.mock.calls[0].slice(1)).toEqual([
+          [ITEM_MASTER_ID],
+          { companyId: COMPANY_ID, branchId: BRANCH_ID, godownId: GODOWN_ID, withStock: true },
+        ]);
+        spy.mockRestore();
+      });
+
+      it('a line of any other item has no sbiMadeFrom key', async () => {
+        prisma.saleBill.findFirst.mockResolvedValue(billWithItem({ itemStockPolicy: 'NORMAL' }));
+        expect(await getLine()).not.toHaveProperty('sbiMadeFrom');
       });
 
       it('always allows a service item, whatever the godown and company say', async () => {

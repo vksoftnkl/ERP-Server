@@ -26,6 +26,26 @@ export interface StockPostHooks {
   afterPost?: (tx: Prisma.TransactionClient, rowsPosted: number, svhId: string) => Promise<void>;
 }
 
+/**
+ * Meat shop step 6 — what a caller INSIDE the server may ask of a save. Never read from a request body: a parameter of its
+ * own, so no route can pass it by adding a key.
+ */
+export interface StockSaveInternals {
+  /** Save in the caller's transaction (dead birds + count = one save); the caller commits. */
+  tx?: Prisma.TransactionClient;
+  /** The new voucher's id: the phone's own id of the entry, so a resend finds it. */
+  newSvhId?: string;
+  /**
+   * The document's own time, already worked out by the server for an entry a phone kept offline: past the 15-minute rule,
+   * and without syncDate (which would stop the row from syncing). A COUNT then compares with the stock AT this time.
+   */
+  docTime?: Date;
+  /** svh_count_shift, on a COUNT only: 1 shift change, 2 night, null none. Absent = the stored one stays. */
+  countShift?: 1 | 2 | null;
+  /** svi_count by line number: birds. A line not in the map keeps what is stored. */
+  birds?: ReadonlyMap<number, number | null>;
+}
+
 export type { StockErrorDetail, StockErrorResponse };
 
 /**
@@ -517,6 +537,8 @@ export interface StockVoucherHeaderPayload extends Partial<StockVoucherLoadingPa
   freezeStock: boolean;
   freezeFrom: string | null;
   freezeTo: string | null;
+  /** Meat count (COUNT only, absent elsewhere): 1 = shift change, 2 = night, null = any other sheet. */
+  countShift?: number | null;
   remarks: string | null;
   isDeleted: boolean;
 }
@@ -596,6 +618,8 @@ export interface StockVoucherLinePayload {
   shelfQty?: number | null;
   undeliveredQty?: number;
   physicalQty?: number | null;
+  /** Birds (svi_count): counted on a COUNT, dead on a DAMAGE; absent on every other type. */
+  count?: number | null;
   /** Per-line override of the header reason — the one pallet that was damaged. */
   reasonId: string | null;
   reasonName: string | null;

@@ -42,7 +42,7 @@ import { SalesContextService, type SalesCallContext } from '../posting/sales-con
 import { SalesDocBlocksService } from '../posting/sales-doc-blocks.service';
 import { buildBillLegs } from '../posting/sales-leg.sources';
 import { VoucherPostingService } from '../../../common/posting/voucher-posting.service';
-import { SalesStockService } from '../posting/sales-stock.service';
+import { lotOf, SalesStockService } from '../posting/sales-stock.service';
 import {
   type GivenBack,
   netOrderLineMoves,
@@ -2411,7 +2411,8 @@ export class BillLifecycleService {
     // Write the resolved lot and the cost back onto the bill's own lines.
     for (const i of moving) {
       const cost = stock.costByLine.get(i.sbiId!) ?? 0;
-      const lot = stock.lotByLine.get(i.sbiId!) ?? i.lotId ?? null;
+      // No-stock item: its lot is null, never the one an older revision kept.
+      const lot = lotOf(stock, i.sbiId!, i.lotId);
       await tx.saleBillItem.update({
         where: { sbiId_sbiAccYear: { sbiId: i.sbiId!, sbiAccYear: bill.sbAccYear } },
         data: { sbiCogsAmt: decimal(cost), sbiLotId: lot },

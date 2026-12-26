@@ -1432,6 +1432,88 @@ describe('StockTransferService', () => {
         ),
       ).resolves.toEqual([StockErrorCode.INSUFFICIENT_STOCK]);
     });
+
+    // Meat shop step 5, plan 4.5 — "this godown holds 0" sends the user looking for stock of a cut
+    // that never has any; the refusal names what to send instead.
+    describe('an item with no stock of its own', () => {
+      const holding = (onHand: number, free = 0) => ({
+        sbl_godown_id: GD_MAIN,
+        sbl_item_id: MILK,
+        sbl_lot_id: LOT_MILK,
+        sbl_bucket: 'SALEABLE',
+        sbl_on_hand_qty: new Prisma.Decimal(onHand),
+        free_available_qty: new Prisma.Decimal(free),
+      });
+      const cutNames = [{ item_id: MILK, item_name: 'BONELESS', input_name: 'CLEANED MEAT' }];
+      const noStock = (field: string) => ({
+        field,
+        code: StockErrorCode.ITEM_NO_STOCK,
+        message:
+          'BONELESS holds no stock of its own. It is taken from CLEANED MEAT when it is sold. Enter CLEANED MEAT instead.',
+        params: { item: 'BONELESS', input: 'CLEANED MEAT' },
+      });
+      const cutLine = { itemId: MILK, uomId: UOM_ID, godownId: GD_MAIN, lotId: LOT_MILK, qty: 1 };
+
+      it.each([
+        ['godown transfer', {}],
+        ['branch outward', { toBranchId: BRANCH_B, toGodownId: GD_STORE }],
+      ])('is refused by name on a %s when its balance is 0', async (_what, header) => {
+        stockReads(undefined, [holding(0)]);
+        prisma.$queryRaw.mockResolvedValueOnce(cutNames);
+
+        const refusal = await refusalOf(
+          service.save(
+            TRANSFER_OUT_RULES,
+            outPayload({ header, lines: [{ ...cutLine, lineNo: 1 }] }),
+          ),
+        );
+
+        expect(refusal).toMatchObject({ status: 422, body: { errors: [noStock('lines.0')] } });
+        expect((refusal.body as { errors: unknown[] }).errors).toHaveLength(1);
+        expect(voucherService.save).not.toHaveBeenCalled();
+      });
+
+      it('is named once on a line short of both quantity and free goods, beside a normal short line', async () => {
+        const LOT_SALT = '00000000-0000-7000-8000-0000000000aa';
+        stockReads(
+          [
+            { slt_id: LOT_MILK, slt_item_id: MILK, slt_company_id: COMPANY_ID },
+            { slt_id: LOT_SALT, slt_item_id: SALT, slt_company_id: COMPANY_ID },
+          ],
+          [holding(0)],
+        );
+        prisma.$queryRaw.mockResolvedValueOnce(cutNames);
+
+        const { body } = await refusalOf(
+          service.save(
+            TRANSFER_OUT_RULES,
+            outPayload({
+              lines: [
+                { ...cutLine, itemId: SALT, lotId: LOT_SALT, lineNo: 1 },
+                { ...cutLine, lineNo: 2, freeQty: 1 },
+              ],
+            }),
+          ),
+        );
+
+        expect((body as { errors: unknown[] }).errors).toEqual([
+          expect.objectContaining({ field: 'lines.0', code: StockErrorCode.INSUFFICIENT_STOCK }),
+          noStock('lines.1'),
+        ]);
+      });
+
+      it('costs a transfer that has its stock no read: a stray balance is judged at the despatch', async () => {
+        stockReads(undefined, [holding(2)]);
+
+        await service.save(
+          TRANSFER_OUT_RULES,
+          outPayload({ lines: [{ ...cutLine, lineNo: 1 }] }),
+        );
+
+        expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+        expect(voucherService.save).toHaveBeenCalled();
+      });
+    });
   });
 
   // ────────────────────────────────────────────────────────────────────────

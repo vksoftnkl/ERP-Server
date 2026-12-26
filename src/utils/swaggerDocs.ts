@@ -112,6 +112,7 @@ import { MobileCustomerModule } from '../mobile-modules/customer/mobile-customer
 import { MobileItemModule } from '../mobile-modules/item/mobile-item.module';
 import { MobileOrderModule } from '../mobile-modules/order/mobile-order.module';
 import { MobileCleaningModule } from '../mobile-modules/cleaning/mobile-cleaning.module';
+import { MobileMeatCountModule } from '../mobile-modules/meat-count/mobile-meat-count.module';
 import { MobileVisitModule } from '../mobile-modules/visit/mobile-visit.module';
 import { MobileBillModule } from '../mobile-modules/bill/mobile-bill.module';
 import { MobileReceiptModule } from '../mobile-modules/receipt/mobile-receipt.module';
@@ -705,6 +706,14 @@ export const swaggerModuleDocuments = [
       'Shop app, /mobile/cleaning/*: open (birds, staff, godowns and the day of the phone\'s ' +
       'branch) and save (one cleaning, posted; safe to resend).',
     include: [MobileCleaningModule],
+  },
+  {
+    path: 'mobile-meat-count',
+    title: 'Mobile Meat Count API',
+    description:
+      'Shop app, /mobile/meat-count/*: open (birds, meat, godowns and the day\'s counts, never a stock figure) and save ' +
+      '(one count with its dead birds, posted; safe to resend).',
+    include: [MobileMeatCountModule],
   },
   {
     path: 'mobile-bills',

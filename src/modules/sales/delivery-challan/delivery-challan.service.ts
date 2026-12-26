@@ -21,7 +21,7 @@ import { SalesDocBlocksService } from '../posting/sales-doc-blocks.service';
 import { SalesDocStore, type DocKeys, type DocRow, type DocSpec } from '../posting/sales-doc-store';
 import { buildCogsLegs } from '../posting/sales-leg.sources';
 import { VoucherPostingService } from '../../../common/posting/voucher-posting.service';
-import { SalesStockService } from '../posting/sales-stock.service';
+import { lotOf, SalesStockService } from '../posting/sales-stock.service';
 import { StatutoryService } from '../../../common/posting/statutory.service';
 import { TransportBandService } from '../posting/transport-band.service';
 import {
@@ -72,6 +72,7 @@ import {
   createGuardContext,
   type RightsBlock,
   type SalesGuardContext,
+  type SalesMessageParams,
 } from '../posting/types/posting.types';
 import type { RegisterDetailLine, RegisterDoc } from '../../../common/posting/doc-register.types';
 import {
@@ -914,7 +915,8 @@ export class DeliveryChallanService {
             { field: 'sdcId' },
           );
         }
-        // The amend's own unwind (all of it rolled back below).
+        // The amend's own unwind (all of it rolled back below), its goods locked first as there.
+        await this.lockGoods(tx, stored, [...prior, ...items], 'post');
         await this.stock.cancel(
           tx,
           {
@@ -1031,14 +1033,23 @@ export class DeliveryChallanService {
       if (error instanceof HttpException) {
         const body = error.getResponse() as {
           message?: string;
-          errors?: { code?: string; message?: string }[];
+          errors?: {
+            code?: string;
+            message?: string;
+            params?: SalesMessageParams;
+            rule?: string;
+          }[];
         };
         const first = Array.isArray(body?.errors) ? body.errors[0] : undefined;
         refuse(
           g,
           first?.code ?? SALES_ERROR_CODES.STOCK_NEGATIVE,
           first?.message ?? body?.message ?? 'Stock would go negative',
-          { field: 'items' },
+          {
+            field: 'items',
+            ...(first?.params ? { params: first.params } : {}),
+            ...(first?.rule ? { rule: first.rule } : {}),
+          },
         );
       }
     }
@@ -1438,7 +1449,7 @@ export class DeliveryChallanService {
         // (2026-11-16: this held the line TOTAL, and the return booked goods
         // back at that total per unit). The return copies it (decision 35).
         sdiCostPrice: dcUnitCostOf(i, stock),
-        sdiLotId: stock.lotByLine.get(i.sdiId as string) ?? i.sdiLotId ?? null,
+        sdiLotId: lotOf(stock, i.sdiId as string, i.sdiLotId as string | null),
       });
     }
 
@@ -1689,6 +1700,7 @@ export class DeliveryChallanService {
       // User 11-17 — its source orders, locked before the unwind's stock writes
       // (lock order: sale_order, then stock — as the amend and the bill).
       await lockDcOrders(tx, [row], items);
+      await this.lockGoods(tx, row, items, 'cancel');
       const reversal = await this.unwind(tx, row, ctx.actor, dto.reason, now);
       await this.store.setStatus(tx, row, 'CANCELLED', {}, ctx.actor, now);
       await this.fulfilment.recompute(
@@ -1800,6 +1812,12 @@ export class DeliveryChallanService {
         tx,
         [row, dto as unknown as DocRow],
         [...items, ...((dto.items ?? []) as unknown as DocRow[])],
+      );
+      await this.lockGoods(
+        tx,
+        row,
+        [...items, ...((dto.items ?? []) as unknown as DocRow[])],
+        'post',
       );
       await this.unwind(tx, row, ctx.actor, `Amended: ${dto.editRemark}`, now, 'amend');
       const draft = await this.store.setStatus(
@@ -1949,6 +1967,37 @@ export class DeliveryChallanService {
         reason,
       });
     }
+  }
+
+  /**
+   * SalesStockService.lockGoods: these lines' goods, and those of their orders' reservations, in
+   * one call before the unwind draws the voucher serial (the order the bill takes them in).
+   */
+  private lockGoods(
+    tx: Prisma.TransactionClient,
+    row: DocRow,
+    items: readonly DocRow[],
+    verb: 'post' | 'cancel',
+  ): Promise<void> {
+    const keys = this.store.keysOf(row);
+    return this.stock.lockGoods(
+      tx,
+      {
+        docType: 'DELIVERY_CHALLAN',
+        docId: keys.id,
+        accYear: keys.accYear,
+        companyId: keys.companyId,
+        branchId: keys.branchId,
+        deviceId: row.sdcDeviceId as string | null,
+        direction: 'OUT',
+        txnType: 'DC_ISSUE',
+      },
+      {
+        itemIds: items.map((i) => i.sdiItemId as string),
+        orderLineIds: items.map((i) => dcOrderLineOf(i) ?? ''),
+      },
+      verb,
+    );
   }
 
   private async unwind(

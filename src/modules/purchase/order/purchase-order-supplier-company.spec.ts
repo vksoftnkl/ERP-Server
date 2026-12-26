@@ -62,6 +62,29 @@ describe('PO save — another company\'s supplier (D5)', () => {
   });
 });
 
+describe('PO save — an item with no stock of its own (meat shop step 5)', () => {
+  it('422 STOCK_ITEM_NO_STOCK on its line, before any write', async () => {
+    const queryRaw = jest.fn((strings: TemplateStringsArray) => {
+      const t = strings.join('?');
+      if (t.includes('string_agg')) return Promise.resolve([{ item_id: 'cut', item_name: 'BONELESS', input_name: 'CLEANED MEAT' }]);
+      return Promise.resolve([]);
+    });
+    const tx = { $queryRaw: queryRaw, $executeRaw: jest.fn(), purOrder: { findFirst: jest.fn(), create: jest.fn() } };
+    const service = new PurchaseOrderService({} as unknown as PrismaService, {} as unknown as RequestContextService, {} as AuditLogService, {} as never);
+    jest.spyOn(service as never, 'compute').mockResolvedValue({ sup: { sup_id: 's', sup_company_id: AMAZON } } as never);
+    const body = {
+      header: { companyId: AMAZON, supplierId: 's' },
+      lines: [{ lineNo: 1, itemId: 'i' }, { lineNo: 2, itemId: 'cut' }],
+    } as unknown as SavePurchaseOrderDto;
+    const e = await service.saveIn(tx as never, body, 'u').catch((x: unknown) => x) as HttpException;
+    expect(e.getStatus()).toBe(422);
+    expect((e.getResponse() as { errors: unknown[] }).errors).toEqual([
+      expect.objectContaining({ field: 'lines.1.itemId', code: 'STOCK_ITEM_NO_STOCK', params: { item: 'BONELESS', input: 'CLEANED MEAT' } }),
+    ]);
+    expect(tx.purOrder.findFirst).not.toHaveBeenCalled();
+  });
+});
+
 describe('PO approve — another company\'s supplier (review NIT 7)', () => {
   function setup(supCompany: string | null) {
     const queryRaw = jest.fn((strings: TemplateStringsArray) => {

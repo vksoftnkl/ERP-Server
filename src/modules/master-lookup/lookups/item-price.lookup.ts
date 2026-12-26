@@ -44,6 +44,7 @@ import {
 } from '../../stocks/stock-voucher/stock-voucher-posting.helper';
 import { resolveLoadingWeight, selectLoadingSlab } from '../utils/loading-charge.utils';
 import { branchDefaultGodownId } from '../../../common/utils/sale-line-godown.utils';
+import { readNoStockShown } from '../../sales/posting/no-stock-shown';
 import { slabSpecificity } from '../../Inventory/items-qty-price-master/qty-slab.rules';
 
 /**
@@ -597,7 +598,23 @@ export class ItemPriceLookup {
     const itemName = regional
       ? (itemRecord.itemNameTa ?? itemRecord.itemNameEn)
       : itemRecord.itemNameEn;
-    const stock = stockSum ? toNullableNumber(stockSum[0]?.qty ?? 0) : null;
+    // Meat shop step 5: an item with no stock of its own shows what its inputs can give.
+    const noStock =
+      itemRecord.itemStockPolicy === 'NO_STOCK'
+        ? (
+            await readNoStockShown(this.prisma, [item_id], {
+              companyId: company_id ?? null,
+              branchId: branch_id ?? null,
+              godownId: godownId ?? null,
+              withStock: !!acccyear,
+            })
+          ).get(itemRecord.itemId)
+        : undefined;
+    const stock = noStock
+      ? noStock.stock
+      : stockSum
+        ? toNullableNumber(stockSum[0]?.qty ?? 0)
+        : null;
     const reorderQty = reorder ? toNumber(reorder.irMinLevel) - (stock ?? 0) : null;
     // Legacy allow_negative_stock: service items always allow; otherwise it is
     // blocked only when godown, company and item all disallow it.
@@ -606,7 +623,7 @@ export class ItemPriceLookup {
       : !(
           godown?.gdlNegativeStock === false &&
           company?.compNegStkApl === false &&
-          itemRecord.itemAllowNegStock === false
+          (noStock?.allowNegStock ?? itemRecord.itemAllowNegStock) === false
         );
     return {
       item_id: itemRecord.itemId,
@@ -665,6 +682,7 @@ export class ItemPriceLookup {
       freight_charge: this.resolveFreightCharge(query, rate),
       loyalty_pv: itemRecord.itemAllowLoyalty ? toNumber(rate.ipmLoyaltyPoints) : 0,
       stock,
+      ...(noStock ? { made_from: noStock.madeFrom } : {}),
       reorder_qty: reorderQty,
       // Straight off the item — the GST toggle zeroes the perc fields below but
       // does not change whether the item's stored prices include tax.

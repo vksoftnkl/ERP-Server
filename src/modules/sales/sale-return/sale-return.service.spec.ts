@@ -1812,6 +1812,15 @@ describe('SaleReturnService', () => {
       expect(String(lastSetStatus()[3].srTotalCost)).toBe('320');
     });
 
+    it('names the bill line to the goods lock and to the stock post, so a no-stock item brings back what the bill took (step 5)', async () => {
+      await service.post(KEYS);
+
+      const source = { id: BILL_LINE, accYear: ACC_YEAR };
+      expect(stock.lockGoods.mock.calls[0][2].sourceLines[0]).toEqual(source);
+      const [, doc] = stock.post.mock.calls[0] as [unknown, { lines: { sourceLine: unknown }[] }];
+      expect(doc.lines[0].sourceLine).toEqual(source);
+    });
+
     it('settles to the paisa in Decimal: refund + adjusted + credit + points back = the return (ck_sr_settle_sum)', async () => {
       row = srRow({ srSettleMode: 'CASH' });
       tenders = [tender(CASH, 400)];

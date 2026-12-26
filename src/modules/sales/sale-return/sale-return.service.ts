@@ -34,7 +34,8 @@ import {
 } from '../../till/services/till-approval.service';
 import { buildReturnLegs } from '../posting/sales-leg.sources';
 import { VoucherPostingService } from '../../../common/posting/voucher-posting.service';
-import { SalesStockService } from '../posting/sales-stock.service';
+import { lotOf, SalesStockService } from '../posting/sales-stock.service';
+import type { SourceLine } from '../posting/no-stock-lines';
 import { StatutoryService } from '../../../common/posting/statutory.service';
 import { TransportBandService } from '../posting/transport-band.service';
 import {
@@ -1359,7 +1360,7 @@ export class SaleReturnService {
       await this.couponGiving.lockGiven(tx, givingBillOf(money.bill));
     }
     // Goods next, before any balance or voucher serial (an amend holds them already).
-    await this.lockGoods(tx, row, items.map((i) => i.sriItemId as string), 'post');
+    await this.lockGoods(tx, row, items, 'post');
     const g = createGuardContext({
       overrides: opts.overrides,
       canOverride: ctx.rights.override,
@@ -2141,6 +2142,7 @@ export class SaleReturnService {
               ? n(returnCostRate(l.costPerBase, l.parts.cogsAmt, l.qtyBase))
               : null,
           taxPerc: num(i.sriTaxPerc as Prisma.Decimal),
+          sourceLine: billLineOf(i, row),
         })),
       },
       actor,
@@ -2157,7 +2159,7 @@ export class SaleReturnService {
       cogsTotal = cogsTotal.plus(cost);
       await this.store.updateItem(tx, byId.get(id) ?? i, {
         sriLotId: movedIds.has(id)
-          ? (stock.lotByLine.get(id) ?? i.sriLotId ?? null)
+          ? lotOf(stock, id, i.sriLotId as string | null)
           : (i.sriLotId ?? null),
         sriCogsAmt: cost,
       });
@@ -2723,7 +2725,7 @@ export class SaleReturnService {
         });
       }
       // The goods of the old and the new lines in one call, before the unwind.
-      await this.lockGoods(tx, row, (dto.items ?? []).map((i) => i.sriItemId), 'post');
+      await this.lockGoods(tx, row, (dto.items ?? []) as unknown as DocRow[], 'post');
       await this.unwind(
         tx,
         row,
@@ -2927,7 +2929,7 @@ export class SaleReturnService {
   private lockGoods(
     tx: Prisma.TransactionClient,
     row: DocRow,
-    itemIds: string[],
+    items: readonly DocRow[],
     verb: 'post' | 'cancel',
   ): Promise<void> {
     const keys = this.store.keysOf(row);
@@ -2943,7 +2945,10 @@ export class SaleReturnService {
         direction: 'IN',
         txnType: 'SALE_RETURN',
       },
-      { itemIds },
+      {
+        itemIds: items.map((i) => i.sriItemId as string),
+        sourceLines: items.map((i) => billLineOf(i, row)),
+      },
       verb,
     );
   }
@@ -3837,4 +3842,10 @@ function refundTendersFromRows(
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isUuid(v: string | null | undefined): v is string {
   return !!v && UUID.test(v);
+}
+
+/** The bill line a return line answers: what that sale took from stock is what comes back. */
+function billLineOf(i: DocRow, row: DocRow): SourceLine | null {
+  const year = (i.sriBillAccYear ?? row.srBillAccYear) as string | null | undefined;
+  return i.sriBillItemId && year ? { id: i.sriBillItemId as string, accYear: year.trim() } : null;
 }

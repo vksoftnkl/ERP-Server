@@ -15,6 +15,7 @@ import {
   throwStockUnprocessable,
 } from 'src/common/utils/module-service.utils';
 import { StockAccountsPostingService } from '../posting/stock-accounts-posting.service';
+import { noStockError, readNoStockNames } from '../posting/no-stock-guard';
 import { StockErrorCode } from '../types/stock-error-codes';
 import { settleTransitShort } from '../stock-voucher/stock-voucher-posting.helper';
 import { StockVoucherService } from '../stock-voucher/stock-voucher.service';
@@ -417,6 +418,8 @@ export class StockTransferService {
       }
     });
 
+    // Held back from `errors`: a line of an item with no stock of its own answers with that instead.
+    const shortages: Array<{ index: number; error: StockErrorDetail }> = [];
     const reported = new Set<string>();
     lines.forEach((line, index) => {
       const field = `lines.${index}`;
@@ -431,10 +434,13 @@ export class StockTransferService {
       const asked = wanted.get(key) ?? 0;
       if (asked > available) {
         reported.add(key);
-        errors.push({
-          field,
-          code: StockErrorCode.INSUFFICIENT_STOCK,
-          message: `Line ${line.lineNo} sends ${asked} but this godown holds ${available} of that lot in the ${line.bucket ?? 'SALEABLE'} bucket. A transfer moves stock that exists, whatever the item's negative-stock policy says.`,
+        shortages.push({
+          index,
+          error: {
+            field,
+            code: StockErrorCode.INSUFFICIENT_STOCK,
+            message: `Line ${line.lineNo} sends ${asked} but this godown holds ${available} of that lot in the ${line.bucket ?? 'SALEABLE'} bucket. A transfer moves stock that exists, whatever the item's negative-stock policy says.`,
+          },
         });
       }
     });
@@ -464,15 +470,41 @@ export class StockTransferService {
       const free = freeOnHand.get(key) ?? new Prisma.Decimal(0);
       const askedFree = freeWanted.get(key) ?? new Prisma.Decimal(0);
       if (askedFree.greaterThan(free)) {
-        errors.push({
-          field: `lines.${index}.freeQty`,
-          code: StockErrorCode.FREE_QTY_EXCEEDS_FREE_STOCK,
-          message: free.isZero()
-            ? `Line ${line.lineNo} sends ${askedFree.toString()} free, but this lot has no free stock in this godown's ${line.bucket ?? 'SALEABLE'} bucket. Send it as quantity instead.`
-            : `Line ${line.lineNo} sends ${askedFree.toString()} free, but only ${free.toString()} of this lot's stock in this godown's ${line.bucket ?? 'SALEABLE'} bucket came in free. Send the rest as quantity.`,
+        shortages.push({
+          index,
+          error: {
+            field: `lines.${index}.freeQty`,
+            code: StockErrorCode.FREE_QTY_EXCEEDS_FREE_STOCK,
+            message: free.isZero()
+              ? `Line ${line.lineNo} sends ${askedFree.toString()} free, but this lot has no free stock in this godown's ${line.bucket ?? 'SALEABLE'} bucket. Send it as quantity instead.`
+              : `Line ${line.lineNo} sends ${askedFree.toString()} free, but only ${free.toString()} of this lot's stock in this godown's ${line.bucket ?? 'SALEABLE'} bucket came in free. Send the rest as quantity.`,
+          },
         });
       }
     });
+
+    // Meat shop step 5, plan 4.5 — "this godown holds 0" sends the user looking for stock a cut
+    // never has. One with a stray balance to cover the line is still refused at the despatch.
+    if (shortages.length) {
+      const noStock = await readNoStockNames(
+        this.prisma,
+        shortages.map(({ index }) => lines[index].itemId),
+      );
+      const named = new Set<number>();
+      for (const { index, error } of shortages) {
+        const names = noStock.get(lines[index].itemId);
+        if (!names) {
+          errors.push(error);
+        } else if (!named.has(index)) {
+          named.add(index);
+          // By row index, as every refusal of this save; the guard's own are by line number.
+          errors.push({
+            ...noStockError({ lineNo: lines[index].lineNo, ...names }),
+            field: `lines.${index}`,
+          });
+        }
+      }
+    }
 
     if (errors.length) {
       throwStockUnprocessable<StockErrorDetail, StockErrorResponse>(

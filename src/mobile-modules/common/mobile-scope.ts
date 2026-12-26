@@ -242,7 +242,7 @@ export async function requireMobileAccYear(
 }
 
 /** The phone documents that carry a client uuid, each its own lock space. */
-export type MobileUploadKind = 'order' | 'visit' | 'bill' | 'receipt' | 'return';
+export type MobileUploadKind = 'order' | 'visit' | 'bill' | 'receipt' | 'return' | 'meat-count';
 
 /**
  * Serialises every upload of one (kind, company, client uuid) for the rest of
@@ -275,6 +275,54 @@ export function isClientUuidClash(error: unknown): boolean {
   }
   const violated = violatedConstraintOf(error);
   return violated === null || violated.includes('client_uuid');
+}
+
+export interface Named {
+  id: string;
+  name: string;
+}
+
+/** The login has no branch of its own and none was picked yet: never guessed, an entry would land in the wrong shop. */
+export interface MobilePickBranch {
+  branch: null;
+  /** Every active company's branches, named "Branch (Company)" when there is more than one company. */
+  branches: Named[];
+}
+
+/**
+ * The branch a shop app page opens on: the login's own (a login writes its user's branch on the phone, null when the user
+ * has none), else the only one, else the one picked on the phone, of any active company. `branches` = what the login may
+ * change to; empty = fixed.
+ */
+export async function openMobileBranch(
+  client: MobileReadClient,
+  device: MobileDevice,
+  pickedId: string | undefined,
+): Promise<MobilePickBranch | { company: Named; branch: Named; branches: Named[] }> {
+  // every company, not only the phone's: the save already posts for the company it is given
+  const all = await client.$queryRaw<Array<Named & { companyId: string; company: string }>>`
+      SELECT b.br_id AS "id", b.br_name AS "name", c.comp_id AS "companyId", c.comp_name AS "company"
+        FROM public.branch_master b
+        JOIN public.companys c ON c.comp_id = b.br_comp_id
+       WHERE b.br_is_active AND NOT b.br_is_deleted AND c.comp_is_active AND NOT c.comp_is_deleted
+       ORDER BY c.comp_name, c.comp_id, b.br_name, b.br_id`;
+  const own = all.find((b) => b.id === device.devBranchId);
+  const manyCompanies = all.some((b) => b.companyId !== all[0].companyId);
+  const branches =
+    own || all.length < 2 ? [] : all.map((b) => ({ id: b.id, name: manyCompanies ? `${b.name} (${b.company})` : b.name }));
+  const picked = own ?? (all.length === 1 ? all[0] : all.find((b) => b.id === pickedId));
+  if (!picked) return { branch: null, branches };
+  return { company: { id: picked.companyId, name: picked.company }, branch: { id: picked.id, name: picked.name }, branches };
+}
+
+/**
+ * When an entry was made, on the server's clock: now − (sentAt − entryAt). Both times come from the phone, so a phone clock
+ * that is wrong by the same amount in both does no harm. Never later than now. undefined = the app does not send them.
+ */
+export function mobileEntryTime(sent: { entryAt?: string | null; sentAt?: string | null }, now: Date = new Date()): Date | undefined {
+  if (!sent.entryAt || !sent.sentAt) return undefined;
+  const ago = Date.parse(sent.sentAt) - Date.parse(sent.entryAt);
+  return Number.isFinite(ago) ? new Date(now.getTime() - Math.max(0, ago)) : undefined;
 }
 
 /**

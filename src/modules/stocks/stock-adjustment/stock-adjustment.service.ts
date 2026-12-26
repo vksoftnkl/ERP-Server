@@ -17,6 +17,7 @@ import {
   type StockErrorDetail,
   type StockErrorResponse,
   type StockPostHooks,
+  type StockSaveInternals,
   type StockVoucherCancelResult,
   type StockVoucherDeleteResult,
   type StockVoucherLineProblem,
@@ -228,7 +229,13 @@ export class StockAdjustmentService {
   // save
   // ──────────────────────────────────────────────────────────────────────────
 
-  async save(dto: SaveStockAdjustmentDto): Promise<StockVoucherSaveResult> {
+  async save(
+    dto: SaveStockAdjustmentDto,
+    /** Meat shop step 6 — from inside the server only, never from a body. */
+    internals: StockSaveInternals = {},
+  ): Promise<StockVoucherSaveResult> {
+    // the caller's transaction sees what it wrote before this (another dead-birds paper)
+    const db = internals.tx ?? this.prisma;
     const kind = dto.header.voucherType;
     const rules = STOCK_ADJUSTMENT_RULES[kind];
     // Another module's link marks a SHADOW voucher (a sale bill's, a
@@ -285,8 +292,8 @@ export class StockAdjustmentService {
         },
       };
     });
-    const reasons = await this.loadReasons(header.companyId, lines);
-    const verdict = await this.check(header, lines, reasons);
+    const reasons = await this.loadReasons(header.companyId, lines, db);
+    const verdict = await this.check(header, lines, reasons, db);
     this.refuse(rules, `This ${rules.displayName.toLowerCase()} cannot be saved`, verdict, lines);
 
     // A re-lot and a move carry their value across: the IN is valued at what
@@ -308,7 +315,7 @@ export class StockAdjustmentService {
     // hooks /post runs: the rules once more over the stored rows under the
     // locks, and the re-lot guard over the lots the engine stamped. Before
     // this the one-call post skipped assertRelotLandsElsewhere altogether.
-    return this.stockVoucherService.save(rules, mapped, this.postHooks(rules, header.companyId, header.branchId, dto.header.accYear, relot));
+    return this.stockVoucherService.save(rules, mapped, this.postHooks(rules, header.companyId, header.branchId, dto.header.accYear, relot), internals);
   }
 
   /**

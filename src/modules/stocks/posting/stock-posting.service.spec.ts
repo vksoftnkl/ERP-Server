@@ -24,6 +24,7 @@ const BRANCH_ID = '33333333-3333-4333-8333-333333333333';
 const GODOWN_ID = '44444444-4444-4444-8444-444444444444';
 const COUNT_ID = '55555555-5555-4555-8555-555555555555';
 const ACTOR = '66666666-6666-4666-8666-666666666666';
+const ITEM_ID = '77777777-7777-4777-8777-777777777777';
 const ACC_YEAR = '2026-2027';
 
 const RULES = {
@@ -59,6 +60,10 @@ function txWith(opts: {
   docDatetime: Date | null;
   godowns: string[];
   frozenBy?: { from: Date; to: Date } | null;
+  /** The document's lines of a no-stock item (meat shop step 5). */
+  noStock?: { item_id: string; line_no: number; has_balance: boolean }[];
+  /** The items the posted rows moved away from zero. */
+  away?: { item_id: string }[];
 }) {
   const queryRaw = jest.fn((strings: TemplateStringsArray) => {
     const sql = strings.join('?');
@@ -83,6 +88,13 @@ function txWith(opts: {
           : [],
       );
     }
+    if (sql.includes('has_balance')) return Promise.resolve(opts.noStock ?? []);
+    if (sql.includes('string_agg')) {
+      return Promise.resolve([
+        { item_id: ITEM_ID, item_name: 'BONELESS', input_name: 'CLEANED MEAT' },
+      ]);
+    }
+    if (sql.includes('WITH moved AS')) return Promise.resolve(opts.away ?? []);
     throw new Error(`unexpected query: ${sql}`);
   });
   return { $queryRaw: queryRaw } as unknown as Parameters<StockPostingService['post']>[0] & {
@@ -120,6 +132,64 @@ describe('StockPostingService', () => {
       {} as PrismaService,
       accounts as unknown as StockAccountsPostingService,
     );
+  });
+
+  describe('an item with no stock of its own (meat shop step 5)', () => {
+    const docDatetime = new Date('2026-09-21T14:00:00Z');
+    const keyed = (has_balance: boolean) => [{ item_id: ITEM_ID, line_no: 3, has_balance }];
+    const run = (tx: ReturnType<typeof txWith>, voucherType = 'OPENING', opts = {}) =>
+      service.post(
+        tx,
+        new StockVoucherSource({
+          svhId: SVH_ID,
+          accYear: ACC_YEAR,
+          companyId: COMPANY_ID,
+          branchId: BRANCH_ID,
+          rules: { ...RULES, voucherType } as StockVoucherTypeRules,
+        }),
+        { actor: ACTOR, postedOn, ...opts },
+      );
+    const refusal = {
+      status: 422,
+      response: {
+        errors: [
+          {
+            field: 'lines.3',
+            code: 'STOCK_ITEM_NO_STOCK',
+            params: { item: 'BONELESS', input: 'CLEANED MEAT' },
+          },
+        ],
+      },
+    };
+
+    it('is refused before the engine runs, naming what to enter instead', async () => {
+      const tx = txWith({ docDatetime, godowns: [GODOWN_ID], noStock: keyed(false) });
+      await expect(run(tx)).rejects.toMatchObject(refusal);
+      expect(postStockVoucher).not.toHaveBeenCalled();
+    });
+
+    it('is refused on a purchase too: only the sales documents open such a line', async () => {
+      const at = () => txWith({ docDatetime, godowns: [GODOWN_ID], noStock: keyed(false) });
+      const by = (srcModule: string) => ({ ledgerSource: { srcModule, srcDocType: 'X' } });
+      await expect(run(at(), 'RECEIPT', by('PURCHASE'))).rejects.toMatchObject(refusal);
+      await expect(run(at(), 'ISSUE', by('SALES'))).resolves.toMatchObject({ status: 'POSTED' });
+    });
+
+    it('a wrong balance may be put right, not made worse', async () => {
+      const at = (away: { item_id: string }[]) =>
+        txWith({ docDatetime, godowns: [GODOWN_ID], noStock: keyed(true), away });
+      await expect(run(at([]), 'ADJUSTMENT')).resolves.toMatchObject({ status: 'POSTED' });
+      await expect(run(at([{ item_id: ITEM_ID }]), 'ADJUSTMENT')).rejects.toMatchObject(refusal);
+    });
+
+    it('a count is judged by what it moved, a despatch never may, a branch receipt is let in', async () => {
+      const at = (has: boolean, away: { item_id: string }[] = []) =>
+        txWith({ docDatetime, godowns: [GODOWN_ID], noStock: keyed(has), away });
+      await expect(run(at(false), 'PHYSICAL')).resolves.toMatchObject({ status: 'POSTED' });
+      await expect(run(at(false, [{ item_id: ITEM_ID }]), 'PHYSICAL')).rejects.toMatchObject(refusal);
+      await expect(run(at(true), 'TRANSFER_OUT')).rejects.toMatchObject(refusal);
+      await expect(run(at(false), 'TRANSFER_IN')).resolves.toMatchObject({ status: 'POSTED' });
+    });
   });
 
   describe('post()', () => {

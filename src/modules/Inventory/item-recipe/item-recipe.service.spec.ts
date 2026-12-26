@@ -222,6 +222,31 @@ describe('recipeCosts / lineKeys (one level: a pack input costs its own recipe)'
     expect(gateway.baseLineCosts.mock.calls[0][2].sort()).toEqual([KAJU, SUGAR].sort());
   });
 
+  it('meat shop step 5: a Normal made input costs its own stock, else its line cost, never its birds', async () => {
+    const meat = (stock: Map<string, Prisma.Decimal>) => ({
+      ...gateway,
+      recipeRows: jest.fn(async (_c: unknown, ids: string[]) => [
+        ...(ids.includes(ITEM) ? [row(ITEM, 1, KAJU, '1.3')] : []),
+        ...(ids.includes(KAJU) ? [row(KAJU, 1, SUGAR, '1.4')] : []),
+      ]),
+      items: jest.fn(
+        async (_c: unknown, ids: string[]) =>
+          new Map(ids.map((id) => [id, info(id, { recipeRowCount: id === SUGAR ? 0 : 1 })])),
+      ),
+      stockCosts: jest.fn().mockResolvedValue(stock),
+    });
+    const cost = async (g: ReturnType<typeof meat>, branchId: string | null) =>
+      (await build(g).service.recipeCosts({} as never, { companyId: 'co', branchId }, [ITEM]))
+        .get(ITEM)
+        ?.costWot?.toFixed();
+    expect(await cost(meat(new Map([[KAJU, D(210)]])), BRANCH)).toBe('273');
+    expect(await cost(meat(new Map()), BRANCH)).toBe('260');
+    // An All branches line has no one branch's stock to read: the line cost.
+    const all = meat(new Map([[KAJU, D(210)]]));
+    expect(await cost(all, null)).toBe('260');
+    expect(all.stockCosts).not.toHaveBeenCalled();
+  });
+
   it('menu 30 keys: × the line unit factor, with GST by stockCostWithGst, in words', async () => {
     const { service } = build(gateway);
     const [line] = await service.lineKeys({} as never, { companyId: 'co', branchId: BRANCH }, [
@@ -437,10 +462,26 @@ describe('syncCardRecipe — the refusals (plan §6.3), before anything is writt
       ),
     ).toMatchObject({ code: 'ITEM_RECIPE_PACK_INPUT_HAS_RECIPE' });
     expect(
-      await run(gatewayFor({}, { [KAJU]: { recipeRowCount: 3, isPackOfInput: false } }), {
+      await run(gatewayFor({}, { [KAJU]: { recipeRowCount: 3, isPackOfInput: false, stockPolicy: 'MAKE_WHEN_SHORT' } }), {
         recipe: [line(KAJU, 1)],
       }),
     ).toMatchObject({ code: 'ITEM_RECIPE_INPUT_IS_HAMPER' });
+  });
+
+  it('meat shop step 5: a Normal input that is itself made ends the chain; No stock / Make when short do not', async () => {
+    // BONELESS (No stock of its own) from CLEANED MEAT (Normal, made from LIVE BROILER).
+    const cut = (stockPolicy: string) =>
+      run(gatewayFor({ stockPolicy: 'NO_STOCK' }, { [KAJU]: { recipeRowCount: 1, stockPolicy } }), {
+        recipe: [line(KAJU, 1.3)],
+        before: 'NO_STOCK',
+        confirmed: true,
+      });
+    expect(await cut('NORMAL')).toBe('ok');
+    expect(await cut('MAKE_WHEN_SHORT')).toMatchObject({ code: 'ITEM_RECIPE_INPUT_IS_HAMPER' });
+    expect(await cut('NO_STOCK')).toMatchObject({ code: 'ITEM_RECIPE_INPUT_NO_STOCK' });
+    // The other side: CLEANED MEAT, used by BONELESS, is given its live bird.
+    const user = { inputItemId: ITEM, itemId: PACK1KG, itemName: 'BONELESS', isPackOfInput: false };
+    expect(await run(gatewayFor({}, {}, [user]), { recipe: [line(KAJU, 1.4)], confirmed: true })).toBe('ok');
   });
 
   it("USED_AS_PACK_INPUT: a bulk given a recipe; a hamper's input given several inputs is a hamper in a hamper", async () => {
@@ -456,7 +497,8 @@ describe('syncCardRecipe — the refusals (plan §6.3), before anything is writt
     });
     const hamperUser = { ...packUser, itemName: 'Big Hamper', isPackOfInput: false };
     // NIT 7: its own code, with the item and the hamper it goes into.
-    expect(await run(gatewayFor({}, {}, [hamperUser]), { recipe: [line(KAJU, 1)] })).toMatchObject({
+    const whenShort = gatewayFor({ stockPolicy: 'MAKE_WHEN_SHORT' }, {}, [hamperUser]);
+    expect(await run(whenShort, { recipe: [line(KAJU, 1)] })).toMatchObject({
       status: 422,
       code: 'ITEM_RECIPE_IS_HAMPER_INPUT',
       params: { item: 'Hamper', hamper: 'Big Hamper' },
@@ -1134,7 +1176,7 @@ describe('reviveForItem (item restore, fix batch 2 Q1, user 2026-11-28)', () => 
   });
 
   it('a hamper whose input became a hamper since: 409 INPUT_IS_HAMPER; an input made a pack since is fine', async () => {
-    const hamperInput = gatewayFor({}, { [KAJU]: { recipeRowCount: 2, recipeLineCount: 2 } });
+    const hamperInput = gatewayFor({}, { [KAJU]: { recipeRowCount: 2, recipeLineCount: 2, stockPolicy: 'MAKE_WHEN_SHORT' } });
     await expect(
       build(hamperInput).service.reviveForItem(tx([iri('r1', KAJU)], []) as never, ITEM, deletedOn),
     ).rejects.toMatchObject({
@@ -1174,7 +1216,7 @@ describe('reviveForItem (item restore, fix batch 2 Q1, user 2026-11-28)', () => 
       },
     });
 
-    const byHamper = gatewayFor({ itemName: 'Hamper' }, {}, [
+    const byHamper = gatewayFor({ itemName: 'Hamper', stockPolicy: 'MAKE_WHEN_SHORT' }, {}, [
       { itemId: 'h', itemName: 'Big Hamper', isPackOfInput: false },
     ]);
     await expect(

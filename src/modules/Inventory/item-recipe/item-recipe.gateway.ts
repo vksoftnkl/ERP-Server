@@ -163,6 +163,27 @@ export class ItemRecipeGateway {
   }
 
   /**
+   * What each item's stock costs at a branch today, w/o GST per its base unit (the average the
+   * stock engine keeps). An item never costed there is absent.
+   */
+  async stockCosts(
+    client: Client,
+    scope: { companyId: string; branchId: string },
+    itemIds: readonly string[],
+  ): Promise<Map<string, Prisma.Decimal>> {
+    const ids = unique(itemIds);
+    if (!ids.length) return new Map();
+    const rows = await client.$queryRaw<{ itemId: string; costWot: Prisma.Decimal }[]>`
+      SELECT sic_item_id AS "itemId", sic_avg_cost_rate_wot AS "costWot"
+        FROM stock.stock_item_cost
+       WHERE sic_company_id = ${scope.companyId}::uuid
+         AND sic_branch_id = ${scope.branchId}::uuid
+         AND sic_item_id = ANY(${ids}::uuid[])
+         AND sic_is_deleted = false AND sic_avg_cost_rate_wot > 0`;
+    return new Map(rows.map((r) => [r.itemId, r.costWot]));
+  }
+
+  /**
    * Each item's LINE cost w/o GST per its base unit at a scope (plan §4.2): its base-unit price
    * line in force today (CURRENT_DATE, the database's day), of the caller's company or shared,
    * of the caller's branch or All branches. Which line, in order:

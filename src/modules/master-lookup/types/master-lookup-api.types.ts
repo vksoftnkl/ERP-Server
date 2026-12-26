@@ -1,3 +1,4 @@
+import type { MadeFromInput } from '../../sales/posting/no-stock-shown';
 import type { ModuleApiSuccessResponse } from 'src/common/types/module-api.types';
 export type MasterLookupSuccessResponse<TData> = ModuleApiSuccessResponse<TData, never, never>;
 export interface NameIdOption {
@@ -315,6 +316,12 @@ export interface ItemPriceLookupPayload {
   loyalty_pv: number;
   // Stock (null when no accounting year supplied)
   stock: number | null;
+  /**
+   * Only on an item with Stock policy "No stock of its own" (absent otherwise): the inputs its
+   * stock is taken from, one per Made from line. `stock` is then what they can give, and
+   * `allow_negative_stock` is theirs.
+   */
+  made_from?: MadeFromInput[];
   reorder_qty: number | null;
   // Tax — perc fields are zeroed when the company has GST disabled
   /**

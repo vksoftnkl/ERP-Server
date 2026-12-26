@@ -143,6 +143,11 @@ export enum StockErrorCode {
   PICK_MANUAL_LOT_REQUIRED = 'STOCK_PICK_MANUAL_LOT_REQUIRED',
   /** An outward line names no lot and the godown holds no matching stock to pick from. */
   PICK_NO_STOCK = 'STOCK_PICK_NO_STOCK',
+  /**
+   * 422 — stock is keyed on an item with Stock policy "No stock of its own" (meat shop step 5).
+   * params: item, input (what to enter instead).
+   */
+  ITEM_NO_STOCK = 'STOCK_ITEM_NO_STOCK',
 
   // ── buckets / "Move stock" ────────────────────────────────────────────────
   /** A stock move line names no bucket to move to. */
