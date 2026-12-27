@@ -6,6 +6,7 @@ import { throwForbidden, throwUnprocessable } from '../../../../common/utils/mod
 import { PrismaService } from '../../../../database/prisma/prisma.service';
 import { accYearOf } from '../../../till/till-dates';
 import { readDayCutoff } from '../../../txn-date/business-day';
+import type { TestDayRow } from '../../stock-conversion/stock-cleaning.service';
 import { MeatSheetService } from '../../physical-stock-voucher/meat-sheet.service';
 import type { MeatDayLineDto, MeatDayOptionsDto, MeatDayQueryDto } from './dto/meat-day-query.dto';
 import {
@@ -20,6 +21,7 @@ import {
   kgPerBird,
   savedOf,
   slotsOf,
+  testOf,
   totalsOf,
   type Built,
   type Clock,
@@ -29,14 +31,17 @@ import {
 import {
   arrivalsSql,
   birdCountsSql,
+  birdPairsSql,
   birdsSql,
   countsSql,
   holdingsSql,
   meatsSql,
   movementsSql,
   partiesSql,
+  testsSql,
   type ArrivalRow,
   type BirdCountRow,
+  type BirdPair,
   type CountRow,
   type HoldingRow,
   type MovementRow,
@@ -51,6 +56,7 @@ import {
   type MeatDayLinePayload,
   type MeatDayOptions,
   type MeatDayPayload,
+  type MeatDayTest,
 } from './types/meat-day.types';
 
 type Db = Prisma.TransactionClient;
@@ -73,6 +79,8 @@ interface Place {
 interface Run {
   place: Place;
   bird: BirdRow;
+  /** The live items made from it. */
+  cutting: BirdRow[];
   meats: MeatDayItem[];
   slots: Slot[];
   counts: Count[];
@@ -97,7 +105,9 @@ export class MeatDayService {
     const rights = await this.assertView();
     return this.snapshot(async (db) => {
       const place = await this.place(db, q);
-      const birds = await db.$queryRaw<BirdRow[]>(birdsSql(q.companyId));
+      const all = await db.$queryRaw<BirdRow[]>(birdsSql(q.companyId));
+      const parents = parentsOf(all, await db.$queryRaw<BirdPair[]>(birdPairsSql(q)));
+      const birds = all.filter((b) => !parents.has(b.itemId));
       const today = businessDayOf(place.nowUs, place.clock);
       return {
         ...headOf(place),
@@ -140,8 +150,11 @@ export class MeatDayService {
       if (!run.shown.includes(line)) return { ...answer, line: null };
       const ids = [...new Set(run.built.moves.filter((m) => m.n === slot + 1 && m.column === 'challan').flatMap((m) => m.partyId ?? []))];
       const parties = ids.length ? await db.$queryRaw<{ id: string; name: string }[]>(partiesSql(ids)) : [];
-      const names = new Map([run.bird, ...run.meats].map((i) => [i.itemId, i.name]));
-      return { ...answer, line: detailOf(run.built, slot, { slots: run.slots, counts: run.counts, parties: new Map(parties.map((p) => [p.id, p.name])), names }) };
+      const birdIds = [run.bird, ...run.cutting].map((b) => b.itemId);
+      const names = new Map([run.bird, ...run.cutting, ...run.meats].map((i) => [i.itemId, i.name]));
+      const test = await this.tests(db, q, run, q.date, q.date);
+      const detail = detailOf(run.built, slot, { slots: run.slots, counts: run.counts, parties: new Map(parties.map((p) => [p.id, p.name])), names, birds: birdIds });
+      return { ...answer, line: { ...detail, ...(test ? { test } : {}) } };
     });
   }
 
@@ -151,15 +164,17 @@ export class MeatDayService {
     assertRange(q.from, q.to);
     return this.snapshot(async (db) => {
       const run = await this.build(db, q, q.from, q.to, 0);
+      const pct = (await this.tests(db, q, run, q.from, q.to))?.pct;
       return {
         ...headOf(run.place),
         from: q.from,
         to: q.to,
         ...run.place.clock,
         bird: nameOf(run.bird),
+        ...(run.cutting.length ? { cutting: run.cutting.map(nameOf) } : {}),
         meats: run.meats.map(nameOf),
         lines: run.shown.map((l) => l.line),
-        totals: totalsOf(run.shown),
+        totals: { ...totalsOf(run.shown), ...(pct ? { testKgPer100: pct } : {}) },
         asOf: istOf(run.place.nowUs),
         rights: { print: rights.print, export: rights.export },
       };
@@ -169,29 +184,41 @@ export class MeatDayService {
   private async build(db: Db, q: MeatDayOptionsDto & { birdItemId?: string }, from: string, to: string, detail: number): Promise<Run> {
     const place = await this.place(db, q);
     const birds = await db.$queryRaw<BirdRow[]>(birdsSql(q.companyId));
-    const bird = q.birdItemId ? birds.find((b) => b.itemId === q.birdItemId) : birds[0];
+    const scope = { companyId: q.companyId, branchId: q.branchId };
+    const parents = parentsOf(birds, await db.$queryRaw<BirdPair[]>(birdPairsSql(scope)));
+    // the cutting item is inside its bird's report: asked for, it answers that one
+    const bird = birds.find((b) => (q.birdItemId ? b.itemId === rootOf(q.birdItemId, parents) : !parents.has(b.itemId)));
     if (!bird) {
       const message = q.birdItemId && birds.length ? 'This item is not set up as a live bird.' : 'No item is set up as a live bird.';
       return refuse(MEAT_DAY_ERROR.NO_BIRD, 'birdItemId', message);
     }
-    const scope = { companyId: q.companyId, branchId: q.branchId };
-    const meats = await db.$queryRaw<MeatDayItem[]>(meatsSql(scope, bird.itemId));
-    const itemIds = [bird.itemId, ...meats.map((m) => m.itemId)];
+    const cutting = birds.filter((b) => b !== bird && rootOf(b.itemId, parents) === bird.itemId);
+    const cuttingIds = cutting.map((b) => b.itemId);
+    const birdIds = [bird.itemId, ...cuttingIds];
+    const meats = await db.$queryRaw<MeatDayItem[]>(meatsSql(scope, birdIds));
+    const itemIds = [...birdIds, ...meats.map((m) => m.itemId)];
     const slots = slotsOf(dayPlus(from, -1), to, place.clock);
     const rows = await db.$queryRaw<HoldingRow[]>(holdingsSql(scope, itemIds));
     const counts = countsOf(await db.$queryRaw<CountRow[]>(countsSql(scope, itemIds, { startUs: slots[0].startUs, endUs: slots[slots.length - 1].endUs, from: slots[0].date, to })), place.clock);
-    const holdings = holdingsOf(rows, bird.itemId, counts, slots);
+    const holdings = holdingsOf(rows, birdIds, counts, slots);
     const movements = holdings.length
       ? await db.$queryRaw<MovementRow[]>(
-          movementsSql(scope, { birdItemId: bird.itemId, holdings, cuts: holdings.map((h) => h.cuts), savedUs: holdings.map(savedOf), detail }),
+          movementsSql(scope, { birdItemId: birdIds, holdings, cuts: holdings.map((h) => h.cuts), savedUs: holdings.map(savedOf), detail }),
         )
       : [];
     const docs = [...new Set(movements.filter((m) => holdings[m.h - 1].bird).flatMap((m) => m.doc ?? []))];
-    const birdCounts = docs.length ? await db.$queryRaw<BirdCountRow[]>(birdCountsSql(bird.itemId, docs)) : [];
-    const arrivals = await db.$queryRaw<ArrivalRow[]>(arrivalsSql(scope, bird.itemId, to, yearsOf(from, to)));
-    const built = buildLines({ slots, holdings, movements, birdCounts, perBird: kgPerBird(arrivals, bird), clock: place.clock, nowUs: place.nowUs });
+    const birdCounts = docs.length ? await db.$queryRaw<BirdCountRow[]>(birdCountsSql(birdIds, docs)) : [];
+    const arrivals = await db.$queryRaw<ArrivalRow[]>(arrivalsSql(scope, bird.itemId, to, yearsOf(from, to), cuttingIds));
+    const perBird = perBirdOf(bird, cutting, arrivals);
+    const built = buildLines({ slots, holdings, movements, birdCounts, perBird, cutting: cuttingIds, clock: place.clock, nowUs: place.nowUs });
     const shown = built.lines.filter((l, i) => i >= SHIFTS_BEFORE && (slots[i].startUs <= place.nowUs || l.line.counted));
-    return { place, bird, meats, slots, counts, built, shown };
+    return { place, bird, cutting, meats, slots, counts, built, shown };
+  }
+
+  /** The test averages of the period, all birds of the report added by kg; null = none. */
+  private async tests(db: Db, scope: MeatDayOptionsDto, run: Run, from: string, to: string): Promise<MeatDayTest | null> {
+    const birds = [run.bird, ...run.cutting].map((b) => b.itemId);
+    return testOf(await db.$queryRaw<TestDayRow[]>(testsSql(scope, birds, from, to)));
   }
 
   /** The branch with its clock, or the refusal. A deleted branch is no branch of the company. */
@@ -242,6 +269,29 @@ export class MeatDayService {
 
 const nameOf = ({ itemId, name }: MeatDayItem): MeatDayItem => ({ itemId, name });
 
+/** bird → the bird it is made from. Only birds of the company, no circle: a bird that would close one stays a bird of its own. */
+function parentsOf(birds: readonly MeatDayItem[], pairs: readonly BirdPair[]): Map<string, string> {
+  const known = new Set(birds.map((b) => b.itemId));
+  const parents = new Map<string, string>();
+  for (const { fromItemId, toItemId } of pairs) {
+    if (!known.has(fromItemId) || !known.has(toItemId) || parents.has(toItemId) || rootOf(fromItemId, parents) === toItemId) continue;
+    parents.set(toItemId, fromItemId);
+  }
+  return parents;
+}
+
+function rootOf(itemId: string, parents: ReadonlyMap<string, string>): string {
+  let id = itemId;
+  while (parents.has(id)) id = parents.get(id)!;
+  return id;
+}
+
+/** Each bird's own kg a bird; a cutting item with neither an inward nor limits takes the first bird's. */
+function perBirdOf(bird: BirdRow, cutting: readonly BirdRow[], arrivals: readonly ArrivalRow[]): (day: string, itemId: string) => Dec | null {
+  const of = new Map([bird, ...cutting].map((b) => [b.itemId, kgPerBird(arrivals.filter((a) => (a.itemId ?? bird.itemId) === b.itemId), b)]));
+  return (day, itemId) => of.get(itemId)?.(day) ?? of.get(bird.itemId)!(day);
+}
+
 const headOf = (p: Place): Pick<MeatDayPayload, 'company' | 'branch'> => ({
   company: { companyId: p.companyId, name: p.companyName },
   branch: { branchId: p.branchId, name: p.branchName },
@@ -266,5 +316,5 @@ function yearsOf(from: string, to: string): string[] {
 const dmy = (iso: string): string => `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}`;
 
 function exportOf(p: MeatDayPayload): MeatDayExport {
-  return { ...p, printedAs: `${p.branch.name ?? ''} · ${dmy(p.from)} → ${dmy(p.to)} · ${p.bird.name} and the meat made from it`, totalRows: p.lines.length };
+  return { ...p, printedAs: `${p.branch.name ?? ''} · ${dmy(p.from)} → ${dmy(p.to)} · ${[p.bird, ...(p.cutting ?? [])].map((b) => b.name).join(', ')} and the meat made from ${p.cutting ? 'them' : 'it'}`, totalRows: p.lines.length };
 }

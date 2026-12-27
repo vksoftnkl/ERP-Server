@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
-import { birdArrivalsSql } from '../../stock-conversion/stock-conversion.gateway';
+import { accYearOf } from '../../../till/till-dates';
+import { testDaysSql } from '../../stock-conversion/stock-cleaning.service';
+import { birdArrivalsSql, IS_OUTWARD } from '../../stock-conversion/stock-conversion.gateway';
 import { replacedVersionSql } from '../../stock-voucher/count-at-time';
 
 /**
@@ -10,6 +12,10 @@ import { replacedVersionSql } from '../../stock-voucher/count-at-time';
 const US = (t: Prisma.Sql): Prisma.Sql => Prisma.sql`(EXTRACT(EPOCH FROM ${t}) * 1000000)::bigint`;
 /** One bigint list per holding, each as its own text: a parameter list of lists. */
 const lists = (all: readonly (readonly number[])[]): Prisma.Sql => Prisma.sql`${all.map((one) => `{${one.join(',')}}`)}::text[]`;
+
+/** One live bird, or the bird with the ones made from it (meat shop step 8b). */
+type Birds = string | readonly string[];
+const idsOf = (b: Birds): string[] => (typeof b === 'string' ? [b] : [...b]);
 
 export interface MeatDayScope {
   companyId: string;
@@ -31,18 +37,18 @@ export function birdsSql(companyId: string): Prisma.Sql {
  * says today, every item the branch has made from this bird: a recipe changed since must not take a meat out of old lines.
  * The same for an item of the recipe that is switched off since. Both only with a stock row at the branch.
  */
-export function meatsSql(s: MeatDayScope, birdItemId: string): Prisma.Sql {
+export function meatsSql(s: MeatDayScope, birdItemId: Birds): Prisma.Sql {
   return Prisma.sql`
     WITH recipe AS (
       SELECT DISTINCT r.iri_item_id AS id
         FROM inventory.item_recipe_input r
-       WHERE r.iri_input_item_id = ${birdItemId}::uuid AND r.iri_is_active AND NOT r.iri_is_deleted),
+       WHERE r.iri_input_item_id = ANY(${idsOf(birdItemId)}::uuid[]) AND r.iri_is_active AND NOT r.iri_is_deleted),
     made AS MATERIALIZED (
       SELECT DISTINCT i.scvi_item_id AS id
         FROM stock.stock_conversion_input x
         JOIN stock.stock_conversion h ON h.scv_id = x.scvn_conversion_id AND h.scv_acc_year = x.scvn_acc_year
         JOIN stock.stock_conversion_item i ON i.scvi_conversion_id = h.scv_id AND i.scvi_acc_year = h.scv_acc_year AND NOT i.scvi_is_deleted
-       WHERE x.scvn_input_item_id = ${birdItemId}::uuid AND x.scvn_company_id = ${s.companyId}::uuid AND x.scvn_branch_id = ${s.branchId}::uuid
+       WHERE x.scvn_input_item_id = ANY(${idsOf(birdItemId)}::uuid[]) AND x.scvn_company_id = ${s.companyId}::uuid AND x.scvn_branch_id = ${s.branchId}::uuid
          AND NOT x.scvn_is_deleted
          AND h.scv_mode = 'MAKE' AND h.scv_status = 'POSTED' AND NOT h.scv_is_deleted)
     SELECT m.item_id AS "itemId", m.item_name_en AS "name"
@@ -164,7 +170,7 @@ export interface MovementRow {
 }
 
 export interface MovementInput {
-  birdItemId: string;
+  birdItemId: Birds;
   holdings: readonly HoldingRow[];
   /** One list per holding, all of one length, never falling: where the first shift starts, then where each one ends. */
   cuts: readonly (readonly number[])[];
@@ -277,14 +283,14 @@ export function movementsSql(s: MeatDayScope, m: MovementInput): Prisma.Sql {
         FROM placed p
        /* OFFSET 0: the long lists are read in place and not carried along with every movement */
        CROSS JOIN LATERAL (
-             SELECT x.n, p.posted_us > x.saved[x.n] AS is_late, x.item = ${m.birdItemId}::uuid OR x.n = ${m.detail}::int AS by_paper
+             SELECT x.n, p.posted_us > x.saved[x.n] AS is_late, x.item = ANY(${idsOf(m.birdItemId)}::uuid[]) OR x.n = ${m.detail}::int AS by_paper
                FROM (SELECT k.item, k.saved, width_bucket(p.eff_us - 1, k.cuts) AS n FROM k WHERE k.h = p.h OFFSET 0) x
              OFFSET 0) c
        WHERE c.n BETWEEN 1 AND ${shifts}::int),
     cleaned AS MATERIALIZED (
       SELECT DISTINCT x.scvn_conversion_id AS doc
         FROM stock.stock_conversion_input x
-       WHERE x.scvn_input_item_id = ${m.birdItemId}::uuid AND x.scvn_company_id = ${s.companyId}::uuid AND x.scvn_branch_id = ${s.branchId}::uuid
+       WHERE x.scvn_input_item_id = ANY(${idsOf(m.birdItemId)}::uuid[]) AND x.scvn_company_id = ${s.companyId}::uuid AND x.scvn_branch_id = ${s.branchId}::uuid
          AND NOT x.scvn_is_deleted),
     /* paper by paper only where a paper is asked for: birds, the shift in detail, papers saved after the count */
     papers AS (
@@ -304,54 +310,125 @@ export function movementsSql(s: MeatDayScope, m: MovementInput): Prisma.Sql {
 
 export interface BirdCountRow {
   doc: string;
+  /** Absent = the one bird asked for. */
+  itemId?: string;
   birds: number;
   /** The kg those birds came with; null = the whole paper. */
   kg: Prisma.Decimal | null;
+  /** The paper is a Shop inward: one bird into another. */
+  inward?: boolean;
+  /** Of those, birds brought back: the cutting item into its store bird. */
+  outward?: boolean;
+  /** Inward: its birds x the kg a bird of the item they came from, at the time; null = no receipt yet. */
+  averageKg?: Prisma.Decimal | null;
 }
 
 /**
- * The number of birds the papers themselves carry: arrived alive, cleaned, dead. Papers without one are absent. A receipt's
- * received count and kg are its LIVE birds; the dead ones stand beside them (damaged) and are not taken off again.
+ * The number of birds the papers themselves carry: arrived alive, cleaned, moved to the cutting item, dead. Papers without one
+ * are absent. A receipt's received count and kg are its LIVE birds; the dead ones stand beside them (damaged) and are not taken
+ * off again. A Shop inward or outward stands under BOTH its items with the same birds and kg, and only there.
  */
-export function birdCountsSql(birdItemId: string, docs: readonly string[]): Prisma.Sql {
+export function birdCountsSql(birdItemId: Birds, docs: readonly string[]): Prisma.Sql {
   const ids = Prisma.sql`ANY(${[...docs]}::uuid[])`;
+  const birds = Prisma.sql`ANY(${idsOf(birdItemId)}::uuid[])`;
+  const inward = Prisma.sql`
+      FROM stock.stock_conversion_item i
+      JOIN inventory.item_master m ON m.item_id = i.scvi_item_id AND m.item_count_with_weight
+     WHERE i.scvi_conversion_id = x.scvn_conversion_id AND i.scvi_acc_year = x.scvn_acc_year AND NOT i.scvi_is_deleted`;
   return Prisma.sql`
-    SELECT l.gri_grn_id AS "doc", SUM(l.gri_received_count)::int AS "birds",
-           SUM(l.gri_received_qty * l.gri_to_base_factor) AS "kg"
+    SELECT l.gri_grn_id AS "doc", l.gri_item_id AS "itemId", SUM(l.gri_received_count)::int AS "birds",
+           SUM(l.gri_received_qty * l.gri_to_base_factor) AS "kg",
+           false AS "inward", NULL::numeric AS "averageKg", false AS "outward"
       FROM purchase.pur_grn_item l
-     WHERE l.gri_grn_id = ${ids} AND l.gri_item_id = ${birdItemId}::uuid AND l.gri_received_count IS NOT NULL AND NOT l.gri_is_deleted
-     GROUP BY 1
+     WHERE l.gri_grn_id = ${ids} AND l.gri_item_id = ${birds} AND l.gri_received_count IS NOT NULL AND NOT l.gri_is_deleted
+     GROUP BY 1, 2
     UNION ALL
-    SELECT l.pii_pi_id, SUM(l.pii_received_count)::int,
-           SUM(l.pii_received_qty * l.pii_to_base_factor)
+    SELECT l.pii_pi_id, l.pii_item_id, SUM(l.pii_received_count)::int,
+           SUM(l.pii_received_qty * l.pii_to_base_factor),
+           false, NULL::numeric, false
       FROM purchase.pur_invoice_item l
-     WHERE l.pii_pi_id = ${ids} AND l.pii_item_id = ${birdItemId}::uuid AND l.pii_received_count IS NOT NULL AND NOT l.pii_is_deleted
-     GROUP BY 1
+     WHERE l.pii_pi_id = ${ids} AND l.pii_item_id = ${birds} AND l.pii_received_count IS NOT NULL AND NOT l.pii_is_deleted
+     GROUP BY 1, 2
     UNION ALL
-    SELECT x.scvn_conversion_id, SUM(x.scvn_count)::int, NULL::numeric
+    SELECT x.scvn_conversion_id, x.scvn_input_item_id, SUM(x.scvn_count)::int, NULL::numeric, false, NULL::numeric, false
       FROM stock.stock_conversion_input x
-     WHERE x.scvn_conversion_id = ${ids} AND x.scvn_input_item_id = ${birdItemId}::uuid AND x.scvn_count IS NOT NULL AND NOT x.scvn_is_deleted
-     GROUP BY 1
+     WHERE x.scvn_conversion_id = ${ids} AND x.scvn_input_item_id = ${birds} AND x.scvn_count IS NOT NULL AND NOT x.scvn_is_deleted
+       AND NOT EXISTS (SELECT 1 ${inward})
+     GROUP BY 1, 2
     UNION ALL
-    SELECT i.svi_voucher_id, SUM(i.svi_count)::int, NULL::numeric
+    SELECT x.scvn_conversion_id, side.item, x.scvn_count, made.kg, true, ROUND(x.scvn_count * x.scvn_qty_per_count, 3), ${IS_OUTWARD}
+      FROM stock.stock_conversion_input x
+      JOIN stock.stock_conversion h ON h.scv_id = x.scvn_conversion_id AND h.scv_acc_year = x.scvn_acc_year
+     CROSS JOIN LATERAL (SELECT i.scvi_item_id AS item, i.scvi_qty AS kg ${inward}) made
+     CROSS JOIN LATERAL (VALUES (x.scvn_input_item_id), (made.item)) AS side(item)
+     WHERE x.scvn_conversion_id = ${ids} AND side.item = ${birds} AND x.scvn_count IS NOT NULL AND NOT x.scvn_is_deleted
+    UNION ALL
+    SELECT i.svi_voucher_id, i.svi_item_id, SUM(i.svi_count)::int, NULL::numeric, false, NULL::numeric, false
       FROM stock.stock_voucher_item i
-     WHERE i.svi_voucher_id = ${ids} AND i.svi_item_id = ${birdItemId}::uuid AND i.svi_count IS NOT NULL AND i.svi_bucket = 'SALEABLE'
+     WHERE i.svi_voucher_id = ${ids} AND i.svi_item_id = ${birds} AND i.svi_count IS NOT NULL AND i.svi_bucket = 'SALEABLE'
        AND NOT i.svi_is_deleted
-     GROUP BY 1`;
+     GROUP BY 1, 2`;
 }
 
 export interface ArrivalRow {
+  /** Absent = the bird of the report. */
+  itemId?: string;
   docDate: string;
   perCount: Prisma.Decimal;
 }
 
-/** Kg a bird of every receipt of the last two years up to the day, oldest first. */
-export function arrivalsSql(s: MeatDayScope, birdItemId: string, onDate: string, years: readonly string[]): Prisma.Sql {
+/**
+ * Kg a bird of every receipt of the last two years up to the day, oldest first. `cutting` = the birds made from another one:
+ * their Shop inwards are what brings them in.
+ */
+export function arrivalsSql(s: MeatDayScope, birdItemId: string, onDate: string, years: readonly string[], cutting: readonly string[] = []): Prisma.Sql {
+  const inwards = cutting.length ? { made: Prisma.sql`i.scvi_item_id = ANY(${[...cutting]}::uuid[])` } : null;
   return Prisma.sql`
-    SELECT a.doc_date::text AS "docDate", a.kg / a.birds AS "perCount"
-      FROM (${birdArrivalsSql({ ...s, onDate }, [birdItemId], years)}) a
+    SELECT a.item_id AS "itemId", a.doc_date::text AS "docDate", a.kg / a.birds AS "perCount"
+      FROM (${birdArrivalsSql({ ...s, onDate }, [birdItemId, ...cutting], years, inwards)}) a
      WHERE a.kg > 0
      ORDER BY a.doc_date, a.at`;
+}
+
+export interface BirdPair {
+  fromItemId: string;
+  toItemId: string;
+}
+
+/**
+ * Which live bird is made from which other live bird (meat shop step 8b): the recipe of today, and what this branch has moved
+ * with a Shop inward, so that a recipe changed since does not take the cutting area out of old lines.
+ */
+export function birdPairsSql(s: MeatDayScope): Prisma.Sql {
+  return Prisma.sql`
+    WITH live AS MATERIALIZED (SELECT m.item_id AS id FROM inventory.item_master m WHERE m.item_count_with_weight)
+    SELECT r.iri_input_item_id AS "fromItemId", r.iri_item_id AS "toItemId"
+      FROM inventory.item_recipe_input r
+      JOIN live f ON f.id = r.iri_input_item_id
+      JOIN live t ON t.id = r.iri_item_id
+     WHERE r.iri_is_active AND NOT r.iri_is_deleted
+    UNION
+    SELECT x.scvn_input_item_id, i.scvi_item_id
+      FROM stock.stock_conversion h
+      JOIN stock.stock_conversion_item i ON i.scvi_conversion_id = h.scv_id AND i.scvi_acc_year = h.scv_acc_year AND NOT i.scvi_is_deleted
+      JOIN live t ON t.id = i.scvi_item_id
+      JOIN stock.stock_conversion_input x ON x.scvn_conversion_id = h.scv_id AND x.scvn_acc_year = h.scv_acc_year AND NOT x.scvn_is_deleted
+      JOIN live f ON f.id = x.scvn_input_item_id
+     WHERE h.scv_company_id = ${s.companyId}::uuid AND h.scv_branch_id = ${s.branchId}::uuid
+       AND h.scv_mode = 'MAKE' AND h.scv_status = 'POSTED' AND NOT h.scv_is_deleted AND NOT ${IS_OUTWARD}
+     ORDER BY 1, 2`;
+}
+
+/** The test averages of the business days from..to, and the other cleanings of those days, per day and bird. */
+export function testsSql(s: MeatDayScope, birds: readonly string[], from: string, to: string): Prisma.Sql {
+  const ids = Prisma.sql`ANY(${[...birds]}::uuid[])`;
+  return testDaysSql(
+    { ...s, years: [...new Set([accYearOf(from), accYearOf(to)])] },
+    Prisma.sql`h.scv_doc_date BETWEEN ${from}::date AND ${to}::date`,
+    Prisma.sql`n.scvn_input_item_id = ${ids} AND NOT EXISTS (
+               SELECT 1 FROM stock.stock_conversion_item b
+                WHERE b.scvi_conversion_id = h.scv_id AND b.scvi_acc_year = h.scv_acc_year AND b.scvi_item_id = ${ids} AND NOT b.scvi_is_deleted)`,
+  );
 }
 
 export function partiesSql(ids: readonly string[]): Prisma.Sql {

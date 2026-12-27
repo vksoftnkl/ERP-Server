@@ -191,6 +191,7 @@
 -- 58 GRN - LINES as 20261225170000_meat_shop_step3 leaves it: 39-42 Birds / recd / dead / short (ids 3108-3111) before Challan / Received / Dmg / Short.
 -- 28 PHYSICAL STOCK - LINES as 20261226130000_meat_shop_step6 leaves it: 36 Birds (id 3115) before Shelf counted; 33-35 are the desktop's own hidden values.
 -- 109 MEAT DAY REPORT (ids 3116-3136) as 20261226160000_meat_shop_step8 creates it: 2-10 are birds, 11-19 meat, so five headings come twice.
+--     21 To cutting (id 3161) after Sold alive, hidden until the desktop shows it, as 20261226190000_meat_shop_step8b leaves it.
 -- 110-113 SALESMAN COMMISSION SCHEME (ids 3137-3160) as 20261226180000_salesman_comm_scheme creates them: the Item title follows Based on.
 -- 2026-12-03: 51-55, 60, 61, 63, 64 are carried now, and the layouts later migrations and
 -- saved layouts changed are written as the reference database holds them.
@@ -2984,21 +2985,22 @@ SELECT v.* FROM (VALUES
     ,(3119, 109 , 3  , 'Bought'                , 4.11             , true , false, 3  , false, NULL, NULL, true , false, 'system')
     ,(3120, 109 , 4  , 'Sent out'              , 4.45             , true , false, 4  , false, NULL, NULL, true , false, 'system')
     ,(3121, 109 , 5  , 'Sold alive'            , 4.79             , true , false, 5  , false, NULL, NULL, true , false, 'system')
-    ,(3122, 109 , 6  , 'Cleaned'               , 4.34             , true , false, 6  , false, NULL, NULL, true , false, 'system')
-    ,(3123, 109 , 7  , 'Dead'                  , 3.42             , true , false, 7  , false, NULL, NULL, true , false, 'system')
-    ,(3124, 109 , 8  , 'Should be'             , 4.79             , true , false, 8  , false, NULL, NULL, true , false, 'system')
-    ,(3125, 109 , 9  , 'Counted'               , 5.59             , true , false, 9  , false, NULL, NULL, true , false, 'system')
-    ,(3126, 109 , 10 , 'Short'                 , 3.65             , true , false, 10 , false, NULL, NULL, true , false, 'system')
-    ,(3127, 109 , 11 , 'Had'                   , 4.91             , true , false, 11 , false, NULL, NULL, true , false, 'system')
-    ,(3128, 109 , 12 , 'Cleaned'               , 5.25             , true , false, 12 , false, NULL, NULL, true , false, 'system')
-    ,(3129, 109 , 13 , 'Billed'                , 5.25             , true , false, 13 , false, NULL, NULL, true , false, 'system')
-    ,(3130, 109 , 14 , 'Challan'               , 4.91             , true , false, 14 , false, NULL, NULL, true , false, 'system')
-    ,(3131, 109 , 15 , 'Spoiled'               , 4.34             , true , false, 15 , false, NULL, NULL, true , false, 'system')
-    ,(3132, 109 , 16 , 'Should be'             , 5.25             , true , false, 16 , false, NULL, NULL, true , false, 'system')
-    ,(3133, 109 , 17 , 'Counted'               , 5.82             , true , false, 17 , false, NULL, NULL, true , false, 'system')
-    ,(3134, 109 , 18 , 'Short'                 , 4.56             , true , false, 18 , false, NULL, NULL, true , false, 'system')
-    ,(3135, 109 , 19 , '%'                     , 2.97             , true , false, 19 , false, NULL, NULL, true , false, 'system')
-    ,(3136, 109 , 20 , 'Short ₹'               , 6.38             , true , false, 20 , false, NULL, NULL, true , false, 'system')
+    ,(3161, 109 , 21 , 'To cutting'            , 5.00             , false, false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3122, 109 , 6  , 'Cleaned'               , 4.34             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(3123, 109 , 7  , 'Dead'                  , 3.42             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(3124, 109 , 8  , 'Should be'             , 4.79             , true , false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(3125, 109 , 9  , 'Counted'               , 5.59             , true , false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(3126, 109 , 10 , 'Short'                 , 3.65             , true , false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(3127, 109 , 11 , 'Had'                   , 4.91             , true , false, 12 , false, NULL, NULL, true , false, 'system')
+    ,(3128, 109 , 12 , 'Cleaned'               , 5.25             , true , false, 13 , false, NULL, NULL, true , false, 'system')
+    ,(3129, 109 , 13 , 'Billed'                , 5.25             , true , false, 14 , false, NULL, NULL, true , false, 'system')
+    ,(3130, 109 , 14 , 'Challan'               , 4.91             , true , false, 15 , false, NULL, NULL, true , false, 'system')
+    ,(3131, 109 , 15 , 'Spoiled'               , 4.34             , true , false, 16 , false, NULL, NULL, true , false, 'system')
+    ,(3132, 109 , 16 , 'Should be'             , 5.25             , true , false, 17 , false, NULL, NULL, true , false, 'system')
+    ,(3133, 109 , 17 , 'Counted'               , 5.82             , true , false, 18 , false, NULL, NULL, true , false, 'system')
+    ,(3134, 109 , 18 , 'Short'                 , 4.56             , true , false, 19 , false, NULL, NULL, true , false, 'system')
+    ,(3135, 109 , 19 , '%'                     , 2.97             , true , false, 20 , false, NULL, NULL, true , false, 'system')
+    ,(3136, 109 , 20 , 'Short ₹'               , 6.38             , true , false, 21 , false, NULL, NULL, true , false, 'system')
     -- ============ SALESMAN COMMISSION SCHEME - SALESMEN (id 110) ============
     ,(3137, 110 , 0  , '#'                     , 6.45             , true , false, 0  , false, NULL, NULL, true , false, 'system')
     ,(3138, 110 , 1  , 'Salesman'              , 48.39            , true , true , 1  , false, NULL, NULL, true , false, 'system')

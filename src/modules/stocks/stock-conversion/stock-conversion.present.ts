@@ -1,6 +1,6 @@
 import { wordingFor, type UserWording } from 'src/common/error-wording/error-wording';
 import { stockCostWithGst } from '../selling-price-bulk/stock-cost.reader';
-import type { ScvMode, ScvStatus, ScvTitle } from './stock-conversion.constants';
+import { SHOP_OUTWARD_LINE, type ScvMode, type ScvStatus, type ScvTitle } from './stock-conversion.constants';
 import { defaultActual, qtyText, sum, ZERO, type Dec, type LotTake } from './stock-conversion.rules';
 import { isWeighed, type ScvProblem, type Work, type WorkInput } from './stock-conversion.worker';
 
@@ -38,6 +38,12 @@ export interface ScvHeaderOut {
   outSvhId: string | null;
   inSvhId: string | null;
   accountsVoucherId: string | null;
+  /** Meat shop step 8b, only on a paper of a test average: true, and on its cleaning the Shop inward it belongs to. */
+  isTest?: true;
+  /** Only when a live bird is made from a live bird: to the cutting area, or back to the store. */
+  shopMove?: 'INWARD' | 'OUTWARD';
+  inwardId?: string;
+  inwardRefno?: string;
 }
 
 export interface ScvLotOut {
@@ -56,6 +62,8 @@ export interface ScvItemOut {
   unitId: string | null;
   unitName: string | null;
   isPack: boolean;
+  /** The item's tick "Count with weight", as inputs[] have it: a live bird, so this Make is a Shop inward. */
+  countWithWeight: boolean;
   inputText: string;
   /** N4 (11-30): a Make line made from ONE input — that input's id; several inputs / a Break: null. */
   inputItemId: string | null;
@@ -218,6 +226,9 @@ export interface ScvStoredHeader {
   accountsVoucherId: string | null;
   packedByName: string | null;
   deviceCode: string | null;
+  isTest?: boolean;
+  inwardId?: string | null;
+  inwardRefno?: string | null;
 }
 
 const num = (v: Dec | null | undefined): number | null => (v === null || v === undefined ? null : v.toNumber());
@@ -277,6 +288,11 @@ export function presentProblems(problems: readonly ScvProblem[]): ScvProblemOut[
   });
 }
 
+function shopMoveOf(work: Work): Pick<ScvHeaderOut, 'shopMove'> {
+  if (work.doc.mode !== 'MAKE' || !work.lines.some((l) => l.fact?.countWithWeight) || !work.inputs.some((r) => r.fact?.countWithWeight)) return {};
+  return { shopMove: work.lines.some((l) => l.uses.some((u) => u.recipeLineNo === SHOP_OUTWARD_LINE)) ? 'OUTWARD' : 'INWARD' };
+}
+
 export function presentWork(work: Work, stored: ScvStoredHeader | null, opts: { problems?: boolean } = {}): ScvDocument {
   const { doc } = work;
   const godownName = (id: string | null) => (id ? (work.names.godown.get(id) ?? null) : null);
@@ -314,6 +330,9 @@ export function presentWork(work: Work, stored: ScvStoredHeader | null, opts: { 
     outSvhId: stored?.outSvhId ?? null,
     inSvhId: stored?.inSvhId ?? null,
     accountsVoucherId: stored?.accountsVoucherId ?? null,
+    ...(stored?.isTest ? { isTest: true as const } : {}),
+    ...shopMoveOf(work),
+    ...(stored?.inwardId ? { inwardId: stored.inwardId, inwardRefno: stored.inwardRefno ?? '' } : {}),
   };
 
   const items: ScvItemOut[] = work.lines.map((l) => {
@@ -330,6 +349,7 @@ export function presentWork(work: Work, stored: ScvStoredHeader | null, opts: { 
       unitId: l.fact?.baseUomId ?? null,
       unitName: l.fact?.baseUnitName ?? null,
       isPack: pack,
+      countWithWeight: l.fact?.countWithWeight ?? false,
       inputText: make ? (one ? (itemName(firstUse.inputItemId) ?? '') : `${l.uses.length} inputs`) : '',
       inputItemId: make && one ? firstUse.inputItemId : null,
       inputPer1: make && one ? num(firstUse.per1) : null,
@@ -389,7 +409,7 @@ export function presentWork(work: Work, stored: ScvStoredHeader | null, opts: { 
           allowsNegative: r.allowsNegative,
           needed: r.loss.needed.toNumber(),
           // birds × kg a bird is a default, never "typed": echoed back as typed it would freeze when the birds change
-          actualUsed: worked(r) ? null : num(r.actualTyped),
+          actualUsed: r.refusedKg ? r.refusedKg.toNumber() : worked(r) ? null : num(r.actualTyped),
           actualUsedDefault: (worked(r) ? r.actualTyped! : defaultActual({ sameScrap: r.sameScrap, uses: r.uses })).toNumber(),
           ...countOf(r),
           sameMaterialScrap: r.sameScrap.toNumber(),

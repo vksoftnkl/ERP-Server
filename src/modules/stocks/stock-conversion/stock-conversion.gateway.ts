@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { effectivePolicyLateral } from '../stock-voucher/stock-voucher-posting.helper';
+import { SHOP_OUTWARD_LINE } from './stock-conversion.constants';
 import { D, type Dec } from './stock-conversion.rules';
 
 /**
@@ -14,15 +15,41 @@ const unique = (ids: readonly (string | null | undefined)[]): string[] => [
   ...new Set(ids.filter((id): id is string => !!id)),
 ];
 
+/** The Make h is a Shop outward: birds back from the cutting item to the store item. */
+export const IS_OUTWARD = Prisma.sql`EXISTS (
+                       SELECT 1 FROM stock.stock_conversion_use w
+                        WHERE w.scvu_conversion_id = h.scv_id AND w.scvu_acc_year = h.scv_acc_year AND w.scvu_recipe_line_no = ${SHOP_OUTWARD_LINE}::int
+                          AND NOT w.scvu_is_deleted)`;
+
 /**
  * Every posted receipt of these live birds at the branch up to the day: item_id, kg, birds (both of the ones that arrived ALIVE),
  * refno, doc_date, at. The last of them gives "kg a bird" (lastArrivals; the Meat Day Report reads them all at once).
+ *
+ * `inwards` (meat shop step 8b) = which of them are MADE from another live bird, as a condition on "i.scvi_item_id": their posted
+ * Shop inwards bring them in as well, with the kg of the scale. Only the made side: the bird it came from arrived by its own
+ * receipt. A test average's inward is left out (three picked birds do not say what the others weigh), and so is a Shop outward
+ * (birds that were here already). `before` = the time of the entry that asks: an inward made later is not its birds.
  */
 export function birdArrivalsSql(
   s: { companyId: string; branchId: string; onDate: string },
   list: readonly string[],
   years: readonly string[],
+  inwards: { made: Prisma.Sql; before?: Date } | null = null,
 ): Prisma.Sql {
+  const shopInwards = inwards
+    ? Prisma.sql`
+              UNION ALL
+              SELECT i.scvi_item_id, i.scvi_qty, x.scvn_count, h.scv_refno, h.scv_doc_date, h.scv_doc_datetime
+                FROM stock.stock_conversion h
+                JOIN stock.stock_conversion_item i ON i.scvi_conversion_id = h.scv_id AND i.scvi_acc_year = h.scv_acc_year AND NOT i.scvi_is_deleted
+                JOIN stock.stock_conversion_input x ON x.scvn_conversion_id = h.scv_id AND x.scvn_acc_year = h.scv_acc_year
+                 AND x.scvn_count > 0 AND NOT x.scvn_is_deleted
+               WHERE i.scvi_item_id = ANY(${[...list]}::uuid[]) AND ${inwards.made} AND h.scv_acc_year = ANY(${[...years]}::bpchar[])
+                 AND h.scv_company_id = ${s.companyId}::uuid AND h.scv_branch_id = ${s.branchId}::uuid
+                 AND h.scv_mode = 'MAKE' AND h.scv_status = 'POSTED' AND NOT h.scv_is_deleted AND NOT h.scv_is_test AND h.scv_doc_date <= ${s.onDate}::date
+                 AND NOT ${IS_OUTWARD}
+                 ${inwards.before ? Prisma.sql`AND h.scv_doc_datetime <= ${inwards.before}::timestamptz` : Prisma.empty}`
+    : Prisma.empty;
   return Prisma.sql`SELECT l.gri_item_id AS item_id, l.gri_received_qty * l.gri_to_base_factor AS kg, l.gri_received_count AS birds,
                      h.grn_refno AS refno, h.grn_doc_date AS doc_date, h.grn_doc_datetime AS at
                 FROM purchase.pur_grn_item l
@@ -39,8 +66,13 @@ export function birdArrivalsSql(
                WHERE l.pii_item_id = ANY(${[...list]}::uuid[]) AND l.pii_acc_year = ANY(${[...years]}::bpchar[])
                  AND l.pii_received_count > 0 AND NOT l.pii_is_deleted
                  AND h.pi_company_id = ${s.companyId}::uuid AND h.pi_branch_id = ${s.branchId}::uuid
-                 AND h.pi_status = 'POSTED' AND NOT h.pi_is_deleted AND h.pi_doc_date <= ${s.onDate}::date`;
+                 AND h.pi_status = 'POSTED' AND NOT h.pi_is_deleted AND h.pi_doc_date <= ${s.onDate}::date${shopInwards}`;
 }
+
+/** A recipe row taken out since counts too: the inwards made with it are still there. */
+const MADE_FROM_LIVE = Prisma.sql`i.scvi_item_id IN (
+                       SELECT r.iri_item_id FROM inventory.item_recipe_input r
+                         JOIN inventory.item_master f ON f.item_id = r.iri_input_item_id AND f.item_count_with_weight)`;
 
 /** What the entry needs of an item (made, input, scrap or broken). */
 export interface ScvItemFact {
@@ -227,11 +259,12 @@ export class StockConversionGateway {
   /**
    * Meat shop step 4: per item, the kg a bird of its last POSTED receipt at this branch up to the day (a GRN or a
    * purchase bill keyed with birds; the kg and birds that arrived alive). This accounting year and the one before, so
-   * the first cleaning of April still finds March's load.
+   * the first cleaning of April still finds March's load. A bird made from another live bird (the cutting item): its last
+   * Shop inward up to `before`, or now.
    */
   async lastArrivals(
     client: Client,
-    s: { companyId: string; branchId: string; accYear: string; onDate: string },
+    s: { companyId: string; branchId: string; accYear: string; onDate: string; before?: Date },
     ids: readonly string[],
   ): Promise<Map<string, ScvArrival>> {
     const list = unique(ids);
@@ -240,7 +273,7 @@ export class StockConversionGateway {
     const years = [`${from - 1}-${from}`, s.accYear.trim()];
     const rows = await client.$queryRaw<Array<{ itemId: string; perCount: Prisma.Decimal; refno: string; docDate: string }>>`
       SELECT DISTINCT ON (a.item_id) a.item_id AS "itemId", a.kg / a.birds AS "perCount", a.refno, a.doc_date::text AS "docDate"
-        FROM (${birdArrivalsSql(s, list, years)}) a
+        FROM (${birdArrivalsSql(s, list, years, { made: MADE_FROM_LIVE, before: s.before })}) a
        WHERE a.kg > 0
        ORDER BY a.item_id, a.doc_date DESC, a.at DESC`;
     return new Map(rows.map((r) => [r.itemId, { perCount: D(r.perCount).toDecimalPlaces(6), refno: r.refno, docDate: r.docDate }]));

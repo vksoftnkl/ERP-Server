@@ -18307,11 +18307,17 @@ model StockConversion {
   /// The accounts voucher (type SCV, PERPETUAL only).
   scvAccVoucherId       String?   @db.Uuid                             @map("scv_acc_voucher_id")
 
-  // ── Kit phase C: the bill that made this entry (all or none) ────────
+  // ── The document this entry belongs to (all or none): kit phase C, the
+  //    bill that made it; meat shop step 8b, STOCK / STOCK_CONVERSION on the
+  //    cleaning of a test average = its shop inward. Readers filter by type. ─
   scvLinkSrcModule      String?   @db.VarChar(20)                      @map("scv_link_src_module")
   scvLinkSrcDocType     String?   @db.VarChar(30)                      @map("scv_link_src_doc_type")
   scvLinkSrcDocId       String?   @db.Uuid                             @map("scv_link_src_doc_id")
   scvLinkSrcAccYear     String?   @db.Char(9)                          @map("scv_link_src_acc_year")
+
+  /// Meat shop: belongs to a test average, its shop inward or its cleaning
+  /// (20261226190000). Real stock; left out of the day % and of the kg a bird.
+  scvIsTest             Boolean   @default(false)                      @map("scv_is_test")
 
   scvVersionNo          Int       @default(1)                          @map("scv_version_no")
   scvPostedOn           DateTime? @db.Timestamptz(6)                   @map("scv_posted_on")

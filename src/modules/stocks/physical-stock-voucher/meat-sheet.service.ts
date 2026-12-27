@@ -27,6 +27,8 @@ export const MEAT_COUNT_CODES = {
   COUNTED_LATER: 'MEAT_COUNT_COUNTED_LATER',
   DEAD_ABOVE_STOCK: 'MEAT_COUNT_DEAD_ABOVE_STOCK',
   CANCELLED: 'MEAT_COUNT_CANCELLED',
+  /** A question: dead birds of this bird are entered since its last count. birds on the error itself; params: item, birds, time. */
+  DEAD_ALREADY_ENTERED: 'MEAT_COUNT_DEAD_ALREADY_ENTERED',
 } as const;
 export type MeatCountCode = (typeof MEAT_COUNT_CODES)[keyof typeof MEAT_COUNT_CODES];
 export type MeatCountError = ModuleErrorDetail & { params?: Record<string, string>; rule?: string; confirmable?: true };
@@ -100,9 +102,9 @@ export class MeatSheetService {
     return rows.map((r) => ({ ...r, minKg: r.minKg?.toNumber() ?? null, maxKg: r.maxKg?.toNumber() ?? null }));
   }
 
-  /** Kg a bird of each bird's last receipt at the branch up to the day. */
+  /** Kg a bird of each bird's last receipt at the branch up to the day; `before` = the entry's own time, for a cutting item's Shop inwards. */
   async perCounts(
-    scope: { companyId: string; branchId: string; onDate: string },
+    scope: { companyId: string; branchId: string; onDate: string; before?: Date },
     birds: readonly string[],
     client: Client = this.prisma,
   ): Promise<Map<string, Prisma.Decimal>> {

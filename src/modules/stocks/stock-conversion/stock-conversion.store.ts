@@ -43,6 +43,11 @@ export interface ScvHeaderRow {
   madeValue: Prisma.Decimal;
   deviceCode: string | null;
   packedByName: string | null;
+  /** Meat shop step 8b: a paper of a test average. */
+  isTest: boolean;
+  /** A test's cleaning: its Shop inward; null = none. */
+  inwardId: string | null;
+  inwardRefno: string | null;
   createdBy: string | null;
 }
 
@@ -76,8 +81,12 @@ export class StockConversionStore {
              h.scv_written_off_value AS "writtenOffValue", h.scv_made_value AS "madeValue",
              (SELECT d.dev_code FROM fixed.device_master d WHERE d.dev_id = h.scv_device_id) AS "deviceCode",
              (SELECT e.emp_name FROM public.employee_master e WHERE e.emp_id = h.scv_packed_by_emp_id) AS "packedByName",
+             h.scv_is_test AS "isTest", k.scv_id AS "inwardId", k.scv_refno AS "inwardRefno",
              h.scv_created_by AS "createdBy"
         FROM stock.stock_conversion h
+        /* LEFT: only a test's cleaning has an inward */
+        LEFT JOIN stock.stock_conversion k ON h.scv_link_src_doc_type = 'STOCK_CONVERSION' AND k.scv_id = h.scv_link_src_doc_id
+         AND k.scv_acc_year = h.scv_link_src_acc_year
        WHERE h.scv_id = ${scvId}::uuid AND h.scv_acc_year = ${accYear}::bpchar AND h.scv_is_deleted = false
        ${forUpdate}`;
     return row ? { ...row, versionNo: Number(row.versionNo) } : null;
@@ -133,6 +142,9 @@ export class StockConversionStore {
       accountsVoucherId: h.accVoucherId,
       packedByName: h.packedByName,
       deviceCode: h.deviceCode,
+      isTest: h.isTest,
+      inwardId: h.inwardId,
+      inwardRefno: h.inwardRefno,
     };
   }
 
@@ -498,7 +510,7 @@ export class StockConversionStore {
             scvnUomId: r.fact?.baseUomId as string,
             scvnGodownId: r.godownId,
             scvnNeededQty: r.loss.needed,
-            scvnActualQty: r.actualTyped,
+            scvnActualQty: r.refusedKg ?? r.actualTyped,
             scvnCount: r.count,
             scvnQtyPerCount: r.count === null ? null : r.perCount,
             scvnSameScrapQty: r.sameScrap,

@@ -242,7 +242,7 @@ export async function requireMobileAccYear(
 }
 
 /** The phone documents that carry a client uuid, each its own lock space. */
-export type MobileUploadKind = 'order' | 'visit' | 'bill' | 'receipt' | 'return' | 'meat-count';
+export type MobileUploadKind = 'order' | 'visit' | 'bill' | 'receipt' | 'return' | 'meat-count' | 'mortality';
 
 /**
  * Serialises every upload of one (kind, company, client uuid) for the rest of

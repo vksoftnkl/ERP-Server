@@ -88,6 +88,8 @@ export function meatDayHeadRow(d: MeatDayExport): PrintRow {
     company_name: d.company.name,
     branch_name: d.branch.name,
     bird_name: d.bird.name,
+    /** The second live item, null = none: the design leaves its column out. */
+    cutting_name: d.cutting?.map((c) => c.name).join(', ') ?? null,
     meats_text: d.meats.map((m) => m.name).join(', '),
     period_text: `${dmy(d.from)} to ${dmy(d.to)}`,
     printed_as: d.printedAs,
@@ -96,6 +98,7 @@ export function meatDayHeadRow(d: MeatDayExport): PrintRow {
     birds_bought: t.birds.bought,
     birds_sent: t.birds.sent,
     birds_sold_alive: t.birds.soldAlive,
+    birds_to_cutting: t.birds.toCutting ?? null,
     birds_cleaned: t.birds.cleaned,
     birds_dead: t.birds.dead,
     birds_other: t.birds.other,
@@ -108,6 +111,8 @@ export function meatDayHeadRow(d: MeatDayExport): PrintRow {
     meat_short: num(t.meat.short),
     short_value: num(t.shortValue),
     yield_kg_per_100: num(t.yieldKgPer100),
+    /** The same of the period's test averages; null = no test. */
+    test_kg_per_100: num(t.testKgPer100 ?? null),
   };
 }
 
@@ -124,6 +129,7 @@ export function meatDayPrintRow(l: MeatDayLine, index: number): PrintRow {
     birds_bought: b.bought,
     birds_sent: b.sent,
     birds_sold_alive: b.soldAlive,
+    birds_to_cutting: b.toCutting ?? null,
     birds_cleaned: b.cleaned,
     birds_dead: b.dead,
     birds_other: b.other,

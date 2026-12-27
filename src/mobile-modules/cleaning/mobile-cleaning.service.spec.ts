@@ -23,7 +23,7 @@ const DTO: MobileCleaningSaveDto = {
   toGodownId: 'g-cut',
 };
 
-function make(o: { rights?: object; device?: object | null; branches?: object[]; userId?: string | null; draft?: boolean; named?: object[]; cleaner?: boolean; posted?: boolean; made?: object | null; now?: string; cutoffs?: Record<string, string> } = {}) {
+function make(o: { rights?: object; device?: object | null; branches?: object[]; userId?: string | null; draft?: boolean; named?: object[]; cleaner?: boolean; posted?: boolean; made?: object | null; now?: string; cutoffs?: Record<string, string>; pairs?: object[]; tests?: object[] } = {}) {
   const prisma = {
     $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const sql = strings.join('?');
@@ -49,7 +49,7 @@ function make(o: { rights?: object; device?: object | null; branches?: object[];
     items: [{ qty: 26.3 }],
     inputs: [{ inputItemId: 'bird', count: 20, actualUsed: null, actualUsedDefault: 40.35, madePct: 65.2 }],
   };
-  const cleaning = { madeFrom: jest.fn(async () => (o.made === undefined ? { itemName: 'Chicken', inputName: 'Broiler', counted: true, recipeLineNo: 2 } : o.made)), setup: jest.fn(async () => ({ items: [], staff: [], godowns: [] })), day: jest.fn(async () => ({ docDate: '2026-12-25', rows: [], totals: [], byCleaner: [] })) };
+  const cleaning = { madeFrom: jest.fn(async () => (o.made === undefined ? { itemName: 'Chicken', inputName: 'Broiler', counted: true, recipeLineNo: 2 } : o.made)), setup: jest.fn(async () => ({ items: [], staff: [], godowns: [] })), day: jest.fn(async () => ({ docDate: '2026-12-25', rows: [], totals: [], byCleaner: [] })), inwardPairs: jest.fn(async () => o.pairs ?? []), inwardsOf: jest.fn(async () => []), tests: jest.fn(async () => o.tests ?? []) };
   const conversion = {
     changesDraft: jest.fn(async () => o.draft === true),
     postedMake: jest.fn(async () => (o.posted ? document : null)),
@@ -65,6 +65,13 @@ const code = async (p: Promise<unknown>): Promise<string> => {
 };
 
 describe('MobileCleaningService', () => {
+  it('open gives the last tests of the branch, up to its business day', async () => {
+    const tests = [{ date: '2026-12-24', inputItemId: 'bird', tests: 1, pct: 68.9, dayPct: null }];
+    const { service, cleaning } = make({ tests });
+    await expect(service.open({ deviceUid: 'VKSHOP-1' })).resolves.toMatchObject({ tests });
+    expect(cleaning.tests).toHaveBeenCalledWith(expect.objectContaining({ companyId: CO, branchId: BR, docDate: '2026-12-25' }));
+  });
+
   it("open reads the phone's own branch on the business day", async () => {
     const { service, cleaning } = make();
     const r = await service.open({ deviceUid: 'VKSHOP-1', branchId: BR2 });
@@ -221,5 +228,19 @@ describe('MobileCleaningService', () => {
     const d = make({ cleaner: false });
     expect(await code(d.service.save(DTO))).toContain('SCV_CLEANED_BY_REQUIRED');
     for (const x of [a, b, c, d]) expect(x.conversion.save).not.toHaveBeenCalled();
+  });
+
+  it('open gives the Shop inward pairs without the stock; none in a shop with one live item', async () => {
+    await expect(make().service.open({ deviceUid: 'x' })).resolves.toMatchObject({ inwards: [], inwardsToday: [] });
+    const stock = [{ godownId: 'g1', godownName: 'Cold', kg: 2 }, { godownId: 'g2', godownName: 'Main', kg: 90 }];
+    await expect(make({ pairs: [{ fromItemId: 'a1', toItemId: 'cut', stock }] }).service.open({ deviceUid: 'x' })).resolves.toMatchObject({
+      inwards: [{ fromItemId: 'a1', toItemId: 'cut', stock: [{ godownId: 'g2', kg: null }, { godownId: 'g1', kg: null }] }],
+    });
+  });
+
+  it('a cleaning cannot make a live bird: that is a Shop inward', async () => {
+    const { service, conversion } = make({ made: { itemName: 'BROILER CUTTING', inputName: 'LIVE BROILER', counted: true, madeIsLive: true, recipeLineNo: 1 } });
+    expect(await code(service.save(DTO))).toContain('CLEANING_OUTPUT_IS_LIVE');
+    expect(conversion.save).not.toHaveBeenCalled();
   });
 });

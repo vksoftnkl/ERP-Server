@@ -1,4 +1,4 @@
--- Seed: audit.bug_check -- the bug capture rules (Rules v1, 30 rules: T3 added 2026-12-16, M16 2026-12-23, T4 and T5 2026-12-25).
+-- Seed: audit.bug_check -- the bug capture rules (Rules v1, 32 rules: T3 added 2026-12-16, M16 2026-12-23, T4 and T5 2026-12-25, T6 and T7 2026-12-26).
 --
 -- Plan of record: Shared/Prathap/admin/bug-capture/plan-bug-capture-2026-12-03.md (P1, Rules v1
 -- with D4 / D5 handed over by the date rule P2-1 on 04-12). The table is migration
@@ -1312,6 +1312,46 @@ $rule$SELECT i.grn_company_id AS company_id, i.grn_branch_id AS branch_id, 'GRN'
    AND i.grn_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
    AND x.dead > 0 AND x.vouchers <> 1
    AND NOT ($2::boolean AND s.sup_name ~* '^(ZT|E2E|ZZ)')$rule$)
+    -- T6 (meat shop step 8b, 26-12-2026): a Shop inward (a live bird made from another live bird) only renames the birds.
+    ,('T6', 'Shop inward: kg or value is not the same on both sides', 'TXN', 'BUG', 'STOCK_CONVERSION', 132,
+$rule$SELECT h.scv_company_id AS company_id, h.scv_branch_id AS branch_id, 'STOCK_CONVERSION'::text AS doc_type, h.scv_id::text AS doc_id,
+       h.scv_acc_year::text AS doc_acc_year, h.scv_refno::text AS doc_no,
+       CASE WHEN h.scv_created_by ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN h.scv_created_by::uuid END AS user_id,
+       'The Shop inward took ' || x.out_kg || ' kg worth ' || x.out_value || ' and brought ' || x.in_kg || ' kg worth ' || x.in_value || '. Both sides must be the same.' AS message,
+       jsonb_build_object('out_kg', x.out_kg, 'in_kg', x.in_kg, 'out_value', x.out_value, 'in_value', x.in_value) AS detail
+  FROM stock.stock_conversion h
+  JOIN stock.stock_conversion_input n ON n.scvn_conversion_id = h.scv_id AND n.scvn_acc_year = h.scv_acc_year AND NOT n.scvn_is_deleted
+  JOIN inventory.item_master l ON l.item_id = n.scvn_input_item_id AND l.item_count_with_weight
+  JOIN stock.stock_conversion_item m ON m.scvi_conversion_id = h.scv_id AND m.scvi_acc_year = h.scv_acc_year AND NOT m.scvi_is_deleted
+  JOIN inventory.item_master c ON c.item_id = m.scvi_item_id AND c.item_count_with_weight
+ CROSS JOIN LATERAL (
+        SELECT trim_scale(COALESCE(-sum(s.sml_signed_base_qty) FILTER (WHERE s.sml_src_doc_id = h.scv_out_svh_id), 0)) AS out_kg,
+               trim_scale(COALESCE(sum(s.sml_signed_base_qty) FILTER (WHERE s.sml_src_doc_id = h.scv_in_svh_id), 0)) AS in_kg,
+               COALESCE(sum(s.sml_cost_value_wot) FILTER (WHERE s.sml_src_doc_id = h.scv_out_svh_id), 0) AS out_value,
+               COALESCE(sum(s.sml_cost_value_wot) FILTER (WHERE s.sml_src_doc_id = h.scv_in_svh_id), 0) AS in_value
+          FROM stock.stock_ledger s
+         WHERE s.sml_src_doc_id IN (h.scv_out_svh_id, h.scv_in_svh_id) AND s.sml_src_doc_type = 'STOCK_CONVERSION'
+           AND s.sml_src_acc_year = h.scv_acc_year AND NOT s.sml_is_deleted) x
+ WHERE h.scv_mode = 'MAKE' AND h.scv_status = 'POSTED' AND NOT h.scv_is_deleted
+   AND COALESCE(h.scv_modified_on, h.scv_created_on) >= $1::timestamptz
+   AND h.scv_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
+   AND (x.out_kg <> x.in_kg OR x.out_value <> x.in_value)
+   AND NOT ($2::boolean AND (l.item_name_en ~* '^\s*(zt|e2e|zz)' OR COALESCE(h.scv_remarks, '') ~* '(^|[^a-z0-9])(zt|e2e)'))$rule$)
+    -- T7 (meat shop step 8b, 26-12-2026): the two papers of a test average stand together; its inward is cancelled last.
+    ,('T7', 'Test average: its cleaning is posted but its Shop inward is not', 'TXN', 'BUG', 'STOCK_CONVERSION', 133,
+$rule$SELECT h.scv_company_id AS company_id, h.scv_branch_id AS branch_id, 'STOCK_CONVERSION'::text AS doc_type, h.scv_id::text AS doc_id,
+       h.scv_acc_year::text AS doc_acc_year, h.scv_refno::text AS doc_no,
+       CASE WHEN h.scv_created_by ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN h.scv_created_by::uuid END AS user_id,
+       'The test ' || h.scv_refno || ' cleaned birds of a Shop inward that is ' || COALESCE(lower(k.scv_status), 'not there') || '.' AS message,
+       jsonb_build_object('inward_id', h.scv_link_src_doc_id, 'inward_no', k.scv_refno, 'inward_status', k.scv_status) AS detail
+  FROM stock.stock_conversion h
+  LEFT JOIN stock.stock_conversion k ON k.scv_id = h.scv_link_src_doc_id AND k.scv_acc_year = h.scv_link_src_acc_year AND NOT k.scv_is_deleted
+ WHERE h.scv_is_test AND h.scv_link_src_doc_type = 'STOCK_CONVERSION' AND h.scv_link_src_doc_id IS NOT NULL
+   AND h.scv_mode = 'MAKE' AND h.scv_status = 'POSTED' AND NOT h.scv_is_deleted
+   AND COALESCE(h.scv_modified_on, h.scv_created_on) >= $1::timestamptz
+   AND h.scv_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
+   AND k.scv_status IS DISTINCT FROM 'POSTED'
+   AND NOT ($2::boolean AND COALESCE(h.scv_remarks, '') ~* '(^|[^a-z0-9])(zt|e2e)')$rule$)
     ,('M1', 'Goods item with no HSN code', 'MASTER', 'BUG', 'ITEM', 210,
 $rule$WITH p AS (SELECT $1::timestamptz AS since, $2::boolean AS skip_test)
 SELECT i.item_company_id AS company_id,
@@ -1808,6 +1848,6 @@ ON CONFLICT (bc_code) DO UPDATE SET
         EXCLUDED.bc_sort, EXCLUDED.bc_sql);
 
 DELETE FROM audit.bug_check
- WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'T4', 'T5', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15', 'M16');
+ WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15', 'M16');
 
 COMMIT;

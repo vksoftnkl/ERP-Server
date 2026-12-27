@@ -35,7 +35,7 @@ const T = (clock: string) => ist('2026-12-24', clock);
 interface Move { item: string; godown: string; qty: number; at: Date }
 interface Voucher { id: string; type: string; refno: string; docDate: string; at: Date; shift: number | null; status: string; device: string; lines: Array<Record<string, unknown>> }
 
-function shop(o: { rights?: Record<number, object>; userId?: string | null; perCount?: number | null; check?: string; extraLots?: object[]; items?: string[]; godown?: boolean; dateErrors?: object[]; device?: object; pending?: number; branches?: object[] } = {}) {
+function shop(o: { rights?: Record<number, object>; userId?: string | null; perCount?: number | null; check?: string; extraLots?: object[]; items?: string[]; godown?: boolean; dateErrors?: object[]; device?: object; pending?: number; branches?: object[]; dead?: object[] } = {}) {
   const state = {
     now: T('13:55'),
     moves: [
@@ -80,6 +80,10 @@ function shop(o: { rights?: Record<number, object>; userId?: string | null; perC
     if (sql.includes('sbl_base_uom_id AS "baseUomId"')) {
       const godowns = v.filter(Array.isArray)[1] as string[];
       return [{ itemId: BIRD, godownId: LIVE, lotId: LOTS[BIRD], baseUomId: KG }, { itemId: MEAT, godownId: CUT, lotId: LOTS[MEAT], baseUomId: KG }, ...(o.extraLots ?? [])].filter((l) => godowns.includes((l as { godownId: string }).godownId));
+    }
+    if (sql.includes('WITH dead')) {
+      expect(q.sql).toContain('c.svh_doc_datetime >= d.at');
+      return o.dead ?? [];
     }
     if (sql.includes('FROM stock.stock_reason_master')) return [{ id: id(61) }];
     if (sql.includes('svh_voucher_type AS "type"')) {
@@ -500,8 +504,8 @@ describe('open', () => {
       accYear: '2026-2027', canSave: true, canSaveDead: true,
       godowns: [{ godownId: CUT, name: 'Cutting' }, { godownId: LIVE, name: 'Live' }],
       items: [
-        { itemId: BIRD, itemName: 'Broiler live', kind: 'BIRD', minKg: 1.5, maxKg: 3, perCount: 2.066, godownIds: [LIVE] },
-        { itemId: MEAT, itemName: 'Chicken', kind: 'MEAT', minKg: null, maxKg: null, perCount: null, godownIds: [CUT] },
+        { itemId: BIRD, itemName: 'Broiler live', kind: 'BIRD', minKg: 1.5, maxKg: 3, perCount: 2.066, godownIds: [LIVE], deadSince: [] },
+        { itemId: MEAT, itemName: 'Chicken', kind: 'MEAT', minKg: null, maxKg: null, perCount: null, godownIds: [CUT], deadSince: [] },
       ],
       counts: [{ refno: 'PHY0001', countShift: 1, countedAt: expect.stringContaining('T13:42:00'), by: 'Ravi' }],
     });
@@ -542,5 +546,41 @@ describe('the body', () => {
 describe('countShiftAt', () => {
   it.each([['04:00', 1], ['13:42', 1], ['20:44', 1], ['20:45', 2], ['23:30', 2], ['01:00', 2], ['03:59', 2]])('%s is count %i', (clock, n) => {
     expect(countShiftAt(T(clock), '04:00', '13:30')).toBe(n);
+  });
+});
+
+describe('dead birds already entered (meat shop step 8b)', () => {
+  const at = (clock: string, birds: number, n = 1) => ({ id: id(90 + n), itemId: BIRD, godownId: LIVE, birds, at: T(clock) });
+
+  it('open shows them at their bird', async () => {
+    const r = await shop({ dead: [at('11:40', 1)] }).service.open({ deviceUid: 'S' });
+    expect((r as { items: object[] }).items).toMatchObject([
+      { itemId: BIRD, deadSince: [{ id: id(91), godownId: LIVE, birds: 1, at: expect.stringContaining('2026-12-24T11:40:00') }] },
+      { itemId: MEAT, deadSince: [] },
+    ]);
+  });
+
+  it('asked per entry, nothing is written; yes saves it under the same id', async () => {
+    const s = shop({ dead: [at('11:40', 1)] });
+    expect(await refusal(s.send({ ...BIRDS, confirmDeadAgain: false }, T('13:42')))).toEqual({
+      status: 409,
+      errors: [{ field: 'dead.0', code: 'MEAT_COUNT_DEAD_ALREADY_ENTERED', confirmable: true, birds: 1, message: expect.stringContaining('1 dead bird is'), params: { item: 'Broiler live', birds: '1', time: '11:40 AM' } }],
+    });
+    expect(s.state.vouchers).toEqual([]);
+    await expect(s.send({ ...BIRDS, confirmDeadAgain: true }, T('13:42'))).resolves.toMatchObject({ deadRefnos: ['DMG1'] });
+  });
+
+  it('several: added up, with the time of the last', async () => {
+    const no = await refusal(shop({ dead: [at('11:40', 1), at('12:30', 2, 2)] }).send({ ...BIRDS, confirmDeadAgain: false }, T('13:42')));
+    expect(no.errors[0]).toMatchObject({ birds: 3, params: { birds: '3', time: '12:30 PM' } });
+  });
+
+  it('app 1.1.0 does not send the key: saved as before, not asked', async () => {
+    await expect(shop({ dead: [at('11:40', 1)] }).send(BIRDS, T('13:42'))).resolves.toMatchObject({ deadRefnos: ['DMG1'] });
+  });
+
+  it('no dead birds in the count, or none entered before: no question', async () => {
+    await expect(shop({ dead: [at('11:40', 1)] }).send({ ...BIRDS, dead: [], confirmDeadAgain: false }, T('13:42'))).resolves.toMatchObject({ refno: 'PHY0001' });
+    await expect(shop().send({ ...BIRDS, confirmDeadAgain: false }, T('13:42'))).resolves.toMatchObject({ refno: 'PHY0002' });
   });
 });

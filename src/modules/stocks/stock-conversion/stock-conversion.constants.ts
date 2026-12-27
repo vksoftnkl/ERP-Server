@@ -167,7 +167,7 @@ export enum ScvErrorCode {
   BREAK_BACK_ABOVE = 'SCV_BREAK_BACK_ABOVE',
   /** 422 — cancel with no reason. */
   CANCEL_REASON_REQUIRED = 'SCV_CANCEL_REASON_REQUIRED',
-  /** 409 — something the posted entry brought in has left since. params: qty, item, batch, godown. */
+  /** 409 — something the posted entry brought in has left since. params: qty, item, batch, godown. rule TEST: the inward of a test average whose cleaning still stands (+ refno). rule LATER: a Shop inward with a later paper of its cutting item (+ refno, what). */
   CANCEL_OUTPUT_USED = 'SCV_CANCEL_OUTPUT_USED',
   /** 409 — the per-device number was taken at the same moment (ux_scv_slno / ux_scv_refno only, never a PK clash). */
   NUMBER_TAKEN = 'SCV_NUMBER_TAKEN',
@@ -211,7 +211,25 @@ export enum ScvErrorCode {
    * its birds. Field inputItemId. params: input.
    */
   INPUT_NOT_COUNTED = 'SCV_INPUT_NOT_COUNTED',
+  /**
+   * 422 (meat shop step 8b) — a Shop inward makes one live item from one other live item, 1 kg for 1 kg. rule ONE_FOR_ONE at
+   * the post: its Made from is something else, or the entry has more lines or inputs. params: item, input.
+   */
+  INWARD_NOT_LIVE_ITEMS = 'SHOP_INWARD_NOT_LIVE_ITEMS',
+  /** 422 (meat shop step 8b) — a Shop inward without the kg on the scale; rule SAME_KG: Actual used is not the kg made. params: item, made, actual. */
+  INWARD_KG_REQUIRED = 'SHOP_INWARD_KG_REQUIRED',
+  /** 422, only /mobile/cleaning/save (meat shop step 8b) — the item made is a live bird: that is a Shop inward. params: item. */
+  CLEANING_OUTPUT_IS_LIVE = 'CLEANING_OUTPUT_IS_LIVE',
+  /** 422, only /mobile/yield-test/save (meat shop step 8b) — the meat weighs as much as the birds, or more. Field meatKg. */
+  YIELD_TEST_MEAT_NOT_BELOW_LIVE = 'YIELD_TEST_MEAT_NOT_BELOW_LIVE',
 }
 
 /** App Settings: inventory.empty_bag_item names an item not ticked Scrap (N4). params: item. */
 export const APP_SETTING_EMPTY_BAG_ITEM_INVALID = 'APP_SETTING_EMPTY_BAG_ITEM_INVALID';
+
+/**
+ * Meat shop step 8b, Shop outward: birds back from the cutting item to the store item, a Make against the item card's direction
+ * (the card says cutting is made from store). Its one use is stored under this recipe line instead of one of the card, so the
+ * paper itself says for ever which way it went. Sent as the choice's recipeLineNo.
+ */
+export const SHOP_OUTWARD_LINE = 9999;

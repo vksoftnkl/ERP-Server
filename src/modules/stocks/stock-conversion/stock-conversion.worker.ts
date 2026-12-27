@@ -10,7 +10,7 @@ import { resolveBelowCostPolicy } from '../selling-price-bulk/below-cost-policy.
 import { money as moneyText } from '../selling-price-bulk/purchase-price-step.rules';
 import { stockCostWithGst } from '../selling-price-bulk/stock-cost.reader';
 import type { BelowCostPolicy } from '../selling-price-bulk/types/selling-price-bulk.types';
-import { EMPTY_BAG_SETTING_KEY, ScvErrorCode, type ScvMode, type ScvTitle } from './stock-conversion.constants';
+import { EMPTY_BAG_SETTING_KEY, SHOP_OUTWARD_LINE, ScvErrorCode, type ScvMode, type ScvTitle } from './stock-conversion.constants';
 import {
   StockConversionGateway,
   type ScvItemFact,
@@ -144,6 +144,8 @@ export interface NormalDoc {
   /** Known once saved: the number, and the device code a blank batch is built from. */
   slno: bigint | null;
   deviceCode: string | null;
+  /** A phone's entry: when it was made. Its kg a bird is the one of that moment. Absent = now. */
+  docTime?: Date;
 }
 
 // ── problems ─────────────────────────────────────────────────────────────
@@ -235,6 +237,8 @@ export interface WorkInput {
   fromRule: 'SENT' | 'OWN_ROW' | 'BULK_GODOWN' | 'TO_GODOWN' | 'STORED';
   uses: WorkUse[];
   actualTyped: Dec | null;
+  /** A Shop inward's typed kg that is not the kg made (rule SAME_KG): stored and shown as typed, so that the post refuses it too. */
+  refusedKg?: Dec;
   /** An input counted with weight (birds): how many, the kg one weighed on arrival; else null. */
   count: number | null;
   perCount: Dec | null;
@@ -381,6 +385,9 @@ export class StockConversionWorker {
     // the live recipe: judged at /validate and /save; for a stored draft (P1) only its "or" options are shown
     const recipeRows = await this.recipes.recipeRows(client, madeIds);
     const users = frozen ? [] : await this.recipes.usersOf(client, madeIds);
+    // a Shop outward names the cutting item as the input of the store item: the card of the cutting item says whether it may
+    const back = frozen ? [] : items.flatMap((i) => i.choices.filter((x) => x.recipeLineNo === SHOP_OUTWARD_LINE).map((x) => x.inputItemId));
+    const backRows = back.length ? await this.recipes.recipeRows(client, back) : [];
     const facts = await this.gateway.items(client, [
       ...madeIds,
       ...recipeRows.map((r) => r.inputItemId),
@@ -417,6 +424,7 @@ export class StockConversionWorker {
         line.problem = 'COMPANY_MISMATCH';
         continue;
       }
+      const outward = it.choices.find((x) => x.recipeLineNo === SHOP_OUTWARD_LINE);
       const rows = recipeRows.filter((r) => r.itemId === it.itemId);
       // V4 b (fix batch 2): a made item missing, deleted or switched off — on a body and on a stored
       // draft alike (a draft saved before the item was switched off is refused at its post)
@@ -453,6 +461,21 @@ export class StockConversionWorker {
           }
         }
         line.packingRate = it.packingRate ?? fact.packingCharge;
+        continue;
+      }
+      if (outward) {
+        const input = facts.get(outward.inputItemId);
+        const pair = backRows.find((r) => r.itemId === outward.inputItemId && r.inputItemId === it.itemId);
+        if (!fact.countWithWeight || !input?.countWithWeight || !pair || !D(pair.qty).equals(1)) {
+          const params = { item: nameOf(outward.inputItemId), input: fact.itemName };
+          problems.push({
+            ...p422(ScvErrorCode.INWARD_NOT_LIVE_ITEMS, `${field}.choices`, it.lineNo, `${params.item} cannot go back into ${params.input}: both must be live birds, the first made 1 kg for 1 kg from the second.`, params),
+            rule: 'ONE_FOR_ONE',
+          });
+          line.problem = 'INWARD_NOT_LIVE_ITEMS';
+          continue;
+        }
+        addUse(line, { recipeLineNo: SHOP_OUTWARD_LINE, choiceNo: 1, inputItemId: outward.inputItemId, per1: D(1), lossPct: ZERO, needed: qty6(it.qty) });
         continue;
       }
       if (rows.length === 0) {
@@ -595,7 +618,8 @@ export class StockConversionWorker {
       }
     }
 
-    await this.cleaning(client, doc, inputs, set.kgPerCountRefuse, problems);
+    const inward = this.inward(lines, inputs, doc.scrap, problems);
+    await this.cleaning(client, doc, inputs, set.kgPerCountRefuse, problems, inward);
 
     // 3 · scrap (Q14 / Q16) and the empty-bag suggestion (N4).
     const scrap: WorkScrap[] = [];
@@ -606,7 +630,7 @@ export class StockConversionWorker {
     const sameScrapOf = (id: string) => sum(scrap.filter((s) => s.sameMaterial && s.fromInputItemId === id).map((s) => s.qty));
     const bag = set.emptyBagItemId ? facts.get(set.emptyBagItemId) : undefined;
     // Only a NEW entry's body is suggested to: a stored draft (frozen) or an existing one (scvId) keeps what its first save decided, a 0 line the operator typed is not stored.
-    if (doc.frozen === null && doc.scvId === null && bag && bag.isScrap && !bag.isDeleted && bag.isActive && bag.baseUomId && !otherCompany(bag.companyId, doc.companyId)) {
+    if (!inward && doc.frozen === null && doc.scvId === null && bag && bag.isScrap && !bag.isDeleted && bag.isActive && bag.baseUomId && !otherCompany(bag.companyId, doc.companyId)) {
       for (const row of inputs) {
         // P2: a blank Actual used = needed + its same-material scrap back
         const actual = row.actualTyped ?? defaultActual({ sameScrap: sameScrapOf(row.inputItemId), uses: row.uses });
@@ -782,11 +806,55 @@ export class StockConversionWorker {
   }
 
   /**
+   * Meat shop step 8b, Shop inward: a live bird made from another live bird (A1 to the cutting area), and the Shop outward, the
+   * same the other way round (SHOP_OUTWARD_LINE). The birds only change their name, so birds, kg and value are the same on both
+   * sides: kg used = kg made, no loss, no packing charge, no scrap. Any other shape of such an entry could not keep the birds and
+   * is refused at the post.
+   */
+  private inward(lines: WorkLine[], inputs: WorkInput[], scrap: readonly NormalScrap[], problems: ScvProblem[]): boolean {
+    const made = lines.find((l) => l.fact?.countWithWeight);
+    const from = inputs.find((r) => r.fact?.countWithWeight);
+    if (!made || !from) return false;
+    const item = made.fact!.itemName;
+    const input = from.fact!.itemName;
+    if (lines.length > 1 || inputs.length > 1 || made.uses.length !== 1 || !made.uses[0].per1.equals(1)) {
+      problems.push({
+        ...p422(ScvErrorCode.INWARD_NOT_LIVE_ITEMS, `items.${made.lineNo}`, made.lineNo, `${item} is a live bird: make it alone, from ${input} only, 1 kg for 1 kg.`, { item, input }),
+        rule: 'ONE_FOR_ONE',
+        stage: 'POST',
+      });
+      made.problem = made.problem ?? 'INWARD_NOT_LIVE_ITEMS';
+      return true;
+    }
+    made.packingRate = ZERO;
+    made.stickers = 0;
+    for (const s of scrap.filter((x) => x.qty.greaterThan(0))) {
+      problems.push({
+        ...p422(ScvErrorCode.INWARD_NOT_LIVE_ITEMS, `scrap.${s.lineNo}`, null, `These birds only move, there is no scrap: all of ${input} becomes ${item}. Remove the scrap line.`, { item, input }),
+        rule: 'SCRAP',
+        stage: 'POST',
+      });
+    }
+    if (from.actualTyped && !from.actualTyped.equals(made.qty)) {
+      const params = { item, made: qtyText(made.qty), actual: qtyText(from.actualTyped) };
+      problems.push({
+        ...p422(ScvErrorCode.INWARD_KG_REQUIRED, `inputs.${from.rowNo}.actualUsed`, null, `${params.made} kg of ${item} cannot use ${params.actual} kg of ${input}: the same birds weigh the same. Type the kg on the scale.`, params),
+        rule: 'SAME_KG',
+        stage: 'POST',
+      });
+      from.problem = from.problem ?? 'INWARD_KG_REQUIRED';
+      from.refusedKg = from.actualTyped;
+    }
+    from.actualTyped = made.qty;
+    return true;
+  }
+
+  /**
    * Meat shop step 4 (plan-meat-shop-step4-cleaning-2026-12-25): an input ticked "Count with weight" makes the entry a
    * cleaning. It needs the birds and who cleaned; its live kg is birds × the last receipt's kg a bird unless typed. What
    * is missing refuses the POST only: a draft may wait for it. Every other Make passes through untouched.
    */
-  private async cleaning(client: Client, doc: NormalDoc, inputs: WorkInput[], refuseKg: boolean, problems: ScvProblem[]): Promise<void> {
+  private async cleaning(client: Client, doc: NormalDoc, inputs: WorkInput[], refuseKg: boolean, problems: ScvProblem[], inward: boolean): Promise<void> {
     const live = inputs.filter((r) => r.fact?.countWithWeight);
     for (const row of inputs.filter((r) => !r.fact?.countWithWeight)) {
       // the item's tick was taken off after the draft was saved: it keeps the birds it was saved with
@@ -797,7 +865,7 @@ export class StockConversionWorker {
       }
     }
     if (!live.length) return;
-    const arrivals = await this.gateway.lastArrivals(client, { companyId: doc.companyId, branchId: doc.branchId, accYear: doc.accYear, onDate: doc.docDate }, live.map((r) => r.inputItemId));
+    const arrivals = await this.gateway.lastArrivals(client, { companyId: doc.companyId, branchId: doc.branchId, accYear: doc.accYear, onDate: doc.docDate, before: doc.docTime }, live.map((r) => r.inputItemId));
     const post = (code: ScvErrorCode, field: string, message: string, params: Record<string, string>) =>
       problems.push({ ...p422(code, field, null, message, params), stage: 'POST' });
     for (const row of live) {
@@ -816,7 +884,7 @@ export class StockConversionWorker {
           post(ScvErrorCode.COUNT_KG_REQUIRED, `inputs.${row.rowNo}.actualUsed`, `${name}: no bird receipt to take the kg a bird from. Type the live kg.`, { input: name });
           row.problem = row.problem ?? 'COUNT_KG_REQUIRED';
         }
-      } else if (isWeighed(row)) {
+      } else if (inward || isWeighed(row)) {
         const kg = row.actualTyped.dividedBy(row.count);
         const { countMinKg: min, countMaxKg: max } = row.fact!;
         if ((min && kg.lessThan(min)) || (max && kg.greaterThan(max))) {
@@ -833,7 +901,7 @@ export class StockConversionWorker {
         }
       }
     }
-    if (!doc.packedByEmpId) post(ScvErrorCode.CLEANED_BY_REQUIRED, 'header.packedByEmpId', 'Pick who cleaned the birds.', {});
+    if (!doc.packedByEmpId) post(ScvErrorCode.CLEANED_BY_REQUIRED, 'header.packedByEmpId', inward ? 'Pick who took the birds.' : 'Pick who cleaned the birds.', {});
   }
 
   /** Post: the uses' lots and values as the REPACK_OUT ledger rows hold them (line = use + 1). */
@@ -996,6 +1064,8 @@ export class StockConversionWorker {
     const lines: WorkLine[] = [];
     const seen = new Set<string>();
     const backMap = new Map<string, WorkBack>();
+    /** What each broken line was made from, whether or not it can come back. */
+    const madeFrom = new Map<WorkLine, string[]>();
     const order: string[] = [];
     for (const it of items) {
       const fact = facts.get(it.itemId) ?? null;
@@ -1040,6 +1110,7 @@ export class StockConversionWorker {
       }
       // the default back: the source line's uses, into the lots their OUT rows took
       const srcUses = await this.gateway.sourceUses(client, src.scvId, src.accYear, src.lineNo);
+      madeFrom.set(line, srcUses.map((u) => u.inputItemId));
       const outRows = src.outSvhId ? await this.gateway.ledgerSplits(client, src.outSvhId, src.accYear) : [];
       for (const u of srcUses) {
         const takes = outRows
@@ -1078,7 +1149,19 @@ export class StockConversionWorker {
     }
     // the back rows: facts, lots, bucket, the operator's Back
     const backs = order.map((k) => backMap.get(k)!);
-    const backFacts = await this.gateway.items(client, backs.map((b) => b.inputItemId));
+    const backFacts = await this.gateway.items(client, [...new Set([...backs.map((b) => b.inputItemId), ...[...madeFrom.values()].flat()])]);
+    // meat shop step 8b: a Break carries no birds and gives back only into the last inward's lots
+    for (const [line, ids] of madeFrom) {
+      const bird = line.fact?.countWithWeight ? ids.map((id) => backFacts.get(id)).find((f) => f?.countWithWeight) : undefined;
+      if (!bird) continue;
+      const params = { item: line.fact!.itemName, input: bird.itemName };
+      problems.push({
+        ...p422(ScvErrorCode.INWARD_NOT_LIVE_ITEMS, `items.${line.lineNo}`, line.lineNo, `${params.item} is a live bird made from ${params.input}: a Break would lose the birds. Cancel the Shop inward instead (Alt+X).`, params),
+        rule: 'BREAK',
+        stage: 'POST',
+      });
+      line.problem = line.problem ?? 'INWARD_NOT_LIVE_ITEMS';
+    }
     const backLots = await this.gateway.lots(client, backs.map((b) => b.lotId));
     backs.forEach((b, i) => {
       b.rowNo = i + 1;

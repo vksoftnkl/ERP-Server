@@ -33,6 +33,14 @@ Refusals (422), in this order: `MEAT_DAY_RANGE_REVERSED`, `_RANGE_TOO_LONG` (ove
 - **Birds** come from the paper: a receipt's received count (the birds that arrived alive; the dead ones stand beside them and
   are not taken off again), a cleaning's, a write-off's. A paper without a number: kg ÷ kg a bird of the last receipt, rounded per
   paper, at least one for a paper that sells or sends birds. Never counted before: had = every paper so far.
+- **A second live item** (BROILER CUTTING, step 8b) is found by the Made from or by a posted Shop inward of the branch
+  (`birdPairsSql`). It is no bird of its own to pick: its birds are in the first bird's lines. An inward is `toCutting`, not `other`
+  and not `cleaned`; had, should be and short do not change by it. `/line` gives `places` (store and cutting apart) and `scale`.
+  A Shop outward (birds back to the store) takes away from `toCutting`; `places[].back` and `scale.back` show it apart.
+  A shop with one live item gets not one key more. Store and cutting counted at different times with an inward between them: it
+  stands in two shifts, and the difference is in `other` of both, so each line still adds up.
+- **Test average** (step 8b): `/line` gives `test`, the business day's tests beside its other cleanings, on both lines of the day.
+  Absent without a test. The tests are in every figure of the line. `totals.testKgPer100` is all tests of the period, added by kg.
 - **Rupees** = short kg × the average cost the count was posted at (without tax), birds and meat. The total adds the unrounded values.
 
 ## SQL (`meat-day.sql.ts`)

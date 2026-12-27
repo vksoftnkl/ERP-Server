@@ -1,9 +1,20 @@
+import { SHOP_OUTWARD_LINE } from './stock-conversion.constants';
 import { Prisma } from '@prisma/client';
 import { StockConversionWorker, renumberLines, usableBulkGodown, type NormalDoc } from './stock-conversion.worker';
 import { D } from './stock-conversion.rules';
 import type { ScvItemFact, ScvPolicy, ScvSourceMake } from './stock-conversion.gateway';
-import { refuse } from './stock-conversion.service';
+import { refuse, StockConversionService } from './stock-conversion.service';
+import { StockConversionStore } from './stock-conversion.store';
 import { presentWork } from './stock-conversion.present';
+
+jest.mock('../stock-voucher/stock-voucher-numbering.helper', () => ({
+  ...jest.requireActual('../stock-voucher/stock-voucher-numbering.helper'),
+  resolveDeviceCode: jest.fn(async () => 'D9'),
+}));
+jest.mock('src/common/txn-status-log/txn-status-log.helper', () => ({
+  ...jest.requireActual('src/common/txn-status-log/txn-status-log.helper'),
+  appendTxnStatusLog: jest.fn(async () => ({})),
+}));
 
 const thrown = (fn: () => unknown): { status: number; title: string; codes: string[] } => {
   try {
@@ -753,6 +764,24 @@ describe('StockConversionWorker — a Break', () => {
     ]);
   });
 
+  it('a live bird made from a live bird is not broken: a Break has no birds; every other item breaks as before', async () => {
+    const live = (over: Partial<Fixture>, hamper = true, kaju = true): Fixture => ({ ...fx, facts: [{ ...HAMPER, countWithWeight: hamper }, { ...KAJU, countWithWeight: kaju }, CHOC], ...over });
+    const run = async (f: Fixture) => {
+      const { w, client } = worker(f);
+      return w.buildBreak(client, brk([line(1, 'h', 12, { lotId: 'HL' })]));
+    };
+    const refused = { code: 'SHOP_INWARD_NOT_LIVE_ITEMS', rule: 'BREAK', field: 'items.1', line: 1, stage: 'POST', status: 422, params: { item: 'Diwali Combo', input: 'Kaju Katli B' } };
+    expect((await run(live({}))).problems).toMatchObject([refused]);
+    // also when nothing could come back, or more is broken than is there: this is the reason to show
+    expect((await run(live({ outRows: [], onHand: {} }))).problems).toMatchObject([refused]);
+    const plain = await run(fx);
+    for (const [h, k] of [[true, false], [false, true]]) {
+      const work = await run(live({}, h, k));
+      expect(work.problems).toEqual([]);
+      expect(work.backs.map((b) => [b.lotId, b.back.toFixed(), b.rateWot.toFixed()])).toEqual(plain.backs.map((b) => [b.lotId, b.back.toFixed(), b.rateWot.toFixed()]));
+    }
+  });
+
   it('refuses: SCV_BREAK_LOT_REQUIRED, SCV_BREAK_NOT_MADE_HERE, SCV_BREAK_ABOVE_STOCK, SCV_BREAK_BACK_ABOVE', async () => {
     const { w, client } = worker(fx);
     expect(codes(await w.buildBreak(client, brk([line(1, 'h', 1)])))).toEqual(['SCV_BREAK_LOT_REQUIRED']);
@@ -857,5 +886,286 @@ describe('StockConversionWorker — a cleaning (meat shop step 4)', () => {
     const w = await run(doc({ items: [line(1, 'p1', 10)], inputs: [{ inputItemId: 'sugar', fromGodownId: null, actualUsed: null, count: 5 }] }));
     expect(codes(w)).toEqual([]);
     expect(presentWork(w, null).inputs[0]).toMatchObject({ countWithWeight: false, count: null, perCount: null, weighed: null, madePct: null });
+  });
+});
+
+describe('StockConversionWorker — a Shop inward (meat shop step 8b)', () => {
+  const A1 = fact({ itemId: 'a1', itemName: 'LIVE BROILER', countWithWeight: true, countMinKg: D(1.5), countMaxKg: D(3) });
+  const CUT = fact({ itemId: 'cut', itemName: 'BROILER CUTTING', countWithWeight: true, packingCharge: D(2), sticker: true });
+  const world: Fixture = {
+    facts: [A1, CUT, SUGAR],
+    recipes: [{ itemId: 'cut', lineNo: 1, choiceNo: 1, inputItemId: 'a1', qty: 1, lossPct: 0 }],
+    holdings: { [`a1@${MAIN}`]: [{ lotId: 'L1', available: 100, rate: 114.9 }, { lotId: 'L2', available: 529, rate: 116.153 }] },
+    onHand: { [`a1@${MAIN}`]: 629 },
+    arrivals: { a1: 2.111 },
+  };
+  const inward = (kg: number, input: Record<string, unknown>, over: Partial<NormalDoc> = {}) =>
+    doc({ packedByEmpId: 'kumar', items: [line(1, 'cut', kg)], inputs: [{ inputItemId: 'a1', fromGodownId: null, actualUsed: null, ...input }], ...over });
+  const run = (d: NormalDoc, fx: Fixture = world) => {
+    const { w, client } = worker({ ...fx, employees: { kumar: { name: 'KUMAR', companyId: CO } } });
+    return w.buildMake(client, d);
+  };
+
+  it('birds, kg and rupees are the same on both sides: no loss, no packing, no stickers, whatever the item card says', async () => {
+    for (const actualUsed of [null, D(251.3)]) {
+      const w = await run(inward(251.3, { count: 120, actualUsed }));
+      expect(codes(w)).toEqual([]);
+      const row = presentWork(w, null).inputs[0];
+      expect(row).toMatchObject({ count: 120, perCount: 2.111, actualUsedDefault: 251.3 });
+      expect(w.lines[0].value.toFixed(2)).toBe(w.inputs[0].outValue.toFixed(2));
+      expect(w.lines[0]).toMatchObject({ packingValue: D(0), stickers: 0 });
+    }
+  });
+
+  it('says that the item made is counted with weight; a meat item is not', async () => {
+    expect(presentWork(await run(inward(251.3, { count: 120 })), null).items[0].countWithWeight).toBe(true);
+    const { w, client } = worker(picture4);
+    expect(presentWork(await w.buildMake(client, repack()), null).items.map((i) => i.countWithWeight)).toEqual([false, false, false, false]);
+  });
+
+  it('another kg used than made is refused: the same birds weigh the same', async () => {
+    const w = await run(inward(251.3, { count: 120, actualUsed: D(255) }));
+    expect(w.problems).toMatchObject([{ code: 'SHOP_INWARD_KG_REQUIRED', rule: 'SAME_KG', field: 'inputs.1.actualUsed', stage: 'POST', status: 422 }]);
+  });
+
+  it('asks about the kg a bird, also when nothing was typed as used; refuses it when the setting says so', async () => {
+    const w = await run(inward(480, { count: 120 }));
+    expect(codes(w)).toEqual(['SCV_COUNT_KG_OUTSIDE']);
+    expect(() => refuse(w.problems, { confirmKgPerCount: true })).not.toThrow();
+    const no = await run(inward(480, { count: 120 }), { ...world, settings: { 'meatshop.kg_per_bird_check': 'REFUSE' } });
+    expect(thrown(() => refuse(no.problems, { confirmKgPerCount: true }))).toMatchObject({ status: 422 });
+  });
+
+  it('names the missing birds and who took them, in its own words', async () => {
+    const w = await run(inward(251.3, {}, { packedByEmpId: null }));
+    expect(w.problems).toMatchObject([{ code: 'SCV_COUNT_REQUIRED' }, { code: 'SCV_CLEANED_BY_REQUIRED', message: 'Pick who took the birds.' }]);
+  });
+
+  it('a scrap line would take kg and rupees off the birds: refused at the post; an empty bag is not suggested', async () => {
+    const LIMP = fact({ itemId: 'dust', itemName: 'FEATHERS', isScrap: true, scrapRate: D(20) });
+    const scrap = (qty: number) => [{ lineNo: 1, itemId: 'dust', fromInputItemId: null, qty: D(qty), rate: null, intoGodownId: null }];
+    const w = await run(inward(200, { count: 95 }, { scrap: scrap(5) }), { ...world, facts: [...world.facts, LIMP] });
+    expect(w.problems).toMatchObject([{ code: 'SHOP_INWARD_NOT_LIVE_ITEMS', rule: 'SCRAP', field: 'scrap.1', stage: 'POST', status: 422, params: { item: 'BROILER CUTTING', input: 'LIVE BROILER' } }]);
+    expect(codes(await run(inward(200, { count: 95 }, { scrap: scrap(0) }), { ...world, facts: [...world.facts, LIMP] }))).toEqual([]);
+    const bagged = await run(inward(200, { count: 95 }), { ...world, facts: [{ ...A1, bigFactor: D(50) }, CUT, SUGAR, BAG], settings: { 'inventory.empty_bag_item': BAG_ID } });
+    expect([codes(bagged), bagged.scrap]).toEqual([[], []]);
+    expect(bagged.lines[0].value.toFixed(2)).toBe(bagged.inputs[0].outValue.toFixed(2));
+  });
+
+  it('works without a receipt: the kg is on the scale', async () => {
+    const w = await run(inward(251.3, { count: 120 }), { ...world, arrivals: {} });
+    expect(codes(w)).toEqual([]);
+    expect(presentWork(w, null).inputs[0]).toMatchObject({ count: 120, perCount: null });
+  });
+
+  it('a recipe that is not 1 kg for 1 kg, or a second input, could lose the birds: refused at the post', async () => {
+    const half = await run(inward(100, { count: 50 }), { ...world, recipes: [{ ...world.recipes[0], qty: 0.5 }] });
+    expect(half.problems).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'SHOP_INWARD_NOT_LIVE_ITEMS', rule: 'ONE_FOR_ONE', stage: 'POST' })]));
+    const two = await run(inward(100, { count: 50 }), { ...world, recipes: [...world.recipes, { itemId: 'cut', lineNo: 2, choiceNo: 1, inputItemId: 'sugar', qty: 1, lossPct: 0 }] });
+    expect(codes(two)).toContain('SHOP_INWARD_NOT_LIVE_ITEMS');
+  });
+});
+
+describe('StockConversionWorker — a Shop outward (meat shop step 8b)', () => {
+  const A1 = fact({ itemId: 'a1', itemName: 'LIVE BROILER', countWithWeight: true, countMinKg: D(5), packingCharge: D(3), sticker: true });
+  const CUT = fact({ itemId: 'cut', itemName: 'BROILER CUTTING', countWithWeight: true, countMinKg: D(0.8), countMaxKg: D(4) });
+  // the item card says cutting is made from the store bird, and nothing the other way
+  const world: Fixture = {
+    facts: [A1, CUT, SUGAR],
+    recipes: [{ itemId: 'cut', lineNo: 1, choiceNo: 1, inputItemId: 'a1', qty: 1, lossPct: 0 }],
+    holdings: { [`cut@${MAIN}`]: [{ lotId: 'C', available: 120, rate: 117.5 }] },
+    onHand: { [`cut@${MAIN}`]: 120 },
+    arrivals: { cut: 2.1, a1: 9 },
+  };
+  const back = (kg: number, count: number | null = 30, over: Partial<NormalDoc> = {}, pick = { recipeLineNo: SHOP_OUTWARD_LINE, inputItemId: 'cut' }) =>
+    doc({ packedByEmpId: 'kumar', items: [line(1, 'a1', kg, { choices: [pick] })], inputs: [{ inputItemId: 'cut', fromGodownId: MAIN, actualUsed: D(kg), count }] as never, ...over });
+  const run = (d: NormalDoc, fx: Fixture = world) => {
+    const { w, client } = worker({ ...fx, employees: { kumar: { name: 'KUMAR', companyId: CO } } });
+    return w.buildMake(client, d);
+  };
+
+  it('60 kg / 30 birds out of a mix of 117.50 come back at 7,050.00, birds and kg the same on both sides', async () => {
+    const w = await run(back(60));
+    expect(codes(w)).toEqual([]);
+    expect([w.inputs[0].outValue.toFixed(2), w.lines[0].value.toFixed(2), w.lines[0].costRate.toFixed(2)]).toEqual(['7050.00', '7050.00', '117.50']);
+    const out = presentWork(w, null);
+    expect(out.header.shopMove).toBe('OUTWARD');
+    expect(out.items).toMatchObject([{ itemId: 'a1', qty: 60, countWithWeight: true, packingValue: 0, stickers: 0 }]);
+    // the kg a bird is the cutting bird's
+    expect(out.inputs).toMatchObject([{ inputItemId: 'cut', count: 30, perCount: 2.1, actualUsed: 60, countWithWeight: true }]);
+  });
+
+  it('the draft goes on as an outward at its post, whatever the item cards say by then', async () => {
+    const first = await run(back(60));
+    const frozen = first.lines[0].uses.map((u) => ({ itemLineNo: 1, recipeLineNo: u.recipeLineNo, choiceNo: u.choiceNo, inputItemId: u.inputItemId, per1: u.per1, lossPct: u.lossPct, needed: u.needed }));
+    const w = await run(back(60, 30, { frozen, items: [line(1, 'a1', 60)] }), { ...world, recipes: [] });
+    expect(codes(w)).toEqual([]);
+    expect(presentWork(w, null).header.shopMove).toBe('OUTWARD');
+  });
+
+  it("asks by the cutting item's kg limits, not the store item's; wants birds and a person as an inward", async () => {
+    expect((await run(back(60, 10))).problems).toMatchObject([{ code: 'SCV_COUNT_KG_OUTSIDE', confirm: 'KG', params: { input: 'BROILER CUTTING' } }]);
+    expect(codes(await run(back(60, null, { packedByEmpId: null })))).toEqual(['SCV_COUNT_REQUIRED', 'SCV_CLEANED_BY_REQUIRED']);
+  });
+
+  it('more kg than the cutting stock has: the usual shortage, by its Stock policy', async () => {
+    const w = await run(back(130, 60), { ...world, policies: { cut: { allowNegative: 'BLOCK' } } });
+    expect(w.problems).toMatchObject([{ code: 'SCV_INPUT_SHORT', params: { input: 'BROILER CUTTING', have: '120', needed: '130' } }]);
+  });
+
+  it('only a pair of live birds, 1 for 1 on the card of the cutting item; without the outward line it is an item with no Made from', async () => {
+    const refused = [{ code: 'SHOP_INWARD_NOT_LIVE_ITEMS', rule: 'ONE_FOR_ONE', field: 'items.1.choices', stage: 'SAVE' }];
+    for (const fx of [{ recipes: [] }, { recipes: [{ ...world.recipes[0], qty: 0.5 }] }, { facts: [A1, { ...CUT, countWithWeight: false }] }, { facts: [{ ...A1, countWithWeight: false }, CUT] }]) {
+      expect((await run(back(60), { ...world, ...fx })).problems).toMatchObject(refused);
+    }
+    expect(codes(await run(back(60, 30, {}, { recipeLineNo: 1, inputItemId: 'cut' })))).toContain('SCV_ITEM_NO_RECIPE');
+  });
+
+  it('an inward says INWARD, every other Make nothing', async () => {
+    const inward = doc({ packedByEmpId: 'kumar', items: [line(1, 'cut', 10)], inputs: [{ inputItemId: 'a1', fromGodownId: null, actualUsed: null, count: 2 }] as never });
+    expect(presentWork(await run(inward), null).header.shopMove).toBe('INWARD');
+    const { w, client } = worker(picture4);
+    expect('shopMove' in presentWork(await w.buildMake(client, repack()), null).header).toBe(false);
+  });
+});
+
+describe('a Shop inward and outward through /save, the stored rows and /post (meat shop step 8b)', () => {
+  const A1 = fact({ itemId: 'a1', itemName: 'LIVE BROILER', countWithWeight: true, countMinKg: D(1), countMaxKg: D(4) });
+  const CUT = fact({ itemId: 'cut', itemName: 'BROILER CUTTING', countWithWeight: true, countMinKg: D(1), countMaxKg: D(4) });
+  const SKIN = fact({ itemId: 'skin', itemName: 'SKIN', isScrap: true, scrapRate: D(5) });
+  const world: Fixture = {
+    facts: [A1, CUT, SKIN],
+    recipes: [{ itemId: 'cut', lineNo: 1, choiceNo: 1, inputItemId: 'a1', qty: 1, lossPct: 0 }],
+    holdings: { [`a1@${MAIN}`]: [{ lotId: 'A', available: 50, rate: 100 }], [`cut@${MAIN}`]: [{ lotId: 'C', available: 50, rate: 100 }] },
+    onHand: { [`a1@${MAIN}`]: 50, [`cut@${MAIN}`]: 50 },
+    arrivals: { a1: 2, cut: 2 },
+    employees: { kumar: { name: 'KUMAR', companyId: CO } },
+  };
+
+  /** The real service, worker and store over rows in memory; a transaction that throws leaves them as they were. */
+  function shop(fx: Fixture = world) {
+    const { w, client } = worker(fx);
+    type Row = Record<string, unknown>;
+    let db: { header: Row | null; rows: Record<string, Row[]> } = { header: null, rows: {} };
+    const table = (name: string) => ({
+      createMany: async ({ data }: { data: Row[] }) => void (db.rows[name] = [...(db.rows[name] ?? []), ...data]),
+      deleteMany: async () => void (db.rows[name] = []),
+      findMany: async () => db.rows[name] ?? [],
+    });
+    const tx = {
+      ...(client as object),
+      $queryRaw: async () => [{ n: 1n }],
+      stockConversion: {
+        create: async ({ data }: { data: Row }) => {
+          db.header = { ...data, scvId: 'scv-1' };
+          return { scvId: 'scv-1' };
+        },
+        update: async ({ data }: { data: Row }) => void (db.header = { ...db.header, ...data }),
+      },
+      stockConversionItem: table('item'), stockConversionUse: table('use'), stockConversionInput: table('input'), stockConversionScrap: table('scrap'),
+    };
+    const prisma = {
+      ...tx,
+      $transaction: async (fn: (t: unknown) => Promise<unknown>) => {
+        const before = { header: db.header, rows: { ...db.rows } };
+        try {
+          return await fn(tx);
+        } catch (e) {
+          db = before;
+          throw e;
+        }
+      },
+    };
+    const gateway = (w as unknown as { gateway: object }).gateway;
+    const store = new StockConversionStore(gateway as never);
+    jest.spyOn(store, 'header').mockImplementation(async () => {
+      const h = db.header;
+      return h && ({
+        scvId: 'scv-1', accYear: h.scvAccYear, companyId: h.scvCompanyId, branchId: h.scvBranchId, deviceId: h.scvDeviceId, mode: h.scvMode, slno: h.scvSlno, refno: h.scvRefno,
+        docDate: '2026-12-26', docDatetime: new Date(), toGodownId: h.scvToGodownId, fromGodownId: null, packedByEmpId: h.scvPackedByEmpId, remarks: null, status: h.scvStatus, versionNo: 1,
+        outSvhId: null, inSvhId: null, accVoucherId: null, postedOn: null, cancelledOn: null, cancelReason: null, deviceCode: 'D9', packedByName: 'KUMAR', isTest: false, inwardId: null, inwardRefno: null,
+      } as never);
+    });
+    const svc = new StockConversionService(
+      prisma as never, { getUserId: () => 'u' } as never, w as never, gateway as never, store as never, {} as never, {} as never, {} as never, {} as never,
+      { logDocumentRevision: jest.fn() } as never, { checkDocDate: jest.fn(async () => []) } as never,
+    );
+    // the ledger is not in memory: a post that comes this far was not refused
+    jest.spyOn(svc as never, 'shadow' as never).mockRejectedValue(new Error('REACHED THE LEDGER') as never);
+    return { svc, db: () => db };
+  }
+
+  const scope = { accYear: '2026-2027', companyId: CO, branchId: BR };
+  const body = (way: 'INWARD' | 'OUTWARD', o: { used?: number | null; count?: number | null; by?: string | null; scrap?: object[]; post?: boolean }) => {
+    const [made, from, recipeLineNo] = way === 'INWARD' ? ['cut', 'a1', 1] : ['a1', 'cut', SHOP_OUTWARD_LINE];
+    return {
+      header: { ...scope, deviceId: 'dev', mode: 'MAKE', docDate: '2026-12-26', toGodownId: MAIN, packedByEmpId: o.by === undefined ? 'kumar' : o.by, post: o.post === true },
+      items: [{ lineNo: 1, itemId: made, qty: 4, choices: [{ recipeLineNo, inputItemId: from }] }],
+      inputs: [{ inputItemId: from, fromGodownId: MAIN, count: o.count === undefined ? 2 : o.count, actualUsed: o.used === undefined ? 4 : o.used }],
+      scrap: o.scrap ?? [],
+    } as never;
+  };
+  const problemsOf = async (p: Promise<unknown>) => {
+    const e = (await p.then(() => null, (x: unknown) => x)) as { getStatus?(): number; getResponse(): { errors: Array<{ code: string; rule?: string; params?: object }> } } | null;
+    if (!e?.getStatus) return e;
+    return [e.getStatus(), ...e.getResponse().errors.map((x) => [x.code, x.rule].filter(Boolean).join(' '))];
+  };
+  const LEDGER = new Error('REACHED THE LEDGER');
+  const post = (s: ReturnType<typeof shop>) => s.svc.post({ ...scope, scvId: 'scv-1' } as never);
+
+  describe.each(['INWARD', 'OUTWARD'] as const)('%s', (way) => {
+    it.each([5, 3, 0])('4 kg made, %d kg typed as used: refused by save + post with nothing written; the draft keeps it and its post refuses too', async (used) => {
+      const at = shop();
+      expect(await problemsOf(at.svc.save(body(way, { used, post: true })))).toEqual([422, 'SHOP_INWARD_KG_REQUIRED SAME_KG']);
+      expect(at.db().header).toBeNull();
+      expect(Object.values(at.db().rows).flat()).toEqual([]);
+
+      const s = shop();
+      const { document } = await s.svc.save(body(way, { used }));
+      expect(document.inputs[0]).toMatchObject({ actualUsed: used, count: 2 });
+      expect(String(s.db().rows.input[0].scvnActualQty)).toBe(String(used));
+      expect(await problemsOf(post(s))).toEqual([422, 'SHOP_INWARD_KG_REQUIRED SAME_KG']);
+      // corrected in the draft: it posts
+      await s.svc.save({ ...(body(way, { used: 4 }) as { header: object }), header: { ...(body(way, {}) as { header: object }).header, scvId: 'scv-1' } } as never);
+      expect(await problemsOf(post(s))).toEqual(LEDGER);
+    });
+
+    it.each([4, null])('the same kg typed, or left blank (%s), goes on to the ledger, from the save and from a draft', async (used) => {
+      expect(await problemsOf(shop().svc.save(body(way, { used, post: true })))).toEqual(LEDGER);
+      const s = shop();
+      await s.svc.save(body(way, { used }));
+      expect(await problemsOf(post(s))).toEqual(LEDGER);
+    });
+
+    it.each([
+      ['a scrap line', { scrap: [{ itemId: 'skin', fromInputItemId: way === 'INWARD' ? 'a1' : 'cut', qty: 0.2 }] }, [422, 'SHOP_INWARD_NOT_LIVE_ITEMS SCRAP'], world],
+      ['no birds', { count: null }, [422, 'SCV_COUNT_REQUIRED'], world],
+      ['nobody took them', { by: null }, [422, 'SCV_CLEANED_BY_REQUIRED'], world],
+      ['a kg a bird outside the limits', { count: 1 }, [409, 'SCV_COUNT_KG_OUTSIDE'], { ...world, facts: [A1, CUT].map((f) => ({ ...f, countMaxKg: D(3) })) }],
+    ])('%s: the same refusal by /validate, by save + post and by the post of the draft', async (_t, over, want, fx) => {
+      const shown = await shop(fx as Fixture).svc.validate(body(way, over));
+      expect(shown.problems?.map((x) => x.code)).toContain(String(want[1]).split(' ')[0]);
+      expect(await problemsOf(shop(fx as Fixture).svc.save(body(way, { ...over, post: true })))).toEqual(want);
+      const s = shop(fx as Fixture);
+      await s.svc.save(body(way, over));
+      expect(await problemsOf(post(s))).toEqual(want);
+    });
+  });
+
+  it("the inward of a test, and an entry of the phone, are refused the same way", async () => {
+    const inward = body('INWARD', { used: 5, post: true }) as { header: object };
+    const paper = { ...inward, header: { ...inward.header, newScvId: 'scv-1' } } as never;
+    const options = { phone: true, docTime: new Date() };
+    const s = shop();
+    expect(await problemsOf(s.svc.saveTogether([{ dto: paper, mark: { test: true } }], options))).toEqual([422, 'SHOP_INWARD_KG_REQUIRED SAME_KG']);
+    expect(await problemsOf(s.svc.save(paper, options))).toEqual([422, 'SHOP_INWARD_KG_REQUIRED SAME_KG']);
+    expect(s.db().header).toBeNull();
+  });
+
+  it('a Made from that is not 1 for 1 stays refused at the post of its draft', async () => {
+    const fx = { ...world, recipes: [{ ...world.recipes[0], qty: 0.5 }] };
+    const s = shop(fx);
+    await s.svc.save(body('INWARD', { used: 2 }));
+    expect(await problemsOf(post(s))).toEqual([422, 'SHOP_INWARD_NOT_LIVE_ITEMS ONE_FOR_ONE']);
   });
 });

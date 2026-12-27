@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { countShiftAt } from '../../physical-stock-voucher/meat-sheet.service';
+import type { TestDayRow } from '../../stock-conversion/stock-cleaning.service';
 import type { ArrivalRow, BirdCountRow, CountRow, HoldingRow, MovementRow } from './meat-day.sql';
-import type { BirdCells, MeatCells, MeatDayLine, MeatDayLineDetail, MeatDayOther, MeatDayTotals } from './types/meat-day.types';
+import type { BirdCells, MeatCells, MeatDayLine, MeatDayLineDetail, MeatDayOther, MeatDayPlace, MeatDayScale, MeatDayTest, MeatDayTotals } from './types/meat-day.types';
 
 /**
  * How the lines are made (plan step 8, section 4). Pure.
@@ -11,6 +12,8 @@ import type { BirdCells, MeatCells, MeatDayLine, MeatDayLineDetail, MeatDayOther
  * - Should be, Counted and Short are all in the BOOKS' kg: a bill takes its goods off when it is made, so goods billed but
  *   still on the shelf are taken off the shelf figure too (svi_counted_qty = shelf − undelivered). Birds likewise.
  * - What a count posts is no movement: it is the Short.
+ * - A second live item (BROILER CUTTING, meat shop step 8b) is a holding like any other. A Shop inward takes birds from the
+ *   first item (toCutting) and gives them to the second (fromStore): in the shop's line the two cancel out.
  */
 type Dec = Prisma.Decimal;
 const D0 = new Prisma.Decimal(0);
@@ -115,7 +118,8 @@ const otherDay = (c: { docDate: string; day: string }): boolean => c.docDate !==
  * godown, else of the branch, else at the set time, so that a cleaning's birds and meat stay in one line. A count that is not
  * later than the count of the shift before it (a wrong shift on the sheet) ends nothing.
  */
-export function holdingsOf(rows: readonly HoldingRow[], birdItemId: string, counts: readonly Count[], slots: readonly Slot[]): Holding[] {
+export function holdingsOf(rows: readonly HoldingRow[], birdItemId: string | readonly string[], counts: readonly Count[], slots: readonly Slot[]): Holding[] {
+  const birds = typeof birdItemId === 'string' ? [birdItemId] : birdItemId;
   const place = new Map(slots.map((s, i) => [`${s.date}|${s.shift}`, i]));
   const mine = new Map<string, Count[]>();
   for (const c of counts) mine.set(keyOf(c), [...(mine.get(keyOf(c)) ?? []), c]);
@@ -133,7 +137,7 @@ export function holdingsOf(rows: readonly HoldingRow[], birdItemId: string, coun
       if (c && c.atUs <= prev) counted[i] = null;
       else if (c) prev = c.atUs;
     });
-    return { ...row, bird: row.itemId === birdItemId, base, counted, cuts: [] };
+    return { ...row, bird: birds.includes(row.itemId), base, counted, cuts: [] };
   });
   const lastAt = (list: readonly Holding[], i: number): number | null => list.reduce<number | null>((m, h) => (h.counted[i] ? Math.max(m ?? 0, h.counted[i]!.atUs) : m), null);
   const branch = slots.map((_, i) => lastAt(out, i));
@@ -165,7 +169,7 @@ export function kgPerBird(arrivals: readonly ArrivalRow[], limits: { minKg: Dec 
   };
 }
 
-type BirdColumn = 'bought' | 'sent' | 'soldAlive' | 'cleaned' | 'dead' | 'other';
+type BirdColumn = 'bought' | 'sent' | 'soldAlive' | 'toCutting' | 'fromStore' | 'toStore' | 'fromCutting' | 'cleaned' | 'dead' | 'other';
 type MeatColumn = 'cleaned' | 'billed' | 'challan' | 'spoiled' | 'other';
 type Kind = Pick<MovementRow, 'txn' | 'internal' | 'fromBird'>;
 
@@ -244,7 +248,7 @@ export function otherName(m: Kind): string {
 }
 
 /** In this column a movement out is written without its minus. */
-const OUTWARD: ReadonlySet<string> = new Set(['sent', 'soldAlive', 'cleanedBirds', 'dead', 'billed', 'challan', 'spoiled']);
+const OUTWARD: ReadonlySet<string> = new Set(['sent', 'soldAlive', 'toCutting', 'toStore', 'cleanedBirds', 'dead', 'billed', 'challan', 'spoiled']);
 
 /**
  * The birds of each movement of the bird (signed as its kg), in the rows' order. The paper's own number where it has one, else
@@ -269,7 +273,9 @@ export function birdsOf(rows: readonly MovementRow[], own: readonly BirdCountRow
     let given = 0;
     for (const i of places) {
       kg = kg.plus(rows[i].kg);
-      const upTo = whole(total.isZero() ? (aBird ? kg.dividedBy(aBird) : D0) : kg.times(birds).dividedBy(total));
+      // an inward cancelled in a later shift: both its items get their own number back, not one by kg
+      const each = count?.inward && count.kg && !count.kg.isZero() ? count.kg.dividedBy(count.birds) : aBird;
+      const upTo = whole(total.isZero() ? (each ? kg.dividedBy(each) : D0) : kg.times(birds).dividedBy(total));
       out[i] = upTo - given || 0;
       given = upTo;
     }
@@ -308,12 +314,15 @@ export interface Built {
   /** Slot by slot; the caller drops the ones before the period. */
   lines: { line: MeatDayLine; birds: Side; meat: Side }[];
   steps: Step[];
-  moves: (MovementRow & { birds: number; holding: Holding; column: BirdColumn | MeatColumn })[];
+  moves: (MovementRow & { birds: number; holding: Holding; column: BirdColumn | MeatColumn; paper?: BirdCountRow })[];
 }
 
+/** Kg a bird of a bird on a day. */
+type PerBird = (day: string, itemId: string) => Dec | null;
+
 /** The birds a count found, on the books' basis: customers' birds still on the shelf are taken off. */
-function countedBirds(c: Count, perBird: (day: string) => Dec | null): number {
-  const last = perBird(c.day);
+function countedBirds(c: Count, perBird: PerBird): number {
+  const last = perBird(c.day, c.itemId);
   if (c.birds === null) return last ? whole(c.kg.dividedBy(last)) : 0;
   if (c.undeliveredKg.isZero()) return c.birds;
   const aBird = c.birds > 0 && c.shelfKg.greaterThan(0) ? c.shelfKg.dividedBy(c.birds) : last;
@@ -325,16 +334,33 @@ export function buildLines(input: {
   holdings: readonly Holding[];
   movements: readonly MovementRow[];
   birdCounts: readonly BirdCountRow[];
-  perBird: (day: string) => Dec | null;
+  perBird: PerBird;
+  /** The birds made from the first one; none = the shop has one live item, and the answer has no word of a second. */
+  cutting?: readonly string[];
   clock: Clock;
   nowUs: number;
 }): Built {
   const { slots, holdings, perBird, clock } = input;
-  const ofBird = input.movements.filter((m) => holdings[m.h - 1].bird);
-  const numbers = new Map(birdsOf(ofBird, input.birdCounts, perBird, clock).map((n, i) => [ofBird[i], n]));
+  const cutting = input.cutting ?? [];
+  const numbers = new Map<MovementRow, number>();
+  const papers = new Map<MovementRow, BirdCountRow>();
+  for (const itemId of new Set(holdings.filter((h) => h.bird).map((h) => h.itemId))) {
+    const mine = input.movements.filter((m) => holdings[m.h - 1].itemId === itemId);
+    const own = input.birdCounts.filter((c) => (c.itemId ?? itemId) === itemId);
+    const byDoc = new Map(own.map((c) => [c.doc, c]));
+    birdsOf(mine, own, (day) => perBird(day, itemId), clock).forEach((n, i) => numbers.set(mine[i], n));
+    for (const m of mine) if (m.doc && byDoc.has(m.doc)) papers.set(m, byDoc.get(m.doc)!);
+  }
+  const columnOf = (m: MovementRow): BirdColumn => {
+    const paper = m.txn.startsWith('REPACK') ? papers.get(m) : undefined;
+    if (!paper?.inward) return birdColumn(m);
+    if (!cutting.length) return 'other';
+    if (paper.outward) return m.txn === 'REPACK_OUT' ? 'toStore' : 'fromCutting';
+    return m.txn === 'REPACK_OUT' ? 'toCutting' : 'fromStore';
+  };
   const moves: Built['moves'] = input.movements.map((m) => {
     const holding = holdings[m.h - 1];
-    return { ...m, holding, birds: numbers.get(m) ?? 0, column: holding.bird ? birdColumn(m) : meatColumn(m) };
+    return { ...m, holding, birds: numbers.get(m) ?? 0, column: holding.bird ? columnOf(m) : meatColumn(m), paper: papers.get(m) };
   });
   const byPlace = new Map<string, Built['moves']>();
   for (const m of moves) byPlace.set(`${m.h}|${m.n}`, [...(byPlace.get(`${m.h}|${m.n}`) ?? []), m]);
@@ -370,7 +396,7 @@ export function buildLines(input: {
       open: !counts.length && slot.endUs > input.nowUs,
       counted: counts.length > 0,
       partCounted: counts.length > 0 && here.some((s) => !s.count && !s.should.isZero()),
-      birds: birdCells(birds),
+      birds: birdCells(birds, cutting.length > 0),
       meat: meatCells(meat),
       shortValue: counts.length ? money(birds.short.plus(meat.short)) : null,
       lateEntries: new Set(moved.flatMap((m) => m.late ?? [])).size,
@@ -403,16 +429,18 @@ function sideOf(steps: readonly Step[], moves: Built['moves']): Side {
   };
 }
 
-function birdCells(s: Side): BirdCells {
+function birdCells(s: Side, cutting: boolean): BirdCells {
   const n = (c: BirdColumn): number => s.birds[c] || 0;
   return {
     had: s.hadBirds,
     bought: n('bought'),
     sent: n('sent'),
     soldAlive: n('soldAlive'),
+    ...(cutting ? { toCutting: n('toCutting') - n('fromCutting') } : {}),
     cleaned: n('cleaned'),
     dead: n('dead'),
-    other: n('other'),
+    // between a count of the store and one of the cutting area an inward can fall into two shifts: then the two do not cancel here
+    other: n('other') + n('fromStore') - n('toCutting') + n('fromCutting') - n('toStore'),
     shouldBe: s.shouldBirds,
     counted: s.counted ? s.countedBirds : null,
     short: s.counted ? s.shouldBirds - s.countedBirds : null,
@@ -446,7 +474,7 @@ const yieldOf = (meatKg: Dec, birdKg: Dec): string | null => (birdKg.greaterThan
 
 /** The period added up. An excess takes away from the short. */
 export function totalsOf(lines: Built['lines']): MeatDayTotals {
-  const n = (c: 'bought' | 'sent' | 'soldAlive' | 'cleaned' | 'dead' | 'other'): number => add(lines.map((l) => l.line.birds[c]));
+  const n = (c: 'bought' | 'sent' | 'soldAlive' | 'toCutting' | 'cleaned' | 'dead' | 'other'): number => add(lines.map((l) => l.line.birds[c] ?? 0));
   const kg = (c: MeatColumn): string => kg3(sum(lines.map((l) => l.meat.cells[c] ?? D0)));
   const birds = lines.filter((l) => l.birds.counted);
   const meat = lines.filter((l) => l.meat.counted);
@@ -460,6 +488,7 @@ export function totalsOf(lines: Built['lines']): MeatDayTotals {
       bought: n('bought'),
       sent: n('sent'),
       soldAlive: n('soldAlive'),
+      ...(lines.some((l) => l.line.birds.toCutting !== undefined) ? { toCutting: n('toCutting') } : {}),
       cleaned: n('cleaned'),
       dead: n('dead'),
       other: n('other'),
@@ -473,8 +502,75 @@ export function totalsOf(lines: Built['lines']): MeatDayTotals {
   };
 }
 
+const OTHERS: ReadonlySet<string> = new Set(['other', 'toCutting', 'fromStore', 'toStore', 'fromCutting']);
+
+/** The birds of a line, store and cutting apart: the first of `birds` is the store's. */
+function placesOf(built: Built, slot: number, birds: readonly string[], names: ReadonlyMap<string, string>): MeatDayPlace[] {
+  return birds.map((itemId, i) => {
+    const s = sideOf(
+      built.steps.filter((x) => x.slot === slot && x.h.itemId === itemId),
+      built.moves.filter((m) => m.n === slot + 1 && m.holding.itemId === itemId),
+    );
+    const n = (c: BirdColumn): number => s.birds[c] || 0;
+    return {
+      itemId,
+      item: names.get(itemId) ?? '',
+      place: i === 0 ? 'STORE' : 'CUTTING',
+      had: s.hadBirds,
+      bought: n('bought'),
+      sent: n('sent'),
+      soldAlive: n('soldAlive'),
+      toCutting: n('toCutting'),
+      fromStore: n('fromStore'),
+      back: n('fromCutting') - n('toStore'),
+      cleaned: n('cleaned'),
+      dead: n('dead'),
+      other: n('other'),
+      shouldBe: s.shouldBirds,
+      counted: s.counted ? s.countedBirds : null,
+      short: s.counted ? s.shouldBirds - s.countedBirds : null,
+      shouldBeKg: kg3(s.should),
+      countedKg: s.counted ? kg3(s.counted) : null,
+      shortKg: s.counted ? kg3(s.should.minus(s.counted)) : null,
+    };
+  });
+}
+
+/** The Shop inwards of a line on the scale, against the birds' average on arrival; `back` = its outwards. null = nothing moved. */
+function scaleOf(moves: Built['moves']): MeatDayScale | null {
+  const out = moves.filter((m) => m.column === 'toCutting');
+  const back = moves.filter((m) => m.column === 'toStore');
+  return out.length || back.length ? { ...weighed(out), ...(back.length ? { back: weighed(back) } : {}) } : null;
+}
+
+function weighed(out: Built['moves']): Omit<MeatDayScale, 'back'> {
+  const kg = sum(out.map((m) => m.kg.negated()));
+  const averages = out.map((m) => (m.paper?.averageKg && m.paper.kg && !m.paper.kg.isZero() ? m.paper.averageKg.times(m.kg.negated()).dividedBy(m.paper.kg) : null));
+  const average = averages.every((a): a is Dec => a !== null) ? sum(averages) : null;
+  return { birds: -add(out.map((m) => m.birds)) || 0, kg: kg3(kg), averageKg: average ? kg3(average) : null, diffKg: average ? kg3(kg.minus(average)) : null };
+}
+
+/** The tests of the bird and its cutting item, one day or many, added by kg. null = none. */
+export function testOf(rows: readonly TestDayRow[]): MeatDayTest | null {
+  if (!rows.length) return null;
+  const [live, meat, othersLive, othersMeat] = (['liveKg', 'meatKg', 'othersLiveKg', 'othersMeatKg'] as const).map((k) => sum(rows.map((r) => r[k])));
+  const pct = yieldOf(meat, live);
+  const othersPct = yieldOf(othersMeat, othersLive);
+  return {
+    date: rows[0].date,
+    tests: add(rows.map((r) => r.tests)),
+    birds: add(rows.map((r) => r.birds)),
+    liveKg: kg3(live),
+    meatKg: kg3(meat),
+    pct,
+    othersPct,
+    // of the two figures shown, so that the three always agree
+    diffPct: pct && othersPct ? D(othersPct).minus(pct).plus(0).toFixed(1) : null,
+  };
+}
+
 /** One line with its hotels, its counts and what "other" is. `movements` were read paper by paper for this slot. */
-export function detailOf(built: Built, slot: number, input: { slots: readonly Slot[]; counts: readonly Count[]; parties: ReadonlyMap<string, string>; names: ReadonlyMap<string, string> }): MeatDayLineDetail {
+export function detailOf(built: Built, slot: number, input: { slots: readonly Slot[]; counts: readonly Count[]; parties: ReadonlyMap<string, string>; names: ReadonlyMap<string, string>; birds?: readonly string[] }): MeatDayLineDetail {
   const { line, birds, meat } = built.lines[slot];
   const moves = built.moves.filter((m) => m.n === slot + 1);
   const steps = built.steps.filter((s) => s.slot === slot);
@@ -488,9 +584,10 @@ export function detailOf(built: Built, slot: number, input: { slots: readonly Sl
   }
   const others = (bird: boolean): MeatDayOther[] => {
     const by = new Map<string, { kg: Dec; birds: number }>();
-    for (const m of moves.filter((x) => x.holding.bird === bird && x.column === 'other')) {
-      const was = by.get(otherName(m)) ?? { kg: D0, birds: 0 };
-      by.set(otherName(m), { kg: was.kg.plus(m.kg), birds: was.birds + m.birds });
+    for (const m of moves.filter((x) => x.holding.bird === bird && OTHERS.has(x.column))) {
+      const name = m.column === 'other' ? otherName(m) : 'moved between the store and cutting';
+      const was = by.get(name) ?? { kg: D0, birds: 0 };
+      by.set(name, { kg: was.kg.plus(m.kg), birds: was.birds + m.birds });
     }
     return [...by].filter(([, v]) => !v.kg.isZero()).map(([what, v]) => ({ what, birds: bird ? v.birds : null, kg: kg3(v.kg) }));
   };
@@ -516,6 +613,7 @@ export function detailOf(built: Built, slot: number, input: { slots: readonly Sl
           .map((s) => ({ itemId: s.h.itemId, item: input.names.get(s.h.itemId) ?? '', godown: s.h.godown, kg: kg3(s.should) }))
       : [],
     late: [...late.values()],
+    ...((input.birds?.length ?? 0) > 1 ? { places: placesOf(built, slot, input.birds!, input.names), scale: scaleOf(moves) } : {}),
     otherDayCounts: [...strangers.values()].map((c) => ({ refno: c.refno, docDate: c.docDate, takenAt: istOf(c.atUs), date: c.day, shift: c.shift })),
   };
 }

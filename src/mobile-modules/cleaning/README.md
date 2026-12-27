@@ -9,6 +9,9 @@ what a phone cannot know: its device, company, branch and accounting year. Phone
   `today` is the branch's business day, not the calendar day; `dayStart` is its cut-off 'HH:MM' (`till.day_cutoff`, default '04:00'), so a phone offline works out the same day.
   `setup.items[].stock[].kg` is **always null** here (step 6: whoever counts must not read the stock on this page); the rows stay,
   the godown with the most of the bird first. The desktop's `/stock/cleaning/setup` still answers the kg.
+  Step 8b: `inwards` (which bird can be moved into which other live item, `stock[].kg` null) and `inwardsToday`. Both are empty in
+  a shop with one live item. A Shop inward is never in `setup.items` or `day`.
+  `tests`: the last 10 days with a test average (`../yield-test`), beside that day's other cleanings; `day.rows[].isTest`.
 - `POST /api/v1/mobile/cleaning/save` — saves and posts one cleaning. Create (Edit when `clientUuid` names a draft) and Post on
   menu 43. `clientUuid` is the entry's id, so the same save sent again answers the posted entry and writes nothing.
   - **Already posted answers first**: after the login, before the phone, branch, rights, cleaner, bird and date checks. The entry
@@ -17,6 +20,7 @@ what a phone cannot know: its device, company, branch and accounting year. Phone
   - **It stays a cleaning**: `inputItemId` must be ticked "Count with weight" (422 `SCV_INPUT_NOT_COUNTED`) and be in `itemId`'s
     active Made from (422 `SCV_CHOICE_NOT_LISTED`, rule `CLEANING`), else the desktop's rules would post a plain Make without the
     birds. It is sent on as the picked input, for a meat whose Made from offers several birds.
+    An `itemId` that is a live bird itself is a Shop inward and refused here (422 `CLEANING_OUTPUT_IS_LIVE`).
   - **Cleaner**: a person of the entry's company, or of no company; one who has left (inactive) is fine.
   - **Date**: judged kind `MOBILE` through `ScvSaveOptions.phone`, which no request body can set: its own date up to
     `system.mobile_doc_max_days` (7) back without the Change date right (422 `TXN_MOBILE_DATE_TOO_OLD`). A future day, locked books

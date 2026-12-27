@@ -1,4 +1,4 @@
-import { HttpException, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { assertMenuRight, loadRights, type MenuRight } from '../../common/posting/rights';
 import { RequestContextService } from '../../common/request-context/request-context.service';
@@ -10,16 +10,13 @@ import { throwTxnDate } from '../../modules/txn-date/txn-date.errors';
 import { TxnDateService } from '../../modules/txn-date/txn-date.service';
 import { MEAT_COUNT_CODES, MeatSheetService, notMeat, type MeatCountError, type MeatItem } from '../../modules/stocks/physical-stock-voucher/meat-sheet.service';
 import { PHYSICAL_MENU_ID, PHYSICAL_RULES } from '../../modules/stocks/physical-stock-voucher/physical-stock-voucher.controller';
-import type { SaveStockAdjustmentDto } from '../../modules/stocks/stock-adjustment/dto/save-stock-adjustment.dto';
 import { STOCK_ADJUSTMENT_MENU_ID } from '../../modules/stocks/stock-adjustment/stock-adjustment.controller';
 import { StockAdjustmentService } from '../../modules/stocks/stock-adjustment/stock-adjustment.service';
 import { liveKg } from '../../modules/stocks/stock-conversion/stock-conversion.worker';
-import { laterCountsOf } from '../../modules/stocks/stock-voucher/count-at-time';
 import type { SaveStockVoucherDto } from '../../modules/stocks/stock-voucher/dto/save-stock-voucher.dto';
 import { lockItems } from '../../modules/stocks/stock-voucher/stock-voucher-posting.helper';
 import { StockVoucherService } from '../../modules/stocks/stock-voucher/stock-voucher.service';
-import { NEGATIVE_STOCK_MESSAGE_FRAGMENT, STOCK_ENGINE_SQLSTATE_STATUS, type StockVoucherPayload } from '../../modules/stocks/stock-voucher/types/stock-voucher.types';
-import { STOCK_DB_ERROR_CODES, StockErrorCode } from '../../modules/stocks/types/stock-error-codes';
+import type { StockVoucherPayload } from '../../modules/stocks/stock-voucher/types/stock-voucher.types';
 import { MobileErrorCode } from '../common/mobile-error-codes';
 import {
   assertMobileCompany,
@@ -33,6 +30,8 @@ import {
   type MobilePickBranch,
   type Named,
 } from '../common/mobile-scope';
+import { kgOutside, kgUnknown, meatLots, postDead, requireGodown, requireLots, requireNoLaterCount, withoutFigures, type MeatEntry } from './meat-entry';
+import { deadSinceCount, requireNoDeadAgain } from './meat-dead-since';
 import type { MobileMeatCountSaveDto } from './dto/mobile-meat-count.dto';
 
 type Tx = Prisma.TransactionClient;
@@ -59,7 +58,14 @@ export interface MobileMeatCountOpen {
   canSaveDead: boolean;
   godowns: Array<{ godownId: string; name: string }>;
   /** godownIds = where it can be counted: it was in stock there once. */
-  items: Array<MeatItem & { perCount: number | null; godownIds: string[] }>;
+  items: Array<
+    MeatItem & {
+      perCount: number | null;
+      godownIds: string[];
+      /** Birds: the dead ones entered since its last count in that godown, oldest first. Not in stock any more. */
+      deadSince: Array<{ id: string; godownId: string; birds: number; at: string }>;
+    }
+  >;
   /** Today's posted meat counts, newest first. */
   counts: Array<{ refno: string; countShift: number; countedAt: string; by: string | null }>;
 }
@@ -82,27 +88,6 @@ export interface MobileMeatCountSaved {
     diffBirds: number | null;
   }>;
   deadRefnos: string[];
-}
-
-/** A line or a dead-birds entry, with its place in the request and its kg worked out. */
-interface Entry {
-  field: string;
-  item: MeatItem;
-  birds: number | null;
-  kg: Dec;
-}
-
-/** One entry a later count covers. The phone takes these out and sends the rest under the same clientUuid. */
-interface CountedLater extends MeatCountError {
-  itemId: string;
-  itemName: string;
-  godownId: string;
-  godownName: string;
-  kind: 'COUNT' | 'DEAD';
-  /** In lines[] or dead[], as sent. */
-  index: number;
-  laterRefno: string;
-  laterCountedAt: string;
 }
 
 /**
@@ -145,9 +130,11 @@ export class MobileMeatCountService {
       this.counts({ ...scope, accYear, today }),
     ]);
     const itemIds = items.map((i) => i.itemId);
-    const [perCounts, held] = await Promise.all([
-      this.meat.perCounts({ ...scope, onDate: today }, items.filter((i) => i.kind === 'BIRD').map((i) => i.itemId)),
-      this.lots(this.prisma, { ...scope, itemIds, godownIds: godowns.map((g) => g.godownId) }),
+    const birds = items.filter((i) => i.kind === 'BIRD').map((i) => i.itemId);
+    const [perCounts, held, dead] = await Promise.all([
+      this.meat.perCounts({ ...scope, onDate: today }, birds),
+      meatLots(this.prisma, { ...scope, itemIds, godownIds: godowns.map((g) => g.godownId) }),
+      deadSinceCount(this.prisma, scope, birds, new Date()),
     ]);
     const canSave = rights.create && rights.post;
     return {
@@ -165,6 +152,7 @@ export class MobileMeatCountService {
         ...i,
         perCount: perCounts.get(i.itemId)?.toNumber() ?? null,
         godownIds: godowns.map((g) => g.godownId).filter((g) => held.some((h) => h.itemId === i.itemId && h.godownId === g)),
+        deadSince: dead.filter((d) => d.itemId === i.itemId).map((d) => ({ id: d.id, godownId: d.godownId, birds: d.birds, at: istIso(d.at) })),
       })),
       counts,
     };
@@ -196,7 +184,7 @@ export class MobileMeatCountService {
       ]);
     }
     const scope = { companyId: dto.companyId, branchId };
-    const godown = await this.requireGodown(dto.godownId, branchId);
+    const godown = await requireGodown(this.prisma, dto.godownId, branchId);
     return this.prisma.$transaction(async (tx) => {
       // two copies of one send at the same moment: the second waits here, then finds the first
       await lockMobileClientUuid(tx, 'meat-count', dto.companyId, dto.clientUuid);
@@ -206,35 +194,22 @@ export class MobileMeatCountService {
       const late = dates.filter((r) => !r.warning);
       if (late.length) throwTxnDate(late);
 
-      const { counted, deadBirds } = await this.entries(tx, dto, { ...scope, docDate });
+      const { counted, deadBirds } = await this.entries(tx, dto, { ...scope, docDate, at: countedAt });
       const all = [...counted, ...deadBirds];
       // every item of the save, sorted, before any stock figure is read or any number is taken
       await lockItems(tx, scope.companyId, scope.branchId, all.map((e) => e.item.itemId));
-      const lots = await this.requireLots(tx, scope, godown, all);
-      await this.requireNoLaterCount(tx, scope, godown, all, lots, countedAt);
+      const lots = await requireLots(tx, scope, godown, all);
+      await requireNoLaterCount(tx, scope, godown, all, lots, countedAt);
+      // the new app always sends the key; app 1.1.0 does not know the question and would drop the count: not asked
+      if (dto.confirmDeadAgain === false) await requireNoDeadAgain(tx, scope, godown.id, deadBirds, countedAt);
 
       const header = { accYear, ...scope, deviceId: device.devId, docDate, post: true };
       if (deadBirds.length) {
         const reasonId = await this.deadReason(tx, scope.companyId);
         for (const [i, entry] of deadBirds.entries()) {
-          const lot = lots.get(entry.item.itemId)!;
-          const body = {
-            header: { ...header, voucherType: 'DAMAGE', fromGodownId: godown.id, reasonId, remarks: `${entry.birds} dead, found at the meat count` },
-            lines: [
-              {
-                lineNo: 1, itemId: entry.item.itemId, uomId: lot.baseUomId, baseUomId: lot.baseUomId, toBaseFactor: 1,
-                qty: entry.kg.toNumber(), baseQty: entry.kg.toNumber(), godownId: godown.id, lotId: lot.lotId, bucket: 'SALEABLE',
-              },
-            ],
-          };
-          await this.withoutFigures(entry, godown.name, () =>
-            this.adjustments.save(body as unknown as SaveStockAdjustmentDto, {
-              tx,
-              newSvhId: dead[i].clientUuid,
-              docTime: countedAt,
-              birds: new Map([[1, entry.birds]]),
-            }),
-          );
+          await postDead(this.adjustments, this.logger, tx, {
+            header, godown, lot: lots.get(entry.item.itemId)!, entry, id: dead[i].clientUuid, at: countedAt, reasonId, remarks: `${entry.birds} dead, found at the meat count`,
+          });
         }
       }
       if (counted.length) {
@@ -243,7 +218,7 @@ export class MobileMeatCountService {
           // the shelf, as the desktop sends it: customers' billed goods still here are taken off by the save itself
           lines: counted.map((e, i) => ({ lineNo: i + 1, itemId: e.item.itemId, godownId: godown.id, lotId: lots.get(e.item.itemId)!.lotId, bucket: 'SALEABLE', shelfQty: e.kg.toNumber() })),
         };
-        await this.withoutFigures(null, godown.name, () =>
+        await withoutFigures(this.logger, null, godown.name, () =>
           this.vouchers.save(PHYSICAL_RULES, body as unknown as SaveStockVoucherDto, undefined, {
             tx,
             newSvhId: dto.clientUuid,
@@ -325,18 +300,18 @@ export class MobileMeatCountService {
   private async entries(
     tx: Tx,
     dto: MobileMeatCountSaveDto,
-    scope: { companyId: string; branchId: string; docDate: string },
-  ): Promise<{ counted: Entry[]; deadBirds: Entry[] }> {
+    scope: { companyId: string; branchId: string; docDate: string; at: Date },
+  ): Promise<{ counted: MeatEntry[]; deadBirds: MeatEntry[] }> {
     const sent = [
       ...dto.lines.map((l, i) => ({ ...l, field: `lines.${i}`, dead: false })).filter(isCounted),
       ...(dto.dead ?? []).map((d, i) => ({ ...d, weighed: false, field: `dead.${i}`, dead: true })),
     ];
     const ids = sent.map((s) => s.itemId);
     const items = new Map((await this.meat.items(scope.companyId, ids, tx)).map((i) => [i.itemId, i]));
-    const perCounts = await this.meat.perCounts({ ...scope, onDate: scope.docDate }, [...items.values()].filter((i) => i.kind === 'BIRD').map((i) => i.itemId), tx);
+    const perCounts = await this.meat.perCounts({ ...scope, onDate: scope.docDate, before: scope.at }, [...items.values()].filter((i) => i.kind === 'BIRD').map((i) => i.itemId), tx);
     const errors: MeatCountError[] = [];
     const outside: MeatCountError[] = [];
-    const out = { counted: [] as Entry[], deadBirds: [] as Entry[] };
+    const out = { counted: [] as MeatEntry[], deadBirds: [] as MeatEntry[] };
     const strangers = sent.filter((s) => !items.has(s.itemId) || (s.dead && items.get(s.itemId)!.kind !== 'BIRD'));
     const names = strangers.length ? await this.meat.names(strangers.map((s) => s.itemId), tx) : new Map<string, string>();
     for (const s of sent) {
@@ -354,26 +329,12 @@ export class MobileMeatCountService {
       // the kg the phone showed stands: a receipt of other birds may have come in since the count
       const kg = (s.kg ?? null) !== null ? new Prisma.Decimal(s.kg!) : birds === 0 ? new Prisma.Decimal(0) : perCount ? liveKg(birds!, perCount) : null;
       if (!kg) {
-        errors.push({
-          field: `${s.field}.kg`,
-          code: MEAT_COUNT_CODES.KG_REQUIRED,
-          message: `${item.itemName} has no bird receipt yet, so the kg is not known. Weigh the birds and type the kg.`,
-          params: { item: item.itemName },
-        });
+        errors.push(kgUnknown(`${s.field}.kg`, item));
         continue;
       }
       if (s.weighed === true && birds !== null && !kg.isZero()) {
-        const aBird = birds > 0 ? kg.dividedBy(birds) : kg;
-        const { minKg: min, maxKg: max } = item;
-        if ((min !== null && aBird.lessThan(min)) || (max !== null && aBird.greaterThan(max))) {
-          const limits = min !== null && max !== null ? `${min.toFixed(3)} to ${max.toFixed(3)}` : min !== null ? `${min.toFixed(3)} or more` : `${max!.toFixed(3)} or less`;
-          outside.push({
-            field: `${s.field}.kg`,
-            code: MEAT_COUNT_CODES.KG_OUTSIDE,
-            message: `${item.itemName}: ${aBird.toFixed(3)} kg a bird. The item allows ${limits}.`,
-            params: { item: item.itemName, kg: aBird.toFixed(3), limits },
-          });
-        }
+        const wrong = kgOutside(`${s.field}.kg`, item, birds, kg);
+        if (wrong) outside.push(wrong);
       }
       (s.dead ? out.deadBirds : out.counted).push({ field: s.field, item, birds, kg });
     }
@@ -392,106 +353,6 @@ export class MobileMeatCountService {
     return out;
   }
 
-  /**
-   * Every entry a later count of the same item and godown covers, at once: the owner's rule is to refuse those only, so the
-   * rest can be sent again without them. Nothing is written yet, the ids stay free.
-   */
-  private async requireNoLaterCount(
-    tx: Tx,
-    scope: { companyId: string; branchId: string },
-    godown: { id: string; name: string },
-    entries: readonly Entry[],
-    lots: ReadonlyMap<string, { lotId: string }>,
-    at: Date,
-  ): Promise<void> {
-    const lotOf = (e: Entry) => lots.get(e.item.itemId)!.lotId;
-    const later = await laterCountsOf(tx, { ...scope, godownId: godown.id, lotIds: [...new Set(entries.map(lotOf))], at });
-    const covered = entries.flatMap((e): CountedLater[] => {
-      const by = later.get(lotOf(e));
-      if (!by) return [];
-      const [list, index] = e.field.split('.');
-      const { itemId, itemName } = e.item;
-      const laterCountedAt = istIso(by.at);
-      return [
-        {
-          field: e.field,
-          code: MEAT_COUNT_CODES.COUNTED_LATER,
-          message: `${itemName} in ${godown.name} was counted again later (${by.refno}). Take it out and save the rest.`,
-          params: { item: itemName, godown: godown.name, refno: by.refno, time: laterCountedAt.slice(11, 16) },
-          itemId, itemName, godownId: godown.id, godownName: godown.name,
-          kind: list === 'dead' ? 'DEAD' : 'COUNT',
-          index: Number(index),
-          laterRefno: by.refno,
-          laterCountedAt,
-        },
-      ];
-    });
-    if (covered.length) throwConflict<CountedLater>('Counted again since', covered);
-  }
-
-  /**
-   * The engine words its refusals with the stock ("this godown holds 933.832"), and a counter must not read it. Its code goes
-   * out, its own words only into the log. dead = the dead birds being written: more of them than the stock has its own code.
-   */
-  private async withoutFigures<T>(dead: Entry | null, godown: string, write: () => Promise<T>): Promise<T> {
-    try {
-      return await write();
-    } catch (e) {
-      const refused = refusalOf(e);
-      if (!refused) throw e;
-      this.logger.warn(`Meat count refused: ${JSON.stringify(refused.errors.map((x) => [x.code, x.message]))}`);
-      if (dead && refused.errors.some((x) => x.code === StockErrorCode.INSUFFICIENT_STOCK || x.code === StockErrorCode.NEGATIVE_BLOCKED)) {
-        const item = dead.item.itemName;
-        throwUnprocessable<MeatCountError>('This count cannot be saved', [
-          { field: dead.field, code: MEAT_COUNT_CODES.DEAD_ABOVE_STOCK, message: `${item}: more dead birds than ${godown} has in stock.`, params: { item, godown } },
-        ]);
-      }
-      const message = 'The stock could not be changed for this count.';
-      throw new HttpException(
-        { success: false, message, errors: refused.errors.map((x) => ({ field: dead?.field ?? 'lines', code: x.code, message })) },
-        refused.status,
-      );
-    }
-  }
-
-  /** The one saleable lot of each item in the godown: none = it never came in there, several = the desktop's work. */
-  private async requireLots(
-    tx: Tx,
-    scope: { companyId: string; branchId: string },
-    godown: { id: string; name: string },
-    entries: readonly Entry[],
-  ): Promise<Map<string, { lotId: string; baseUomId: string }>> {
-    const held = await this.lots(tx, { ...scope, itemIds: entries.map((e) => e.item.itemId), godownIds: [godown.id] });
-    const out = new Map<string, { lotId: string; baseUomId: string }>();
-    const errors: MeatCountError[] = [];
-    for (const { field, item } of entries) {
-      const lots = held.filter((h) => h.itemId === item.itemId);
-      if (lots.length === 1) {
-        out.set(item.itemId, lots[0]);
-        continue;
-      }
-      const params = { item: item.itemName, godown: godown.name };
-      errors.push(
-        lots.length
-          ? { field, code: MEAT_COUNT_CODES.MANY_LOTS, message: `${item.itemName} has more than one batch in ${godown.name}. Count it on the desktop, in Physical Stock.`, params }
-          : { field, code: MEAT_COUNT_CODES.NO_STOCK, message: `${item.itemName} was never received in ${godown.name}. Save its receipt or cleaning first.`, params },
-      );
-    }
-    if (errors.length) throwUnprocessable<MeatCountError>('This count cannot be saved', errors);
-    return out;
-  }
-
-  private lots(
-    client: Tx | PrismaService,
-    q: { companyId: string; branchId: string; itemIds: string[]; godownIds: string[] },
-  ): Promise<Array<{ itemId: string; godownId: string; lotId: string; baseUomId: string }>> {
-    return client.$queryRaw`
-      SELECT sbl_item_id AS "itemId", sbl_godown_id AS "godownId", sbl_lot_id AS "lotId", sbl_base_uom_id AS "baseUomId"
-        FROM stock.stock_balance
-       WHERE sbl_company_id = ${q.companyId}::uuid AND sbl_branch_id = ${q.branchId}::uuid AND sbl_bucket = 'SALEABLE'
-         AND sbl_item_id = ANY(${[...new Set(q.itemIds)]}::uuid[]) AND sbl_godown_id = ANY(${q.godownIds}::uuid[]) AND NOT sbl_is_deleted`;
-  }
-
   private async counts(q: { companyId: string; branchId: string; accYear: string; today: string }): Promise<MobileMeatCountOpen['counts']> {
     const rows = await this.prisma.$queryRaw<Array<{ refno: string; countShift: number; at: Date; by: string | null }>>`
       SELECT h.svh_refno AS "refno", h.svh_count_shift::int AS "countShift", h.svh_doc_datetime AS "at", u.usr_display_name AS "by"
@@ -503,18 +364,6 @@ export class MobileMeatCountService {
          AND h.svh_status = 'POSTED' AND NOT h.svh_is_deleted
        ORDER BY h.svh_doc_datetime DESC, h.svh_refno DESC`;
     return rows.map(({ at, ...r }) => ({ refno: r.refno, countShift: r.countShift, countedAt: istIso(at), by: r.by }));
-  }
-
-  private async requireGodown(godownId: string, branchId: string): Promise<{ id: string; name: string }> {
-    const [row] = await this.prisma.$queryRaw<{ id: string; name: string }[]>`
-      SELECT gdl_id AS "id", gdl_name AS "name" FROM inventory.godown_locations
-       WHERE gdl_id = ${godownId}::uuid AND gdl_branch_id = ${branchId}::uuid AND gdl_is_active AND NOT gdl_is_deleted`;
-    if (!row) {
-      throwUnprocessable<ModuleErrorDetail>('Godown not found', [
-        { field: 'godownId', code: MobileErrorCode.GODOWN_INVALID, message: `Godown ${godownId} is not an active godown of this branch.` },
-      ]);
-    }
-    return row;
   }
 
   /** The reason "Dead birds"; none (switched off) = null, which Stock Adjustment refuses in its own words. */
@@ -534,17 +383,4 @@ export class MobileMeatCountService {
 /** An empty box is not a zero. */
 function isCounted(l: { birds?: number | null; kg?: number | null }): boolean {
   return (l.birds ?? null) !== null || (l.kg ?? null) !== null;
-}
-
-/** A refusal of the stock engine, thrown by the server or raised in the database; null = no refusal but a failure. */
-function refusalOf(e: unknown): { status: number; errors: Array<{ code: string; message: string }> } | null {
-  if (e instanceof HttpException) {
-    const { errors } = e.getResponse() as { errors?: Array<{ code: string; message: string }> };
-    return { status: e.getStatus(), errors: errors?.length ? errors : [{ code: STOCK_DB_ERROR_CODES['23514'], message: e.message }] };
-  }
-  const { code, message } = (e as { meta?: { code?: string; message?: string } } | null)?.meta ?? {};
-  const status = code ? STOCK_ENGINE_SQLSTATE_STATUS[code] : undefined;
-  if (!code || !status) return null;
-  const negative = code === '23514' && (message ?? '').toLowerCase().includes(NEGATIVE_STOCK_MESSAGE_FRAGMENT);
-  return { status: negative ? 409 : status, errors: [{ code: negative ? StockErrorCode.NEGATIVE_BLOCKED : STOCK_DB_ERROR_CODES[code], message: message ?? '' }] };
 }

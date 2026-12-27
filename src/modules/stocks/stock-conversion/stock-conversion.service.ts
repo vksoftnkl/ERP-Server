@@ -33,12 +33,13 @@ import {
   SCV_STATUS_DOC_TYPE,
   SCV_VOUCHER_TYPE_CODE,
   ScvErrorCode,
+  SHOP_OUTWARD_LINE,
 } from './stock-conversion.constants';
-import { StockConversionGateway } from './stock-conversion.gateway';
+import { IS_OUTWARD, StockConversionGateway } from './stock-conversion.gateway';
 import { presentWork, type ScvDocument } from './stock-conversion.present';
 import { StockConversionPrices, type ScvPriceNote } from './stock-conversion.prices';
 import { conversionLegs, D, sum, ZERO, type Dec } from './stock-conversion.rules';
-import { StockConversionStore, type ScvHeaderRow } from './stock-conversion.store';
+import { StockConversionStore, type ScvChildren, type ScvHeaderRow } from './stock-conversion.store';
 import {
   StockConversionWorker,
   renameProblems,
@@ -77,6 +78,16 @@ export interface ScvSaveOptions {
    * stock movements, so a meat count taken in between compares rightly. The posting stamps stay now. Absent = now.
    */
   docTime?: Date;
+}
+
+/** One new entry of saveTogether. `test` = a paper of a test average; `inward` = the test's Shop inward, by the id it was given. */
+export interface ScvPaper {
+  dto: SaveStockConversionDto & { header: { newScvId: string } };
+  mark: ScvMark;
+}
+interface ScvMark {
+  test: true;
+  inward?: { scvId: string; accYear: string };
 }
 
 /** One row of a shadow voucher. */
@@ -219,6 +230,26 @@ export class StockConversionService {
     return { document: await this.read(id.scvId, id.accYear), notes };
   }
 
+  /**
+   * New entries saved AND posted in one transaction, in this order: all of them or none (a test average: its Shop inward, then
+   * its cleaning). An id that is already an entry is refused; the caller has looked for its resend before, and looks again when
+   * this throws, as `save` does: two copies of one send meet at the number, or at the id.
+   */
+  async saveTogether(papers: readonly ScvPaper[], options: Required<ScvSaveOptions>): Promise<void> {
+    const actor = this.actor();
+    await this.run(async (tx) => {
+      for (const { dto, mark } of papers) {
+        const { header } = dto;
+        const used = await this.store.header(tx, header.newScvId, header.accYear);
+        if (used) refuse([notDraft(used)], {});
+        const saved = await this.saveIn(tx, normalize(dto), actor, header.newScvId, options.phone, options.docTime, mark);
+        const confirm = { confirmAboveLoss: header.confirmAboveLoss === true, confirmBelowCost: header.confirmBelowCost === true, confirmKgPerCount: header.confirmKgPerCount === true };
+        await this.postIn(tx, saved.scvId, saved.accYear, actor, confirm, saved.sent, options.phone, options.docTime);
+      }
+      return null;
+    });
+  }
+
   /** The entry posted under this id at this company and branch, as its save answered it; null = none posted. */
   async postedMake(scvId: string, companyId: string, branchId: string): Promise<ScvDocument | null> {
     const accYear = await this.store.postedMakeYear(this.prisma, scvId, companyId, branchId);
@@ -245,7 +276,8 @@ export class StockConversionService {
   }
 
   /** Returns the entry and `sent`: its stored line numbers → the positions the request sent (SF2). */
-  private async saveIn(tx: Tx, doc: NormalDoc, actor: string, newId: string | null = null, phone = false, docTime?: Date): Promise<{ scvId: string; accYear: string; sent: LineNumbers }> {
+  private async saveIn(tx: Tx, doc: NormalDoc, actor: string, newId: string | null = null, phone = false, docTime?: Date, mark?: ScvMark): Promise<{ scvId: string; accYear: string; sent: LineNumbers }> {
+    doc.docTime = docTime;
     let stored: ScvHeaderRow | null = null;
     if (doc.scvId) {
       stored = await this.store.header(tx, doc.scvId, doc.accYear, true);
@@ -326,6 +358,10 @@ export class StockConversionService {
           scvPackedByEmpId: doc.packedByEmpId,
           scvRemarks: doc.remarks,
           scvStatus: 'DRAFT',
+          ...(mark ? { scvIsTest: true } : {}),
+          ...(mark?.inward
+            ? { scvLinkSrcModule: SCV_SRC_MODULE, scvLinkSrcDocType: SCV_DOC_TYPE, scvLinkSrcDocId: mark.inward.scvId, scvLinkSrcAccYear: mark.inward.accYear }
+            : {}),
           ...totals,
           scvCreatedOn: now,
           scvCreatedBy: actor,
@@ -423,7 +459,7 @@ export class StockConversionService {
     await this.assertDate(tx, { companyId: h.companyId, branchId: h.branchId, accYear: h.accYear, docDate: h.docDate, mode: 'NEW', userId: actor, phone });
     const before = await this.document(tx, scvId, accYear);
     const c = await this.store.children(tx, scvId, accYear);
-    const doc = this.store.toNormal(h, c, confirm);
+    const doc: NormalDoc = { ...this.store.toNormal(h, c, confirm), docTime };
     const postedOn = new Date();
     const work = await this.build(tx, doc);
     // NIT 8: a refusal at the post is "cannot be posted", whatever stage its problems carry
@@ -775,6 +811,9 @@ export class StockConversionService {
     const facts = await this.gateway.items(tx, brought.map((b) => b.itemId));
     const lots = await this.gateway.lots(tx, brought.map((b) => b.lotId).filter((x): x is string => !!x));
     const names = await this.gateway.names(tx, { godowns: brought.map((b) => b.godownId) });
+    // before the kg: the reason to show is the paper that stands in the way
+    if (h.isTest) await this.requireTestCleaningGone(tx, h, c, facts, names.godown);
+    else if (make) await this.requireNoLaterUse(tx, h, c, facts, names.godown);
     const problems: ScvProblem[] = [];
     for (const { row, qty } of need.values()) {
       const have = await this.gateway.lotOnHand(tx, { companyId: h.companyId, branchId: h.branchId, godownId: row.godownId, itemId: row.itemId, lotId: row.lotId as string, bucket: row.bucket });
@@ -816,6 +855,49 @@ export class StockConversionService {
     return make
       ? this.prices.undo(tx, c.items.map((i) => ({ lineNo: i.scviLineNo, oldPrices: i.scviOldPrices })), { refno: h.refno, actor })
       : [];
+  }
+
+  /**
+   * A test's inward is cancelled after its cleaning, never before: the kg check above looks at the whole cutting stock and would
+   * let the birds go back to the store although they are cleaned.
+   */
+  private async requireTestCleaningGone(
+    tx: Tx,
+    h: ScvHeaderRow,
+    c: ScvChildren,
+    facts: ReadonlyMap<string, { itemName: string }>,
+    godowns: ReadonlyMap<string, { name: string }>,
+  ): Promise<void> {
+    const [cleaning] = await tx.$queryRaw<{ refno: string }[]>`
+      SELECT k.scv_refno AS "refno" FROM stock.stock_conversion k
+       WHERE k.scv_link_src_doc_type = 'STOCK_CONVERSION' AND k.scv_link_src_doc_id = ${h.scvId}::uuid AND k.scv_link_src_acc_year = ${h.accYear}::bpchar
+         AND k.scv_status = 'POSTED' AND NOT k.scv_is_deleted
+       LIMIT 1`;
+    if (!cleaning) return;
+    const params = { ...madeParams(c, facts, godowns), refno: cleaning.refno };
+    refuse([{ code: ScvErrorCode.CANCEL_OUTPUT_USED, field: 'scvId', line: null, message: `These birds were cleaned in the test ${cleaning.refno}. Cancel that one first.`, params, rule: 'TEST', status: 409, stage: 'POST' }], {});
+  }
+
+  /**
+   * A Shop inward stands as long as a later paper of its cutting item does: the kg check looks at the whole cutting stock and
+   * would let birds go back to the store that are cleaned, dead or brought back already. A test's cleaning took its own birds.
+   */
+  private async requireNoLaterUse(
+    tx: Tx,
+    h: ScvHeaderRow,
+    c: ScvChildren,
+    facts: ReadonlyMap<string, { itemName: string; countWithWeight?: boolean }>,
+    godowns: ReadonlyMap<string, { name: string }>,
+  ): Promise<void> {
+    const [made] = c.items;
+    // an outward's own cancel has only the usual kg check, on the store's side
+    if (!made || !facts.get(made.scviItemId)?.countWithWeight || c.uses.some((u) => u.scvuRecipeLineNo === SHOP_OUTWARD_LINE)) return;
+    const from = c.uses[0]?.scvuInputItemId;
+    if (!from || !(await this.gateway.items(tx, [from])).get(from)?.countWithWeight) return;
+    const [paper] = await tx.$queryRaw<{ refno: string; what: string }[]>(laterUseSql(h, made.scviItemId, made.scviGodownId));
+    if (!paper) return;
+    const params = { ...madeParams(c, facts, godowns), ...paper };
+    refuse([{ code: ScvErrorCode.CANCEL_OUTPUT_USED, field: 'scvId', line: null, message: `${params.item} has a later paper: ${paper.refno} (${paper.what}). Cancel that one first.`, params, rule: 'LATER', status: 409, stage: 'POST' }], {});
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -1058,6 +1140,41 @@ function dateProblem(r: TxnDateRefusal): ScvProblem {
 
 function notFound(scvId: string): ScvProblem {
   return { code: ScvErrorCode.NOT_FOUND, field: 'scvId', line: null, message: `No stock conversion ${scvId} in this branch.`, status: 404, stage: 'SAVE' };
+}
+
+/** What a refused cancel of a Shop inward names: the birds it brought in. */
+function madeParams(c: ScvChildren, facts: ReadonlyMap<string, { itemName: string }>, godowns: ReadonlyMap<string, { name: string }>) {
+  const [made] = c.items;
+  return {
+    qty: D(made.scviQty).toFixed(),
+    item: facts.get(made.scviItemId)?.itemName ?? '',
+    batch: made.scviBatchNo ?? '',
+    godown: godowns.get(made.scviGodownId)?.name ?? '',
+  };
+}
+
+/** The first posted paper that took the item out of the godown at or after the entry's time: cleaned, brought back, or dead. */
+export function laterUseSql(h: Pick<ScvHeaderRow, 'scvId' | 'accYear' | 'companyId' | 'branchId' | 'docDatetime'>, itemId: string, godownId: string): Prisma.Sql {
+  return Prisma.sql`
+    SELECT l.refno AS "refno", l.what AS "what"
+      FROM (SELECT h.scv_refno AS refno, CASE WHEN ${IS_OUTWARD} THEN 'Shop outward' ELSE 'cleaning' END AS what, h.scv_doc_datetime AS at, h.scv_id AS id
+              FROM stock.stock_conversion h
+              JOIN stock.stock_conversion_input n ON n.scvn_conversion_id = h.scv_id AND n.scvn_acc_year = h.scv_acc_year AND NOT n.scvn_is_deleted
+               AND n.scvn_input_item_id = ${itemId}::uuid AND n.scvn_godown_id = ${godownId}::uuid
+             WHERE h.scv_company_id = ${h.companyId}::uuid AND h.scv_branch_id = ${h.branchId}::uuid AND h.scv_acc_year >= ${h.accYear}::bpchar
+               AND h.scv_doc_datetime >= ${h.docDatetime}::timestamptz AND h.scv_id <> ${h.scvId}::uuid
+               AND h.scv_mode = 'MAKE' AND h.scv_status = 'POSTED' AND NOT h.scv_is_deleted
+               AND NOT (h.scv_is_test AND h.scv_link_src_doc_id IS NOT NULL)
+            UNION ALL
+            SELECT v.svh_refno, 'dead birds', v.svh_doc_datetime, v.svh_id
+              FROM stock.stock_voucher_item i
+              JOIN stock.stock_voucher v ON v.svh_id = i.svi_voucher_id AND v.svh_acc_year = i.svi_acc_year
+             WHERE i.svi_company_id = ${h.companyId}::uuid AND i.svi_branch_id = ${h.branchId}::uuid AND i.svi_item_id = ${itemId}::uuid
+               AND i.svi_acc_year >= ${h.accYear}::bpchar AND i.svi_godown_id = ${godownId}::uuid AND NOT i.svi_is_deleted
+               AND v.svh_voucher_type = 'DAMAGE' AND v.svh_status = 'POSTED' AND NOT v.svh_is_deleted
+               AND v.svh_doc_datetime >= ${h.docDatetime}::timestamptz) l
+     ORDER BY l.at, l.id
+     LIMIT 1`;
 }
 
 function notDraft(h: ScvHeaderRow): ScvProblem {

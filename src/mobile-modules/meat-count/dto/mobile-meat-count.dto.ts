@@ -125,4 +125,11 @@ export class MobileMeatCountSaveDto {
   @IsOptional()
   @IsBoolean()
   confirmKgPerBird?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'false = ask (409 MEAT_COUNT_DEAD_ALREADY_ENTERED) when dead birds of the item were entered since its last count; true = these are other ones. Left out = not asked: app 1.1.0 does not know the question.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  confirmDeadAgain?: boolean;
 }

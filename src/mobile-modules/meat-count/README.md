@@ -20,7 +20,10 @@ reason `DEAD`). This module adds what a phone needs. Phones reach it over plain 
   - **A later count of the same item and godown is already posted**: refused (409 `MEAT_COUNT_COUNTED_LATER`), all covered
     entries at once with their place and the later count. The later count put the stock right already; posting this one behind it
     would take the same shortage twice. Nothing is stored: the phone sends the rest under the same `clientUuid`.
-  - **No refusal tells the stock**: the engine words its own with figures, so only its code goes out (`withoutFigures`); the words
+  - **Dead birds entered since the last count** (step 8b, `meat-dead-since.ts`): `/open` gives them as `items[].deadSince`. With
+    `confirmDeadAgain: false` a dead-birds entry of such a bird is asked about (409 `MEAT_COUNT_DEAD_ALREADY_ENTERED`), `true` saves
+    it. Left out = not asked: app 1.1.0 does not know the question and would drop the count.
+  - **No refusal tells the stock**: the engine words its own with figures, so only its code goes out (`withoutFigures`, `meat-entry.ts`); the words
     are in the log.
   - **Kg**: the kg sent stands; null on a bird = birds x the last receipt's kg a bird. Kg a bird is checked against the item card
     only when `weighed` (WARN asks, REFUSE refuses: `meatshop.kg_per_bird_check`).

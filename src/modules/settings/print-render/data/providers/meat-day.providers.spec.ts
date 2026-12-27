@@ -25,6 +25,12 @@ describe('reports.meat_day.*', () => {
     expect(printData).toHaveBeenLastCalledWith({ companyId: ID, branchId: ID, from: '2026-12-23', to: '2026-12-25' });
   });
 
+  it("head: the period's test beside its yield; null without one", async () => {
+    await expect(new MeatDayHeadProvider(source).resolve(request(dates))).resolves.toMatchObject({ test_kg_per_100: null });
+    printData.mockResolvedValueOnce({ ...data, totals: { ...totals, testKgPer100: '68.9' } });
+    await expect(new MeatDayHeadProvider(source).resolve(request(dates))).resolves.toMatchObject({ yield_kg_per_100: 68.6, test_kg_per_100: 68.9 });
+  });
+
   it('rows: one per line, "not counted" in words', async () => {
     const rows = await new MeatDayRowsProvider(source).resolve(request(dates));
     expect(rows).toHaveLength(6);

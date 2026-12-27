@@ -192,6 +192,74 @@ describe('StockConversionService', () => {
     expect(deps.stockPosting.cancel).not.toHaveBeenCalled();
   });
 
+  it("a test's inward is cancelled only after its cleaning, also when other birds cover the kg", async () => {
+    const children = { items: [{ scviItemId: 'cut', scviLotId: 'lot-1', scviGodownId: 'g', scviQty: new Prisma.Decimal('6.35'), scviBatchNo: null, scviLineNo: 1, scviOldPrices: null }], uses: [], inputs: [], scrap: [] };
+    const run = (cleanings: object[], isTest = true) => {
+      const $queryRaw = jest.fn(async () => cleanings);
+      const made = service({
+        prisma: { $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn({ stockConversion: { update: jest.fn(async () => ({})) }, $queryRaw })) },
+        store: { header: jest.fn(async () => header({ status: 'POSTED', isTest })), children: jest.fn(async () => children) },
+        gateway: {
+          items: jest.fn(async () => new Map([['cut', { itemName: 'BROILER CUTTING' }]])), lots: jest.fn(async () => new Map()),
+          names: jest.fn(async () => ({ godown: new Map([['g', { name: 'Main Godown' }]]) })), lotOnHand: jest.fn(async () => D(500)),
+        },
+      });
+      jest.spyOn(made.svc, 'document').mockResolvedValue({} as never);
+      return { ...made, $queryRaw, done: made.svc.cancel({ scvId: 'scv-1', accYear: '2026-2027', companyId: 'co', branchId: 'br', reason: 'wrong' }) };
+    };
+    const held = run([{ refno: 'SCV/13' }]);
+    await expect(held.done).rejects.toMatchObject({
+      status: 409,
+      response: { errors: [expect.objectContaining({ code: 'SCV_CANCEL_OUTPUT_USED', rule: 'TEST', params: { qty: '6.35', item: 'BROILER CUTTING', batch: '', godown: 'Main Godown', refno: 'SCV/13' } })] },
+    });
+    expect(held.deps.stockPosting.cancel).not.toHaveBeenCalled();
+    const free = run([]);
+    await free.done;
+    expect(free.deps.stockPosting.cancel).toHaveBeenCalled();
+    const plain = run([{ refno: 'never asked' }], false);
+    await plain.done;
+    expect(plain.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('a Shop inward is cancelled only when no later paper of its cutting item stands: named, before the kg is looked at', async () => {
+    const live = (id: string, itemName: string) => [id, { itemName, countWithWeight: true }] as const;
+    const run = (later: object[], o: { recipeLine?: number; from?: string; have?: number } = {}) => {
+      const $queryRaw = jest.fn(async (_q: Prisma.Sql) => later);
+      const children = {
+        items: [{ scviItemId: 'cut', scviLotId: 'lot-1', scviGodownId: 'g', scviQty: new Prisma.Decimal(21), scviBatchNo: null, scviLineNo: 1, scviOldPrices: null }],
+        uses: [{ scvuInputItemId: o.from ?? 'a1', scvuRecipeLineNo: o.recipeLine ?? 1 }], inputs: [], scrap: [],
+      };
+      const made = service({
+        prisma: { $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn({ stockConversion: { update: jest.fn(async () => ({})) }, $queryRaw })) },
+        store: { header: jest.fn(async () => header({ status: 'POSTED', isTest: false })), children: jest.fn(async () => children) },
+        gateway: {
+          items: jest.fn(async () => new Map<string, object>([live('cut', 'BROILER CUTTING'), live('a1', 'LIVE BROILER'), ['meat', { itemName: 'CLEANED CHICKEN', countWithWeight: false }]])), lots: jest.fn(async () => new Map()),
+          names: jest.fn(async () => ({ godown: new Map([['g', { name: 'Main Godown' }]]) })), lotOnHand: jest.fn(async () => D(o.have ?? 500)),
+        },
+      });
+      jest.spyOn(made.svc, 'document').mockResolvedValue({} as never);
+      return { ...made, $queryRaw, done: made.svc.cancel({ scvId: 'scv-1', accYear: '2026-2027', companyId: 'co', branchId: 'br', reason: 'wrong' }) };
+    };
+    for (const have of [500, 0]) {
+      const held = run([{ refno: 'SCV/13', what: 'cleaning' }], { have });
+      await expect(held.done).rejects.toMatchObject({
+        status: 409,
+        response: { errors: [expect.objectContaining({ code: 'SCV_CANCEL_OUTPUT_USED', rule: 'LATER', params: { qty: '21', item: 'BROILER CUTTING', batch: '', godown: 'Main Godown', refno: 'SCV/13', what: 'cleaning' } })] },
+      });
+      expect(held.deps.stockPosting.cancel).not.toHaveBeenCalled();
+    }
+    const free = run([]);
+    await free.done;
+    expect(free.deps.stockPosting.cancel).toHaveBeenCalled();
+    // an outward, and a Make of a live bird from something else, have the kg check only
+    for (const o of [{ recipeLine: 9999 }, { from: 'meat' }]) {
+      const other = run([{ refno: 'never asked' }], o);
+      await other.done;
+      expect(other.$queryRaw).not.toHaveBeenCalled();
+    }
+    await expect(run([], { recipeLine: 9999, have: 1 }).done).rejects.toMatchObject({ response: { errors: [expect.not.objectContaining({ rule: 'LATER' })] } });
+  });
+
   it('SCV_NUMBER_TAKEN: a unique clash on a partition index maps back to ux_scv_slno', async () => {
     const clash = new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'x', meta: { target: 'stock_conversion_2026_2027_scv_acc_year_scv_company_id_scv_bran_idx' } });
     const { svc } = service({
@@ -281,6 +349,26 @@ describe('StockConversionService', () => {
     expect(doc.items[0].choices).toEqual([]);
     expect(doc.frozen!.map((u) => [u.itemLineNo, u.recipeLineNo, u.choiceNo, u.inputItemId, u.per1.toFixed(2), u.lossPct.toFixed(0), u.needed.toFixed(0)])).toEqual([[1, 1, 2, 'brandB', '0.50', '1', '15']]);
     expect(store.toNormal(header({ mode: 'BREAK' }), children as never).frozen).toBeNull();
+  });
+
+  it('a posted entry says too which item made is counted with weight, also of an item switched off since; a test names its inward', async () => {
+    const fact = { baseUnitName: 'KG', isPackOfInput: false };
+    const gateway = {
+      items: jest.fn(async () => new Map([['cut', { ...fact, itemId: 'cut', itemName: 'BROILER CUTTING', countWithWeight: true, isActive: false }], ['meat', { ...fact, itemId: 'meat', itemName: 'CLEANED CHICKEN', countWithWeight: false }]])),
+      lots: jest.fn(async () => new Map()), names: jest.fn(async () => ({ godown: new Map() })), ledgerSplits: jest.fn(async () => []), priceLines: jest.fn(async () => new Map()),
+    };
+    const none = { findMany: async () => [] };
+    const store = new StockConversionStore(gateway as never);
+    const item = (no: number, id: string) => ({ scviLineNo: no, scviId: id, scviItemId: id, scviQty: new Prisma.Decimal(3), scviPackingRate: new Prisma.Decimal(0), scviStickers: 0, scviLotId: 'L', scviCostRate: new Prisma.Decimal(116), scviValue: new Prisma.Decimal(348) });
+    const read = async (over: Partial<ScvHeaderRow>) => {
+      const h = header({ status: 'POSTED', ...over });
+      const work = await store.postedWork({ itemMaster: none, itemTaxHistory: none, taxRateMaster: none, $queryRaw: async () => [] } as never, h, { items: [item(1, 'cut'), item(2, 'meat')], uses: [], inputs: [], scrap: [] } as never);
+      return presentWork(work, store.storedHeader(h));
+    };
+    const plain = await read({ isTest: false, inwardId: null, inwardRefno: null });
+    expect(plain.items.map((i) => i.countWithWeight)).toEqual([true, false]);
+    expect(Object.keys(plain.header).filter((k) => ['isTest', 'inwardId', 'inwardRefno'].includes(k))).toEqual([]);
+    expect((await read({ isTest: true, inwardId: 'in', inwardRefno: 'SCV/12' })).header).toMatchObject({ isTest: true, inwardId: 'in', inwardRefno: 'SCV/12' });
   });
 
   it('NIT 4 / parked 2: a Break\'s What comes back answers per1 null when POSTED / CANCELLED, inStock null always (a draft too)', async () => {

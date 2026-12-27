@@ -5,29 +5,28 @@ import { throwUnprocessable, type ModuleErrorDetail } from '../../common/utils/m
 import { PrismaService } from '../../database/prisma/prisma.service';
 import { businessDateNowFromCutoff, readDayCutoff } from '../../modules/txn-date/business-day';
 import type { SaveStockConversionDto } from '../../modules/stocks/stock-conversion/dto/save-stock-conversion.dto';
-import { StockCleaningService, type CleaningDay, type CleaningSetup } from '../../modules/stocks/stock-conversion/stock-cleaning.service';
+import { StockCleaningService, type CleaningDay, type CleaningSetup, type CleaningTest, type InwardPair, type InwardRow } from '../../modules/stocks/stock-conversion/stock-cleaning.service';
 import { SCV_RIGHT_PREFIX, ScvErrorCode, STOCK_CONVERSION_MENU_ID } from '../../modules/stocks/stock-conversion/stock-conversion.constants';
 import type { ScvDocument } from '../../modules/stocks/stock-conversion/stock-conversion.present';
 import { StockConversionService } from '../../modules/stocks/stock-conversion/stock-conversion.service';
-import { MobileErrorCode } from '../common/mobile-error-codes';
 import {
-  assertMobileCompany,
   mobileEntryTime,
   openMobileBranch,
   requireMobileAccYear,
-  requireMobileBranchOfCompany,
   requireMobileLogin,
   resolveMobileDevice,
   type MobilePickBranch,
   type Named,
 } from '../common/mobile-scope';
 import type { MobileCleaningSaveDto } from './dto/mobile-cleaning.dto';
+import { mobileMakeScope } from './mobile-make-scope';
 
 type CleaningErrorDetail = ModuleErrorDetail & { params: Record<string, string>; rule?: string };
 
 /** The birds' godowns without the kg: whoever counts must not read the stock here (meat shop step 6, D8). */
+type WithoutKg<T> = Omit<T, 'stock'> & { stock: Array<{ godownId: string; godownName: string; kg: null }> };
 export interface MobileCleaningSetup extends Omit<CleaningSetup, 'items'> {
-  items: Array<Omit<CleaningSetup['items'][number], 'stock'> & { stock: Array<{ godownId: string; godownName: string; kg: null }> }>;
+  items: WithoutKg<CleaningSetup['items'][number]>[];
 }
 
 export interface MobileCleaningOpen {
@@ -44,6 +43,12 @@ export interface MobileCleaningOpen {
   canSave: boolean;
   setup: MobileCleaningSetup;
   day: CleaningDay;
+  /** Meat shop step 8b: which bird can be moved into which other live item. Empty = no Shop inward in this shop. */
+  inwards: WithoutKg<InwardPair>[];
+  /** Today's posted Shop inwards, newest first. */
+  inwardsToday: InwardRow[];
+  /** The last 10 days with a test average, newest first. */
+  tests: CleaningTest[];
 }
 
 export interface MobileCleaningSaved {
@@ -84,10 +89,13 @@ export class MobileCleaningService {
     const today = await businessDateNowFromCutoff(this.prisma, dayStart);
     const accYear = await requireMobileAccYear(this.prisma, companyId, today, 'docDate');
     const q = { companyId, branchId, accYear, docDate: today };
-    const [rights, setup, day] = await Promise.all([
+    const [rights, setup, day, inwards, inwardsToday, tests] = await Promise.all([
       loadRights(this.prisma, userId, STOCK_CONVERSION_MENU_ID),
       this.cleaning.setup(q),
       this.cleaning.day(q),
+      this.cleaning.inwardPairs(q),
+      this.cleaning.inwardsOf(q),
+      this.cleaning.tests(q),
     ]);
     return {
       company,
@@ -97,8 +105,11 @@ export class MobileCleaningService {
       dayStart,
       accYear,
       canSave: rights.create && rights.post,
-      setup: withoutKg(setup),
+      setup: { ...setup, items: setup.items.map(withoutKg) },
       day,
+      inwards: inwards.map(withoutKg),
+      inwardsToday,
+      tests,
     };
   }
 
@@ -107,59 +118,57 @@ export class MobileCleaningService {
     // before every other check: a resend after a lost answer must never be refused, or people type the cleaning again
     const posted = await this.conversion.postedMake(dto.clientUuid, dto.companyId, dto.branchId);
     if (posted) return answer(dto, posted);
-    const device = await resolveMobileDevice(this.prisma, dto.deviceUid);
-    await assertMobileCompany(this.prisma, dto.companyId);
-    const branchId = await requireMobileBranchOfCompany(this.prisma, dto.companyId, dto.branchId, 'branchId');
-    const accYear = await requireMobileAccYear(this.prisma, dto.companyId, dto.docDate, 'docDate');
-    const edit = await this.conversion.changesDraft(dto.clientUuid, accYear);
-    await this.requireRight(userId, edit ? 'edit' : 'create', edit ? 'edit a stock conversion' : 'create a stock conversion');
-    await this.requireRight(userId, 'post', 'post a stock conversion');
-    // kept on the phone since an earlier day, the cleaner may have left (inactive) by now; no company = works for all, as /open lists
-    const [cleaner] = await this.prisma.$queryRaw<Array<{ ok: number }>>`
-      SELECT 1 AS ok FROM public.employee_master
-       WHERE emp_id = ${dto.empId}::uuid AND NOT emp_is_deleted
-         AND (emp_company_id IS NULL OR emp_company_id = ${dto.companyId}::uuid)`;
-    if (!cleaner) {
-      throwUnprocessable<ModuleErrorDetail>('Cleaner not found', [
-        { field: 'empId', message: "Who cleaned is not in this shop's staff list. Pick who cleaned.", code: ScvErrorCode.CLEANED_BY_REQUIRED },
-      ]);
-    }
-    const recipeLineNo = await this.requireBird(dto.itemId, dto.inputItemId);
-    const body: SaveStockConversionDto = {
-      header: {
-        newScvId: dto.clientUuid,
-        accYear,
-        companyId: dto.companyId,
-        branchId,
-        deviceId: device.devId,
-        mode: 'MAKE',
-        docDate: dto.docDate,
-        toGodownId: dto.toGodownId,
-        packedByEmpId: dto.empId,
-        post: true,
-        confirmKgPerCount: dto.confirmKgPerBird === true,
-        confirmAboveLoss: dto.confirmAboveLoss === true,
-        confirmBelowCost: dto.confirmBelowCost === true,
-      },
-      // the bird is named as the pick: where Made from offers several birds, the save would take the first one
-      items: [{ lineNo: 1, itemId: dto.itemId, qty: dto.cleanedKg, choices: [{ recipeLineNo, inputItemId: dto.inputItemId }] }],
-      inputs: [{ inputItemId: dto.inputItemId, fromGodownId: dto.fromGodownId, count: dto.birds, actualUsed: dto.liveKg ?? null }],
-    };
+    const { device, branchId, accYear } = await mobileMakeScope(this.prisma, this.conversion, userId, dto, CLEANER_MISSING);
+    const body = await this.body(dto, { accYear, branchId, deviceId: device.devId });
     const { document } = await this.conversion.save(body, { phone: true, docTime: mobileEntryTime(dto) });
     return answer(dto, document);
+  }
+
+  /** The Make of one cleaning; a test average sends the same. `fields` = what its request calls the meat and the bird. */
+  async body(
+    e: Omit<MobileCleaningSaveDto, 'deviceUid'>,
+    scope: { accYear: string; branchId: string; deviceId: string },
+    fields = { meat: 'itemId', bird: 'inputItemId' },
+  ): Promise<SaveStockConversionDto & { header: { newScvId: string } }> {
+    const recipeLineNo = await this.requireBird(e.itemId, e.inputItemId, fields);
+    return {
+      header: {
+        newScvId: e.clientUuid,
+        accYear: scope.accYear,
+        companyId: e.companyId,
+        branchId: scope.branchId,
+        deviceId: scope.deviceId,
+        mode: 'MAKE',
+        docDate: e.docDate,
+        toGodownId: e.toGodownId,
+        packedByEmpId: e.empId,
+        post: true,
+        confirmKgPerCount: e.confirmKgPerBird === true,
+        confirmAboveLoss: e.confirmAboveLoss === true,
+        confirmBelowCost: e.confirmBelowCost === true,
+      },
+      // the bird is named as the pick: where Made from offers several birds, the save would take the first one
+      items: [{ lineNo: 1, itemId: e.itemId, qty: e.cleanedKg, choices: [{ recipeLineNo, inputItemId: e.inputItemId }] }],
+      inputs: [{ inputItemId: e.inputItemId, fromGodownId: e.fromGodownId, count: e.birds, actualUsed: e.liveKg ?? null }],
+    };
   }
 
   /**
    * The bird must still be counted with weight and in the meat's Made from: without either, the save would post a plain
    * Make and lose the birds. Returns the bird's Made from line.
    */
-  private async requireBird(itemId: string, inputItemId: string): Promise<number> {
+  private async requireBird(itemId: string, inputItemId: string, fields: { meat: string; bird: string }): Promise<number> {
     const made = await this.cleaning.madeFrom(itemId, inputItemId);
+    if (made?.madeIsLive) {
+      throwUnprocessable<CleaningErrorDetail>('A live bird is made', [
+        { field: fields.meat, message: `${made.itemName} is a live bird. Use Shop inward.`, code: ScvErrorCode.CLEANING_OUTPUT_IS_LIVE, params: { item: made.itemName } },
+      ]);
+    }
     if (made?.recipeLineNo == null) {
       const params = { item: made?.itemName ?? 'This meat', input: made?.inputName ?? 'this bird' };
       throwUnprocessable<CleaningErrorDetail>('Not made from this bird', [
         {
-          field: 'inputItemId',
+          field: fields.bird,
           message: `${params.item} is not made from ${params.input} now. Pick the right bird, or ask the office to check Made from on the item card.`,
           code: ScvErrorCode.CHOICE_NOT_LISTED,
           rule: 'CLEANING',
@@ -170,7 +179,7 @@ export class MobileCleaningService {
     if (!made.counted) {
       throwUnprocessable<CleaningErrorDetail>('Not a live bird', [
         {
-          field: 'inputItemId',
+          field: fields.bird,
           message: `${made.inputName} is not set up as a live bird now. Ask the office to tick "Count with weight" on its item card, then save this cleaning again.`,
           code: ScvErrorCode.INPUT_NOT_COUNTED,
           params: { input: made.inputName },
@@ -185,12 +194,11 @@ export class MobileCleaningService {
   }
 }
 
+const CLEANER_MISSING = { title: 'Cleaner not found', message: "Who cleaned is not in this shop's staff list. Pick who cleaned." };
+
 /** The godown with the most of the bird stays first, so the phone can still offer it. */
-function withoutKg(setup: CleaningSetup): MobileCleaningSetup {
-  return {
-    ...setup,
-    items: setup.items.map((i) => ({ ...i, stock: [...i.stock].sort((a, b) => b.kg - a.kg).map((s) => ({ ...s, kg: null })) })),
-  };
+function withoutKg<T extends { stock: Array<{ godownId: string; godownName: string; kg: number }> }>(i: T): WithoutKg<T> {
+  return { ...i, stock: [...i.stock].sort((a, b) => b.kg - a.kg).map((s) => ({ ...s, kg: null })) };
 }
 
 /** The same answer for the save that posted it and for every resend. */

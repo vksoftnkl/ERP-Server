@@ -9,5 +9,6 @@ import { MobileCleaningService } from './mobile-cleaning.service';
   imports: [StockConversionModule],
   controllers: [MobileCleaningController],
   providers: [MobileCleaningService, StockVoucherExceptionFilter],
+  exports: [MobileCleaningService],
 })
 export class MobileCleaningModule {}
