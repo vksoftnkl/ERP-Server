@@ -411,6 +411,87 @@ describe('CouponPersonalService', () => {
     });
   });
 
+  it('birthday coupons: one number each in one go, where the caller says, one line of history', async () => {
+    const createMany = jest.fn(async ({ data }: { data: Row[] }) => ({ count: data.length }));
+    Object.assign(tx.loyaltyCoupon, { createMany });
+    batch = null;
+    const terms = {
+      kind: 'BIRTHDAY' as const,
+      amount: dec(100),
+      minBill: dec(1000),
+      branchId: null,
+    };
+    const gift = { branchId: BRANCH, occasionOn: '2027-01-21', validUpto: '2027-01-28' };
+    // the first code drawn is taken: only that customer gets another one
+    let drawn: string[] = [];
+    let batches = 0;
+    const plain = tx.$queryRaw.getMockImplementation() as (...a: unknown[]) => Promise<unknown>;
+    const order: string[] = [];
+    tx.$queryRaw.mockImplementation(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.join('?');
+      if (text.includes('AS taken')) {
+        if (drawn.length > 0) return [];
+        drawn = values[1] as string[];
+        return [{ taken: drawn[0] }];
+      }
+      if (text.includes('ANY(') && text.includes('FOR UPDATE')) {
+        order.push(`all ${(values[0] as string[]).length}, ${/ORDER BY lcb_id/.exec(text)?.[0]}`);
+        return [];
+      }
+      if (text.includes('AS next')) order.push('number');
+      return plain(strings, ...values);
+    });
+    const create = tx.loyaltyCouponBatch.create.getMockImplementation() as (
+      a: unknown,
+    ) => Promise<object>;
+    tx.loyaltyCouponBatch.create.mockImplementation(async (a: unknown) => ({
+      ...(await create(a)),
+      lcbId: id(200 + ++batches),
+    }));
+
+    await service.giveOccasion(tx as unknown as Prisma.TransactionClient, COMPANY, TODAY, [
+      {
+        terms,
+        gifts: [
+          { ...gift, custId: CUST },
+          { ...gift, custId: id(16) },
+        ],
+      },
+      { terms: { ...terms, kind: 'WEDDING' }, gifts: [{ ...gift, custId: CUST }] },
+    ]);
+    // every batch is locked before the first number is taken, by id, as a bill does it
+    expect(order).toEqual(['all 2, ORDER BY lcb_id', 'number', 'number']);
+    const codes = createMany.mock.calls[0][0].data.map((d) => d.lcpCode);
+    expect(codes[0]).not.toBe(drawn[0]);
+    expect(codes[0]).toMatch(/^BD1031-/);
+    expect(codes[1]).toBe(drawn[1]);
+    expect(createMany.mock.calls[0][0]).not.toHaveProperty('skipDuplicates');
+    expect(createMany.mock.calls[1][0].data).toMatchObject([{ lcpOccasion: 'WEDDING' }]);
+    // every branch, although the login works at one
+    expect(tx.loyaltyCouponBatch.create.mock.calls[0][0].data).toMatchObject({
+      lcbCode: expect.stringMatching(/^BD_2627M_[A-Z2-9]{6}$/),
+      lcbBranchId: null,
+      lcbBranchScope: 'ALL',
+      lcbIsTransferable: false,
+    });
+    const { data } = createMany.mock.calls[0][0];
+    expect(data.map((d) => d.lcpSerialNo)).toEqual([1031, 1032]);
+    expect(data[1]).toMatchObject({
+      lcpCode: expect.stringMatching(/^BD1032-[A-HJKMNP-Z2-9]{4}$/),
+      lcpCustId: id(16),
+      lcpBranchId: BRANCH,
+      lcpStatus: 'ISSUED',
+      lcpOccasion: 'BIRTHDAY',
+      lcpOccasionOn: new Date('2027-01-21T00:00:00Z'),
+      lcpOccasionYear: 2027,
+      lcpValidUpto: new Date('2027-01-28T00:00:00Z'),
+      lcpRemarks: 'Birthday',
+    });
+    const notes = audit.mock.calls.map(([a]) => (a as { notes: string }).notes);
+    expect(notes).toContain('Birthday Coupon ₹100 given to 2 customers');
+    expect(notes).toContain('Wedding Coupon ₹100 given to 1 customer');
+  });
+
   it('every refusal has its wording', () => {
     const { rows } = JSON.parse(
       readFileSync(resolve(__dirname, '../../../../prisma/seed/Error_Messages.json'), 'utf8'),

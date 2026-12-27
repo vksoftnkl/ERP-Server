@@ -79,6 +79,8 @@ describe('HttpCacheInvalidationInterceptor', () => {
     '/api/v1/gst/company-credentials/verify',
     '/api/v1/tender-settlement/resolve',
     '/api/v1/till/sessions/slip-check',
+    '/api/v1/reports/coupon-report/summary',
+    '/api/v1/reports/coupon-report/detail',
     '/api/v1/auth/login',
     '/api/v1/health',
   ])('leaves %s alone (reads, or not data)', async (url) => {

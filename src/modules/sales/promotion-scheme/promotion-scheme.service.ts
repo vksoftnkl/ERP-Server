@@ -125,12 +125,30 @@ export class PromotionSchemeService {
 
   // ─── §1 the header ──────────────────────────────────────────────────────────
 
-  /** `tx`: the caller's transaction, when the scheme is saved as part of something bigger (a coupon). */
+  /**
+   * `tx`: the caller's transaction, when the scheme is saved as part of something bigger (a coupon). Without it the call
+   * comes from the route, which may not touch the scheme of a coupon: assertNotOfCoupon.
+   */
   async saveScheme(
     dto: SavePromotionSchemeDto,
     tx?: Prisma.TransactionClient,
   ): Promise<PromotionSchemePayload> {
     return dto.prm_id ? this.updateScheme(dto, tx) : this.createScheme(dto, tx);
+  }
+
+  /**
+   * A coupon's money value sits in its scheme. Only the coupon services change it: they check the user's highest
+   * coupon amount and the numbers already given.
+   */
+  private assertNotOfCoupon(batchId: string | null | undefined): void {
+    if (!batchId) return;
+    this.throwConflict('This offer belongs to a coupon', [
+      {
+        field: 'prm_coupon_batch_id',
+        message: 'the scheme of a coupon is changed through the coupon only',
+        code: PromotionSchemeErrorCode.BELONGS_TO_COUPON,
+      },
+    ]);
   }
 
   private inTransaction<T>(
@@ -295,6 +313,8 @@ export class PromotionSchemeService {
    * Soft delete, and take the four child sets down with it in the same
    * transaction. A live child under a dead header is the state that makes a
    * campaign reappear at a till after head office withdrew it.
+   *
+   * Without `outerTx` the call comes from the route: refused for the scheme of a coupon.
    */
   async softDeleteScheme(
     prmId: string,
@@ -311,6 +331,7 @@ export class PromotionSchemeService {
         PromotionSchemeErrorCode.SCHEME_NOT_FOUND,
       );
       }
+      if (!outerTx) this.assertNotOfCoupon(existing.prmCouponBatchId);
 
       const modifiedOn = new Date();
       const actor = this.resolveWriteActor(modifiedBy);
@@ -383,6 +404,7 @@ export class PromotionSchemeService {
     dto: SavePromotionSchemeDto,
     outerTx?: Prisma.TransactionClient,
   ): Promise<PromotionSchemePayload> {
+    if (!outerTx) this.assertNotOfCoupon(dto.prm_coupon_batch_id);
     const actor = this.resolveWriteActor(dto.prm_created_by);
 
     const data: Prisma.PromotionSchemeUncheckedCreateInput = {
@@ -441,6 +463,7 @@ export class PromotionSchemeService {
         PromotionSchemeErrorCode.SCHEME_NOT_FOUND,
       );
         }
+        if (!outerTx) this.assertNotOfCoupon(existing.prmCouponBatchId ?? dto.prm_coupon_batch_id);
 
         const data: Prisma.PromotionSchemeUncheckedUpdateInput = {
           prmModifiedOn: new Date(),

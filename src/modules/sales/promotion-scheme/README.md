@@ -293,9 +293,9 @@ same-batch duplicates before writing.
 
 ## Not yet wired
 
-`prm_coupon_batch_id` is stored and returned but has **no foreign key and no relation**:
-`sales.loyalty_coupon_batch` does not exist in this schema yet. Add
-`fk_prm_coupon_batch` and the Prisma relation when that table lands.
+`prm_coupon_batch_id` (the coupon, `sales.loyalty_coupon_batch`) has no foreign key. The routes refuse to set it, and to
+change or delete a scheme that has it: `PROMO_SCHEME_BELONGS_TO_COUPON`, 409. Only the coupon services may; they are told
+apart by the transaction they pass to `saveScheme` / `softDeleteScheme`.
 
 `sales.promotion_usage` (§6 of the DDL — the per-document benefit tally that lets a chain
 count caps it cannot derive from the bills it can see) is **not** part of this module.

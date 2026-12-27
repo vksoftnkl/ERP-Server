@@ -118,11 +118,15 @@ export class CouponReportService {
 
   // ─── reading ────────────────────────────────────────────────────────────────
 
-  /** One snapshot for all tables of an answer. A plan for any dates is far slower than one for these dates. */
+  /**
+   * One snapshot for all tables of an answer. A plan for any dates is far slower than one for these dates, and compiling
+   * the plan (jit) takes longer than running it.
+   */
   private read<T>(work: (db: ReportClient) => Promise<T>): Promise<T> {
     return this.prisma.$transaction(
       async (tx) => {
         await tx.$executeRaw`SET LOCAL plan_cache_mode = force_custom_plan`;
+        await tx.$executeRaw`SET LOCAL jit = off`;
         return work(tx);
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60_000 },

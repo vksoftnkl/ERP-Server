@@ -78,6 +78,8 @@ export enum PromotionSchemeErrorCode {
   SCHEME_ROW_NOT_FOUND = 'PROMO_SCHEME_ROW_NOT_FOUND',
   /** Another live scheme of the company already uses this prm_code. */
   CODE_EXISTS = 'PROMO_SCHEME_CODE_EXISTS',
+  /** The route was asked to change, delete or make the scheme of a coupon (prm_coupon_batch_id). */
+  BELONGS_TO_COUPON = 'PROMO_SCHEME_BELONGS_TO_COUPON',
   /** Two approved EXCLUSIVE schemes would overlap on branch, trigger, priority and dates. */
   EXCLUSIVE_CLASH = 'PROMO_SCHEME_EXCLUSIVE_CLASH',
   /** Two rows of one grid in the same request name the same scope. */

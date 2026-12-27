@@ -272,6 +272,75 @@ describe('PromotionSchemeService — save, read and delete', () => {
         `${(entry as { action: string }).action}:${(entry as { tableName: string }).tableName}`,
     );
 
+  describe('the scheme of a coupon', () => {
+    const BATCH_ID = '019c6f6c-be87-7a11-8905-36092c46e5aa';
+    const isCoupon = {
+      status: 409,
+      body: {
+        errors: [
+          { field: 'prm_coupon_batch_id', code: PromotionSchemeErrorCode.BELONGS_TO_COUPON },
+        ],
+      },
+    };
+    const nothingWritten = () => {
+      expect(prisma.promotionScheme.create).not.toHaveBeenCalled();
+      expect(prisma.promotionScheme.update).not.toHaveBeenCalled();
+      expect(prisma.promotionSchemeSlab.updateMany).not.toHaveBeenCalled();
+    };
+    const store = (batchId: string | null) => {
+      stored = withChildren(schemeRow({ prmId: PRM_ID, prmCouponBatchId: batchId }));
+    };
+
+    it.each([
+      ['a changed amount', { slabs: [] }],
+      ['the coupon taken off', { prm_coupon_batch_id: null }],
+      ['its own coupon again', { prm_coupon_batch_id: BATCH_ID }],
+    ])('is not updated by the route: %s', async (_what, change) => {
+      store(BATCH_ID);
+      expect(await refusalOf(service.saveScheme({ prm_id: PRM_ID, ...change }))).toMatchObject(
+        isCoupon,
+      );
+      nothingWritten();
+    });
+
+    it('is not deleted by the route', async () => {
+      store(BATCH_ID);
+      expect(await refusalOf(service.softDeleteScheme(PRM_ID))).toMatchObject(isCoupon);
+      nothingWritten();
+    });
+
+    it('is not made by the route: not on a new scheme, not on an offer', async () => {
+      const link = { prm_coupon_batch_id: BATCH_ID };
+      expect(await refusalOf(service.saveScheme(newScheme(link)))).toMatchObject(isCoupon);
+      store(null);
+      expect(await refusalOf(service.saveScheme({ prm_id: PRM_ID, ...link }))).toMatchObject(
+        isCoupon,
+      );
+      nothingWritten();
+    });
+
+    it('an offer saved by its screen, which sends the empty link, still saves', async () => {
+      const link = { prm_coupon_batch_id: null };
+      await service.saveScheme(newScheme(link));
+      store(null);
+      await service.saveScheme({ prm_id: PRM_ID, prm_name: 'Renamed', ...link });
+      expect(updatedData()).toMatchObject({ prmName: 'Renamed', prmCouponBatchId: null });
+      await expect(service.softDeleteScheme(PRM_ID)).resolves.toMatchObject({ deleted: true });
+    });
+
+    it('is saved and deleted by the coupon services, which pass their transaction', async () => {
+      const link = { prm_coupon_batch_id: BATCH_ID };
+      await service.saveScheme(newScheme(link), prisma as never);
+      expect(createdData().prmCouponBatchId).toBe(BATCH_ID);
+      store(BATCH_ID);
+      await service.saveScheme({ prm_id: PRM_ID, prm_name: 'Renamed', ...link }, prisma as never);
+      expect(updatedData().prmName).toBe('Renamed');
+      await expect(
+        service.softDeleteScheme(PRM_ID, undefined, prisma as never),
+      ).resolves.toMatchObject({ deleted: true });
+    });
+  });
+
   describe('create', () => {
     it('writes the required header fields, stamps the user and audits the insert', async () => {
       const payload = await service.saveScheme(newScheme());

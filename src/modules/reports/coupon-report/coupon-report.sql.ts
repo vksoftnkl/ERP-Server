@@ -27,9 +27,13 @@ export interface ReportFilter {
 /** Meta gives up on a message after 30 days, so one delivered in the period was written at most that long before. */
 const MESSAGE_LIFE_DAYS = 31;
 
-/** Quick, birthday and wedding coupons sit in many hidden batches; each kind is one row. */
+/** As the grid coupon_list: a shop can choose the same "given by" for a coupon of its own, which stays transferable. */
+const MADE_BY_NEXERP = Prisma.sql`
+  (NOT b.lcb_is_transferable AND b.lcb_give_by IN ('QUICK', 'BIRTHDAY', 'WEDDING'))`;
+
+/** The quick, birthday and wedding coupons NexERP makes sit in many hidden batches; each kind is one row. */
 const ROW_KEY = Prisma.sql`
-  CASE WHEN b.lcb_give_by IN ('QUICK', 'BIRTHDAY', 'WEDDING') THEN b.lcb_give_by ELSE b.lcb_id::text END`;
+  CASE WHEN ${MADE_BY_NEXERP} THEN b.lcb_give_by ELSE b.lcb_id::text END`;
 
 /** The coupons asked for. A gift voucher (value type AMOUNT / PERCENT) is not a coupon. */
 function couponsWhere(f: ReportFilter): Prisma.Sql {
@@ -58,14 +62,32 @@ const STANDING = Prisma.sql`
      WHERE r.lct_reversal_of_id = t.lct_id AND r.lct_reversal_of_acc_year = t.lct_acc_year
        AND r.lct_acc_year >= t.lct_acc_year AND NOT r.lct_is_deleted)`;
 
-/**
- * What a bill line cost when it was sold without stock (sbi_cogs_amt 0: sold before any purchase, so the stock had no
- * cost): the cost price without GST that the bill line itself keeps, times the quantity. A service has no cost.
- */
-const NO_STOCK_COST = Prisma.sql`(i.sbi_cogs_amt = 0 AND NOT i.sbi_is_service)`;
-const costPrice = (line: string): Prisma.Sql => {
+/** How many base units one unit of a line is; the unit's own factor where the line has 0, as posting reads it. */
+const baseFactor = (line: 'i.sri' | 'i.sbi' | 's.sbi'): Prisma.Sql => {
   const l = Prisma.raw(line);
-  return Prisma.sql`COALESCE(NULLIF(${l}.sbi_cost_pre_tax, 0), ${l}.sbi_cost_price / (1 + COALESCE(${l}.sbi_tax_perc, 0) / 100), 0)`;
+  return Prisma.sql`COALESCE(NULLIF(${l}_to_base_factor, 0),
+    (SELECT NULLIF(u.iuc_to_base_factor, 0) FROM inventory.item_unit_conversion u WHERE u.iuc_id = ${l}_item_unit_id), 1)`;
+};
+
+/**
+ * LATERAL `name`: how bill line `line` was sold. `no_stock` = without stock cost (sbi_cogs_amt 0, not a service). Then
+ * one unit costs `challan`, the stock cost of the delivery challan line it was billed from (that one moved the goods),
+ * else `price`, the cost price without GST that the bill line itself keeps.
+ */
+const soldWithout = (line: 'i' | 's', name: string): Prisma.Sql => {
+  const l = Prisma.raw(line);
+  return Prisma.sql`LATERAL (
+    SELECT ${l}.sbi_cogs_amt = 0 AND NOT ${l}.sbi_is_service AS no_stock,
+           CASE WHEN ${l}.sbi_cogs_amt = 0 AND ${l}.sbi_src_doc_type = 'DELIVERY_CHALLAN' THEN (
+             -- a challan line with factor 0 keeps the cost of one base unit (dcUnitCostOf)
+             SELECT NULLIF(d.sdi_cost_price, 0) * ${baseFactor(`${line}.sbi`)} / COALESCE(NULLIF(d.sdi_to_base_factor, 0), 1)
+               FROM sales.sale_dc_item d
+              WHERE d.sdi_id = ${l}.sbi_src_item_id AND d.sdi_acc_year = ${l}.sbi_src_doc_year
+                AND NOT d.sdi_is_deleted) END AS challan,
+           COALESCE(NULLIF(${l}.sbi_cost_pre_tax, 0),
+                    ${l}.sbi_cost_price / (1 + COALESCE(${l}.sbi_tax_perc, 0) / 100), 0) AS price
+    OFFSET 0 -- worked out once, not once for each use of a column
+  ) ${Prisma.raw(name)}`;
 };
 
 /**
@@ -126,29 +148,38 @@ function sharesCte(f: ReportFilter): Prisma.Sql {
            m.price_cost, m.no_cost
       FROM bill_uses a
      CROSS JOIN LATERAL (
+            -- rounded here, not line by line: a line returned in parts must come to 0
             SELECT COALESCE(sum(l.sales), 0) AS sales,
                    -- a free line of another offer is no gift of a coupon: it stays in the cost of goods
-                   COALESCE(sum(l.cost) FILTER (WHERE l.gift_of IS NULL OR l.gift_of <> ALL (a.bill_schemes)), 0) AS cost,
-                   COALESCE(sum(l.cost) FILTER (WHERE l.gift_of = a.scheme_id), 0) AS gifts,
+                   COALESCE(round(sum(l.cost) FILTER (WHERE l.gift_of IS NULL OR l.gift_of <> ALL (a.bill_schemes)), 2), 0) AS cost,
+                   COALESCE(round(sum(l.cost) FILTER (WHERE l.gift_of = a.scheme_id), 2), 0) AS gifts,
                    bool_or(l.price_cost) AS price_cost, bool_or(l.no_cost) AS no_cost
               FROM (SELECT i.sbi_taxable_amt AS sales,
-                           CASE WHEN ${NO_STOCK_COST} THEN round(i.sbi_net_qty * ${costPrice('i')}, 2) ELSE i.sbi_cogs_amt END AS cost,
+                           -- sbi_bill_qty is what posting takes from stock; the client may leave sbi_net_qty 0
+                           CASE WHEN c.no_stock THEN i.sbi_bill_qty * COALESCE(c.challan, c.price)
+                                ELSE i.sbi_cogs_amt END AS cost,
                            CASE WHEN i.sbi_is_free THEN i.sbi_scheme_id END AS gift_of,
-                           ${NO_STOCK_COST} AND ${costPrice('i')} > 0 AS price_cost,
-                           ${NO_STOCK_COST} AND ${costPrice('i')} = 0 AS no_cost
+                           c.no_stock AND c.challan IS NULL AND c.price > 0 AS price_cost,
+                           c.no_stock AND c.challan IS NULL AND c.price = 0 AS no_cost
                       FROM sales.sale_bill_item i
+                     CROSS JOIN ${soldWithout('i', 'c')}
                      WHERE i.sbi_bill_id = a.bill_id AND i.sbi_acc_year = a.yr AND NOT i.sbi_is_deleted
                     UNION ALL
-                    -- a return of such a line gives back the same cost price
+                    -- The bill line alone decides: what it was sold without, its return gives back at the same cost,
+                    -- even if the stock has a cost by now. Destroyed goods give nothing back (sri_cogs_amt is 0 too).
+                    -- A free line comes back in sri_free_qty.
                     SELECT -i.sri_taxable_amt,
-                           -CASE WHEN i.sri_cogs_amt = 0 AND s.sbi_cogs_amt = 0 AND NOT s.sbi_is_service
-                                 THEN round(i.sri_return_qty * ${costPrice('s')}, 2) ELSE i.sri_cogs_amt END,
+                           -CASE WHEN NOT COALESCE(c.no_stock, false) THEN i.sri_cogs_amt
+                                 WHEN r.sr_return_kind = 'CLAIM' AND i.sri_claim_goods = 'DESTROYED' THEN 0
+                                 ELSE (i.sri_return_qty + i.sri_free_qty) * ${baseFactor('i.sri')}
+                                      * COALESCE(c.challan, c.price) / ${baseFactor('s.sbi')} END,
                            CASE WHEN i.sri_is_free THEN i.sri_scheme_id END, false, false
                       FROM sales.sale_return r
                       JOIN sales.sale_return_item i
                         ON i.sri_return_id = r.sr_id AND i.sri_acc_year = r.sr_acc_year AND NOT i.sri_is_deleted
                       -- LEFT: a return line need not name its bill line
                       LEFT JOIN sales.sale_bill_item s ON s.sbi_id = i.sri_bill_item_id AND s.sbi_acc_year = a.yr
+                     CROSS JOIN ${soldWithout('s', 'c')}
                      WHERE r.sr_bill_id = a.bill_id AND r.sr_bill_acc_year = a.yr AND r.sr_acc_year >= a.yr
                        AND r.sr_status = 'POSTED' AND r.sr_is_against_bill AND NOT r.sr_is_deleted) l) m
      WHERE a.asked
@@ -285,7 +316,7 @@ export function couponNames(
     SELECT b.lcb_id::text AS "rowKey", b.lcb_name AS name, b.lcb_season AS season
       FROM sales.loyalty_coupon_batch b
      WHERE b.lcb_comp_id = ${companyId}::uuid AND b.lcb_id = ANY(${lcbIds}::uuid[])
-       AND b.lcb_value_type = 'SCHEME' AND b.lcb_give_by NOT IN ('QUICK', 'BIRTHDAY', 'WEDDING')
+       AND b.lcb_value_type = 'SCHEME' AND NOT ${MADE_BY_NEXERP}
        AND NOT b.lcb_is_deleted`;
 }
 

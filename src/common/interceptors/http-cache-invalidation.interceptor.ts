@@ -24,6 +24,8 @@ const READ_ONLY_WRITE_SUFFIXES = [
   '/resolve',
   '/format/test',
   '/slip-check',
+  '/coupon-report/summary',
+  '/coupon-report/detail',
   // Writes one print_share_link row, which no cached read and no screen shows;
   // the WhatsApp dialog asks for one on every open.
   '/print-share/create',

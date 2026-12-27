@@ -45,6 +45,7 @@ import {
 type Tx = Prisma.TransactionClient;
 type Decimal = Prisma.Decimal;
 export type PersonalKind = (typeof NEXERP_GIVE_BY)[number];
+type OccasionKind = Exclude<PersonalKind, 'QUICK'>;
 
 /** Letters after the number: a quick coupon is made offline in many shops that all start at 1001 (plan D10). */
 const KINDS: Record<PersonalKind, { prefix: string; name: string; letters: number }> = {
@@ -69,6 +70,22 @@ interface Terms {
   kind: PersonalKind;
   amount: Decimal;
   minBill: Decimal;
+  /** Where the coupon works; null = every branch. */
+  branchId: string | null;
+}
+/** A customer with a birthday or wedding day, and the coupon for it. */
+export interface OccasionGift {
+  custId: string;
+  /** The customer's own branch: the coupon counts for it. */
+  branchId: string | null;
+  /** The birthday or wedding day the coupon is for. */
+  occasionOn: string;
+  validUpto: string;
+}
+/** Customers whose coupons have the same terms: one batch. */
+export interface OccasionGroup {
+  terms: Terms & { kind: OccasionKind };
+  gifts: OccasionGift[];
 }
 interface Batch {
   lcbId: string;
@@ -163,7 +180,12 @@ export class CouponPersonalService {
   /** Makes and gives one quick coupon. The same couponId again answers the coupon it made the first time. */
   async makeQuick(dto: MakeQuickCouponDto): Promise<QuickCouponPayload> {
     const companyId = this.companyId();
-    const terms: Terms = { kind: 'QUICK', amount: money(dto.amount), minBill: money(dto.minBill) };
+    const terms: Terms = {
+      kind: 'QUICK',
+      amount: money(dto.amount),
+      minBill: money(dto.minBill),
+      branchId: this.ctx.getWorkBranchId(),
+    };
     const days = dto.days ?? 0;
     this.assertTyped(terms, days);
     const walkInId = readSalesSettings(await this.effective(companyId)).defaultCustomerId;
@@ -215,6 +237,110 @@ export class CouponPersonalService {
       const made = await this.read(tx, companyId, dto.couponId);
       return this.payload(made as CouponRow, dto.messageKey);
     }, TX_OPTIONS);
+  }
+
+  // ─── birthday and wedding day ───────────────────────────────────────────────
+
+  /**
+   * Gives every customer of every group one coupon, in the caller's transaction: all of them, or it throws. The caller
+   * has checked the right, that this is the main server, and that nobody has a coupon for that day and year yet; if one
+   * got it meanwhile, the unique index stops the whole call.
+   */
+  async giveOccasion(
+    tx: Tx,
+    companyId: string,
+    today: string,
+    groups: OccasionGroup[],
+  ): Promise<void> {
+    const work: Array<OccasionGroup & { batch: Batch }> = [];
+    for (const group of groups) {
+      work.push({ ...group, batch: await this.batchFor(tx, companyId, group.terms, today) });
+    }
+    // All at once and by id, as a bill locks them (CouponUseReader.lock): a bill with a birthday and a wedding coupon
+    // and this call never wait for each other.
+    await tx.$queryRaw`
+      SELECT lcb_id
+        FROM sales.loyalty_coupon_batch
+       WHERE lcb_id = ANY(${work.map((w) => w.batch.lcbId)}::uuid[])
+       ORDER BY lcb_id
+         FOR UPDATE`;
+    for (const { terms, gifts, batch } of work) {
+      await this.giveGroup(tx, companyId, today, terms.kind, batch, gifts);
+    }
+  }
+
+  private async giveGroup(
+    tx: Tx,
+    companyId: string,
+    today: string,
+    kind: OccasionKind,
+    batch: Batch,
+    gifts: OccasionGift[],
+  ): Promise<void> {
+    const first = await this.nextSerial(tx, batch.lcbId);
+    const codes = await this.freeCodes(tx, companyId, kind, first, gifts.length);
+    const actor = this.actor();
+    await tx.loyaltyCoupon.createMany({
+      data: gifts.map((g, i) => ({
+        lcpCompId: companyId,
+        lcpBranchId: g.branchId,
+        lcpAccYear: accYearOf(today),
+        lcpLcbId: batch.lcbId,
+        lcpSerialNo: first + i,
+        lcpCode: codes[i],
+        lcpFaceValue: 0,
+        lcpStatus: 'ISSUED',
+        lcpCustId: g.custId,
+        lcpIssuedOn: dateOf(today),
+        lcpGivenOn: dateOf(today),
+        lcpGivenBy: actor,
+        lcpValidFrom: dateOf(today),
+        lcpValidUpto: dateOf(g.validUpto),
+        lcpOccasion: kind,
+        lcpOccasionOn: dateOf(g.occasionOn),
+        lcpOccasionYear: Number(g.occasionOn.slice(0, 4)),
+        lcpRemarks: REASON_WORDS[kind],
+        lcpCreatedBy: actor,
+      })),
+    });
+    const reason = REASON_WORDS[kind];
+    const customer = gifts.length === 1 ? '1 customer' : `${gifts.length} customers`;
+    await this.history(
+      tx,
+      'update',
+      batch.lcbId,
+      batch.name,
+      { customer: null, reason: null },
+      { customer, reason },
+      `${batch.name} given to ${customer}`,
+    );
+  }
+
+  /**
+   * One code per number. The same number exists in other batches too, so with few letters a code can be taken: that one
+   * gets other letters. Should it still clash after that, ux_lcp_code stops the whole call.
+   */
+  private async freeCodes(
+    tx: Tx,
+    companyId: string,
+    kind: OccasionKind,
+    first: number,
+    count: number,
+  ): Promise<string[]> {
+    const { prefix, letters } = KINDS[kind];
+    const codeAt = (i: number) => `${prefix}${first + i}-${randomTail(letters)}`;
+    let codes = Array.from({ length: count }, (_, i) => codeAt(i));
+    for (let tries = 0; tries < 5; tries += 1) {
+      const rows = await tx.$queryRaw<{ taken: string }[]>`
+        SELECT upper(lcp_code) AS taken
+          FROM sales.loyalty_coupon
+         WHERE lcp_comp_id = ${companyId}::uuid AND upper(lcp_code) = ANY(${codes}::text[])
+           AND lcp_is_deleted = false`;
+      if (rows.length === 0) break;
+      const taken = new Set(rows.map((r) => r.taken));
+      codes = codes.map((code, i) => (taken.has(code) ? codeAt(i) : code));
+    }
+    return codes;
   }
 
   // ─── what may be given ──────────────────────────────────────────────────────
@@ -345,8 +471,7 @@ export class CouponPersonalService {
 
   /** The batch of these terms, made when there is none. */
   private async batchFor(tx: Tx, companyId: string, terms: Terms, today: string): Promise<Batch> {
-    const { kind, amount, minBill } = terms;
-    const branchId = this.ctx.getWorkBranchId();
+    const { kind, amount, minBill, branchId } = terms;
     const family = this.familyOf(kind, accYearOf(today));
     await this.lockKey(
       tx,
@@ -376,11 +501,10 @@ export class CouponPersonalService {
   private async newBatch(
     tx: Tx,
     companyId: string,
-    { kind, amount, minBill }: Terms,
+    { kind, amount, minBill, branchId }: Terms,
     today: string,
     family: string,
   ): Promise<Batch> {
-    const branchId = this.ctx.getWorkBranchId();
     const scope = branchId ? 'LIST' : 'ALL';
     const validUpto = `${Number(accYearOf(today).slice(0, 4)) + 2}-03-31`;
     const row = await tx.loyaltyCouponBatch.create({
@@ -452,6 +576,16 @@ export class CouponPersonalService {
     return { lcbId: row.lcbId, name: row.lcbName, validFrom: today, validUpto };
   }
 
+  /** Locks the batch: the Coupons screen locks the same row before it blocks a number. */
+  private async nextSerial(tx: Tx, lcbId: string): Promise<number> {
+    await tx.$queryRaw`SELECT 1 FROM sales.loyalty_coupon_batch WHERE lcb_id = ${lcbId}::uuid FOR UPDATE`;
+    const [{ next }] = await tx.$queryRaw<{ next: number }[]>`
+      SELECT COALESCE(max(lcp_serial_no), 1000)::int + 1 AS next
+        FROM sales.loyalty_coupon
+       WHERE lcp_lcb_id = ${lcbId}::uuid AND lcp_is_deleted = false`;
+    return next;
+  }
+
   private async giveOne(
     tx: Tx,
     companyId: string,
@@ -465,12 +599,7 @@ export class CouponPersonalService {
       remarks: string;
     },
   ): Promise<void> {
-    // The Coupons screen locks the same row before it blocks a number.
-    await tx.$queryRaw`SELECT 1 FROM sales.loyalty_coupon_batch WHERE lcb_id = ${batch.lcbId}::uuid FOR UPDATE`;
-    const [{ next }] = await tx.$queryRaw<{ next: number }[]>`
-      SELECT COALESCE(max(lcp_serial_no), 1000)::int + 1 AS next
-        FROM sales.loyalty_coupon
-       WHERE lcp_lcb_id = ${batch.lcbId}::uuid AND lcp_is_deleted = false`;
+    const next = await this.nextSerial(tx, batch.lcbId);
     const span = workingDays(c.today, {
       from: batch.validFrom,
       upto: batch.validUpto,
@@ -637,7 +766,7 @@ export class CouponPersonalService {
   }
 
   /** Held to the end of the transaction. */
-  private async lockKey(tx: Tx, key: string): Promise<void> {
+  async lockKey(tx: Tx, key: string): Promise<void> {
     await tx.$queryRaw`
       SELECT count(pg_advisory_xact_lock(hashtextextended(${key}::text, 0)))::int AS locked`;
   }

@@ -26,8 +26,27 @@ interface Line {
   costPreTax?: number;
   costPrice?: number;
   service?: boolean;
+  /** sbi_net_qty as the client sent it; left out = `qty`. */
+  netQty?: number;
+  /** sbi_to_base_factor; left out = 0, as many real rows have it. */
+  factor?: number;
+  /** Another unit than the common one. */
+  unit?: string;
+  /** The delivery challan line it was billed from. */
+  challanLine?: string;
   /** Filled by `bill`. */
   id?: string;
+}
+
+interface Back {
+  of: Line;
+  sales: number;
+  cost: number;
+  qty?: number;
+  freeQty?: number;
+  factor?: number;
+  /** A claim line whose goods were destroyed at the shop. */
+  destroyed?: boolean;
 }
 
 interface Coupon {
@@ -70,7 +89,9 @@ describeDb('Coupon Report on the database (rolled back)', () => {
     quick1: Coupon,
     quick2: Coupon,
     unused: Coupon,
-    noStock: Coupon;
+    noStock: Coupon,
+    hiddenBirthday: Coupon,
+    shopBirthday: Coupon;
   let serial = 1000;
 
   // ─── writing the ZT data ──────────────────────────────────────────────────
@@ -89,15 +110,19 @@ describeDb('Coupon Report on the database (rolled back)', () => {
     printing?: number;
     giveBy?: string;
     benefit?: string;
+    /** False = NexERP made it itself. */
+    byShop?: boolean;
   }): Promise<Coupon> {
     const lcbId = randomUUID();
     const schemeId = randomUUID();
     const comp = p.comp ?? co;
     await tx.$executeRaw`
       INSERT INTO sales.loyalty_coupon_batch (lcb_id, lcb_comp_id, lcb_code, lcb_name, lcb_source, lcb_value_type,
-             lcb_face_value, lcb_season, lcb_printing_cost, lcb_give_by, lcb_give_need_cust)
+             lcb_face_value, lcb_season, lcb_printing_cost, lcb_give_by, lcb_give_need_cust,
+             lcb_is_transferable)
       VALUES (${lcbId}::uuid, ${comp}::uuid, ${p.code}, ${'ZT ' + p.code}, 'CAMPAIGN', 'SCHEME', 0,
-              ${p.season ?? null}, ${p.printing ?? 0}, ${p.giveBy ?? 'HAND'}, ${(p.giveBy ?? 'HAND') !== 'HAND'})`;
+              ${p.season ?? null}, ${p.printing ?? 0}, ${p.giveBy ?? 'HAND'}, ${(p.giveBy ?? 'HAND') !== 'HAND'},
+              ${p.byShop ?? true})`;
     await scheme(schemeId, comp, lcbId, p.code, p.benefit ?? 'DISC_AMT');
     return { lcbId, schemeId };
   }
@@ -155,11 +180,13 @@ describeDb('Coupon Report on the database (rolled back)', () => {
         INSERT INTO sales.sale_bill_item (sbi_id, sbi_bill_id, sbi_company_id, sbi_branch_id, sbi_acc_year, sbi_line_no,
                sbi_item_id, sbi_item_unit_id, sbi_price_level, sbi_godown_id, sbi_created_by, sbi_taxable_amt,
                sbi_cogs_amt, sbi_is_free, sbi_scheme_id, sbi_net_qty, sbi_cost_pre_tax, sbi_cost_price, sbi_tax_perc,
-               sbi_is_service)
+               sbi_is_service, sbi_bill_qty, sbi_to_base_factor, sbi_src_doc_type, sbi_src_item_id, sbi_src_doc_year)
         VALUES (${l.id}::uuid, ${id}::uuid, ${comp}::uuid, ${branchId}::uuid, ${year}, ${i + 1}, ${item.item}::uuid,
-                ${item.unit}::uuid, ${item.level}, ${item.godown}::uuid, 'ZT', ${l.sales}::numeric, ${l.cost}::numeric,
-                ${!!l.freeOf}, ${l.freeOf ?? null}::uuid, ${l.qty ?? 1}::numeric, ${l.costPreTax ?? null}::numeric,
-                ${l.costPrice ?? null}::numeric, 18, ${!!l.service})`;
+                ${l.unit ?? item.unit}::uuid, ${item.level}, ${item.godown}::uuid, 'ZT', ${l.sales}::numeric, ${l.cost}::numeric,
+                ${!!l.freeOf}, ${l.freeOf ?? null}::uuid, ${l.netQty ?? l.qty ?? 1}::numeric, ${l.costPreTax ?? null}::numeric,
+                ${l.costPrice ?? null}::numeric, 18, ${!!l.service}, ${l.qty ?? 1}::numeric,
+                ${l.factor ?? 0}::numeric, ${l.challanLine ? 'DELIVERY_CHALLAN' : null}, ${l.challanLine ?? null}::uuid,
+                ${l.challanLine ? YEAR : null})`;
     }
     return { id, year, date, branchId, custId, lines };
   }
@@ -200,33 +227,59 @@ describeDb('Coupon Report on the database (rolled back)', () => {
               ${b.year}, ${takesBack}::uuid, ${takesBack ? b.year : null})`;
   }
 
-  async function giveBack(
-    b: Bill,
-    on: string,
-    lines: Array<{ of: Line; sales: number; cost: number; qty?: number }>,
-    status = 'POSTED',
-  ): Promise<void> {
+  async function giveBack(b: Bill, on: string, lines: Back[], status = 'POSTED'): Promise<void> {
     const id = randomUUID();
     const year = yearOf(on);
     serial += 1;
     await tx.$executeRaw`
       INSERT INTO sales.sale_return (sr_id, sr_company_id, sr_branch_id, sr_acc_year, sr_counter_id, sr_return_slno,
              sr_return_refno, sr_return_date, sr_cust_id, sr_cust_name, sr_user_id, sr_created_by, sr_status,
-             sr_is_against_bill, sr_bill_id, sr_bill_acc_year)
+             sr_is_against_bill, sr_bill_id, sr_bill_acc_year, sr_return_kind)
       VALUES (${id}::uuid, ${co}::uuid, ${b.branchId}::uuid, ${year}, ${randomUUID()}::uuid, ${serial},
               ${'ZT' + serial}, ${on}::date, ${b.custId}::uuid, 'ZT', ${hq}::uuid, 'ZT', ${status}, true,
-              ${b.id}::uuid, ${b.year})`;
+              ${b.id}::uuid, ${b.year}, ${lines.some((l) => l.destroyed) ? 'CLAIM' : 'RETURN'})`;
     for (const [i, l] of lines.entries()) {
       await tx.$executeRaw`
         INSERT INTO sales.sale_return_item (sri_return_id, sri_company_id, sri_branch_id, sri_acc_year, sri_line_no,
                sri_item_id, sri_item_unit_id, sri_godown_id, sri_price_level, sri_created_by, sri_bill_item_id,
                sri_bill_acc_year, sri_taxable_amt, sri_cogs_amt, sri_is_free, sri_scheme_id,
-               sri_return_qty)
+               sri_return_qty, sri_free_qty, sri_to_base_factor, sri_claim_goods)
         VALUES (${id}::uuid, ${co}::uuid, ${b.branchId}::uuid, ${year}, ${i + 1}, ${item.item}::uuid,
                 ${item.unit}::uuid, ${item.godown}::uuid, ${item.level}, 'ZT', ${l.of.id}::uuid, ${b.year},
                 ${l.sales}::numeric, ${l.cost}::numeric, ${!!l.of.freeOf}, ${l.of.freeOf ?? null}::uuid,
-                ${l.qty ?? 1}::numeric)`;
+                ${l.qty ?? 1}::numeric, ${l.freeQty ?? 0}::numeric, ${l.factor ?? 1}::numeric,
+                ${l.destroyed ? 'DESTROYED' : null})`;
     }
+  }
+
+  /** A posted challan line; the unit cost is what its post wrote. */
+  async function challanLine(p: {
+    qty: number;
+    factor: number;
+    unitCost: number;
+    unit?: string;
+  }): Promise<string> {
+    const dc = randomUUID();
+    const id = randomUUID();
+    serial += 1;
+    await copyRow('sales.sale_dc', {
+      sdc_id: dc,
+      sdc_company_id: co,
+      sdc_branch_id: A,
+      sdc_acc_year: YEAR,
+      sdc_dc_slno: serial,
+      sdc_dc_refno: `ZT${serial}`,
+      sdc_client_uuid: null,
+      sdc_status: 'POSTED',
+      sdc_is_deleted: false,
+    });
+    await tx.$executeRaw`
+      INSERT INTO sales.sale_dc_item (sdi_id, sdi_dc_id, sdi_company_id, sdi_branch_id, sdi_acc_year, sdi_line_no,
+             sdi_item_id, sdi_item_unit_id, sdi_godown_id, sdi_created_by, sdi_dc_qty, sdi_to_base_factor,
+             sdi_cost_price)
+      VALUES (${id}::uuid, ${dc}::uuid, ${co}::uuid, ${A}::uuid, ${YEAR}, 1, ${item.item}::uuid,
+              ${p.unit ?? item.unit}::uuid, ${item.godown}::uuid, 'ZT', ${p.qty}::numeric, ${p.factor}::numeric, ${p.unitCost}::numeric)`;
+    return id;
   }
 
   async function message(lcpId: string, status: string, made: string, delivered: string | null) {
@@ -309,8 +362,8 @@ describeDb('Coupon Report on the database (rolled back)', () => {
       printing: 400,
       benefit: 'FREE_ITEM',
     });
-    quick1 = await coupon({ code: 'QK1', giveBy: 'QUICK' });
-    quick2 = await coupon({ code: 'QK2', giveBy: 'QUICK' });
+    quick1 = await coupon({ code: 'QK1', giveBy: 'QUICK', byShop: false });
+    quick2 = await coupon({ code: 'QK2', giveBy: 'QUICK', byShop: false });
     unused = await coupon({ code: 'UNUSED', printing: 250 });
     const otherOffer = randomUUID();
     await scheme(otherOffer, co, null, 'OTHER', 'FREE_ITEM');
@@ -430,6 +483,94 @@ describeDb('Coupon Report on the database (rolled back)', () => {
       { sales: 0, cost: 0, qty: 1, costPreTax: 20, freeOf: noStock.schemeId },
     ]);
     await giveBack(some, '2027-08-07', [{ of: some.lines[0], sales: 100, cost: 0, qty: 1 }]);
+
+    // September: returns in another unit, after a purchase, destroyed; the client's net quantity; challans
+    const [ten] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT iuc_id AS id FROM inventory.item_unit_conversion WHERE iuc_to_base_factor = 10 LIMIT 1`;
+    const box = { sales: 900, cost: 0, qty: 1, factor: 12, costPreTax: 600 };
+    const boxBill = await sold('2027-09-01', [{ ...box }]);
+    await giveBack(boxBill, '2027-09-01', [
+      { of: boxBill.lines[0], sales: 450, cost: 0, qty: 6, factor: 1 },
+    ]);
+    // no factor on the bill line, its unit is 10 pieces: 5 pieces are half of it
+    const oldBox = await sold('2027-09-02', [{ ...box, factor: 0, unit: ten.id }]);
+    await giveBack(oldBox, '2027-09-02', [
+      { of: oldBox.lines[0], sales: 450, cost: 0, qty: 5, factor: 1 },
+    ]);
+    // bought afterwards: the return has the stock cost of today
+    const later = await sold('2027-09-03', [
+      { ...box, factor: 1, qty: 3, costPreTax: 0, costPrice: 70 },
+    ]);
+    for (let i = 0; i < 3; i += 1) {
+      await giveBack(later, '2027-09-04', [
+        {
+          of: later.lines[0],
+          sales: 300,
+          cost: 99,
+          qty: i === 2 ? 0 : 1,
+          freeQty: i === 2 ? 1 : 0,
+        },
+      ]);
+    }
+    // neither stock cost nor cost price
+    const unknown = await sold('2027-09-04', [{ sales: 50, cost: 0 }]);
+    await giveBack(unknown, '2027-09-04', [{ of: unknown.lines[0], sales: 50, cost: 33 }]);
+    // destroyed goods bring no cost back
+    const broken = await sold('2027-09-05', [
+      { sales: 100, cost: 0, costPreTax: 60 },
+      { sales: 100, cost: 40 },
+    ]);
+    await giveBack(
+      broken,
+      '2027-09-05',
+      broken.lines.map((of) => ({ of, sales: 100, cost: 0, destroyed: true })),
+    );
+    await sold('2027-09-06', [{ sales: 200, cost: 0, qty: 2, netQty: 0, costPreTax: 70 }]);
+    // 6 pieces of a challan of 2 boxes of 12 at 480 a box; 3 come back. The cost price is not used.
+    const sent = await challanLine({ qty: 2, factor: 12, unitCost: 480 });
+    const fromChallan = await sold('2027-09-07', [
+      { sales: 300, cost: 0, qty: 6, factor: 1, costPreTax: 999, challanLine: sent },
+    ]);
+    await giveBack(fromChallan, '2027-09-07', [
+      { of: fromChallan.lines[0], sales: 150, cost: 77, qty: 3 },
+    ]);
+    // the challan itself went out without stock cost
+    const sentFree = await challanLine({ qty: 1, factor: 1, unitCost: 0 });
+    await sold('2027-09-08', [{ sales: 90, cost: 0, costPreTax: 50, challanLine: sentFree }]);
+
+    // the tester's three: 3 pieces of a box of 10 back, a box of 10 out of 20 pieces back, a gift back (sri_free_qty)
+    const tenBox = await sold('2027-09-09', [
+      { sales: 815.25, cost: 0, qty: 1, factor: 10, costPreTax: 500 },
+    ]);
+    await giveBack(tenBox, '2027-09-09', [{ of: tenBox.lines[0], sales: 244.58, cost: 0, qty: 3 }]);
+    const pieces = await sold('2027-09-10', [{ sales: 2000, cost: 0, qty: 20, costPreTax: 50 }]);
+    await giveBack(pieces, '2027-09-10', [
+      { of: pieces.lines[0], sales: 1000, cost: 0, qty: 1, factor: 10 },
+    ]);
+    const gifted = await sold('2027-09-11', [
+      { sales: 800, cost: 160, qty: 4 },
+      { sales: 0, cost: 0, qty: 1, costPreTax: 12, freeOf: noStock.schemeId },
+    ]);
+    await giveBack(gifted, '2027-09-11', [
+      { of: gifted.lines[0], sales: 800, cost: 160, qty: 4 },
+      { of: gifted.lines[1], sales: 0, cost: 0, qty: 0, freeQty: 1 },
+    ]);
+
+    // no factor on the challan line: its cost is of one piece (40), not of its box of 10
+    const oldSent = await challanLine({ qty: 2, factor: 0, unit: ten.id, unitCost: 40 });
+    await sold('2027-09-12', [
+      { sales: 900, cost: 0, qty: 1, factor: 10, unit: ten.id, challanLine: oldSent },
+    ]);
+    await sold('2027-09-13', [
+      { sales: 900, cost: 0, qty: 1, factor: 0, unit: ten.id, challanLine: oldSent },
+    ]);
+
+    // October: a birthday coupon of NexERP, and one the shop made and gives on birthdays
+    hiddenBirthday = await coupon({ code: 'HBD', giveBy: 'BIRTHDAY', byShop: false });
+    shopBirthday = await coupon({ code: 'SHOPBD', giveBy: 'BIRTHDAY' });
+    for (const c of [hiddenBirthday, shopBirthday]) {
+      await number(c, { made: '2027-10-01T10:00:00', given: '2027-10-01' });
+    }
 
     // another company, same days
     const theirs = await coupon({ comp: otherCo, code: 'THEIRS', season: 'ZT THEIRS' });
@@ -778,5 +919,43 @@ describeDb('Coupon Report on the database (rolled back)', () => {
       ['02', '1779.70', '0.00', '142.34', 'PRICE'],
     ]);
     expect(one?.gain).toMatchObject({ costPriceBills: 3, noCostBills: 1 });
+  });
+
+  it('a line without stock cost: units, returns, destroyed goods, quantity and challan', async () => {
+    const { d } = await assertAgrees({ from: '2027-09-01', to: '2027-09-30' });
+    const seen = d
+      .get(noStock.lcbId)
+      ?.bills.map((b) => [b.date.slice(8), b.sales, b.cost, b.gifts, b.profit, b.costFrom])
+      .reverse();
+    expect(seen).toEqual([
+      ['01', '450.00', '300.00', '0.00', '150.00', 'PRICE'],
+      ['02', '450.00', '300.00', '0.00', '150.00', 'PRICE'],
+      ['03', '0.00', '0.00', '0.00', '0.00', 'PRICE'],
+      ['04', '0.00', '0.00', '0.00', '0.00', 'NONE'],
+      ['05', '0.00', '100.00', '0.00', '-100.00', 'PRICE'],
+      ['06', '200.00', '140.00', '0.00', '60.00', 'PRICE'],
+      ['07', '150.00', '120.00', '0.00', '30.00', null],
+      ['08', '90.00', '50.00', '0.00', '40.00', 'PRICE'],
+      ['09', '570.67', '350.00', '0.00', '220.67', 'PRICE'],
+      ['10', '1000.00', '500.00', '0.00', '500.00', 'PRICE'],
+      ['11', '0.00', '0.00', '0.00', '0.00', 'PRICE'],
+      ['12', '900.00', '400.00', '0.00', '500.00', null],
+      ['13', '900.00', '400.00', '0.00', '500.00', null],
+    ]);
+  });
+
+  it('a birthday coupon the shop made has its own row', async () => {
+    const { s } = await assertAgrees({ from: '2027-10-01', to: '2027-10-31' });
+    expect(s.rows.map((r) => [r.rowKey, r.name, r.given]).sort()).toEqual(
+      [
+        ['BIRTHDAY', 'Birthday Coupon', 1],
+        [shopBirthday.lcbId, 'ZT SHOPBD', 1],
+      ].sort(),
+    );
+    const period = { from: '2027-10-01', to: '2027-10-31' };
+    expect(await refusal(report().detail({ ...period, rowKey: hiddenBirthday.lcbId }))).toEqual([
+      404,
+      'COUPON_NOT_FOUND',
+    ]);
   });
 });

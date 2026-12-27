@@ -12,7 +12,11 @@
 - The bill and its lines are read per bill (LATERAL). Joined as whole sets a year took 39 s instead of 0.6 s: the planner
   knows nothing about the size of a CTE.
 - **A line sold without stock cost** (`sbi_cogs_amt` 0, not a service) costs the cost price without GST on the bill line x
-  quantity; a return gives the same back. The bill says so in `costFrom` (owner, 26-12).
+  `sbi_bill_qty`, the quantity posting uses. The bill says so in `costFrom` (owner, 26-12).
+  - Its return gives the same back whatever `sri_cogs_amt` says: (return + free quantity), turned into the bill line's
+    unit by the two factors (0 = the unit's own factor). Goods destroyed at the shop give nothing back.
+  - Billed from a delivery challan, it costs the challan line's stock cost (`sdi_cost_price`) and is not marked.
+- **Quick, Birthday and Wedding rows** hold only what NexERP made (`lcb_is_transferable` false), as the grid coupon_list.
 - One LEFT JOIN: a return line need not name its bill line.
 
 Specs: `npx jest coupon-report`. The SQL itself is proved by `coupon-report.db.spec.ts`, which writes a ZT company in one

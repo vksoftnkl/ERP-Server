@@ -163,7 +163,7 @@ export class SavePromotionSchemeDto {
     nullable: true,
     description:
       'sales.loyalty_coupon_batch(lcb_id). NULL = applies automatically, no code needed. ' +
-      'Stored without a foreign key until that table exists.',
+      'Set by the coupon services only: a value here, or a scheme that has one, is refused (409).',
   })
   @NullableUuid()
   prm_coupon_batch_id?: string | null;

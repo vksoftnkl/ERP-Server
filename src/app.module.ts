@@ -145,6 +145,7 @@ import { PromotionSchemeModule } from './modules/sales/promotion-scheme/promotio
 import { SalesmanCommSchemeModule } from './modules/sales/salesman-commission-scheme/salesman-comm-scheme.module';
 import { CouponModule } from './modules/sales/coupon/coupon.module';
 import { QuickCouponModule } from './modules/sales/quick-coupon/quick-coupon.module';
+import { OccasionCouponModule } from './modules/sales/occasion-coupon/occasion-coupon.module';
 import { PrintTemplateAssignmentModule } from './modules/settings/print-template-assignment/print-template-assignment.module';
 import { PrintRenderModule } from './modules/settings/print-render/print-render.module';
 import { ItemStockBalanceModule } from './modules/stocks/itemstockbalance/itemStockBalanceModule';
@@ -376,6 +377,7 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     SalesmanCommSchemeModule,
     CouponModule,
     QuickCouponModule,
+    OccasionCouponModule,
     PrintTemplateAssignmentModule,
     PrintRenderModule,
     GodownsMasterModule,

@@ -287,9 +287,14 @@ export class AppSettingValueService {
    * BRANCH < DEVICE < USER — which `fn_app_settings` is itself built on, so a
    * rule evaluated in SQL and the same rule evaluated in the client cannot
    * drift apart. Never reimplement the merge here.
+   *
+   * `client`: the caller's transaction, for a caller that already holds a connection.
    */
-  async resolveEffective(scope: AppSettingResolveScope): Promise<AppSettingEffectiveItem[]> {
-    const rows = await this.prisma.$queryRaw<AppSettingEffectiveRow[]>`
+  async resolveEffective(
+    scope: AppSettingResolveScope,
+    client: Pick<Prisma.TransactionClient, '$queryRaw'> = this.prisma,
+  ): Promise<AppSettingEffectiveItem[]> {
+    const rows = await client.$queryRaw<AppSettingEffectiveRow[]>`
       SELECT *
       FROM public.fn_app_settings_effective(
         ${scope.companyId ?? null}::uuid,
