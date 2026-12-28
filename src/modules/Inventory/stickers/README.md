@@ -117,3 +117,28 @@ Base route `/api/v1/stickers`. Rights: View on menu 32 for the reads, Print for 
 - **from-doc `labels`** = min(left, 9,999) (review F9): one line takes at most 9,999.
 - **`docs/state.afterPost`** = `purchase.labels_after_post` through `fn_app_settings_effective` with the
   session's device (max scope DEVICE; ASK when unset). `/purchase/invoices/settings` is unchanged.
+
+## Barcode at print
+
+`GET /stickers/barcodes/state` and `POST /stickers/barcodes/make` (StickerBarcodesService). Off by
+default: `inventory.label_auto_barcode` at the branch.
+
+- **Numbers** come from `inventory.item_barcode_series` (BarcodeSeriesService): one counter per database
+  server (`pg_control_system().system_identifier`, read as text), branch, first digits and length. Only
+  the server that saved the first digits gives their numbers. First digits are compared inside ONE database:
+  vknex-dbsync does not pass one shop server's rows on to another, so shops with a server of their own must
+  choose different first digits by hand (`state.syncingShop` tells App Settings to say so).
+- **make** is all or none, in one transaction. Lock order: the branch's advisory lock (BarcodeSeriesService
+  .lockBranch; a save of the first digits takes it too), `barcode:<number>` advisory keys, item rows by id. After each lock it looks at the lines again, so a repeated request gets the barcodes
+  that are there (`made: false`). A number taken meanwhile: the whole step runs again (after a database
+  error three times at most).
+  It ends within 12 s, before the app-wide 15 s limit: 409 `STICKER_BARCODE_BUSY`, nothing made.
+  Set-based: 500 lines take about 1 s. An inactive item is allowed, as in printing.
+  Every read inside it uses the transaction's connection.
+- **Saved in the item** by `ItemsMasterService.addBarcodesMadeAtPrint`: an EAN row of the unit; the default
+  unit's number is also the Barcode box when the item has none. History: the EAN row and one Item Revision,
+  both with "Made when a sticker was printed".
+- **`designBarcode`** of a line: NEEDED (a BARCODE element, or a QR that is only the barcode; the line cannot
+  print without one), WANTED (that QR with a fallback), NONE. `designHasBarcode` = NEEDED.
+- Where the switch is on, a Barcode box that is the EAN of another unit is not the default unit's barcode:
+  a piece never prints its box's number.

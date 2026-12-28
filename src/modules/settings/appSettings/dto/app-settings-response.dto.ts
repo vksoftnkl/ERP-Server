@@ -167,6 +167,13 @@ export class AppSettingsEffectiveSuccessDto {
   data!: AppSettingEffectiveItemDto[];
 }
 
+class AppSettingWarningDto {
+  @ApiProperty({ example: 'data[0].asvValue' }) field!: string;
+  @ApiProperty({ example: 'APP_SETTING_BARCODE_LENGTH_PRODUCT' }) code!: string;
+  @ApiProperty() message!: string;
+  @ApiProperty({ example: { length: '13' } }) params!: Record<string, string>;
+}
+
 // The saved batch, in the order it was sent — one payload per entry of `data`,
 // so the client can pair each answer with the box it came from.
 export class AppSettingValueSuccessSaveDto {
@@ -176,6 +183,13 @@ export class AppSettingValueSuccessSaveDto {
   message!: string;
   @ApiProperty({ type: AppSettingValuePayloadDto, isArray: true })
   data!: AppSettingValuePayloadDto[];
+  @ApiPropertyOptional({
+    type: AppSettingWarningDto,
+    isArray: true,
+    description:
+      'Only when there is one: saved all the same. APP_SETTING_BARCODE_LENGTH_PRODUCT (barcode length 8, 12 or 13).',
+  })
+  warnings?: AppSettingWarningDto[];
 }
 
 export class AppSettingValueSuccessDeleteDto {

@@ -25,6 +25,7 @@ import { HttpErrorResponseDto } from '../../../common/dto/http-error-response.dt
 import { API_VERSION } from '../../../common/constants/api-version';
 import { AppSettingsExceptionFilter } from './app-settings-exception.filter';
 import { AppSettingValueService } from './app-setting-value.service';
+import { barcodeLengthWarnings } from './app-settings.validation';
 import { ResolveAppSettingsQueryDto } from './dto/resolve-app-settings-query.dto';
 import { SaveBulkAppSettingValueDto } from './dto/save-bulk-app-setting-value.dto';
 import {
@@ -37,6 +38,7 @@ import {
   AppSettingEffectiveItem,
   AppSettingValueDeleteResult,
   AppSettingValuePayload,
+  AppSettingsErrorDetail,
   AppSettingsSuccessResponse,
 } from './types/app-settings-api.types';
 
@@ -65,7 +67,11 @@ export class AppSettingValueController {
       'asdMaxScope, so a bad value is a 400 naming the field rather than a raw constraint ' +
       'violation. asvValue = null is legal and means "explicitly nothing" — it BLANKS the ' +
       'setting for this layer instead of inheriting the one above. To go back to inheriting, ' +
-      'delete the override.',
+      'delete the override.\n\n' +
+      'The three barcode-at-print keys (inventory.label_auto_barcode, _length, _digits) need Edit on App ' +
+      'Settings (403 APP_SETTING_RIGHT_EDIT). First digits: BRANCH scope only, 1 to 3 digits, not used by ' +
+      'another branch, not a weight label (APP_SETTING_BARCODE_DIGITS_INVALID / _TAKEN / _WEIGHT). Saving ' +
+      'them ties them to this database server.',
   })
   @ApiCreatedResponse({ type: AppSettingValueSuccessSaveDto })
   @ApiBadRequestResponse({ type: AppSettingsErrorResponseDto })
@@ -73,12 +79,16 @@ export class AppSettingValueController {
   @ApiNotFoundResponse({ type: AppSettingsErrorResponseDto })
   async save(
     @Body() saveDto: SaveBulkAppSettingValueDto,
-  ): Promise<AppSettingsSuccessResponse<AppSettingValuePayload[]>> {
+  ): Promise<
+    AppSettingsSuccessResponse<AppSettingValuePayload[]> & { warnings?: AppSettingsErrorDetail[] }
+  > {
     const data = await this.appSettingValueService.save(saveDto.data);
+    const warnings = barcodeLengthWarnings(data);
     return {
       success: true,
       message: 'Overrides saved successfully',
       data,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   }
 

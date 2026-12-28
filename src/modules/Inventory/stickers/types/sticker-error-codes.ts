@@ -93,6 +93,28 @@ export const STICKER_ERROR = {
   DOC_ASK: 'STICKER_DOC_ASK',
   /** Qt's sentence in the cancel reason box (variant rule=GRN_BILL; B2 rule=MAKE). */
   DOC_PRINTED: 'STICKER_DOC_PRINTED',
+
+  // ── Barcode at print (GET /stickers/barcodes/state, POST /stickers/barcodes/make) ──
+  /** Edit on Item (menu 29) is not ticked: a made barcode changes the item (403). */
+  ITEM_RIGHT_EDIT: 'STICKER_ITEM_RIGHT_EDIT',
+  /** The switch is off at this branch (422). */
+  BARCODE_OFF: 'STICKER_BARCODE_OFF',
+  /** No first digits at this branch (422). */
+  BARCODE_NO_DIGITS: 'STICKER_BARCODE_NO_DIGITS',
+  /** The first digits were saved on another server (422); params {digits}. */
+  BARCODE_OTHER_SERVER: 'STICKER_BARCODE_OTHER_SERVER',
+  /** A syncing shop's new first digits have not been to the main server yet (422); params {digits}. */
+  BARCODE_WAIT_SYNC: 'STICKER_BARCODE_WAIT_SYNC',
+  /** An older branch or server holds overlapping first digits (409); params {branch, digits}. */
+  BARCODE_DIGITS_CLASH: 'STICKER_BARCODE_DIGITS_CLASH',
+  /** Every number is used (409); params {total, digits}. */
+  BARCODE_NONE_LEFT: 'STICKER_BARCODE_NONE_LEFT',
+  /** Fewer numbers left than this print needs (409); params {needed, left, digits}. */
+  BARCODE_TOO_FEW: 'STICKER_BARCODE_TOO_FEW',
+  /** The numbers were busy too long, nothing was made: try again (409). */
+  BARCODE_BUSY: 'STICKER_BARCODE_BUSY',
+  /** The line's unit was removed from the item (422); params {item}. */
+  BARCODE_UNIT_INVALID: 'STICKER_BARCODE_UNIT_INVALID',
 } as const;
 
 export type StickerErrorCode = (typeof STICKER_ERROR)[keyof typeof STICKER_ERROR];

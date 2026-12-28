@@ -161,6 +161,19 @@ Two rules the database does not enforce, so mind them by hand:
   retired key stays taken). Retire with `asd_is_active = false` and add a new
   key.
 
+## Barcode at print: three keys with rules of their own
+
+`inventory.label_auto_barcode`, `_length`, `_digits` (BarcodeSeriesService.settingsSave; the reset route too):
+
+- Edit on App Settings (menu 246) is asked when one of them is in the page: 403 `APP_SETTING_RIGHT_EDIT`.
+- First digits: BRANCH scope only (`APP_SETTING_BARCODE_DIGITS_INVALID`, rule SCOPE), 1 to 3 digits, no overlap
+  with another branch or server known to THIS database at the same length (409 `_TAKEN`), not a weight label (`_WEIGHT`).
+- The counters follow what the settings come to after the whole page: a range used before goes on after its
+  last number, a range never used is dropped. A page saved again unchanged ties nothing to this server.
+- A save or reset waits for a print of the branch, 12 s at most: 409 `APP_SETTING_BARCODE_BUSY`, nothing saved.
+- A length of 8, 12 or 13 is saved; the answer then has `warnings: [{field, code:
+  APP_SETTING_BARCODE_LENGTH_PRODUCT, message, params: {length}}]`.
+
 ## Reset
 
 ```

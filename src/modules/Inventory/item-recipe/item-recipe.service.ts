@@ -22,6 +22,7 @@ import { PRICE_ORIGIN } from '../item-price-log/types/price-change-log.types';
 import { resolveItemTaxRates } from '../utils/item-tax-rate.helper';
 import {
   ItemRecipeGateway,
+  type BulkGodownRecord,
   type RecipeItemRecord,
   type RecipeRowRecord,
   type RecipeUserRecord,
@@ -570,10 +571,26 @@ export class ItemRecipeService {
 
   /** The card's recipe and bulk rows (GET /items/get, and the save's answer). */
   async readCard(client: Client, itemId: string): Promise<CardRecipeRows> {
+    return (await this.readCards(client, [itemId]))[0];
+  }
+
+  /** The same of several items, in the order asked. */
+  async readCards(client: Client, itemIds: readonly string[]): Promise<CardRecipeRows[]> {
     const [rows, bulk] = await Promise.all([
-      this.gateway.recipeRows(client, [itemId]),
-      this.gateway.bulkGodowns(client, [itemId]),
+      this.gateway.recipeRows(client, itemIds),
+      this.gateway.bulkGodowns(client, itemIds),
     ]);
+    // The database answers ids in small letters; a caller may ask in capitals.
+    return itemIds.map((asked) => {
+      const itemId = asked.toLowerCase();
+      return this.toCardRows(
+        rows.filter((row) => row.itemId === itemId),
+        bulk.filter((row) => row.itemId === itemId),
+      );
+    });
+  }
+
+  private toCardRows(rows: RecipeRowRecord[], bulk: BulkGodownRecord[]): CardRecipeRows {
     return {
       recipe_inputs: rows.map((row) => ({
         iri_id: row.iriId,

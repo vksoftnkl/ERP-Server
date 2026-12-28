@@ -6,6 +6,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
@@ -522,4 +523,32 @@ export class StickerTestPrintDto extends StickerScopeDto {
   @ApiPropertyOptional({ example: 'Counter 8', description: 'Printed on the test label.' })
   @OptionalTrimmedString(60)
   counterName?: string;
+}
+
+// ─── /stickers/barcodes/* (barcode at print) ────────────────────────────────
+
+export class StickerBarcodeStateQueryDto extends StickerScopeDto {}
+
+export class StickerBarcodeLineDto {
+  @ApiProperty({ format: 'uuid' })
+  @RequiredUuid()
+  itemId!: string;
+
+  @ApiProperty({ format: 'uuid', description: 'iuc_id, as the sticker line’s unitId' })
+  @RequiredUuid()
+  unitId!: string;
+}
+
+export class StickerBarcodesMakeDto extends StickerScopeDto {
+  @ApiProperty({
+    type: [StickerBarcodeLineDto],
+    description: 'At most 500; the same item + unit twice counts once.',
+  })
+  @IsArray()
+  @ArrayMaxSize(MAX_BODY_LINES)
+  // A list inside the list passes ValidateNested.
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => StickerBarcodeLineDto)
+  lines!: StickerBarcodeLineDto[];
 }

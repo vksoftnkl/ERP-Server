@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { StickerRefusal } from '../sticker.errors';
-import type { BarcodeSource, DesignSource } from '../sticker.rules';
+import type { BarcodeSource, DesignBarcode, DesignSource } from '../sticker.rules';
 
 /** Plan §7.1 — one line of the Print list, as every lines route answers it. */
 export interface StickerLine {
@@ -29,7 +29,10 @@ export interface StickerLine {
   templateId: string | null;
   templateName: string | null;
   designSource: DesignSource;
+  /** designBarcode = NEEDED. */
   designHasBarcode: boolean;
+  /** Barcode at print: a line without a barcode gets one made for NEEDED and WANTED. */
+  designBarcode: DesignBarcode;
   labelWidthMm: number | null;
   labelHeightMm: number | null;
   labelsAcross: number | null;

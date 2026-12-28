@@ -8,6 +8,8 @@ import {
   bucketKeyFor,
   readBucketTrackFlags,
 } from '../../stocks/stock-voucher/stock-voucher-posting.helper';
+import { barcodeOfUnit } from '../barcode-series/barcode-series.rules';
+import { BarcodeSeriesService } from '../barcode-series/barcode-series.service';
 import { PrintTemplateAssignmentService } from '../../settings/print-template-assignment/print-template-assignment.service';
 import { StickerRefusal, refuseSticker } from './sticker.errors';
 import {
@@ -21,7 +23,7 @@ import {
   STICKER_MAX_LABELS_PER_LINE,
   STICKER_MENU_ID,
   asLabelPurpose,
-  bodyHasBarcode,
+  designBarcodeOf,
   cipherCode,
   istDateTimeText,
   isoDay,
@@ -54,7 +56,9 @@ import {
  *   - the lot (SM7): the lots with SALEABLE stock at this branch, newest
  *     first; one MRP → the newest, several MRPs → `lotRequired`;
  *   - the barcode (decision 36): a textile lot's batch → the unit's EAN
- *     (default first) → item_default_barcode (Def unit only) → none;
+ *     (default first) → item_default_barcode (Def unit only) → none; where the
+ *     branch makes barcodes at print, not a default barcode that is another
+ *     unit's EAN (barcodeOfUnit, shared with StickerBarcodesService);
  *   - MRP (S9): the lot's, else the price line's `ipm_max_price`;
  *   - Our price: resolveEffectivePrice for the unit and the lot's bucket at
  *     this company / branch today, column A-D by the price level;
@@ -188,6 +192,7 @@ export class StickerLinesService {
     private readonly prisma: PrismaService,
     private readonly requestContext: RequestContextService,
     private readonly assignments: PrintTemplateAssignmentService,
+    private readonly barcodeSeries?: BarcodeSeriesService,
   ) {}
 
   // ═══ Gates shared by every route ══════════════════════════════════════════
@@ -507,18 +512,29 @@ export class StickerLinesService {
     const itemIds = [...new Set(inputs.map(itemIdOf).filter((id): id is string => !!id))];
 
     // 2. Everything about those items, one read each.
-    const [items, units, eans, stocked, totals, levelNames, lastPrinted, letters, today] =
-      await Promise.all([
-        this.loadItems(companyId, itemIds),
-        this.loadUnits(itemIds),
-        this.loadEans(itemIds),
-        this.loadStockedLots(companyId, branchId, itemIds),
-        this.loadStockTotals(companyId, branchId, itemIds),
-        this.loadPriceLevelNames(),
-        this.loadLastPrinted(companyId, branchId, itemIds),
-        this.costLetters(companyId, branchId),
-        this.today(),
-      ]);
+    const [
+      items,
+      units,
+      eans,
+      stocked,
+      totals,
+      levelNames,
+      lastPrinted,
+      letters,
+      today,
+      autoBarcode,
+    ] = await Promise.all([
+      this.loadItems(companyId, itemIds),
+      this.loadUnits(itemIds),
+      this.loadEans(itemIds),
+      this.loadStockedLots(companyId, branchId, itemIds),
+      this.loadStockTotals(companyId, branchId, itemIds),
+      this.loadPriceLevelNames(),
+      this.loadLastPrinted(companyId, branchId, itemIds),
+      this.costLetters(companyId, branchId),
+      this.today(),
+      this.barcodeSeries?.settings(this.prisma, companyId, branchId),
+    ]);
 
     const namedLotIds = inputs
       .map((input) => input.lotId ?? (input.code ? hits.get(input.code.trim())?.lotId : null))
@@ -572,6 +588,7 @@ export class StickerLinesService {
         lastPrinted,
         letters,
         today,
+        ownUnitsOnly: autoBarcode?.enabled === true,
       }),
     );
   }
@@ -599,6 +616,7 @@ export class StickerLinesService {
       lastPrinted: Map<string, { printedOn: Date; labels: number }>;
       letters: string | null;
       today: string;
+      ownUnitsOnly: boolean;
     },
   ): BuiltStickerLine {
     const line: StickerLine = {
@@ -627,6 +645,7 @@ export class StickerLinesService {
       templateName: null,
       designSource: 'NONE',
       designHasBarcode: false,
+      designBarcode: 'NONE',
       labelWidthMm: null,
       labelHeightMm: null,
       labelsAcross: null,
@@ -775,18 +794,21 @@ export class StickerLinesService {
       lot?.batch_no && ctx.batchDetails.has(`${item.item_id}|${lot.batch_no}`)
         ? lot.batch_no
         : null;
-    const unitEan = (ctx.eans.get(unit.iuc_id) ?? [])[0] ?? null;
+    const unitBarcode = barcodeOfUnit({
+      unitId: unit.iuc_id,
+      isDefaultUnit: unit.is_default,
+      itemBarcode: item.default_barcode,
+      eans: ctx.eans,
+      itemUnitIds: units.map((row) => row.iuc_id),
+      ownUnitsOnly: ctx.ownUnitsOnly,
+    });
     let barcode: string | null = null;
     let source: BarcodeSource | null = null;
     if (textileLot) {
       barcode = textileLot;
       source = 'LOT';
-    } else if (unitEan) {
-      barcode = unitEan;
-      source = 'UNIT';
-    } else if (unit.is_default && item.default_barcode) {
-      barcode = item.default_barcode;
-      source = 'ITEM';
+    } else if (unitBarcode) {
+      ({ barcode, source } = unitBarcode);
     }
     line.barcode = barcode;
     line.barcodeSource = source;
@@ -905,7 +927,8 @@ export class StickerLinesService {
     const design = templateId ? ctx.designs.get(templateId) : undefined;
     if (design) {
       line.templateName = design.ptl_name;
-      line.designHasBarcode = bodyHasBarcode(design.ptv_body);
+      line.designBarcode = designBarcodeOf(design.ptv_body);
+      line.designHasBarcode = line.designBarcode === 'NEEDED';
       line.labelWidthMm = design.ptv_label_width_mm ? design.ptv_label_width_mm.toNumber() : null;
       line.labelHeightMm = design.ptv_label_height_mm
         ? design.ptv_label_height_mm.toNumber()
@@ -991,14 +1014,63 @@ export class StickerLinesService {
     return hits;
   }
 
+  /**
+   * Barcode at print: what a sticker of each item + unit prints now, by the
+   * builder's own rule. `client` = the make's transaction.
+   */
+  async unitBarcodes(
+    client: Prisma.TransactionClient,
+    companyId: string,
+    pairs: readonly { itemId: string; unitId: string }[],
+  ): Promise<
+    Array<{
+      itemId: string;
+      unitId: string;
+      itemName: string | null;
+      unitName: string | null;
+      isDefaultUnit: boolean;
+      /** Null itemName = no such item here; false = not a unit of it. */
+      unitFound: boolean;
+      barcode: string | null;
+    }>
+  > {
+    const itemIds = [...new Set(pairs.map((pair) => pair.itemId))];
+    const items = await this.loadItems(companyId, itemIds, client);
+    const units = await this.loadUnits(itemIds, client);
+    const eans = await this.loadEans(itemIds, client);
+    return pairs.map(({ itemId, unitId }) => {
+      const item = items.get(itemId);
+      const ofItem = units.get(itemId) ?? [];
+      const unit = ofItem.find((row) => row.iuc_id === unitId);
+      const found = barcodeOfUnit({
+        unitId,
+        isDefaultUnit: unit?.is_default ?? false,
+        itemBarcode: item?.default_barcode ?? null,
+        eans,
+        itemUnitIds: ofItem.map((row) => row.iuc_id),
+        ownUnitsOnly: true,
+      });
+      return {
+        itemId,
+        unitId,
+        itemName: item?.item_name_en ?? null,
+        unitName: unit?.unit_name ?? null,
+        isDefaultUnit: unit?.is_default ?? false,
+        unitFound: !!unit,
+        barcode: found?.barcode ?? null,
+      };
+    });
+  }
+
   private async loadItems(
     companyId: string,
     itemIds: readonly string[],
+    client: Prisma.TransactionClient = this.prisma,
   ): Promise<Map<string, ItemRow>> {
     if (itemIds.length === 0) {
       return new Map();
     }
-    const rows = await this.prisma.$queryRaw<ItemRow[]>`
+    const rows = await client.$queryRaw<ItemRow[]>`
       SELECT i.item_id, i.item_name_en, NULLIF(btrim(i.item_name_ta), '') AS item_name_ta,
              NULLIF(btrim(i.item_code), '') AS item_code,
              NULLIF(btrim(i.item_default_barcode), '') AS default_barcode,
@@ -1013,12 +1085,15 @@ export class StickerLinesService {
     return new Map(rows.map((row) => [row.item_id, row]));
   }
 
-  private async loadUnits(itemIds: readonly string[]): Promise<Map<string, UnitRow[]>> {
+  private async loadUnits(
+    itemIds: readonly string[],
+    client: Prisma.TransactionClient = this.prisma,
+  ): Promise<Map<string, UnitRow[]>> {
     const byItem = new Map<string, UnitRow[]>();
     if (itemIds.length === 0) {
       return byItem;
     }
-    const rows = await this.prisma.$queryRaw<
+    const rows = await client.$queryRaw<
       Array<Omit<UnitRow, 'factor' | 'decimals'> & { factor: unknown; decimals: number | null }>
     >`
       SELECT c.iuc_id, c.iuc_item_id, c.iuc_is_default_unit AS is_default, c.iuc_is_base_unit AS is_base,
@@ -1041,12 +1116,15 @@ export class StickerLinesService {
   }
 
   /** The EANs of each unit (by iuc_id), default first. */
-  private async loadEans(itemIds: readonly string[]): Promise<Map<string, string[]>> {
+  private async loadEans(
+    itemIds: readonly string[],
+    client: Prisma.TransactionClient = this.prisma,
+  ): Promise<Map<string, string[]>> {
     const byUnit = new Map<string, string[]>();
     if (itemIds.length === 0) {
       return byUnit;
     }
-    const rows = await this.prisma.$queryRaw<Array<{ unit_id: string; code: string }>>`
+    const rows = await client.$queryRaw<Array<{ unit_id: string; code: string }>>`
       SELECT e.ean_uc_unit_id AS unit_id, btrim(e.ean_code) AS code
         FROM inventory.item_ean_codes e
        WHERE e.ean_item_id = ANY(${[...itemIds]}::uuid[])

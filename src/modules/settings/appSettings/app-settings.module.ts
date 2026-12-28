@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuditLogModule } from '../../audit-log/audit-log.module';
+import { BarcodeSeriesModule } from '../../Inventory/barcode-series/barcode-series.module';
 import { AppSettingValueController } from './app-setting-value.controller';
 import { AppSettingValueService } from './app-setting-value.service';
 import { AppSettingsExceptionFilter } from './app-settings-exception.filter';
@@ -16,7 +17,7 @@ import { AppSettingsExceptionFilter } from './app-settings-exception.filter';
  */
 @Module({
   controllers: [AppSettingValueController],
-  imports: [AuditLogModule],
+  imports: [AuditLogModule, BarcodeSeriesModule],
   providers: [AppSettingValueService, AppSettingsExceptionFilter],
   // Exported for the server-side rules that have to ask what a setting comes to
   // before they act (may this bill exceed the order? is this discount allowed?)

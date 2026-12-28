@@ -1,0 +1,45 @@
+/// inventory.item_barcode_series — the counter of the barcodes made when a
+/// sticker is printed (menus 32 / 246; auto-barcode/plan.md section 3.2,
+/// migration 20261228100000_item_barcode_series).
+///
+/// One row per branch + database server + first digits + length. Kind MASTER
+/// (syncs both ways), but only the server named in ibsServerKey writes a row.
+/// Next number = ibsFirstDigits + (ibsLastNo + 1) filled with zeros to ibsLength.
+///
+/// CHECK constraints (DB-only):
+///   ck_ibs_first_digits  1 to 3 digits, the first not 0
+///   ck_ibs_length        5 to 13
+///   ck_ibs_last_no       >= 0
+/// Partial indexes (DB-only): ux_ibs_range UNIQUE (ibsServerKey, ibsBranchId,
+/// ibsFirstDigits, ibsLength) WHERE NOT ibs_is_deleted;
+/// ix_sync_pending_item_barcode_series. Two branches with the same digits are
+/// refused by the server, not by an index (offline rule).
+model ItemBarcodeSeries {
+  ibsId           String    @id(map: "pk_item_barcode_series") @default(dbgenerated("uuidv7()")) @db.Uuid @map("ibs_id")
+  ibsCompanyId    String    @db.Uuid                               @map("ibs_company_id")
+  ibsBranchId     String    @db.Uuid                               @map("ibs_branch_id")
+  /// pg_control_system().system_identifier as TEXT (too big for a JS number).
+  ibsServerKey    String    @db.VarChar(40)                        @map("ibs_server_key")
+  ibsFirstDigits  String    @db.VarChar(3)                         @map("ibs_first_digits")
+  ibsLength       Int       @db.SmallInt                           @map("ibs_length")
+  /// Last running number used, without the first digits.
+  ibsLastNo       BigInt    @default(0)                            @map("ibs_last_no")
+  ibsIsActive     Boolean   @default(true)                         @map("ibs_is_active")
+  ibsIsDeleted    Boolean   @default(false)                        @map("ibs_is_deleted")
+  ibsCreatedOn    DateTime  @default(now()) @db.Timestamptz(6)     @map("ibs_created_on")
+  ibsCreatedBy    String    @db.Uuid                               @map("ibs_created_by")
+  ibsModifiedOn   DateTime? @db.Timestamptz(6)                     @map("ibs_modified_on")
+  ibsModifiedBy   String?   @db.Uuid                               @map("ibs_modified_by")
+  /// NULL = not sent to the main server yet. Written by the sync only.
+  ibsSyncDate     DateTime? @db.Timestamptz(6)                     @map("ibs_sync_date")
+
+  company         Company      @relation("ItemBarcodeSeriesCompany",    fields: [ibsCompanyId],  references: [compId], onUpdate: Cascade, onDelete: Restrict, map: "fk_ibs_company")
+  branch          BranchMaster @relation("ItemBarcodeSeriesBranch",     fields: [ibsBranchId],   references: [brId],   onUpdate: Cascade, onDelete: Restrict, map: "fk_ibs_branch")
+  createdByUser   UserMaster   @relation("ItemBarcodeSeriesCreatedBy",  fields: [ibsCreatedBy],  references: [usrId],  onUpdate: Cascade, onDelete: Restrict, map: "fk_ibs_created_by")
+  modifiedByUser  UserMaster?  @relation("ItemBarcodeSeriesModifiedBy", fields: [ibsModifiedBy], references: [usrId],  onUpdate: Cascade, onDelete: Restrict, map: "fk_ibs_modified_by")
+
+  @@index([ibsBranchId],  map: "ix_ibs_branch")
+  @@index([ibsCompanyId], map: "ix_ibs_company")
+  @@map("item_barcode_series")
+  @@schema("inventory")
+}

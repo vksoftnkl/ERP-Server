@@ -155,6 +155,7 @@ model Company {
   printerProfiles       PrinterProfile[]          @relation("PrinterProfileCompany")
   printLogs             PrintLog[]                @relation("PrintLogCompany")
   labelJobs             LabelJob[]                @relation("LabelJobCompany")
+  itemBarcodeSeries     ItemBarcodeSeries[]       @relation("ItemBarcodeSeriesCompany")
   // ── Stock Conversion (kit phase 1 B1, 20261130100000) ─────────────────
   stockConversions      StockConversion[]         @relation("StockConversionCompany")
 

@@ -219,11 +219,11 @@ export class ItemUnitConversionService {
     return this.toPayload(record);
   }
   async findByItemId(
-    itemId: string,
+    itemId: string | string[],
     client: InventoryWriteClient = this.prisma,
   ): Promise<ItemUnitConversionPayload[]> {
     const records = await client.itemUnitConversion.findMany({
-      where: { iucItemId: itemId, iucIsDeleted: false },
+      where: { iucItemId: Array.isArray(itemId) ? { in: itemId } : itemId, iucIsDeleted: false },
       orderBy: [{ iucUnitSlno: 'asc' }, { iucId: 'asc' }],
     });
     return records.map((record) => this.toPayload(record));

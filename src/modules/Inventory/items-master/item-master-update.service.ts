@@ -161,7 +161,14 @@ export class ItemMasterUpdateService {
       rePicked,
     );
     const prices = await this.syncPrices(itemId, dto.prices, conversions, tx);
-    const ean_codes = await this.syncEanCodes(itemId, dto.ean_codes, conversions, tx);
+    const ean_codes = await this.syncEanCodes(
+      itemId,
+      dto.ean_codes,
+      conversions,
+      tx,
+      dto.ean_ids_loaded,
+      dto.item_default_barcode,
+    );
     const reorders = await this.syncReorders(itemId, dto.reorders, conversions, tx);
     if (dto.unit_conversions !== undefined) {
       await this.retireRowsOfRemovedUnits(itemId, tx);
@@ -524,12 +531,18 @@ export class ItemMasterUpdateService {
    * Sync item_ean_codes rows; natural key: ean_code. The payload's ean_unit_id
    * names a unit, the stored column holds an iuc_id, so each row is resolved
    * before it is matched, compared and saved.
+   *
+   * `loadedIds` = the rows the card showed: a row made since (barcode at print)
+   * is not in the payload because nobody saw it, so it is never deleted. A
+   * default in the payload wins; the unseen row then stays as an extra barcode.
    */
   private async syncEanCodes(
     itemId: string,
     children: CompositeItemEanCodeDto[] | undefined,
     conversions: UnitConversionIndex,
     tx: Prisma.TransactionClient,
+    loadedIds?: string[] | null,
+    barcodeBox?: string | null,
   ): Promise<ItemEanCodePayload[]> {
     if (children === undefined) {
       return [];
@@ -567,7 +580,31 @@ export class ItemMasterUpdateService {
 
     // Soft-delete first: ean_code is globally unique and only one default
     // barcode is allowed per scope, so removed rows must release both first.
-    const staleIds = existing.filter((row) => !claimedIds.has(row.ean_id)).map((row) => row.ean_id);
+    const loaded = loadedIds ? new Set(loadedIds.map((id) => id.toLowerCase())) : null;
+    const unclaimed = existing.filter((row) => !claimedIds.has(row.ean_id));
+    const staleIds = unclaimed
+      .filter((row) => !loaded || loaded.has(row.ean_id))
+      .map((row) => row.ean_id);
+    if (loaded) {
+      // A default typed on the card, as a row or in the Barcode box alone, takes it from a made one.
+      const box = barcodeBox?.trim();
+      const takes = (row: ItemEanCodePayload) =>
+        children.some((child) => child.ean_is_default) || (!!box && box !== row.ean_code);
+      for (const row of unclaimed.filter(
+        (r) => !loaded.has(r.ean_id) && r.ean_is_default && takes(r),
+      )) {
+        toSave.unshift({
+          ean_id: row.ean_id,
+          ean_item_id: itemId,
+          ean_unit_id: row.ean_unit_id,
+          ean_code: row.ean_code,
+          ean_sl_no: Math.max(row.ean_sl_no, children.length + 1),
+          ean_is_default: false,
+          ean_is_active: row.ean_is_active,
+          ean_remarks: row.ean_remarks,
+        });
+      }
+    }
     if (staleIds.length > 0) {
       await this.itemsEanCodeMasterService.toggleDelete(staleIds, tx);
     }

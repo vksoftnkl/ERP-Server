@@ -247,20 +247,52 @@ export function savingOf(
   return saving.greaterThan(0) ? saving : null;
 }
 
+/** What a design wants of a line's barcode. */
+export type DesignBarcode = 'NEEDED' | 'WANTED' | 'NONE';
+
+/** A QR whose whole value is the line's barcode, with or without `|default(…)`. */
+const QR_OF_BARCODE = /^\s*\{\{\s*(?:row|label)\.barcode\s*(\|\s*default\s*\(.*\)\s*)?\}\}\s*$/s;
+
 /**
- * Does a stored design body print a barcode? (any BARCODE element in any band)
- * A body that does not parse prints nothing, so it does not.
+ * Does a stored design body print the line's barcode?
+ *
+ * NEEDED: any BARCODE element, or a QR that holds the barcode and nothing
+ * else (a line without one cannot print). WANTED: such a QR with a fallback
+ * (`{{ row.barcode|default(row.item_code) }}`): it prints either way, but a
+ * barcode is made for it when the branch makes them. NONE: neither; also a
+ * body that does not parse, which prints nothing.
  */
-export function bodyHasBarcode(body: string | null | undefined): boolean {
+export function designBarcodeOf(body: string | null | undefined): DesignBarcode {
   if (!body) {
-    return false;
+    return 'NONE';
   }
+  let found: DesignBarcode = 'NONE';
   try {
-    const parsed = JSON.parse(body) as { bands?: Array<{ elements?: Array<{ kind?: unknown }> }> };
-    return (parsed.bands ?? []).some((band) =>
-      (band?.elements ?? []).some((element) => element?.kind === 'BARCODE'),
-    );
+    const parsed = JSON.parse(body) as {
+      bands?: Array<{ elements?: Array<{ kind?: unknown; value?: unknown }> }>;
+    };
+    for (const element of (parsed.bands ?? []).flatMap((band) => band?.elements ?? [])) {
+      if (element?.kind === 'BARCODE') {
+        return 'NEEDED';
+      }
+      const qr =
+        element?.kind === 'QRCODE' && typeof element.value === 'string'
+          ? QR_OF_BARCODE.exec(element.value)
+          : null;
+      if (qr && !qr[1]) {
+        return 'NEEDED';
+      }
+      if (qr) {
+        found = 'WANTED';
+      }
+    }
   } catch {
-    return false;
+    return 'NONE';
   }
+  return found;
+}
+
+/** A line of this design must have a barcode to print. */
+export function bodyHasBarcode(body: string | null | undefined): boolean {
+  return designBarcodeOf(body) === 'NEEDED';
 }

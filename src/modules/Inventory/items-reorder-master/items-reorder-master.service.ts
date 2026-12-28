@@ -150,11 +150,11 @@ export class ItemsReorderMasterService {
     return this.toPayload(record);
   }
   async findByItemId(
-    itemId: string,
+    itemId: string | string[],
     client: InventoryWriteClient = this.prisma,
   ): Promise<ItemReorderPayload[]> {
     const records = await client.itemReorder.findMany({
-      where: { irItemId: itemId, irIsDeleted: false },
+      where: { irItemId: Array.isArray(itemId) ? { in: itemId } : itemId, irIsDeleted: false },
       orderBy: [{ irSlNo: 'asc' }, { irId: 'asc' }],
     });
     return records.map((record) => this.toPayload(record));

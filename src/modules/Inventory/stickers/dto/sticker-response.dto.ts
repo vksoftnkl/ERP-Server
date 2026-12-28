@@ -41,7 +41,14 @@ export class StickerLineDto {
   @ApiPropertyOptional({ format: 'uuid', nullable: true }) templateId!: string | null;
   @ApiPropertyOptional({ nullable: true }) templateName!: string | null;
   @ApiProperty({ enum: ['JOB', 'ITEM', 'PURPOSE', 'NONE'] }) designSource!: string;
-  @ApiProperty() designHasBarcode!: boolean;
+  @ApiProperty({ description: 'designBarcode = NEEDED' }) designHasBarcode!: boolean;
+  @ApiProperty({
+    enum: ['NEEDED', 'WANTED', 'NONE'],
+    description:
+      'NEEDED: a BARCODE element, or a QR that is only the barcode; without a barcode the line cannot print. ' +
+      'WANTED: a QR of the barcode with a fallback. Barcode at print makes one for both.',
+  })
+  designBarcode!: string;
   @ApiPropertyOptional({ nullable: true, example: 50 }) labelWidthMm!: number | null;
   @ApiPropertyOptional({ nullable: true, example: 25 }) labelHeightMm!: number | null;
   @ApiPropertyOptional({ nullable: true, example: 2 }) labelsAcross!: number | null;
@@ -338,4 +345,62 @@ export class StickerDocStateDataDto {
   @ApiProperty({ type: [StickerCarriedFromDto] }) carriedFrom!: StickerCarriedFromDto[];
   @ApiProperty({ enum: ['ASK', 'ALWAYS', 'NEVER'], description: 'this counter’s "Stickers after post"' })
   afterPost!: string;
+}
+
+export class StickerBarcodeUsedByDto {
+  @ApiProperty({ description: '"Another company" for a branch this login may not see' })
+  branchName!: string;
+  @ApiPropertyOptional({ nullable: true }) companyName!: string | null;
+  @ApiProperty({ example: '11' }) firstDigits!: string;
+  @ApiProperty({ example: 6 }) length!: number;
+}
+
+export class StickerBarcodeStateDto {
+  @ApiProperty({ description: 'the switch at this branch' }) enabled!: boolean;
+  @ApiProperty({ description: 'switch on, rights held and a number is there' }) canMake!: boolean;
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'why canMake is false: the code /stickers/barcodes/make would refuse with',
+  })
+  reasonCode!: string | null;
+  @ApiProperty({ type: 'object', additionalProperties: true, description: 'the wording’s values' })
+  reasonParams!: Record<string, string | number>;
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'what is wrong with the first digits / numbers alone, whatever the switch and the rights (App Settings)',
+  })
+  seriesCode!: string | null;
+  @ApiProperty({ type: 'object', additionalProperties: true })
+  seriesParams!: Record<string, string | number>;
+  @ApiProperty({ example: 6 }) length!: number;
+  @ApiPropertyOptional({ nullable: true, example: '11' }) firstDigits!: string | null;
+  @ApiPropertyOptional({ nullable: true, example: '110483' }) nextNumber!: string | null;
+  @ApiProperty() used!: number;
+  @ApiProperty() left!: number;
+  @ApiProperty() total!: number;
+  @ApiProperty({ description: 'fewer than 500 left' }) lowLeft!: boolean;
+  @ApiProperty({
+    description:
+      'this database is a shop’s own server that syncs: overlapping first digits of other shops cannot be seen here',
+  })
+  syncingShop!: boolean;
+  @ApiProperty({ type: [StickerBarcodeUsedByDto] }) usedByOthers!: StickerBarcodeUsedByDto[];
+}
+
+export class StickerBarcodeMadeLineDto {
+  @ApiProperty({ format: 'uuid' }) itemId!: string;
+  @ApiProperty() itemName!: string;
+  @ApiProperty({ format: 'uuid' }) unitId!: string;
+  @ApiPropertyOptional({ nullable: true }) unitName!: string | null;
+  @ApiProperty() barcode!: string;
+  @ApiProperty({ description: 'false = it had one already' }) made!: boolean;
+}
+
+export class StickerBarcodesMadeDto {
+  @ApiProperty({ type: [StickerBarcodeMadeLineDto] }) lines!: StickerBarcodeMadeLineDto[];
+  @ApiProperty() made!: number;
+  @ApiPropertyOptional({ nullable: true }) nextNumber!: string | null;
+  @ApiProperty() left!: number;
+  @ApiProperty() lowLeft!: boolean;
 }

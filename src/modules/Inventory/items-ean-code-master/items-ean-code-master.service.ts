@@ -40,6 +40,12 @@ import {
 const ITEM_EAN_CODE_TABLE_NAME = 'item ean codes';
 const ITEM_EAN_CODE_AUDIT_SCREEN_NAME = 'Item EAN Code Master';
 
+/** A barcode for createMany; the rest of the row is the table's default. */
+export type NewItemEanCode = Pick<
+  Prisma.ItemEanCodeCreateManyInput,
+  'eanItemId' | 'eanUcUnitId' | 'eanCode' | 'eanSlNo' | 'eanIsDefault'
+>;
+
 @Injectable()
 export class ItemsEanCodeMasterService {
   constructor(
@@ -155,11 +161,11 @@ export class ItemsEanCodeMasterService {
     return this.toPayload(record);
   }
   async findByItemId(
-    itemId: string,
+    itemId: string | string[],
     client: InventoryWriteClient = this.prisma,
   ): Promise<ItemEanCodePayload[]> {
     const records = await client.itemEanCode.findMany({
-      where: { eanItemId: itemId, eanIsDeleted: false },
+      where: { eanItemId: Array.isArray(itemId) ? { in: itemId } : itemId, eanIsDeleted: false },
       orderBy: [{ eanSlNo: 'asc' }, { eanId: 'asc' }],
     });
     return records.map((record) => this.toPayload(record));
@@ -238,6 +244,43 @@ export class ItemsEanCodeMasterService {
       return deleted;
     });
     return Array.isArray(eanId) ? results : results[0];
+  }
+
+  /**
+   * Barcode at print: one insert for the numbers of a whole Print list, each with the History row
+   * `save` writes. The caller holds the item locks and has checked item, unit, code and default.
+   */
+  async createMany(
+    tx: Prisma.TransactionClient,
+    rows: readonly NewItemEanCode[],
+    note: string,
+  ): Promise<ItemEanCodePayload[]> {
+    const now = new Date();
+    const actor = resolveActor(null, this.requestContextService.getUserId());
+    const created = await tx.itemEanCode.createManyAndReturn({
+      data: rows.map((row) => ({
+        ...row,
+        eanIsActive: true,
+        eanCreatedOn: now,
+        eanCreatedBy: actor,
+        eanModifiedOn: now,
+        eanModifiedBy: actor,
+      })),
+    });
+    await this.auditLogService.logNewEntities(
+      created.map((record) => ({
+        tableName: ITEM_EAN_CODE_TABLE_NAME,
+        screenName: ITEM_EAN_CODE_AUDIT_SCREEN_NAME,
+        screenType: 'master' as const,
+        pk: record.eanId,
+        displayName: record.eanCode,
+        modifiedRecord: this.toAuditRecord(record),
+        userId: actor,
+        notes: note,
+      })),
+      tx,
+    );
+    return created.map((record) => this.toPayload(record));
   }
 
   private async saveItemEanCode(

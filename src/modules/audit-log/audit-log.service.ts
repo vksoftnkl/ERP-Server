@@ -755,6 +755,11 @@ export class AuditLogService {
   }
   async createAuditLog(input: CreateAuditLogInput, tx?: Prisma.TransactionClient): Promise<void> {
     const client = tx ?? this.prisma;
+    await client.auditLog.create({
+      data: this.auditLogData(input),
+    });
+  }
+  private auditLogData(input: CreateAuditLogInput) {
     const action = this.normalizeAction(input.action);
     const prismaAction = action as unknown as Prisma.AuditLogUncheckedCreateInput['logAction'];
     const normalizedTableName = input.tableName.trim();
@@ -763,7 +768,7 @@ export class AuditLogService {
     }
     const resolvedUserId = this.resolveAuditUserId(input.userId);
     const resolvedIpAddress = this.resolveAuditIpAddress();
-    const data: Prisma.AuditLogUncheckedCreateInput = {
+    return {
       logAction: prismaAction,
       logScreenId: input.screenId,
       logTableName: normalizedTableName,
@@ -777,9 +782,36 @@ export class AuditLogService {
       logBranchId: this.normalizeUuid(input.branchId),
       logIp: resolvedIpAddress,
       logNotes: this.normalizeOptionalText(input.notes),
-    };
-    await client.auditLog.create({
-      data,
+    } satisfies Prisma.AuditLogUncheckedCreateInput;
+  }
+  /** logEntityChange for many NEW records of one table and screen: the same rows, in one insert. */
+  async logNewEntities(
+    inputs: ReadonlyArray<
+      Omit<LogEntityChangeInput, 'action' | 'originalRecord'> & { modifiedRecord: object }
+    >,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    if (!inputs.length) {
+      return;
+    }
+    const client = tx ?? this.prisma;
+    const screen = await this.resolveAuditScreen({ ...inputs[0], action: 'insert' }, client);
+    await client.auditLog.createMany({
+      data: inputs.map((input) =>
+        this.auditLogData({
+          ...input,
+          action: 'insert',
+          screenId: screen.screenId,
+          // An insert keeps its record on the original side, as logEntityChange does.
+          originalRecord: this.projectAuditRecord(
+            this.toNullableJson(input.modifiedRecord),
+            screen.auditFields,
+            screen.presentFieldsOnly,
+          ),
+          modifiedRecord: undefined,
+          changedFields: undefined,
+        }),
+      ),
     });
   }
   async logEntityChange(input: LogEntityChangeInput, tx?: Prisma.TransactionClient): Promise<void> {
@@ -903,6 +935,76 @@ export class AuditLogService {
     tx?: Prisma.TransactionClient,
   ): Promise<{ revNo: number }> {
     const client = tx ?? this.prisma;
+    const revision = this.documentRevision(input);
+    const { docId } = revision;
+    const screen = await this.resolveAuditScreen(
+      {
+        action: 'update',
+        tableName: revision.tableName,
+        screenName: input.screenName,
+        screenType: 'transaction',
+      },
+      client,
+    );
+    const last = await client.auditLog.aggregate({
+      _max: { logRevNo: true },
+      where: { logScreenId: screen.screenId, logPk: docId, logRevNo: { not: null } },
+    });
+    const revNo = (last._max.logRevNo ?? 0) + 1;
+    await client.auditLog.create({
+      data: this.revisionData(revision, input, {
+        screenId: screen.screenId,
+        deviceName: await this.resolveDeviceName(client, input.deviceId),
+        revNo,
+      }),
+    });
+    return { revNo };
+  }
+  /**
+   * logDocumentRevision for many documents of ONE table, screen and device: the same rows, in one
+   * insert. The caller holds every document's lock.
+   */
+  async logDocumentRevisions(
+    inputs: readonly LogDocumentRevisionInput[],
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    if (!inputs.length) {
+      return;
+    }
+    const client = tx ?? this.prisma;
+    const revisions = inputs.map((input) => this.documentRevision(input));
+    const { screenId } = await this.resolveAuditScreen(
+      {
+        action: 'update',
+        tableName: revisions[0].tableName,
+        screenName: inputs[0].screenName,
+        screenType: 'transaction',
+      },
+      client,
+    );
+    const last = await client.auditLog.groupBy({
+      by: ['logPk'],
+      _max: { logRevNo: true },
+      where: {
+        logScreenId: screenId,
+        logPk: { in: revisions.map(({ docId }) => docId) },
+        logRevNo: { not: null },
+      },
+    });
+    const lastRevNo = new Map(last.map((row) => [row.logPk, row._max.logRevNo ?? 0]));
+    const deviceName = await this.resolveDeviceName(client, inputs[0].deviceId);
+    await client.auditLog.createMany({
+      data: revisions.map((revision, index) =>
+        this.revisionData(revision, inputs[index], {
+          screenId,
+          deviceName,
+          revNo: (lastRevNo.get(revision.docId) ?? 0) + 1,
+        }),
+      ),
+    });
+  }
+  /** What a revision row holds of the document itself; refuses one without its key or its "after". */
+  private documentRevision(input: LogDocumentRevisionInput) {
     const tableName = input.tableName.trim();
     const docId = this.normalizePk(input.docId);
     if (!tableName || docId === null) {
@@ -917,40 +1019,41 @@ export class AuditLogService {
       throwAuditLogInvalid('after is required for a document revision', 'after', AuditLogErrorCode.REVISION_AFTER_REQUIRED);
     }
     const before = this.toNullableJson(input.before);
-    const screen = await this.resolveAuditScreen(
-      { action: 'update', tableName, screenName: input.screenName, screenType: 'transaction' },
-      client,
-    );
     const changedFields =
       before === null
         ? null
         : this.computeChangedFields(this.documentHeaderOf(before), this.documentHeaderOf(after));
-    const last = await client.auditLog.aggregate({
-      _max: { logRevNo: true },
-      where: { logScreenId: screen.screenId, logPk: docId, logRevNo: { not: null } },
-    });
-    const revNo = (last._max.logRevNo ?? 0) + 1;
-    await client.auditLog.create({
-      data: {
-        logAction: before === null ? 'insert' : 'update',
-        logScreenId: screen.screenId,
-        logTableName: tableName,
-        logPk: docId,
-        logEntityId: this.normalizeUuid(docId),
-        logDisplayName: this.normalizeOptionalText(input.displayName),
-        logOriginalRecord: before === null ? Prisma.DbNull : (before as Prisma.InputJsonValue),
-        logModifiedRecord: after,
-        logChangedFields:
-          changedFields === null ? Prisma.DbNull : (changedFields as Prisma.InputJsonValue),
-        logUserId: this.resolveAuditUserId(input.userId),
-        logBranchId: this.normalizeUuid(input.branchId),
-        logDeviceName: await this.resolveDeviceName(client, input.deviceId),
-        logIp: this.resolveAuditIpAddress(),
-        logNotes: this.normalizeOptionalText(input.notes),
-        logRevNo: revNo,
-      },
-    });
-    return { revNo };
+    return { tableName, docId, before, after, changedFields };
+  }
+  private revisionData(
+    {
+      tableName,
+      docId,
+      before,
+      after,
+      changedFields,
+    }: ReturnType<AuditLogService['documentRevision']>,
+    input: LogDocumentRevisionInput,
+    row: { screenId: number; deviceName: string | null; revNo: number },
+  ) {
+    return {
+      logAction: before === null ? 'insert' : 'update',
+      logScreenId: row.screenId,
+      logTableName: tableName,
+      logPk: docId,
+      logEntityId: this.normalizeUuid(docId),
+      logDisplayName: this.normalizeOptionalText(input.displayName),
+      logOriginalRecord: before === null ? Prisma.DbNull : (before as Prisma.InputJsonValue),
+      logModifiedRecord: after as Prisma.InputJsonValue,
+      logChangedFields:
+        changedFields === null ? Prisma.DbNull : (changedFields as Prisma.InputJsonValue),
+      logUserId: this.resolveAuditUserId(input.userId),
+      logBranchId: this.normalizeUuid(input.branchId),
+      logDeviceName: row.deviceName,
+      logIp: this.resolveAuditIpAddress(),
+      logNotes: this.normalizeOptionalText(input.notes),
+      logRevNo: row.revNo,
+    } satisfies Prisma.AuditLogUncheckedCreateInput;
   }
   /** The header of a /get-shaped document: its `header` object, else its non-array fields. */
   private documentHeaderOf(document: Prisma.JsonValue): Prisma.JsonValue {

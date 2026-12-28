@@ -1232,11 +1232,11 @@ describe('ItemsMasterService composite endpoints', () => {
 
     const result = await service.getComposite(ITEM_ID);
 
-    expect(unitConversionService.findByItemId).toHaveBeenCalledWith(ITEM_ID);
-    expect(priceService.findByItemId).toHaveBeenCalledWith(ITEM_ID);
-    expect(priceService.findScheduledByItemId).toHaveBeenCalledWith(ITEM_ID);
-    expect(eanCodeService.findByItemId).toHaveBeenCalledWith(ITEM_ID);
-    expect(reorderService.findByItemId).toHaveBeenCalledWith(ITEM_ID);
+    expect(unitConversionService.findByItemId).toHaveBeenCalledWith(ITEM_ID, prisma);
+    expect(priceService.findByItemId).toHaveBeenCalledWith(ITEM_ID, prisma);
+    expect(priceService.findScheduledByItemId).toHaveBeenCalledWith(ITEM_ID, prisma);
+    expect(eanCodeService.findByItemId).toHaveBeenCalledWith(ITEM_ID, prisma);
+    expect(reorderService.findByItemId).toHaveBeenCalledWith(ITEM_ID, prisma);
 
     expect(result.item.item_id).toBe(ITEM_ID);
     expect(result.unit_conversions).toHaveLength(1);

@@ -67,6 +67,7 @@ function builtLine(over: Partial<StickerLine> = {}, refusal?: StickerRefusal): B
       templateName: 'SAMPLE item 50 × 25',
       designSource: 'JOB',
       designHasBarcode: true,
+      designBarcode: 'NEEDED',
       labelWidthMm: 50,
       labelHeightMm: 25,
       labelsAcross: 2,

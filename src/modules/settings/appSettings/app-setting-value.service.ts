@@ -47,6 +47,11 @@ import {
 } from './types/app-settings-api.types';
 import { AppSettingsErrorCode } from './types/app-settings-error-codes';
 import { placeholderIdOf } from '../../purchase/common/purchase-unknown-supplier';
+import { isAutoBarcodeKey } from '../../Inventory/barcode-series/barcode-series.rules';
+import {
+  BarcodeSeriesService,
+  BarcodeSettingsSave,
+} from '../../Inventory/barcode-series/barcode-series.service';
 
 /**
  * One row of `public.fn_app_settings_effective`, verbatim.
@@ -149,6 +154,7 @@ export class AppSettingValueService {
     private readonly prisma: PrismaService,
     private readonly auditLogService: AuditLogService,
     private readonly requestContextService: RequestContextService,
+    private readonly barcodeSeries?: BarcodeSeriesService,
   ) {}
 
   /**
@@ -165,11 +171,15 @@ export class AppSettingValueService {
    * as saving twice. Errors name the entry they came from (`data[2].asvValue`).
    */
   async save(saveDtos: SaveAppSettingValueDto[]): Promise<AppSettingValuePayload[]> {
+    const startedAt = Date.now();
     return this.prisma.$transaction(async (tx) => {
       const payloads: AppSettingValuePayload[] = [];
+      const barcodes = this.barcodeSeries?.settingsSave(tx, startedAt);
       for (const [index, saveDto] of saveDtos.entries()) {
-        payloads.push(await this.saveOne(tx, saveDto, index));
+        payloads.push(await this.saveOne(tx, saveDto, index, barcodes));
       }
+      // Barcode at print: first digits and length are judged as the whole page leaves them.
+      await barcodes?.finish();
       // Meat shop step 1: the shift order is judged once the WHOLE page is written, so a save
       // that moves both times is judged on the pair it leaves, not on a half-way state.
       const shiftTargets = new Map<string, { target: ShiftTarget; index: number }>();
@@ -197,11 +207,12 @@ export class AppSettingValueService {
     tx: SettingsWriteClient,
     saveDto: SaveAppSettingValueDto,
     index: number,
+    barcodes?: BarcodeSettingsSave,
   ): Promise<AppSettingValuePayload> {
     try {
       return saveDto.asvId
-        ? await this.updateValue(tx, saveDto, index)
-        : await this.upsertValue(tx, saveDto, index);
+        ? await this.updateValue(tx, saveDto, index, barcodes)
+        : await this.upsertValue(tx, saveDto, index, barcodes);
     } catch (error: unknown) {
       // The read-then-write inside upsertValue is not atomic on its own; two
       // screens saving the same box at once end here, on ux_asv_scope_target.
@@ -228,6 +239,7 @@ export class AppSettingValueService {
    * set and when.
    */
   async softDelete(asvId: string): Promise<AppSettingValueDeleteResult> {
+    const startedAt = Date.now();
     return this.prisma.$transaction(async (tx) => {
       const existing = await tx.appSettingValue.findFirst({
         where: { asvId, asvIsDeleted: false },
@@ -240,6 +252,8 @@ export class AppSettingValueService {
         await this.ensureUnknownSupplierFree(tx, existing.asvValue, await this.unknownSupplierAbove(tx, existing.asvCompanyId),
                                              existing.asvCompanyId, 'asvId');
       }
+      const barcodes = this.barcodeSeries?.settingsSave(tx, startedAt);
+      await this.beforeBarcodeEntry(barcodes, existing, undefined, 'asvId');
       const actor = this.requestContextService.getUserId() ?? DEFAULT_ACTOR;
       const deleted = await tx.appSettingValue.update({
         where: { asvId },
@@ -254,6 +268,7 @@ export class AppSettingValueService {
         actor,
         notes: `Override reset to the ${existing.asvScope} layer above`,
       });
+      await barcodes?.finish();
       // Meat shop step 1: a reset hands the time back to the layer above; the pair it leaves
       // must still be in order.
       if (isShiftStartKey(existing.asvSettingKey)) {
@@ -268,7 +283,7 @@ export class AppSettingValueService {
         );
       }
       return { asvId, asvSettingKey: existing.asvSettingKey, deleted: true };
-    });
+    }, APP_SETTING_VALUE_TRANSACTION_OPTIONS);
   }
 
   /**
@@ -302,6 +317,28 @@ export class AppSettingValueService {
         ${scope.deviceId ?? null}::uuid,
         ${scope.userId ?? null}::uuid)`;
     return rows.map((row) => this.toEffectiveItem(row));
+  }
+
+  /** Barcode at print: one of its three settings is about to be written (value undefined = reset). */
+  private async beforeBarcodeEntry(
+    barcodes: BarcodeSettingsSave | undefined,
+    row: Pick<AppSettingValue, 'asvSettingKey' | 'asvScope' | 'asvCompanyId' | 'asvBranchId'>,
+    value: string | null | undefined,
+    field: string,
+  ): Promise<void> {
+    if (!isAutoBarcodeKey(row.asvSettingKey)) {
+      return;
+    }
+    await barcodes?.entry(
+      {
+        key: row.asvSettingKey,
+        scope: row.asvScope,
+        companyId: row.asvCompanyId,
+        branchId: row.asvBranchId,
+      },
+      value,
+      field,
+    );
   }
 
   private toEffectiveItem(row: AppSettingEffectiveRow): AppSettingEffectiveItem {
@@ -353,6 +390,7 @@ export class AppSettingValueService {
     tx: SettingsWriteClient,
     saveDto: SaveAppSettingValueDto,
     index: number,
+    barcodes?: BarcodeSettingsSave,
   ): Promise<AppSettingValuePayload> {
     const asvSettingKey = this.requireField(saveDto.asvSettingKey, 'asvSettingKey', index);
     const asvScope = this.requireScope(saveDto.asvScope, index);
@@ -367,6 +405,12 @@ export class AppSettingValueService {
     await this.ensureBulkGodown(tx, def.asdKey, value, asvScope, target.asvBranchId, index);
     await this.ensureEmptyBagItem(tx, def.asdKey, value, target.asvCompanyId, index);
     await this.ensureUnknownSupplier(tx, def.asdKey, value, target.asvCompanyId, index);
+    await this.beforeBarcodeEntry(
+      barcodes,
+      { asvSettingKey, asvScope, ...target },
+      value,
+      this.fieldPath(index, 'asvValue'),
+    );
 
     const existing = await tx.appSettingValue.findFirst({
       where: { asvSettingKey, asvIsDeleted: false, ...target },
@@ -406,6 +450,7 @@ export class AppSettingValueService {
     tx: SettingsWriteClient,
     saveDto: SaveAppSettingValueDto,
     index: number,
+    barcodes?: BarcodeSettingsSave,
   ): Promise<AppSettingValuePayload> {
     const asvId = saveDto.asvId!;
     const actor = resolveActor(saveDto.asvModifiedBy, this.requestContextService.getUserId());
@@ -436,6 +481,7 @@ export class AppSettingValueService {
     );
     await this.ensureEmptyBagItem(tx, def.asdKey, value, existing.asvCompanyId, index);
     await this.ensureUnknownSupplier(tx, def.asdKey, value, existing.asvCompanyId, index, { from: existing.asvValue });
+    await this.beforeBarcodeEntry(barcodes, existing, value, this.fieldPath(index, 'asvValue'));
     return this.applyUpdate(tx, existing, saveDto, value, actor, 'Override updated');
   }
 

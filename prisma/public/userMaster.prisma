@@ -106,6 +106,8 @@ model UserMaster {
   printerProfilesModified    PrinterProfile[]          @relation("PrinterProfileModifiedBy")
   printLogs                  PrintLog[]                @relation("PrintLogPrintedBy")
   labelJobsPrinted           LabelJob[]                @relation("LabelJobPrintedBy")
+  itemBarcodeSeriesCreated   ItemBarcodeSeries[]       @relation("ItemBarcodeSeriesCreatedBy")
+  itemBarcodeSeriesModified  ItemBarcodeSeries[]       @relation("ItemBarcodeSeriesModifiedBy")
 
   // ── Indexes ────────────────────────────────────────────────────────────────
   //   CREATE UNIQUE INDEX uix_user_login_name

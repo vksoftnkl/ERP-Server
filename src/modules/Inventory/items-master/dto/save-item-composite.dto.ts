@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsArray, IsOptional, ValidateNested } from 'class-validator';
+import { IsArray, IsOptional, IsUUID, ValidateNested } from 'class-validator';
 import { ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { SaveItemDto } from './save-item.dto';
 import { SaveItemUnitConversionDto } from '../../item-unit-conversion/dto/save-item-unit-conversion.dto';
@@ -127,6 +127,20 @@ export class SaveItemCompositeDto extends SaveItemDto {
   @ValidateNested({ each: true })
   @Type(() => CompositeItemEanCodeDto)
   ean_codes?: CompositeItemEanCodeDto[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    description:
+      'Barcode at print: every ean_id the card was opened with. Then a barcode made since (a sticker was printed ' +
+      'meanwhile) is kept: only a row that is in this list and not in ean_codes is removed, and an empty ' +
+      'item_default_barcode, or a barcode the card already showed marked default, does not replace a default made since. ' +
+      'Omitted = every row not in ean_codes is removed.',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('all', { each: true })
+  ean_ids_loaded?: string[];
 
   @ApiPropertyOptional({ type: [CompositeItemReorderDto] })
   @IsOptional()

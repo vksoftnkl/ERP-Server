@@ -82,4 +82,17 @@ export enum AppSettingsErrorCode {
    * params.name (where the two clash).
    */
   SHIFT_ORDER = 'APP_SETTING_SHIFT_ORDER',
+  /**
+   * Barcode at print: inventory.label_auto_barcode_digits must be 1 to 3 digits, the first not 0.
+   * Variant rule=SCOPE: it was set for a company or for all; it belongs to one branch. A 422.
+   */
+  BARCODE_DIGITS_INVALID = 'APP_SETTING_BARCODE_DIGITS_INVALID',
+  /** Barcode at print: another branch (or server) holds overlapping first digits. A 409; params.branch, params.digits. */
+  BARCODE_DIGITS_TAKEN = 'APP_SETTING_BARCODE_DIGITS_TAKEN',
+  /** Barcode at print: the bill would read these numbers as weight labels. A 422; params.length, params.prefix. */
+  BARCODE_DIGITS_WEIGHT = 'APP_SETTING_BARCODE_DIGITS_WEIGHT',
+  /** Barcode at print: a print held the branch's numbers too long; nothing was saved, try again. A 409. */
+  BARCODE_BUSY = 'APP_SETTING_BARCODE_BUSY',
+  /** A warning in the save's answer, never a refusal: product barcodes have 8, 12 and 13 digits. params.length. */
+  BARCODE_LENGTH_PRODUCT = 'APP_SETTING_BARCODE_LENGTH_PRODUCT',
 }

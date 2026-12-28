@@ -218,12 +218,12 @@ export class ItemsPriceMasterService {
    * refused as duplicates or soft-deleted as unclaimed.
    */
   async findByItemId(
-    itemId: string,
+    itemId: string | string[],
     client: InventoryWriteClient = this.prisma,
   ): Promise<ItemPricePayload[]> {
     const today = await databaseToday(client);
     const records = await client.itemPriceMaster.findMany({
-      where: { ipmItemId: itemId, ipmIsDeleted: false, ...priceRowsInForce(today) },
+      where: { ipmItemId: Array.isArray(itemId) ? { in: itemId } : itemId, ipmIsDeleted: false, ...priceRowsInForce(today) },
       orderBy: [
         { ipmSlNo: 'asc' },
         { itemUnitConversion: { iucUnitSlno: 'asc' } },

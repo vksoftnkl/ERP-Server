@@ -33,6 +33,8 @@ import {
   warningTextsHeader,
 } from '../../settings/print-render/print-warning-header';
 import {
+  StickerBarcodeStateQueryDto,
+  StickerBarcodesMakeDto,
   StickerDocStateQueryDto,
   StickerFromDocQueryDto,
   StickerFromItemsQueryDto,
@@ -47,6 +49,8 @@ import {
   StickerTestPrintDto,
 } from './dto/sticker-request.dto';
 import {
+  StickerBarcodeStateDto,
+  StickerBarcodesMadeDto,
   StickerDocStateDataDto,
   StickerFromDocDataDto,
   StickerFromItemsDataDto,
@@ -56,6 +60,7 @@ import {
   StickerLotsDataDto,
   StickerResolveDataDto,
 } from './dto/sticker-response.dto';
+import { StickerBarcodesService } from './sticker-barcodes.service';
 import {
   StickerDocSourceService,
   StickerDocStateAnswer,
@@ -120,6 +125,8 @@ const JOB_PDF_NOTE =
   StickerJobInspectDto,
   StickerJobStatusDataDto,
   StickerJobGetDataDto,
+  StickerBarcodeStateDto,
+  StickerBarcodesMadeDto,
 )
 @Controller('stickers')
 @UseFilters(StickerExceptionFilter)
@@ -128,7 +135,56 @@ export class StickersController {
     private readonly lines: StickerLinesService,
     private readonly jobs: StickerJobsService,
     private readonly docs: StickerDocSourceService,
+    private readonly barcodes: StickerBarcodesService,
   ) {}
+
+  @Get('barcodes/state')
+  @Version(API_VERSION)
+  @CacheTTL(0)
+  @ApiOperation({
+    summary: 'Barcode at print: is it on here, can this user use it, how many numbers are left',
+    description:
+      'View on Sticker Printing (32) or on App Settings (246). canMake = false always comes with reasonCode.',
+  })
+  @ApiOkResponse(ok('state', StickerBarcodeStateDto))
+  @ApiUnprocessableEntityResponse({
+    type: HttpErrorResponseDto,
+    description: 'STICKER_BRANCH_NOT_IN_COMPANY',
+  })
+  async barcodeState(@Query() q: StickerBarcodeStateQueryDto): Promise<Ok<StickerBarcodeStateDto>> {
+    return { success: true, message: 'Barcode state', data: await this.barcodes.state(q) };
+  }
+
+  @Post('barcodes/make')
+  @Version(API_VERSION)
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Barcode at print: give every line without a barcode one, and save it in the item',
+    description:
+      'Print on Sticker Printing (32) and Edit on Item (29). All lines or none, in one transaction. A line that ' +
+      'has a barcode answers it with made: false, so asking again makes nothing.',
+  })
+  @ApiOkResponse(ok('lines, made, nextNumber, left, lowLeft', StickerBarcodesMadeDto))
+  @ApiForbiddenResponse({
+    type: HttpErrorResponseDto,
+    description: 'STICKER_RIGHT_PRINT, STICKER_ITEM_RIGHT_EDIT',
+  })
+  @ApiNotFoundResponse({ type: HttpErrorResponseDto, description: 'STICKER_ITEM_NOT_FOUND' })
+  @ApiConflictResponse({
+    type: HttpErrorResponseDto,
+    description: 'STICKER_BARCODE_DIGITS_CLASH, STICKER_BARCODE_NONE_LEFT, STICKER_BARCODE_TOO_FEW, STICKER_BARCODE_BUSY',
+  })
+  @ApiUnprocessableEntityResponse({
+    type: HttpErrorResponseDto,
+    description:
+      'STICKER_BRANCH_NOT_IN_COMPANY, STICKER_NOTHING_TO_PRINT, STICKER_TOO_MANY_ITEMS, STICKER_BARCODE_OFF, ' +
+      'STICKER_BARCODE_NO_DIGITS, STICKER_BARCODE_OTHER_SERVER, STICKER_BARCODE_WAIT_SYNC, ' +
+      'STICKER_BARCODE_UNIT_INVALID',
+  })
+  async makeBarcodes(@Body() body: StickerBarcodesMakeDto): Promise<Ok<StickerBarcodesMadeDto>> {
+    const data = await this.barcodes.make(body);
+    return { success: true, message: `${data.made} barcode(s) made`, data };
+  }
 
   @Get('lines/from-items')
   @Version(API_VERSION)

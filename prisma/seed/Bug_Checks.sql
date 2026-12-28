@@ -1,4 +1,4 @@
--- Seed: audit.bug_check -- the bug capture rules (Rules v1, 32 rules: T3 added 2026-12-16, M16 2026-12-23, T4 and T5 2026-12-25, T6 and T7 2026-12-26).
+-- Seed: audit.bug_check -- the bug capture rules (Rules v1, 33 rules: T3 added 2026-12-16, M16 2026-12-23, T4 and T5 2026-12-25, T6 and T7 2026-12-26, M17 2026-12-27).
 --
 -- Plan of record: Shared/Prathap/admin/bug-capture/plan-bug-capture-2026-12-03.md (P1, Rules v1
 -- with D4 / D5 handed over by the date rule P2-1 on 04-12). The table is migration
@@ -1834,6 +1834,45 @@ SELECT x.company_id AS company_id,
   CROSS JOIN p
   JOIN purchase.suppliers s ON s.sup_id = x.supplier_id
  WHERE NOT (p.skip_test AND COALESCE(s.sup_name, '') ~* '^\s*(zt|e2e|zz)')$rule$)
+    -- M17 (barcode at print, 20261228100000_item_barcode_series): two servers cannot stop each other's digits at sync, so this is the net under it.
+    ,('M17', 'Barcodes made at print: two branches use the same first digits, or the last number is past the end', 'MASTER', 'BUG', 'BRANCH', 370,
+$rule$WITH p AS (SELECT $1::timestamptz AS since, $2::boolean AS skip_test),
+s AS (
+  SELECT i.ibs_id, i.ibs_company_id, i.ibs_branch_id, i.ibs_server_key, i.ibs_first_digits, i.ibs_length, i.ibs_last_no,
+         i.ibs_created_on, i.ibs_created_by, b.br_name, c.comp_name,
+         power(10::numeric, i.ibs_length - length(i.ibs_first_digits))::bigint - 1 AS total
+    FROM inventory.item_barcode_series i
+    JOIN public.branch_master b ON b.br_id = i.ibs_branch_id
+    JOIN public.companys c ON c.comp_id = i.ibs_company_id
+    CROSS JOIN p
+   WHERE i.ibs_is_deleted = false
+     AND NOT (p.skip_test AND (COALESCE(b.br_name, '') ~* '^\s*(zt|e2e|zz)' OR COALESCE(c.comp_name, '') ~* '^\s*(zt|e2e|zz)'))
+),
+bad AS (
+  SELECT y.*, 'First digits ' || y.ibs_first_digits || ' (' || y.ibs_length || ' digits long) clash with ' || o.ibs_first_digits || ' of '
+              || CASE WHEN o.ibs_branch_id = y.ibs_branch_id THEN 'the same branch on another server'
+                      ELSE 'branch "' || o.br_name || '"' END || '.' AS what
+    FROM s y
+    JOIN s o ON o.ibs_length = y.ibs_length
+            AND (o.ibs_branch_id <> y.ibs_branch_id OR o.ibs_server_key <> y.ibs_server_key)
+            AND (starts_with(o.ibs_first_digits, y.ibs_first_digits) OR starts_with(y.ibs_first_digits, o.ibs_first_digits))
+            AND (o.ibs_created_on, o.ibs_id) < (y.ibs_created_on, y.ibs_id)
+  UNION ALL
+  SELECT y.*, 'The last number of ' || y.ibs_first_digits || ' is ' || y.ibs_last_no || ', but it has only ' || y.total || ' numbers.'
+    FROM s y
+   WHERE y.ibs_last_no > y.total
+)
+SELECT x.ibs_company_id AS company_id,
+       x.ibs_branch_id AS branch_id,
+       'BRANCH'::text AS doc_type,
+       x.ibs_branch_id::text AS doc_id,
+       NULL::text AS doc_acc_year,
+       x.br_name::text AS doc_no,
+       (array_agg(x.ibs_created_by ORDER BY x.ibs_created_on DESC))[1] AS user_id,
+       'Branch "' || x.br_name || '": ' || left(string_agg(x.what, ' ' ORDER BY x.what), 400) AS message,
+       jsonb_build_object('problems', count(*), 'series', jsonb_agg(DISTINCT x.ibs_id)) AS detail
+  FROM bad x
+ GROUP BY x.ibs_company_id, x.ibs_branch_id, x.br_name$rule$)
 ON CONFLICT (bc_code) DO UPDATE SET
     bc_title       = EXCLUDED.bc_title,
     bc_area        = EXCLUDED.bc_area,
@@ -1848,6 +1887,6 @@ ON CONFLICT (bc_code) DO UPDATE SET
         EXCLUDED.bc_sort, EXCLUDED.bc_sql);
 
 DELETE FROM audit.bug_check
- WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15', 'M16');
+ WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15', 'M16', 'M17');
 
 COMMIT;

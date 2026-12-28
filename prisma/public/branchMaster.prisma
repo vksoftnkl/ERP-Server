@@ -109,6 +109,7 @@ model BranchMaster {
   printerProfiles       PrinterProfile[]          @relation("PrinterProfileBranch")
   printLogs             PrintLog[]                @relation("PrintLogBranch")
   labelJobs             LabelJob[]                @relation("LabelJobBranch")
+  itemBarcodeSeries     ItemBarcodeSeries[]       @relation("ItemBarcodeSeriesBranch")
 
   // ── Made from (kit phase 1 A, 20261129100000) ───────────────────────────
   itemBulkGodowns       ItemBulkGodown[]          @relation("ItemBulkGodownBranch")

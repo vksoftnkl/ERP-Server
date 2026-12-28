@@ -7,7 +7,10 @@ import { ItemErrorCode } from './types/item-error-codes';
 import { ItemCompositeDeleteResult, ItemCompositePayload } from './types/item-composite-api.types';
 import { ItemUnitConversionService } from '../item-unit-conversion/item-unit-conversion.service';
 import { ItemsPriceMasterService } from '../items-price-master/items-price-master.service';
-import { ItemsEanCodeMasterService } from '../items-ean-code-master/items-ean-code-master.service';
+import {
+  ItemsEanCodeMasterService,
+  type NewItemEanCode,
+} from '../items-ean-code-master/items-ean-code-master.service';
 import { ItemsReorderMasterService } from '../items-reorder-master/items-reorder-master.service';
 import { ItemMasterUpdateService } from './item-master-update.service';
 import { StockTrackPolicyService } from 'src/modules/stocks/stock-track-policy/stock-track-policy.service';
@@ -18,6 +21,7 @@ import {
   ITEM_REVISION_TABLE,
   itemRevisionSnapshot,
   sameRevision,
+  type ItemRevisionSnapshot,
 } from './item-revision';
 import { rowUnitLock, unitRowsInUse } from '../utils/item-unit-in-use.helper';
 import { ItemHsnCheckService } from './item-hsn-check.service';
@@ -30,6 +34,7 @@ import type { ItemPricePayload } from '../items-price-master/types/item-price-ap
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { toNumber } from 'src/common/utils/module-service.utils';
 import { AuditLogService } from 'src/modules/audit-log/audit-log.service';
+import type { LogDocumentRevisionInput } from 'src/modules/audit-log/types/audit-log.types';
 import {
   DEFAULT_ACTOR,
   hasOwnProperty,
@@ -217,6 +222,17 @@ const RESTORE_CLASH_CODES: Readonly<Record<ItemUniqueField, ItemErrorCode>> = {
 };
 /** Namespace of the advisory locks the unique-key check takes (see assertUniqueKeys). */
 const UNIQUE_LOCK_NAMESPACE = 'inventory.item_master.unique';
+/** The advisory lock keys of an item's unique values, sorted (one lock order for every save). */
+export function uniqueLockKeys(
+  keys: Partial<Record<'name' | 'code' | 'sku' | 'barcode', string | null>>,
+): string[] {
+  return (['name', 'code', 'sku', 'barcode'] as const)
+    .map((kind) => [kind, keys[kind]?.trim().toLowerCase()] as const)
+    .filter(([, value]) => !!value)
+    .map(([kind, value]) => `${kind}:${value}`)
+    .sort();
+}
+const MADE_AT_PRINT_NOTE = 'Made when a sticker was printed';
 /** The second argument of saveComposite (Item Import plan rev 2, P1-S / II-03). */
 export interface ItemCompositeSaveOptions {
   /**
@@ -277,8 +293,24 @@ export class ItemsMasterService {
     await this.itemHsnCheck?.assertHsn(dto);
     // History step 2 (2026-11-21): the whole item BEFORE this save, read before
     // anything is touched — the revision row's "before" (null on a create).
-    const before = dto.item_id ? await this.getComposite(dto.item_id).catch(() => null) : null;
+    let before = dto.item_id ? await this.getComposite(dto.item_id).catch(() => null) : null;
     return this.prisma.$transaction(async (tx) => {
+      if (before && dto.item_id && dto.ean_ids_loaded) {
+        // Barcode at print: nothing can be made on this item from here to the end of the save.
+        // The keys the update checks are locked first, so two saves of one item never cross.
+        await this.lockForBarcodes(
+          tx,
+          [dto.item_id],
+          uniqueLockKeys({
+            name: dto.item_name_en ?? before.item.item_name_en,
+            code: dto.item_code ?? before.item.item_code,
+            sku: dto.item_sku ?? before.item.item_sku,
+            barcode: dto.item_default_barcode ?? before.item.item_default_barcode,
+          }),
+        );
+        before = await this.getComposite(dto.item_id, tx).catch(() => null);
+        dto = this.keepDefaultMadeSince(dto, before);
+      }
       const saved = dto.item_id
         ? await this.updateItem(dto, tx, {
             childrenFollow: true,
@@ -330,6 +362,161 @@ export class ItemsMasterService {
   }
 
   /**
+   * Barcode at print. The save's own locks, in its order: the unique keys
+   * (`barcode:<code>`, as uniqueLockKeys builds them), then the item rows by
+   * id. NO KEY UPDATE: billing the item goes on.
+   */
+  async lockForBarcodes(
+    tx: Prisma.TransactionClient,
+    itemIds: readonly string[],
+    lockKeys: readonly string[],
+  ): Promise<void> {
+    await this.lockUniqueKeys(tx, [...lockKeys].sort());
+    await tx.$queryRaw`
+      SELECT item_id FROM inventory.item_master
+       WHERE item_id = ANY(${[...itemIds]}::uuid[])
+       ORDER BY item_id
+         FOR NO KEY UPDATE`;
+  }
+
+  /**
+   * The card was opened before a sticker made the item's default barcode, so it does not know it.
+   * An empty Barcode box is then not "remove it", and neither is what NexERP sends for an empty
+   * box: its first barcode row, marked default. The made number stays the default. A default the
+   * user typed (a new code on the unit the box stands for) wins, and so does a default the card
+   * already showed.
+   */
+  private keepDefaultMadeSince(
+    dto: SaveItemCompositeDto,
+    stored: ItemCompositePayload | null,
+  ): SaveItemCompositeDto {
+    const loaded = new Set(dto.ean_ids_loaded?.map((id) => id.toLowerCase()));
+    const made = stored?.ean_codes.find((row) => row.ean_is_default && !loaded.has(row.ean_id));
+    const hadDefault = stored?.ean_codes.some(
+      (row) => row.ean_is_default && loaded.has(row.ean_id),
+    );
+    if (!stored || !made || hadDefault) {
+      return dto;
+    }
+    const sent = dto.ean_codes?.find((row) => row.ean_is_default);
+    if (sent) {
+      const code = sent.ean_code.trim().toUpperCase();
+      const units = stored.unit_conversions;
+      const sentUnitId = sent.ean_unit_id.toLowerCase();
+      const unitId = units.find((row) => row.iuc_id === sentUnitId)?.iuc_unit_id ?? sentUnitId;
+      const boxUnits = [made.ean_unit_id, units.find((row) => row.iuc_is_base_unit)?.iuc_unit_id];
+      const typed =
+        !stored.ean_codes.some(
+          (row) => row.ean_id === sent.ean_id?.toLowerCase() || row.ean_code.trim().toUpperCase() === code,
+        ) && boxUnits.includes(unitId);
+      if (typed || code === made.ean_code) {
+        return dto;
+      }
+    } else if (dto.item_default_barcode === undefined || dto.item_default_barcode?.trim()) {
+      return dto;
+    }
+    return {
+      ...dto,
+      ...(dto.item_default_barcode !== undefined && { item_default_barcode: made.ean_code }),
+      ean_codes: dto.ean_codes?.map((row) =>
+        row.ean_is_default ? { ...row, ean_is_default: false } : row,
+      ),
+    };
+  }
+
+  /**
+   * Barcode at print (plan 3.7 / 4.3): the new numbers of a Print list, inside the caller's
+   * transaction and after lockForBarcodes. The default unit's number becomes the item's default,
+   * and its Barcode box, when it has none; any other is an extra barcode. One History row per
+   * number and one Item Revision per item. Set-based: a list of 500 costs what a list of 1 does.
+   */
+  async addBarcodesMadeAtPrint(
+    tx: Prisma.TransactionClient,
+    made: readonly { itemId: string; unitId: string; isDefaultUnit: boolean; barcode: string }[],
+  ): Promise<void> {
+    const stored = await this.revisionSources(tx, [...new Set(made.map((row) => row.itemId))]);
+    const rows: NewItemEanCode[] = [];
+    const defaults = new Map<string, string>();
+    for (const { item, ean_codes } of stored) {
+      let slNo = Math.max(0, ...ean_codes.map((row) => row.ean_sl_no));
+      const hasDefault =
+        !!item.item_default_barcode?.trim() || ean_codes.some((row) => row.ean_is_default);
+      for (const row of made.filter(({ itemId }) => itemId === item.item_id)) {
+        const eanIsDefault = row.isDefaultUnit && !hasDefault && !defaults.has(item.item_id);
+        if (eanIsDefault) {
+          defaults.set(item.item_id, row.barcode);
+        }
+        rows.push({
+          eanItemId: item.item_id,
+          eanUcUnitId: row.unitId,
+          eanCode: row.barcode,
+          eanSlNo: ++slNo,
+          eanIsDefault,
+        });
+      }
+    }
+    const created = await this.itemsEanCodeMasterService.createMany(tx, rows, MADE_AT_PRINT_NOTE);
+    await tx.$executeRaw`
+      UPDATE inventory.item_master i
+         SET item_default_barcode = d.barcode, item_modified_on = now(),
+             item_modified_by = ${resolveActor(null, this.requestContextService.getUserId())}
+        FROM unnest(${[...defaults.keys()]}::uuid[], ${[...defaults.values()]}::text[]) AS d (item_id, barcode)
+       WHERE i.item_id = d.item_id`;
+
+    const after = stored.map(
+      (composite): ItemCompositePayload => ({
+        ...composite,
+        item: {
+          ...composite.item,
+          item_default_barcode:
+            defaults.get(composite.item.item_id) ?? composite.item.item_default_barcode,
+        },
+        ean_codes: [
+          ...composite.ean_codes,
+          ...created
+            .filter((row) => row.ean_item_id === composite.item.item_id)
+            .sort((a, b) => a.ean_sl_no - b.ean_sl_no),
+        ],
+      }),
+    );
+    const named = (await this.resolveCompositeNames([...stored, ...after], tx)).map((composite) =>
+      itemRevisionSnapshot(composite),
+    );
+    await this.auditLogService.logDocumentRevisions(
+      stored.map(({ item }, index) =>
+        this.itemRevision(named[index], named[stored.length + index], item, MADE_AT_PRINT_NOTE),
+      ),
+      tx,
+    );
+  }
+
+  /** What an Item Revision holds of several items (getComposite without names, use and scheduled prices). */
+  private async revisionSources(
+    tx: Prisma.TransactionClient,
+    itemIds: string[],
+  ): Promise<ItemCompositePayload[]> {
+    const items = await tx.itemMaster.findMany({
+      where: { itemId: { in: itemIds }, itemIsDeleted: false },
+      include: TRACK_PRESET_INCLUDE,
+    });
+    const units = await this.itemUnitConversionService.findByItemId(itemIds, tx);
+    const prices = await this.itemsPriceMasterService.findByItemId(itemIds, tx);
+    const eans = await this.itemsEanCodeMasterService.findByItemId(itemIds, tx);
+    const reorders = await this.itemsReorderMasterService.findByItemId(itemIds, tx);
+    const ids = items.map((item) => item.itemId);
+    const recipes = await this.itemRecipe?.readCards(tx, ids);
+    return items.map((item, index) => ({
+      item: this.toPayload(item),
+      unit_conversions: units.filter((row) => row.iuc_item_id === item.itemId),
+      prices: prices.filter((row) => row.ipm_item_id === item.itemId),
+      scheduled_prices: [],
+      ean_codes: eans.filter((row) => row.ean_item_id === item.itemId),
+      reorders: reorders.filter((row) => row.ir_item_id === item.itemId),
+      ...(recipes?.[index] ?? { recipe_inputs: [], bulk_godowns: [] }),
+    }));
+  }
+
+  /**
    * History step 2 (user 2026-11-21: "history as a revision, easy to track"):
    * ONE audit row per item save under "Item Revision" (screen 170), holding
    * the whole item before and after — header and every unit, price, barcode
@@ -344,28 +531,42 @@ export class ItemsMasterService {
     saved: ItemCompositePayload,
     auditNote: string | null = null,
   ): Promise<void> {
-    const after = itemRevisionSnapshot(await this.resolveCompositeNames(saved));
+    // On this connection: a second one, while saves wait for each other, can empty the pool.
+    const [named] = await this.resolveCompositeNames([saved], tx);
+    const after = itemRevisionSnapshot(named);
     const was = before ? itemRevisionSnapshot(before) : null;
     if (sameRevision(was, after)) {
       return;
     }
     await this.auditLogService.logDocumentRevision(
-      {
-        screenName: ITEM_REVISION_SCREEN_NAME,
-        tableName: ITEM_REVISION_TABLE,
-        docId: saved.item.item_id,
-        displayName: saved.item.item_name_en,
-        before: was,
-        after,
-        branchId: saved.item.item_branch_id ?? null,
-        // Item Import plan rev 2 P1-S (II-03): "Imported from <file>, row N" on the History row.
-        ...(auditNote ? { notes: auditNote } : {}),
-      },
+      this.itemRevision(was, after, saved.item, auditNote),
       tx,
     );
   }
-  async getById(itemId: string): Promise<ItemPayload> {
-    const record = await this.prisma.itemMaster.findFirst({
+
+  private itemRevision(
+    before: ItemRevisionSnapshot | null,
+    after: ItemRevisionSnapshot,
+    item: ItemPayload,
+    auditNote: string | null,
+  ): LogDocumentRevisionInput {
+    return {
+      screenName: ITEM_REVISION_SCREEN_NAME,
+      tableName: ITEM_REVISION_TABLE,
+      docId: item.item_id,
+      displayName: item.item_name_en,
+      before,
+      after,
+      branchId: item.item_branch_id ?? null,
+      // Item Import plan rev 2 P1-S (II-03): "Imported from <file>, row N" on the History row.
+      ...(auditNote ? { notes: auditNote } : {}),
+    };
+  }
+  async getById(
+    itemId: string,
+    client: Prisma.TransactionClient = this.prisma,
+  ): Promise<ItemPayload> {
+    const record = await client.itemMaster.findFirst({
       where: {
         itemId,
         itemIsDeleted: false,
@@ -386,31 +587,30 @@ export class ItemsMasterService {
    * Fetches an item together with all of its non-deleted child collections
    * (unit conversions, prices, EAN codes and reorders) by item id. Throws
    * NotFound when the item does not exist or is deleted; child collections come
-   * back as empty arrays when the item has none.
+   * back as empty arrays when the item has none. `client`: a caller already in
+   * a transaction reads on its own connection.
    */
-  async getComposite(itemId: string): Promise<ItemCompositePayload> {
-    const item = await this.getById(itemId);
+  async getComposite(
+    itemId: string,
+    client: Prisma.TransactionClient = this.prisma,
+  ): Promise<ItemCompositePayload> {
+    const item = await this.getById(itemId, client);
     const [unit_conversions, prices, scheduled_prices, ean_codes, reorders, inUse, recipe] =
       await Promise.all([
-        this.itemUnitConversionService.findByItemId(itemId),
-        this.itemsPriceMasterService.findByItemId(itemId),
-        this.itemsPriceMasterService.findScheduledByItemId(itemId),
-        this.itemsEanCodeMasterService.findByItemId(itemId),
-        this.itemsReorderMasterService.findByItemId(itemId),
-        unitRowsInUse(this.prisma, itemId),
+        this.itemUnitConversionService.findByItemId(itemId, client),
+        this.itemsPriceMasterService.findByItemId(itemId, client),
+        this.itemsPriceMasterService.findScheduledByItemId(itemId, client),
+        this.itemsEanCodeMasterService.findByItemId(itemId, client),
+        this.itemsReorderMasterService.findByItemId(itemId, client),
+        unitRowsInUse(client, itemId),
         this.itemRecipe
-          ? this.itemRecipe.readCard(this.prisma, itemId)
+          ? this.itemRecipe.readCard(client, itemId)
           : Promise.resolve({ recipe_inputs: [], bulk_godowns: [] }),
       ]);
-    const named = await this.resolveCompositeNames({
-      item,
-      unit_conversions,
-      prices,
-      scheduled_prices,
-      ean_codes,
-      reorders,
-      ...recipe,
-    });
+    const [named] = await this.resolveCompositeNames(
+      [{ item, unit_conversions, prices, scheduled_prices, ean_codes, reorders, ...recipe }],
+      client,
+    );
     // Item master review 11-20 Q2 — which unit rows are used, and by what: the
     // card's confirm names it before a re-pick (allowed either way since
     // 2026-11-21, user: "allow to change").
@@ -443,26 +643,36 @@ export class ItemsMasterService {
    * iuc_id and names to null.
    */
   private async resolveCompositeNames(
-    composite: ItemCompositePayload,
-  ): Promise<ItemCompositePayload> {
-    const { item, unit_conversions, ean_codes, reorders } = composite;
+    composites: ItemCompositePayload[],
+    client: Prisma.TransactionClient,
+  ): Promise<ItemCompositePayload[]> {
+    const items = composites.map((composite) => composite.item);
+    const unit_conversions = composites.flatMap((composite) => composite.unit_conversions);
+    const ean_codes = composites.flatMap((composite) => composite.ean_codes);
+    const reorders = composites.flatMap((composite) => composite.reorders);
     // Notes 140 C — scheduled prices are named exactly like today's.
-    const prices = [...composite.prices, ...composite.scheduled_prices];
+    const prices = composites.flatMap((composite) => [
+      ...composite.prices,
+      ...composite.scheduled_prices,
+    ]);
     const collect = (...ids: (string | null | undefined)[]): string[] =>
       Array.from(new Set(ids.filter((id): id is string => !!id)));
     const unitIdByConversionId = new Map(unit_conversions.map((r) => [r.iuc_id, r.iuc_unit_id]));
     const conversionUnitId = (iucId: string | null | undefined): string | null =>
       iucId ? (unitIdByConversionId.get(iucId) ?? null) : null;
-    const companyIds = collect(item.item_company_id, ...prices.map((r) => r.ipm_company_id));
+    const companyIds = collect(
+      ...items.map((item) => item.item_company_id),
+      ...prices.map((r) => r.ipm_company_id),
+    );
     const branchIds = collect(
-      item.item_branch_id,
+      ...items.map((item) => item.item_branch_id),
       ...prices.map((r) => r.ipm_branch_id),
       ...reorders.map((r) => r.ir_branch_id),
     );
     const unitIds = collect(
-      item.item_base_unit_id,
+      ...items.map((item) => item.item_base_unit_id),
       // Meat shop step 1: the count unit.
-      item.item_count_unit_id,
+      ...items.map((item) => item.item_count_unit_id),
       ...unit_conversions.flatMap((r) => [r.iuc_unit_id, r.iuc_base_unit_id]),
       ...prices.map((r) => conversionUnitId(r.ipm_uc_unit_id)),
       ...ean_codes.map((r) => conversionUnitId(r.ean_unit_id)),
@@ -472,17 +682,17 @@ export class ItemsMasterService {
       ...prices.map((r) => r.ipm_godown_id),
       ...reorders.map((r) => r.ir_godown_id),
     );
-    const groupIds = collect(item.item_group_id);
-    const categoryIds = collect(item.item_category_id);
-    const brandIds = collect(item.item_brand_id);
-    const sectionIds = collect(item.item_section_id);
-    const supplierIds = collect(item.item_supplier_id);
-    const custGroupIds = collect(item.item_cust_group);
-    const taxIds = collect(item.item_default_tax_id);
+    const groupIds = collect(...items.map((item) => item.item_group_id));
+    const categoryIds = collect(...items.map((item) => item.item_category_id));
+    const brandIds = collect(...items.map((item) => item.item_brand_id));
+    const sectionIds = collect(...items.map((item) => item.item_section_id));
+    const supplierIds = collect(...items.map((item) => item.item_supplier_id));
+    const custGroupIds = collect(...items.map((item) => item.item_cust_group));
+    const taxIds = collect(...items.map((item) => item.item_default_tax_id));
     // Sticker printing S-P1: the item card's Sticker design (a print_template).
-    const stickerIds = collect(item.item_barcode_sticker_id);
+    const stickerIds = collect(...items.map((item) => item.item_barcode_sticker_id));
     // Kit phase 1 A: Scrap of.
-    const scrapOfIds = collect(item.item_scrap_of_item_id);
+    const scrapOfIds = collect(...items.map((item) => item.item_scrap_of_item_id));
     const [
       companies,
       branches,
@@ -499,61 +709,61 @@ export class ItemsMasterService {
       scrapOfItems,
     ] = await Promise.all([
       companyIds.length
-        ? this.prisma.company.findMany({
+        ? client.company.findMany({
             where: { compId: { in: companyIds } },
             select: { compId: true, compName: true },
           })
         : [],
       branchIds.length
-        ? this.prisma.branchMaster.findMany({
+        ? client.branchMaster.findMany({
             where: { brId: { in: branchIds } },
             select: { brId: true, brName: true },
           })
         : [],
       unitIds.length
-        ? this.prisma.unit.findMany({
+        ? client.unit.findMany({
             where: { unit_id: { in: unitIds } },
             select: { unit_id: true, unit_name: true },
           })
         : [],
       godownIds.length
-        ? this.prisma.godownLocation.findMany({
+        ? client.godownLocation.findMany({
             where: { gdlId: { in: godownIds } },
             select: { gdlId: true, gdlName: true },
           })
         : [],
       groupIds.length
-        ? this.prisma.itemGroupMaster.findMany({
+        ? client.itemGroupMaster.findMany({
             where: { itgId: { in: groupIds } },
             select: { itgId: true, itgName: true },
           })
         : [],
       categoryIds.length
-        ? this.prisma.categoryMaster.findMany({
+        ? client.categoryMaster.findMany({
             where: { categoryId: { in: categoryIds } },
             select: { categoryId: true, categoryName: true },
           })
         : [],
       brandIds.length
-        ? this.prisma.itemBrandMaster.findMany({
+        ? client.itemBrandMaster.findMany({
             where: { brand_id: { in: brandIds } },
             select: { brand_id: true, brand_name: true },
           })
         : [],
       sectionIds.length
-        ? this.prisma.itemSectionMaster.findMany({
+        ? client.itemSectionMaster.findMany({
             where: { secId: { in: sectionIds } },
             select: { secId: true, secName: true },
           })
         : [],
       supplierIds.length
-        ? this.prisma.supplier.findMany({
+        ? client.supplier.findMany({
             where: { supId: { in: supplierIds } },
             select: { supId: true, supName: true },
           })
         : [],
       custGroupIds.length
-        ? this.prisma.custGroup.findMany({
+        ? client.custGroup.findMany({
             where: { cgrId: { in: custGroupIds } },
             select: { cgrId: true, cgrName: true },
           })
@@ -562,19 +772,19 @@ export class ItemsMasterService {
       // retired item_tax_master holds none of these ids, which is why the name
       // always came back null (notes 67 B2).
       taxIds.length
-        ? this.prisma.taxRateMaster.findMany({
+        ? client.taxRateMaster.findMany({
             where: { taxId: { in: taxIds } },
             select: { taxId: true, taxName: true },
           })
         : [],
       stickerIds.length
-        ? this.prisma.printTemplate.findMany({
+        ? client.printTemplate.findMany({
             where: { ptlId: { in: stickerIds } },
             select: { ptlId: true, ptlName: true },
           })
         : [],
       scrapOfIds.length
-        ? this.prisma.itemMaster.findMany({
+        ? client.itemMaster.findMany({
             where: { itemId: { in: scrapOfIds } },
             select: { itemId: true, itemNameEn: true },
           })
@@ -606,31 +816,34 @@ export class ItemsMasterService {
         ipm_godown_name: nameOf(godownName, r.ipm_godown_id),
       };
     };
-    return {
+    return composites.map((composite) => ({
       item: {
-        ...item,
-        item_company_name: nameOf(companyName, item.item_company_id),
-        item_branch_name: nameOf(branchName, item.item_branch_id),
-        item_group_name: nameOf(groupName, item.item_group_id),
-        item_category_name: nameOf(categoryName, item.item_category_id),
-        item_brand_name: nameOf(brandName, item.item_brand_id),
-        item_section_name: nameOf(sectionName, item.item_section_id),
-        item_supplier_name: nameOf(supplierName, item.item_supplier_id),
-        item_cust_group_name: nameOf(custGroupName, item.item_cust_group),
-        item_base_unit_name: nameOf(unitName, item.item_base_unit_id),
-        item_default_tax_name: nameOf(taxName, item.item_default_tax_id),
-        item_barcode_sticker_name: nameOf(stickerDesignName, item.item_barcode_sticker_id),
-        item_scrap_of_item_name: nameOf(scrapOfName, item.item_scrap_of_item_id),
-        item_count_unit_name: nameOf(unitName, item.item_count_unit_id),
+        ...composite.item,
+        item_company_name: nameOf(companyName, composite.item.item_company_id),
+        item_branch_name: nameOf(branchName, composite.item.item_branch_id),
+        item_group_name: nameOf(groupName, composite.item.item_group_id),
+        item_category_name: nameOf(categoryName, composite.item.item_category_id),
+        item_brand_name: nameOf(brandName, composite.item.item_brand_id),
+        item_section_name: nameOf(sectionName, composite.item.item_section_id),
+        item_supplier_name: nameOf(supplierName, composite.item.item_supplier_id),
+        item_cust_group_name: nameOf(custGroupName, composite.item.item_cust_group),
+        item_base_unit_name: nameOf(unitName, composite.item.item_base_unit_id),
+        item_default_tax_name: nameOf(taxName, composite.item.item_default_tax_id),
+        item_barcode_sticker_name: nameOf(
+          stickerDesignName,
+          composite.item.item_barcode_sticker_id,
+        ),
+        item_scrap_of_item_name: nameOf(scrapOfName, composite.item.item_scrap_of_item_id),
+        item_count_unit_name: nameOf(unitName, composite.item.item_count_unit_id),
       },
-      unit_conversions: unit_conversions.map((r) => ({
+      unit_conversions: composite.unit_conversions.map((r) => ({
         ...r,
         iuc_unit_name: nameOf(unitName, r.iuc_unit_id),
         iuc_base_unit_name: nameOf(unitName, r.iuc_base_unit_id),
       })),
       prices: composite.prices.map(namePrice),
       scheduled_prices: composite.scheduled_prices.map(namePrice),
-      ean_codes: ean_codes.map((r) => {
+      ean_codes: composite.ean_codes.map((r) => {
         const unitId = conversionUnitId(r.ean_unit_id);
         return {
           ...r,
@@ -638,7 +851,7 @@ export class ItemsMasterService {
           ean_unit_name: nameOf(unitName, unitId),
         };
       }),
-      reorders: reorders.map((r) => {
+      reorders: composite.reorders.map((r) => {
         const unitId = conversionUnitId(r.ir_unit_id);
         return {
           ...r,
@@ -651,7 +864,7 @@ export class ItemsMasterService {
       // Kit phase 1 A: named by their own reader (ItemRecipeService.readCard).
       recipe_inputs: composite.recipe_inputs ?? [],
       bulk_godowns: composite.bulk_godowns ?? [],
-    };
+    }));
   }
   async listForBulkLoad(params: {
     itemCompanyId?: string;
@@ -1537,21 +1750,11 @@ export class ItemsMasterService {
     const code = norm(keys.code);
     const sku = norm(keys.sku);
     const barcode = norm(keys.barcode);
-    const lockKeys = [
-      name && `name:${name}`,
-      code && `code:${code}`,
-      sku && `sku:${sku}`,
-      barcode && `barcode:${barcode}`,
-    ]
-      .filter((key): key is string => !!key)
-      .sort();
+    const lockKeys = uniqueLockKeys(keys);
     if (!lockKeys.length) {
       return;
     }
-    await client.$queryRaw<Array<{ locked: number }>>`
-      SELECT count(pg_advisory_xact_lock(hashtext(${UNIQUE_LOCK_NAMESPACE}), hashtext(k)))::int AS locked
-        FROM unnest(${lockKeys}::text[]) AS k
-    `;
+    await this.lockUniqueKeys(client, lockKeys);
     const clashes = await client.$queryRaw<Array<{ field: ItemUniqueField; holder: string }>>`
       WITH peer AS (
         SELECT item_id, item_name_en, item_code, item_sku, item_default_barcode
@@ -1601,6 +1804,12 @@ export class ItemsMasterService {
               "shares them with every company's items.",
       })),
     );
+  }
+  private async lockUniqueKeys(client: Prisma.TransactionClient, keys: string[]): Promise<void> {
+    await client.$queryRaw<Array<{ locked: number }>>`
+      SELECT count(pg_advisory_xact_lock(hashtext(${UNIQUE_LOCK_NAMESPACE}), hashtext(k)))::int AS locked
+        FROM unnest(${keys}::text[]) AS k
+    `;
   }
   /**
    * Notes 137 B9 — every master the item names must be live and active when

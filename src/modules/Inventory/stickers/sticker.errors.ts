@@ -34,6 +34,7 @@ const FORBIDDEN = new Set<string>([
   STICKER_ERROR.RIGHT_VIEW,
   STICKER_ERROR.RIGHT_PRINT,
   STICKER_ERROR.JOB_OTHER_COUNTER,
+  STICKER_ERROR.ITEM_RIGHT_EDIT,
 ]);
 
 const NOT_FOUND = new Set<string>([
@@ -44,7 +45,14 @@ const NOT_FOUND = new Set<string>([
   STICKER_ERROR.DOC_NOT_FOUND,
 ]);
 
-const CONFLICT = new Set<string>([STICKER_ERROR.JOB_STATUS_SET, STICKER_ERROR.ALREADY_RESENT]);
+const CONFLICT = new Set<string>([
+  STICKER_ERROR.JOB_STATUS_SET,
+  STICKER_ERROR.ALREADY_RESENT,
+  STICKER_ERROR.BARCODE_DIGITS_CLASH,
+  STICKER_ERROR.BARCODE_NONE_LEFT,
+  STICKER_ERROR.BARCODE_TOO_FEW,
+  STICKER_ERROR.BARCODE_BUSY,
+]);
 
 /** The HTTP status each code is refused with (plan §7.4); everything else is a 422. */
 export function stickerStatusOf(code: string): 403 | 404 | 409 | 422 {

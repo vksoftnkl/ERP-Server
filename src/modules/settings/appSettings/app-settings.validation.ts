@@ -1,5 +1,11 @@
 import { UUID_PATTERN } from 'src/common/dto/DtoTransforms';
 import {
+  AUTO_BARCODE_DIGITS_KEY,
+  AUTO_BARCODE_LENGTH_KEY,
+  PRODUCT_BARCODE_LENGTHS,
+} from '../../Inventory/barcode-series/barcode-series.rules';
+import {
+  AppSettingValuePayload,
   AppSettingDataType,
   AppSettingScope,
   APP_SETTING_SCOPE_RANK,
@@ -188,14 +194,14 @@ const TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 /**
  * A key's own spelling of its value, before it is checked and stored. The
  * cost-code letters are upper-cased and trimmed ("blackhorse" is stored
- * "BLACKHORSE"); a shift start time is trimmed. Every other key passes
+ * "BLACKHORSE"); a shift start time and the first digits are trimmed. Every other key passes
  * through untouched.
  */
 export function normalizeKeyedValue(key: string, value: string | null): string | null {
   if (value === null) {
     return null;
   }
-  if (isShiftStartKey(key)) {
+  if (isShiftStartKey(key) || key === AUTO_BARCODE_DIGITS_KEY) {
     return value.trim();
   }
   return key === LABEL_COST_CODE_KEY ? value.trim().toUpperCase() : value;
@@ -267,4 +273,22 @@ export function keyRuleErrors(
     ];
   }
   return [];
+}
+
+/** Barcode at print: a length real product barcodes have too. It is saved; the client only says so. */
+export function barcodeLengthWarnings(
+  saved: readonly Pick<AppSettingValuePayload, 'asvSettingKey' | 'asvValue'>[],
+): Array<AppSettingsErrorDetail & { params: Record<string, string> }> {
+  return saved.flatMap(({ asvSettingKey, asvValue }, index) =>
+    asvSettingKey === AUTO_BARCODE_LENGTH_KEY && PRODUCT_BARCODE_LENGTHS.includes(Number(asvValue))
+      ? [
+          {
+            field: `data[${index}].asvValue`,
+            code: AppSettingsErrorCode.BARCODE_LENGTH_PRODUCT,
+            message: 'Real product barcodes have this length too.',
+            params: { length: String(Number(asvValue)) },
+          },
+        ]
+      : [],
+  );
 }
