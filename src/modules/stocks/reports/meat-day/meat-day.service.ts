@@ -1,11 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { assertMenuRight, RIGHT_COLUMN, type MenuRight, type MenuRights } from '../../../../common/posting/rights';
+import { assertMenuRight, type MenuRight, type MenuRights } from '../../../../common/posting/rights';
 import { RequestContextService } from '../../../../common/request-context/request-context.service';
-import { throwForbidden, throwUnprocessable } from '../../../../common/utils/module-shared.utils';
+import { throwUnprocessable } from '../../../../common/utils/module-shared.utils';
 import { PrismaService } from '../../../../database/prisma/prisma.service';
 import { accYearOf } from '../../../till/till-dates';
-import { readDayCutoff } from '../../../txn-date/business-day';
 import type { TestDayRow } from '../../stock-conversion/stock-cleaning.service';
 import { MeatSheetService } from '../../physical-stock-voucher/meat-sheet.service';
 import type { MeatDayLineDto, MeatDayOptionsDto, MeatDayQueryDto } from './dto/meat-day-query.dto';
@@ -14,7 +13,6 @@ import {
   businessDayOf,
   countsOf,
   dayPlus,
-  daysOf,
   detailOf,
   holdingsOf,
   istOf,
@@ -28,11 +26,10 @@ import {
   type Count,
   type Slot,
 } from './meat-day.rules';
+import { assertAlso, birdOf, birdsToPick, branchOf, checkRange, dmyOf, headOf, nameOf, readOnlySnapshot, type BirdRow, type Refuse, type ReportBranch, type ReportDb } from './meat-day.scope';
 import {
   arrivalsSql,
   birdCountsSql,
-  birdPairsSql,
-  birdsSql,
   countsSql,
   holdingsSql,
   meatsSql,
@@ -41,7 +38,6 @@ import {
   testsSql,
   type ArrivalRow,
   type BirdCountRow,
-  type BirdPair,
   type CountRow,
   type HoldingRow,
   type MovementRow,
@@ -59,21 +55,14 @@ import {
   type MeatDayTest,
 } from './types/meat-day.types';
 
-type Db = Prisma.TransactionClient;
+type Db = ReportDb;
 type Dec = Prisma.Decimal;
-type BirdRow = MeatDayItem & { minKg: Dec | null; maxKg: Dec | null };
 
-const TX_OPTIONS = { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 10_000, timeout: 120_000 } as const;
 /** Two shifts before the period are read as well: the first line starts where the last of them ends. */
 const SHIFTS_BEFORE = 2;
 
-interface Place {
-  companyId: string;
-  companyName: string | null;
-  branchId: string;
-  branchName: string | null;
+interface Place extends ReportBranch {
   clock: Clock;
-  nowUs: number;
 }
 
 interface Run {
@@ -105,9 +94,7 @@ export class MeatDayService {
     const rights = await this.assertView();
     return this.snapshot(async (db) => {
       const place = await this.place(db, q);
-      const all = await db.$queryRaw<BirdRow[]>(birdsSql(q.companyId));
-      const parents = parentsOf(all, await db.$queryRaw<BirdPair[]>(birdPairsSql(q)));
-      const birds = all.filter((b) => !parents.has(b.itemId));
+      const birds = await birdsToPick(db, q);
       const today = businessDayOf(place.nowUs, place.clock);
       return {
         ...headOf(place),
@@ -161,7 +148,7 @@ export class MeatDayService {
   // ─── making the report ───────────────────────────────────────────────────
 
   private async report(q: MeatDayQueryDto, rights: MenuRights): Promise<MeatDayPayload> {
-    assertRange(q.from, q.to);
+    checkRange(q.from, q.to, refuse);
     return this.snapshot(async (db) => {
       const run = await this.build(db, q, q.from, q.to, 0);
       const pct = (await this.tests(db, q, run, q.from, q.to))?.pct;
@@ -183,16 +170,8 @@ export class MeatDayService {
 
   private async build(db: Db, q: MeatDayOptionsDto & { birdItemId?: string }, from: string, to: string, detail: number): Promise<Run> {
     const place = await this.place(db, q);
-    const birds = await db.$queryRaw<BirdRow[]>(birdsSql(q.companyId));
     const scope = { companyId: q.companyId, branchId: q.branchId };
-    const parents = parentsOf(birds, await db.$queryRaw<BirdPair[]>(birdPairsSql(scope)));
-    // the cutting item is inside its bird's report: asked for, it answers that one
-    const bird = birds.find((b) => (q.birdItemId ? b.itemId === rootOf(q.birdItemId, parents) : !parents.has(b.itemId)));
-    if (!bird) {
-      const message = q.birdItemId && birds.length ? 'This item is not set up as a live bird.' : 'No item is set up as a live bird.';
-      return refuse(MEAT_DAY_ERROR.NO_BIRD, 'birdItemId', message);
-    }
-    const cutting = birds.filter((b) => b !== bird && rootOf(b.itemId, parents) === bird.itemId);
+    const { bird, cutting } = await birdOf(db, q, refuse);
     const cuttingIds = cutting.map((b) => b.itemId);
     const birdIds = [bird.itemId, ...cuttingIds];
     const meats = await db.$queryRaw<MeatDayItem[]>(meatsSql(scope, birdIds));
@@ -221,30 +200,15 @@ export class MeatDayService {
     return testOf(await db.$queryRaw<TestDayRow[]>(testsSql(scope, birds, from, to)));
   }
 
-  /** The branch with its clock, or the refusal. A deleted branch is no branch of the company. */
+  /** The branch with its clock, or the refusal. */
   private async place(db: Db, q: MeatDayOptionsDto): Promise<Place> {
-    const [row] = await db.$queryRaw<{ branchName: string; companyName: string; nowUs: bigint }[]>`
-      SELECT b.br_name AS "branchName", c.comp_name AS "companyName", (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS "nowUs"
-        FROM public.branch_master b
-        JOIN public.companys c ON c.comp_id = b.br_comp_id
-       WHERE b.br_id = ${q.branchId}::uuid AND b.br_comp_id = ${q.companyId}::uuid AND b.br_is_deleted IS NOT TRUE`;
-    if (!row) return refuse(MEAT_DAY_ERROR.BRANCH_NOT_IN_COMPANY, 'branchId', 'That branch is not part of this company.');
-    const scope = { companyId: q.companyId, branchId: q.branchId };
-    const dayStart = await readDayCutoff(db, scope);
-    const shift2Start = await this.meat.shift2Start(scope, db);
-    return { ...scope, companyName: row.companyName, branchName: row.branchName, clock: { dayStart, shift2Start }, nowUs: Number(row.nowUs) };
+    const branch = await branchOf(db, q, refuse);
+    const shift2Start = await this.meat.shift2Start({ companyId: q.companyId, branchId: q.branchId }, db);
+    return { ...branch, clock: { dayStart: branch.dayStart, shift2Start } };
   }
 
   private snapshot<T>(work: (db: Db) => Promise<T>): Promise<T> {
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SET TRANSACTION READ ONLY`;
-      // the lists differ from call to call: a generic plan after five runs is seconds, not milliseconds
-      await tx.$executeRaw`SET LOCAL plan_cache_mode = force_custom_plan`;
-      await tx.$executeRaw`SET LOCAL jit = off`;
-      // three months of bills are sorted in memory, not on disk
-      await tx.$executeRaw`SET LOCAL work_mem = '64MB'`;
-      return work(tx);
-    }, TX_OPTIONS);
+    return readOnlySnapshot(this.prisma, work);
   }
 
   // ─── rights ──────────────────────────────────────────────────────────────
@@ -259,31 +223,9 @@ export class MeatDayService {
     });
   }
 
-  /** A second right on the row View already read, refused in the same shape. */
   private assertAlso(rights: MenuRights, right: MenuRight, action: string): void {
-    if (rights[right]) return;
-    const message = `This user may not ${action} (menu ${MEAT_DAY_MENU_ID}: ${RIGHT_COLUMN[right]} is not granted)`;
-    throwForbidden(message, [{ field: 'userId', message, code: `${MEAT_DAY_CODE_PREFIX}_RIGHT_${right.toUpperCase()}` }]);
+    assertAlso(rights, right, { menuId: MEAT_DAY_MENU_ID, codePrefix: MEAT_DAY_CODE_PREFIX, action });
   }
-}
-
-const nameOf = ({ itemId, name }: MeatDayItem): MeatDayItem => ({ itemId, name });
-
-/** bird → the bird it is made from. Only birds of the company, no circle: a bird that would close one stays a bird of its own. */
-function parentsOf(birds: readonly MeatDayItem[], pairs: readonly BirdPair[]): Map<string, string> {
-  const known = new Set(birds.map((b) => b.itemId));
-  const parents = new Map<string, string>();
-  for (const { fromItemId, toItemId } of pairs) {
-    if (!known.has(fromItemId) || !known.has(toItemId) || parents.has(toItemId) || rootOf(fromItemId, parents) === toItemId) continue;
-    parents.set(toItemId, fromItemId);
-  }
-  return parents;
-}
-
-function rootOf(itemId: string, parents: ReadonlyMap<string, string>): string {
-  let id = itemId;
-  while (parents.has(id)) id = parents.get(id)!;
-  return id;
 }
 
 /** Each bird's own kg a bird; a cutting item with neither an inward nor limits takes the first bird's. */
@@ -292,19 +234,7 @@ function perBirdOf(bird: BirdRow, cutting: readonly BirdRow[], arrivals: readonl
   return (day, itemId) => of.get(itemId)?.(day) ?? of.get(bird.itemId)!(day);
 }
 
-const headOf = (p: Place): Pick<MeatDayPayload, 'company' | 'branch'> => ({
-  company: { companyId: p.companyId, name: p.companyName },
-  branch: { branchId: p.branchId, name: p.branchName },
-});
-
-function refuse(code: string, field: string, message: string): never {
-  return throwUnprocessable('Meat Day Report request refused', [{ field, message, code }]);
-}
-
-export function assertRange(from: string, to: string): void {
-  if (from > to) refuse(MEAT_DAY_ERROR.RANGE_REVERSED, 'from', `${from} is after ${to}.`);
-  if (daysOf(from, to) > MEAT_DAY_MAX_DAYS) refuse(MEAT_DAY_ERROR.RANGE_TOO_LONG, 'to', `The report covers ${MEAT_DAY_MAX_DAYS} days at most.`);
-}
+const refuse: Refuse = (why, field, message) => throwUnprocessable('Meat Day Report request refused', [{ field, message, code: MEAT_DAY_ERROR[why] }]);
 
 /** The accounting years a receipt can lie in: from the year before the period on, as lastArrivals looks. */
 function yearsOf(from: string, to: string): string[] {
@@ -313,8 +243,6 @@ function yearsOf(from: string, to: string): string[] {
   return years;
 }
 
-const dmy = (iso: string): string => `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}`;
-
 function exportOf(p: MeatDayPayload): MeatDayExport {
-  return { ...p, printedAs: `${p.branch.name ?? ''} · ${dmy(p.from)} → ${dmy(p.to)} · ${[p.bird, ...(p.cutting ?? [])].map((b) => b.name).join(', ')} and the meat made from ${p.cutting ? 'them' : 'it'}`, totalRows: p.lines.length };
+  return { ...p, printedAs: `${p.branch.name ?? ''} · ${dmyOf(p.from)} → ${dmyOf(p.to)} · ${[p.bird, ...(p.cutting ?? [])].map((b) => b.name).join(', ')} and the meat made from ${p.cutting ? 'them' : 'it'}`, totalRows: p.lines.length };
 }

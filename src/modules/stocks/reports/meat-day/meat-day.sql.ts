@@ -419,16 +419,22 @@ export function birdPairsSql(s: MeatDayScope): Prisma.Sql {
      ORDER BY 1, 2`;
 }
 
-/** The test averages of the business days from..to, and the other cleanings of those days, per day and bird. */
-export function testsSql(s: MeatDayScope, birds: readonly string[], from: string, to: string): Prisma.Sql {
+/** Which cleanings the test figures are made of: the birds' of the business days from..to, without the Shop inwards. */
+export function testDaysOf(s: MeatDayScope, birds: readonly string[], from: string, to: string): { scope: MeatDayScope & { years: string[] }; on: Prisma.Sql; cleaning: Prisma.Sql } {
   const ids = Prisma.sql`ANY(${[...birds]}::uuid[])`;
-  return testDaysSql(
-    { ...s, years: [...new Set([accYearOf(from), accYearOf(to)])] },
-    Prisma.sql`h.scv_doc_date BETWEEN ${from}::date AND ${to}::date`,
-    Prisma.sql`n.scvn_input_item_id = ${ids} AND NOT EXISTS (
+  return {
+    scope: { ...s, years: [...new Set([accYearOf(from), accYearOf(to)])] },
+    on: Prisma.sql`h.scv_doc_date BETWEEN ${from}::date AND ${to}::date`,
+    cleaning: Prisma.sql`n.scvn_input_item_id = ${ids} AND NOT EXISTS (
                SELECT 1 FROM stock.stock_conversion_item b
                 WHERE b.scvi_conversion_id = h.scv_id AND b.scvi_acc_year = h.scv_acc_year AND b.scvi_item_id = ${ids} AND NOT b.scvi_is_deleted)`,
-  );
+  };
+}
+
+/** The test averages of the business days from..to, and the other cleanings of those days, per day and bird. */
+export function testsSql(s: MeatDayScope, birds: readonly string[], from: string, to: string): Prisma.Sql {
+  const { scope, on, cleaning } = testDaysOf(s, birds, from, to);
+  return testDaysSql(scope, on, cleaning);
 }
 
 export function partiesSql(ids: readonly string[]): Prisma.Sql {

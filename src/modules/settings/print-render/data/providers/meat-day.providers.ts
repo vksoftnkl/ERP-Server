@@ -14,9 +14,9 @@ import type { PrintDataProvider, PrintRow, ProviderRequest } from '../print-data
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-const num = (v: string | null): number | null => (v === null ? null : Number(v));
-const dmy = (iso: string): string => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
-const time = (ist: string): string => {
+export const num = (v: string | null): number | null => (v === null ? null : Number(v));
+export const dmy = (iso: string): string => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+export const time = (ist: string): string => {
   const h = Number(ist.slice(11, 13));
   return `${String(h % 12 || 12).padStart(2, '0')}:${ist.slice(14, 16)} ${h < 12 ? 'AM' : 'PM'}`;
 };
@@ -26,23 +26,27 @@ export class MeatDayPrintSource {
   constructor(private readonly report: MeatDayService) {}
 
   async data(request: ProviderRequest): Promise<MeatDayExport> {
-    const { context, params } = request;
-    const dto = plainToInstance(MeatDayQueryDto, {
-      companyId: context.docId && UUID.test(context.docId) ? context.docId : context.companyId,
-      branchId: text(params.branch_id) ?? context.branchId ?? undefined,
-      from: text(params.from_date),
-      to: text(params.to_date),
-      ...(text(params.bird_item_id) ? { birdItemId: text(params.bird_item_id) } : {}),
-    });
-    const problems = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
-    if (problems.length) {
-      throw new Error(`The print's filters are not what the Meat Day Report takes: ${problems.flatMap((p) => Object.values(p.constraints ?? {})).join('; ')}`);
-    }
-    try {
-      return await this.report.printData(dto);
-    } catch (error) {
-      throw new Error(refusalText(error));
-    }
+    return birdReportData(request, 'Meat Day Report', (q) => this.report.printData(q));
+  }
+}
+
+/** The prompts as the report's query, then its answer. Shared with the Test Average, which takes the same filters. */
+export async function birdReportData<T>({ context, params }: ProviderRequest, report: string, printData: (q: MeatDayQueryDto) => Promise<T>): Promise<T> {
+  const dto = plainToInstance(MeatDayQueryDto, {
+    companyId: context.docId && UUID.test(context.docId) ? context.docId : context.companyId,
+    branchId: text(params.branch_id) ?? context.branchId ?? undefined,
+    from: text(params.from_date),
+    to: text(params.to_date),
+    ...(text(params.bird_item_id) ? { birdItemId: text(params.bird_item_id) } : {}),
+  });
+  const problems = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
+  if (problems.length) {
+    throw new Error(`The print's filters are not what the ${report} takes: ${problems.flatMap((p) => Object.values(p.constraints ?? {})).join('; ')}`);
+  }
+  try {
+    return await printData(dto);
+  } catch (error) {
+    throw new Error(refusalText(error));
   }
 }
 

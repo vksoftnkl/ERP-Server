@@ -44,7 +44,7 @@ export interface Clock {
 }
 
 /** The business day of a moment. */
-export const businessDayOf = (us: number, clock: Clock): string =>
+export const businessDayOf = (us: number, clock: Pick<Clock, 'dayStart'>): string =>
   new Date(Math.floor((us + IST_US - minutesOf(clock.dayStart) * MIN_US) / 1000)).toISOString().slice(0, 10);
 
 export interface Slot {

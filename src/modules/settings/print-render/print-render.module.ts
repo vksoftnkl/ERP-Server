@@ -32,6 +32,8 @@ import {
 } from './data/providers/stock-summary.providers';
 import { MEAT_DAY_PRINT_PROVIDERS, MeatDayPrintSource } from './data/providers/meat-day.providers';
 import { MeatDayModule } from '../../stocks/reports/meat-day/meat-day.module';
+import { TEST_AVERAGE_PRINT_PROVIDERS, TestAveragePrintSource } from './data/providers/test-average.providers';
+import { TestAverageModule } from '../../stocks/reports/test-average/test-average.module';
 import { StockSummaryModule } from '../../stocks/reports/stock-summary/stock-summary.module';
 import {
   PRICE_LIST_PRINT_PROVIDERS,
@@ -92,6 +94,7 @@ import { PrintShareService } from './print-share.service';
   // reports.item_ledger.* providers (purpose ITEM_LEDGER, menu 301).
   // StockSummaryModule: reports.stock_summary.* read its runs (purpose STOCK_SUMMARY, menu 302).
   // MeatDayModule: reports.meat_day.* (purpose MEAT_DAY_REPORT, menu 327).
+  // TestAverageModule: reports.test_average.* (purpose TEST_AVERAGE_REPORT, menu 334).
   // PriceListModule: reports.price_list.* read its runs (purposes PRICE_LIST / PRICE_LIST_STAFF, menu 317).
   // Delivery tracking P5: DeliveryModule (the note's GET payload), DeliveryCoreModule
   // (pending lines), SalesPostingModule (the aging settings) for sales.delivery_note.*,
@@ -109,6 +112,7 @@ import { PrintShareService } from './print-share.service';
     ItemLedgerModule,
     StockSummaryModule,
     MeatDayModule,
+    TestAverageModule,
     PriceListModule,
     DeliveryCoreModule,
     DeliveryModule,
@@ -155,6 +159,8 @@ import { PrintShareService } from './print-share.service';
     ...STOCK_SUMMARY_PRINT_PROVIDERS,
     MeatDayPrintSource,
     ...MEAT_DAY_PRINT_PROVIDERS,
+    TestAveragePrintSource,
+    ...TEST_AVERAGE_PRINT_PROVIDERS,
     PriceListPrintSource,
     ...PRICE_LIST_PRINT_PROVIDERS,
     DeliveryPrintSource,
@@ -181,6 +187,7 @@ import { PrintShareService } from './print-share.service';
         ...ITEM_LEDGER_PRINT_PROVIDERS,
         ...STOCK_SUMMARY_PRINT_PROVIDERS,
         ...MEAT_DAY_PRINT_PROVIDERS,
+        ...TEST_AVERAGE_PRINT_PROVIDERS,
         ...PRICE_LIST_PRINT_PROVIDERS,
         ...DELIVERY_PRINT_PROVIDERS,
         ...GODOWN_POSITION_PRINT_PROVIDERS,

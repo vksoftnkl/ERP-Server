@@ -26,6 +26,7 @@
 -- 108: Sales Bill (menu 12) charge rows, tblCharges (migration 20261221100000_sales_bill_r3_charges).
 -- 109: Meat Day Report (menu 327) day and shift lines (migration 20261226160000_meat_shop_step8_meat_day_report).
 -- 110-113: Salesman Commission Schemes (menu 332) entry tables (migration 20261226180000_salesman_comm_scheme).
+-- 119: Test Average (menu 334) day lines (migration 20261228110000_test_average_report).
 -- 2026-12-03: 51-55, 60, 61, 63, 64 (registered through the API) are carried now, so a new
 -- database gets every item grid the client asks for.
 --
@@ -153,6 +154,7 @@ VALUES
     ,(111, 'SALESMAN COMMISSION SCHEME - ROWS', true , 'Desktop', true , false, 'system')
     ,(112, 'SALESMAN COMMISSION SCHEME - GROUPS', true , 'Desktop', true , false, 'system')
     ,(113, 'SALESMAN COMMISSION SCHEME - GROUP ROWS', true , 'Desktop', true , false, 'system')
+    ,(119, 'TEST AVERAGE REPORT'               , false, 'Desktop', true , false, 'system')
 ON CONFLICT (ui_tbl_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

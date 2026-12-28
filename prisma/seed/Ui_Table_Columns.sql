@@ -193,6 +193,7 @@
 -- 109 MEAT DAY REPORT (ids 3116-3136) as 20261226160000_meat_shop_step8 creates it: 2-10 are birds, 11-19 meat, so five headings come twice.
 --     21 To cutting (id 3161) after Sold alive, hidden until the desktop shows it, as 20261226190000_meat_shop_step8b leaves it.
 -- 110-113 SALESMAN COMMISSION SCHEME (ids 3137-3160) as 20261226180000_salesman_comm_scheme creates them: the Item title follows Based on.
+-- 119 TEST AVERAGE REPORT (ids 3216-3223) as 20261228110000_test_average_report creates it.
 -- 2026-12-03: 51-55, 60, 61, 63, 64 are carried now, and the layouts later migrations and
 -- saved layouts changed are written as the reference database holds them.
 --
@@ -3029,6 +3030,15 @@ SELECT v.* FROM (VALUES
     ,(3158, 113 , 2  , 'UOM'                   , 18.92            , true , true , 2  , false, NULL, NULL, true , false, 'system')
     ,(3159, 113 , 3  , 'TargetId'              , 0.00             , false, false, 3  , false, NULL, NULL, true , false, 'system')
     ,(3160, 113 , 4  , 'ItemUnitId'            , 0.00             , false, false, 4  , false, NULL, NULL, true , false, 'system')
+    -- ============ TEST AVERAGE REPORT (id 119) ============
+    ,(3216, 119 , 0  , 'Date'                  , 8.71             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3217, 119 , 1  , 'Bird'                  , 18.15            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3218, 119 , 2  , 'Live kg'               , 9.08             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3219, 119 , 3  , 'Meat kg'               , 9.08             , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3220, 119 , 4  , 'Test %'                , 7.99             , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3221, 119 , 5  , 'Day %'                 , 7.99             , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3222, 119 , 6  , 'Difference'            , 9.08             , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3223, 119 , 7  , 'Employee'              , 26.92            , true , false, 7  , false, NULL, NULL, true , false, 'system')
     -- ============ (unnamed) (id null) ============
     ,(879 , NULL, 0  , '#'                     , 48               , false, false, 0  , false, NULL, NULL, true , false, 'system')
     ,(1   , NULL, 1  , 'Unit'                  , 325              , true , false, 1  , false, NULL, NULL, true , false, 'system')
