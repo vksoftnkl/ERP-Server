@@ -46,6 +46,12 @@ describe('save', () => {
     expect(w.values.slice(0, 7)).toEqual([ID, CO, SUP, 'PDF', JSON.stringify(layout), true, USER]);     // created_by filled; a new layout is on
     expect(w.values.slice(7)).toEqual([null, null, USER]);                                                // isActive not sent: one that exists stays as it is
   });
+  it('the charges taught ride in the layout JSON, as sent (owner 26-12: no column of their own)', async () => {
+    const t = build();
+    const charges = [{ name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: '385cc2f6-7517-47d1-8008-03e06315882b' }, { name: 'LABOUR', chargeId: null }];
+    await t.service.save(dto({ layout: { ...layout, charges } }));
+    expect(JSON.parse(t.writes[0].values[4] as string).charges).toEqual(charges);
+  });
   it('isActive sent is what is stored, new or old', async () => {
     const t = build();
     await t.service.save(dto({ isActive: false }));

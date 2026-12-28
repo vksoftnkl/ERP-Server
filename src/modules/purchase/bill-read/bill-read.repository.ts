@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { layoutProblem } from './bill-read.dto';
-import type { BrLayout } from './bill-read.types';
+import type { BrChargePick, BrLayout } from './bill-read.types';
 
 /** A printed name this supplier used before, and the item (and unit) it was posted as. */
 export interface BrLearnedName { nameNorm: string; itemId: string; uomId: string | null }
@@ -40,6 +40,23 @@ export class BillReadLearnRepository {
        LIMIT 1`;
     if (!row || layoutProblem(row.layout)) return null;
     return { id: row.id, kind: row.kind, version: Number(row.version), layout: row.layout as BrLayout };
+  }
+
+  /**
+   * The charges taught for the supplier (owner 26-12-2026: PDF and photo alike): those of its NEWEST active layout of
+   * EITHER kind in this company, newest by the last save (pbl_modified_on, else pbl_created_on), so the last save wins and
+   * a pick taken out is out for both kinds. A stored layout that is not a Layout is passed over. None = [].
+   * No LIMIT: a supplier has at most one row per kind (pbl_id = billLayoutId(company, supplier, kind)).
+   */
+  async layoutCharges(companyId: string, supplierId: string): Promise<BrChargePick[]> {
+    const rows = await this.prisma.$queryRaw<{ layout: unknown }[]>`
+      SELECT pbl_layout AS layout
+        FROM purchase.pur_bill_layout
+       WHERE pbl_company_id = ${companyId}::uuid AND pbl_supplier_id = ${supplierId}::uuid
+         AND pbl_is_active AND NOT pbl_is_deleted
+       ORDER BY COALESCE(pbl_modified_on, pbl_created_on) DESC, pbl_id`;
+    const newest = rows.find((r) => !layoutProblem(r.layout));
+    return ((newest?.layout as BrLayout | undefined)?.charges ?? []).map((c) => ({ name: c.name, chargeId: c.chargeId }));
   }
 
   /**

@@ -28,6 +28,12 @@ export type BrHeaderKey = (typeof BR_HEADER_KEYS)[number];
 
 export interface BrLayoutColumn { meaning: BrMeaning; x0: number; x1: number }
 export interface BrLayoutSpot { label: string; x: number; y: number; w: number; h: number }
+/**
+ * A charge taught for a row the bill prints (Teach bill layout, owner 26-12-2026): `name` = the name as printed (the line's
+ * name cell), `chargeId` = the purchase charge picked for it, null = "this row is a charge, pick it in the bill".
+ * Matched by normaliseBillItemName (bill-read.match.ts), never by a near name.
+ */
+export interface BrChargePick { name: string; chargeId: string | null }
 /** A supplier's layout: every x / y is a fraction of the page (0..1). */
 export interface BrLayout {
   kind: 'PDF' | 'SCAN';
@@ -35,11 +41,13 @@ export interface BrLayout {
   headWords: string[];
   columns: BrLayoutColumn[];
   spots: { billNo?: BrLayoutSpot | null; billDate?: BrLayoutSpot | null; total?: BrLayoutSpot | null };
+  /** The charges taught for the supplier (absent or [] = none). They rule its bills of both kinds: see BillReadLearnRepository.layoutCharges. */
+  charges?: BrChargePick[];
 }
 
 /** A line cell is null when the bill has no such column; a Cell with value null when the column is there but nothing was read on the row. */
 export type BrLineCells = Record<BrLineKey, BrCell | null>;
-/** charge = a charge printed as a line (bill-read.charges.ts isChargeLine): the bill's Charges, not its items. */
+/** charge = a charge printed as a line (bill-read.charges.ts isChargeLine, or a taught pick: markPickedCharges): the bill's Charges, not its items. */
 export interface BrLine { lineNo: number; page: number; slPrinted: number | null; cells: BrLineCells; charge?: boolean }
 
 export interface BrSuggest { cell: string; value: BrValue }

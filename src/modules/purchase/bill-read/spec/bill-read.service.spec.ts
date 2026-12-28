@@ -32,7 +32,7 @@ const bill = (gstin = SUP) => page([
 ]);
 const dto = (over: Partial<ParseBillDto> = {}): ParseBillDto => ({ companyId: CO, branchId: BRANCH, accYear: '2026-2027', pages: [bill()], ...over } as ParseBillDto);
 
-interface World { suppliers: { sup_id: string; sup_name: string; sup_gst_no: string | null; sup_company_id: string | null }[]; addressGstin?: { id: string; name: string }[]; dup?: boolean; branchOk?: boolean; barcodeItems?: string[]; activeIds?: string[]; offItems?: string[]; charges?: { id: string; name: string }[] }
+interface World { suppliers: { sup_id: string; sup_name: string; sup_gst_no: string | null; sup_company_id: string | null }[]; addressGstin?: { id: string; name: string }[]; dup?: boolean; branchOk?: boolean; barcodeItems?: string[]; activeIds?: string[]; offItems?: string[]; charges?: { id: string; name: string }[]; usable?: { id: string; name: string }[] }
 function build(world: World, learned: Partial<BillReadLearnRepository> = {}) {
   const seen: { sql: string; values: unknown[] }[] = [];
   const D = (v: number) => new Prisma.Decimal(v);
@@ -62,6 +62,7 @@ function build(world: World, learned: Partial<BillReadLearnRepository> = {}) {
       { iuc_id: 'bread-pkt', item_id: BREAD, unit_name: 'Packet', unit_alias: 'Pkt', unit_code: 'PAC', unit_uqc: 'PAC', is_base: false, is_default: false },
       { iuc_id: 'cream-pcs', item_id: CREAM, unit_name: 'Pieces', unit_alias: 'Pcs', unit_code: 'PCS', unit_uqc: 'PCS', is_base: true, is_default: true }];
     if (sql.includes('psi_buy_uom_id AS uom')) return [];
+    if (sql.includes('FROM public.charge_master c') && sql.includes('c.chg_id = ANY')) return (world.usable ?? []).filter((c) => (values[0] as string[]).includes(c.id.toLowerCase()));
     if (sql.includes('FROM public.charge_master c')) return world.charges ?? [];
     if (sql.includes('FROM inventory.tax_rate_master')) return [{ tax_id: 'tax-5', pct: D(5) }, { tax_id: 'tax-12', pct: D(12) }, { tax_id: 'tax-18', pct: D(18) }];
     throw new Error(`unexpected query: ${sql.slice(0, 120)}`);
@@ -252,8 +253,7 @@ describe('items, tax, unit', () => {
   });
 });
 
-describe('charges printed as lines (owner 26-12)', () => {
-  const withCharges = () => page([
+const withCharges = () => page([
     [20, [['DEMO', 30], ['AGENCIES', 60]]],
     [40, [['GSTIN:', 30], [SUP, 70], ['Bill', 420], ['No.', 445], ['DA-77', 470]]],
     [55, [['Date', 420], [':', 445], ['16/12/2026', 455]]],
@@ -261,12 +261,14 @@ describe('charges printed as lines (owner 26-12)', () => {
     [120, [['8901000000017', 70], ['Green', 160], ['Tea', 190], ['090240', 300], ['5', 370], ['6', 418], ['NOS', 445], ['100.00', 495], ['600.00', 565]]],
     [136, [['Packing', 140], ['&', 177], ['Forwarding', 184], ['Charges', 236], ['(GST)', 273], ['80.00', 567]]],   // as a real bill prints it
     [152, [['Courier', 160], ['Charges', 200], ['50.00', 567]]]]);
+describe('charges printed as lines (owner 26-12)', () => {
   it('go to `charges` with the printed amount, not to the lines; a charge of the master is named when its words fit one', async () => {
     const { service, seen } = build({ suppliers: [ours], charges: [{ id: 'c-pf', name: 'Packing and Forwarding' }, { id: 'c-ins', name: 'Transit Insurance' }] });
     const r = await service.parse(dto({ pages: [withCharges()] }));
     expect(r.lines.map((l) => l.cells.name.value)).toEqual(['Green Tea']);
     expect(r.charges.map((c) => [c.name.value, c.amount.value, c.chargeId, c.chargeName])).toEqual([['Packing & Forwarding', 80, 'c-pf', 'Packing and Forwarding'], ['Courier Charges', 50, null, null]]);
     expect(r.charges.map((c) => c.lineNo)).toEqual([2, 3]);
+    expect(r.charges.map((c) => [c.how, c.marked, c.pickName])).toEqual([['NAME', false, null], ['NONE', false, null]]);   // nothing taught: by the words, else none; no pick
     expect(r.checks.filter((c) => c.lineNo === 2 || c.lineNo === 3)).toEqual([]);   // what the lines' arithmetic said of them goes with them
     const sql = seen.find((q) => q.sql.includes('FROM public.charge_master c'))!.sql;
     expect(sql).toContain("chg_module IN ('P', 'B')");
@@ -280,11 +282,122 @@ describe('charges printed as lines (owner 26-12)', () => {
   });
 });
 
+describe('charges taught for the supplier (Teach bill layout, owner 26-12)', () => {
+  const PF = '385CC2F6-7517-47D1-8008-03E06315882B', COURIER = '38e9ee36-187d-4db7-9f7b-acc29e05f4d9', HOSE = 'd62fb896-e6f4-4e4d-86e7-9be01d3cbf8e';
+  const usable = [{ id: PF.toLowerCase(), name: 'PACKING & FORWARDING CHARGES (GST)' }, { id: COURIER, name: 'Courier Charges' }, { id: HOSE, name: 'ZT Hose hire' }];
+  const saved = (picks: { name: string; chargeId: string | null }[]) => jest.fn(async (..._a: unknown[]) => picks);
+
+  it('TAUGHT: a pick of the supplier\'s newest layout that names a usable purchase charge fills it (green); the master is not asked for a name', async () => {
+    const layoutCharges = saved([{ name: 'PACKING & FORWARDING', chargeId: PF }, { name: 'courier charges', chargeId: COURIER }]);
+    const { service, seen } = build({ suppliers: [ours], usable, charges: [{ id: 'c-pf', name: 'Packing and Forwarding' }] }, { layoutCharges });
+    const r = await service.parse(dto({ pages: [withCharges()] }));
+    expect(layoutCharges).toHaveBeenCalledWith(CO, SUP_ID);
+    expect(r.charges.map((c) => [c.lineNo, c.name.value, c.amount.value, c.chargeId, c.chargeName, c.how, c.marked])).toEqual([
+      [2, 'Packing & Forwarding', 80, PF.toLowerCase(), 'PACKING & FORWARDING CHARGES (GST)', 'TAUGHT', false],
+      [3, 'Courier Charges', 50, COURIER, 'Courier Charges', 'TAUGHT', false]]);
+    expect(Object.keys(r.charges[0])).toEqual(['lineNo', 'page', 'name', 'amount', 'chargeId', 'chargeName', 'how', 'marked', 'pickName']);
+    expect(r.charges.map((c) => c.pickName)).toEqual(['PACKING & FORWARDING', 'courier charges']);       // exact picks: the name as stored, not as printed
+    const q = seen.filter((x) => x.sql.includes('FROM public.charge_master c'));
+    expect(q).toHaveLength(1);                                                             // the usable ones only: every charge line is taught
+    expect(q[0].sql).toContain("c.chg_id = ANY(?::uuid[]) AND c.chg_is_active AND NOT c.chg_is_deleted AND c.chg_module IN ('P', 'B')");   // grid 82, imodule_name P
+    expect(q[0].sql).not.toMatch(/chg_type|chg_on_bill/);
+    expect(q[0].values[0]).toEqual([PF.toLowerCase(), COURIER]);
+  });
+  it('a pick taught on the PDF "… CHARGES (GST)" makes the photo row read without "(GST)" TAUGHT; an item line that only starts alike is not marked', async () => {
+    const layoutCharges = saved([{ name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: PF }, { name: 'Garden Hose Pipe', chargeId: HOSE }]);
+    const { service, seen } = build({ suppliers: [ours], usable, charges: [{ id: 'c-pf', name: 'Packing and Forwarding' }] }, { layoutCharges });
+    const r = await service.parse(dto({ pages: [withCharges()] }));                         // the row reads "Packing & Forwarding"
+    expect(r.charges.map((c) => [c.name.value, c.chargeId, c.how, c.marked, c.pickName])).toEqual([
+      ['Packing & Forwarding', PF.toLowerCase(), 'TAUGHT', false, 'PACKING & FORWARDING CHARGES (GST)'], ['Courier Charges', null, 'NONE', false, null]]);   // the prefix pick that won
+    expect(seen.find((q) => q.sql.includes('c.chg_id = ANY'))?.values[0]).toEqual([PF.toLowerCase()]);
+    const items = await build({ suppliers: [ours], usable }, { layoutCharges }).service.parse(dto());
+    expect(items.charges).toEqual([]);                                                         // "Garden Hose" stays an item line
+    expect(items.lines.map((l) => l.cells.name.value)).toContain('Garden Hose');
+  });
+  it('a pick whose charge was switched off since (or one with no charge id) is passed over: the name guess decides, NAME or NONE, never an error', async () => {
+    const layoutCharges = saved([{ name: 'Packing & Forwarding', chargeId: PF }, { name: 'Courier Charges', chargeId: null }]);
+    const r = await build({ suppliers: [ours], usable: [], charges: [{ id: 'c-pf', name: 'Packing and Forwarding' }] }, { layoutCharges }).service.parse(dto({ pages: [withCharges()] }));
+    expect(r.charges.map((c) => [c.chargeId, c.chargeName, c.how, c.marked])).toEqual([['c-pf', 'Packing and Forwarding', 'NAME', false], [null, null, 'NONE', false]]);
+    expect(r.charges.map((c) => c.pickName)).toEqual(['Packing & Forwarding', 'Courier Charges']);       // the exact pick is named all the same: the Teach can clear or remove it
+  });
+  it('mark: a line read as an item that a pick names becomes a charge (marked); it leaves the items, its checks go with it, items are matched on the lines left', async () => {
+    const learnedNames = jest.fn(async (..._a: unknown[]) => []);
+    const before = await build({ suppliers: [ours] }).service.parse(dto());
+    expect(before.checks.filter((c) => c.lineNo === 3).map((c) => c.code)).toContain(BR_SVC.UNIT_NOT_ITEMS);
+    const layoutCharges = saved([{ name: 'GARDEN HOSE', chargeId: HOSE }, { name: 'hair creme 90ml', chargeId: null }]);
+    const r = await build({ suppliers: [ours], usable }, { layoutCharges, learnedNames }).service.parse(dto());
+    expect(r.lines.map((l) => l.cells.name.value)).toEqual(['Green Tea', 'Brown Bread']);
+    expect(r.charges.map((c) => [c.lineNo, c.name.value, c.amount.value, c.chargeId, c.how, c.marked, c.pickName])).toEqual([
+      [3, 'Hair Creme 90 ml', 500.5, null, 'NONE', true, 'hair creme 90ml'], [4, 'Garden Hose', 99, HOSE, 'TAUGHT', true, 'GARDEN HOSE']]);   // a marked row: its exact pick
+    expect(r.checks.filter((c) => c.lineNo === 3 || c.lineNo === 4)).toEqual([]);
+    expect(learnedNames.mock.calls[0][2]).toEqual(['GREEN TEA', 'BROWN BREAD']);
+  });
+  it('picks in force: the layout tried (Teach) rules, the saved ones are not asked; with no supplier none are asked', async () => {
+    const layout = { ...parseBill([bill()]).detectedLayout!, charges: [{ name: 'Garden Hose', chargeId: HOSE }] };
+    const layoutCharges = saved([{ name: 'Green Tea', chargeId: HOSE }]);
+    const r = await build({ suppliers: [ours], usable }, { layoutCharges }).service.parse(dto({ layout }));
+    expect(r.layoutUsed).toBe('GIVEN');
+    expect(layoutCharges).not.toHaveBeenCalled();
+    expect(r.charges.map((c) => [c.lineNo, c.how, c.marked])).toEqual([[4, 'TAUGHT', true]]);
+    expect(r.chargePicks).toEqual([{ name: 'Garden Hose', chargeId: HOSE }]);
+    expect(r.detectedLayout).toBeNull();
+    expect(r.lines).toHaveLength(3);
+    const nobody = saved([{ name: 'Garden Hose', chargeId: HOSE }]);
+    const r0 = await build({ suppliers: [], usable }, { layoutCharges: nobody }).service.parse(dto());
+    expect(nobody).not.toHaveBeenCalled();
+    expect(r0.charges).toEqual([]);
+  });
+  it('the newest layout of either kind rules: a photo of a supplier with a PDF layout takes its picks', async () => {
+    const activeLayout = jest.fn(async (..._a: unknown[]) => null);
+    const layoutCharges = saved([{ name: 'Garden Hose', chargeId: HOSE }]);                // as the repository answers: the newest of both kinds
+    const scan = bill(); scan.source = 'OCR'; scan.words.forEach((w) => { w.c = 96; });
+    const r = await build({ suppliers: [ours], usable }, { activeLayout, layoutCharges }).service.parse(dto({ pages: [scan] }));
+    expect(activeLayout).toHaveBeenCalledWith(CO, SUP_ID, 'SCAN');
+    expect(layoutCharges).toHaveBeenCalledWith(CO, SUP_ID);
+    expect(r.charges.map((c) => [c.name.value, c.how, c.marked])).toEqual([['Garden Hose', 'TAUGHT', true]]);
+  });
+  it('chargePicks: a reading by the saved SCAN layout gives the newer PDF layout\'s picks, not the saved row\'s own, while detectedLayout is null', async () => {
+    const scan = bill(); scan.source = 'OCR'; scan.words.forEach((w) => { w.c = 96; });
+    const own = { ...parseBill([scan]).detectedLayout!, charges: [{ name: 'Green Tea', chargeId: null }] };     // the SCAN row, saved before the PDF teach
+    expect(own.kind).toBe('SCAN');
+    const activeLayout = jest.fn(async (..._a: unknown[]) => ({ id: 'lay-scan', kind: 'SCAN' as const, version: 2, layout: own }));
+    const newer = [{ name: 'Garden Hose', chargeId: HOSE }, { name: 'LABOUR', chargeId: null }];                     // the PDF row, saved last
+    const r = await build({ suppliers: [ours], usable }, { activeLayout, layoutCharges: saved(newer) }).service.parse(dto({ pages: [scan] }));
+    expect(r.layoutUsed).toEqual({ id: 'lay-scan', kind: 'SCAN', version: 2 });
+    expect(r.detectedLayout).toBeNull();
+    expect(r.chargePicks).toEqual(newer);
+    expect(r.charges.map((c) => [c.name.value, c.how, c.marked])).toEqual([['Garden Hose', 'TAUGHT', true]]);
+    expect(r.lines.map((l) => l.cells.name.value)).toContain('Green Tea');                                      // the saved row's own pick does not rule
+  });
+  it('chargePicks: [] with no supplier (and no layout tried)', async () => {
+    const layoutCharges = saved([{ name: 'Garden Hose', chargeId: HOSE }]);
+    const r = await build({ suppliers: [], usable }, { layoutCharges }).service.parse(dto());
+    expect(r.supplier.id).toBeNull();
+    expect(layoutCharges).not.toHaveBeenCalled();
+    expect(r.chargePicks).toEqual([]);
+    expect(r.detectedLayout?.charges).toEqual([]);
+  });
+  it('detectedLayout carries the picks in force, so the Teach starts from them and a save keeps them', async () => {
+    const picks = [{ name: 'Garden Hose', chargeId: HOSE }, { name: 'LABOUR', chargeId: null }];
+    const r = await build({ suppliers: [ours], usable }, { layoutCharges: saved(picks) }).service.parse(dto());
+    expect(r.layoutUsed).toBe('GENERAL');
+    expect(r.detectedLayout?.charges).toEqual(picks);
+    expect(r.chargePicks).toEqual(picks);
+    expect((await build({ suppliers: [ours] }).service.parse(dto())).detectedLayout?.charges).toEqual([]);
+    // a layout tried that does not fit is read the general way: its picks still rule, and come back
+    const misfit = { ...parseBill([bill()]).detectedLayout!, headWords: ['Particulars', 'Batch', 'Expiry', 'MRP', 'Net'], charges: [{ name: 'LABOUR', chargeId: null }] };
+    const m = await build({ suppliers: [ours] }).service.parse(dto({ layout: misfit }));
+    expect(m.layoutUsed).toBe('GENERAL');
+    expect(m.detectedLayout?.charges).toEqual([{ name: 'LABOUR', chargeId: null }]);
+  });
+});
+
 describe('the answer', () => {
   it('has every header and line cell of the contract; a column the bill does not print is an empty cell', async () => {
     const r = await build({ suppliers: [ours] }).service.parse(dto());
-    expect(Object.keys(r)).toEqual(['supplier', 'duplicate', 'waitingGrns', 'header', 'lines', 'charges', 'checks', 'layoutUsed', 'detectedLayout', 'einvoice']);
+    expect(Object.keys(r)).toEqual(['supplier', 'duplicate', 'waitingGrns', 'header', 'lines', 'charges', 'chargePicks', 'checks', 'layoutUsed', 'detectedLayout', 'einvoice']);
     expect(r.charges).toEqual([]);
+    expect(r.chargePicks).toEqual([]);
     expect(Object.keys(r.header)).toEqual(['billNo', 'billDate', 'total', 'taxable', 'tax', 'roundOff', 'irn', 'ackNo']);
     expect(Object.keys(r.lines[0])).toEqual(['lineNo', 'page', 'cells', 'match']);
     expect(Object.keys(r.lines[0].cells)).toEqual(['name', 'code', 'barcode', 'hsn', 'qty', 'free', 'unit', 'mrp', 'rate', 'disc', 'gst', 'batch', 'expiry', 'amount']);

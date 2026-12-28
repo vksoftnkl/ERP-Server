@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, IsUUID, Matches, MaxLength, Validate, ValidatorConstraint, type ValidationArguments, type ValidatorConstraintInterface } from 'class-validator';
+import { isUUID, IsOptional, IsString, IsUUID, Matches, MaxLength, Validate, ValidatorConstraint, type ValidationArguments, type ValidatorConstraintInterface } from 'class-validator';
 import { hasControlChars } from './bill-read.text';
 import { BR_LINE_KEYS, type BrLayout, type BrPage } from './bill-read.types';
 
@@ -8,7 +8,7 @@ import { BR_LINE_KEYS, type BrLayout, type BrPage } from './bill-read.types';
  * The bounds of one parse request. A bill is a few pages of a few hundred words; anything far beyond is not a bill
  * and is refused before it is parsed (the body itself is capped by REQUEST_BODY_LIMIT).
  */
-export const BR_LIMITS = { pages: 20, wordsPerPage: 6000, wordsInAll: 30000, wordLength: 200, qrPerPage: 10, qrLength: 4096, pageSize: 100000, layoutColumns: 40, layoutHeadWords: 60, labelLength: 60 } as const;
+export const BR_LIMITS = { pages: 20, wordsPerPage: 6000, wordsInAll: 30000, wordLength: 200, qrPerPage: 10, qrLength: 4096, pageSize: 100000, layoutColumns: 40, layoutHeadWords: 60, labelLength: 60, layoutCharges: 40, chargeNameLength: 200 } as const;
 
 const isNum = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
 const onlyKeys = (o: object, keys: string[]): string | null => Object.keys(o).find((k) => !keys.includes(k)) ?? null;
@@ -54,7 +54,7 @@ const MEANINGS: string[] = [...BR_LINE_KEYS, 'sl', 'other'];
 /** What is wrong with a `layout`, in words; null = fine. */
 export function layoutProblem(layout: unknown): string | null {
   if (!isObj(layout)) return 'layout must be an object';
-  const extra = onlyKeys(layout, ['kind', 'table', 'headWords', 'columns', 'spots']);
+  const extra = onlyKeys(layout, ['kind', 'table', 'headWords', 'columns', 'spots', 'charges']);
   if (extra) return `layout.${extra} is not a known key`;
   if (layout.kind !== 'PDF' && layout.kind !== 'SCAN') return 'layout.kind must be PDF or SCAN';
   const t = layout.table;
@@ -80,6 +80,17 @@ export function layoutProblem(layout: unknown): string | null {
       if (typeof s.label !== 'string' || s.label.length > BR_LIMITS.labelLength) return `layout.spots.${k}.label must be text of at most ${BR_LIMITS.labelLength} characters`;
       if (hasControlChars(s.label)) return `layout.spots.${k}.label must be plain text (no control characters)`;
       if (!['x', 'y', 'w', 'h'].every((n) => isNum(s[n], 0, 1))) return `layout.spots.${k}: x, y, w, h must be fractions of the page (0 to 1)`;
+    }
+  }
+  // the charges taught for the supplier (Teach bill layout, owner 26-12-2026): absent or [] = none
+  if (layout.charges !== undefined) {
+    if (!Array.isArray(layout.charges) || layout.charges.length > BR_LIMITS.layoutCharges) return `layout.charges must be a list of at most ${BR_LIMITS.layoutCharges} charges`;
+    for (let i = 0; i < layout.charges.length; i++) {
+      const c: unknown = layout.charges[i];
+      if (!isObj(c) || onlyKeys(c, ['name', 'chargeId']) || !('name' in c) || !('chargeId' in c)) return `layout.charges.${i} must be { name, chargeId }`;
+      if (typeof c.name !== 'string' || c.name.length < 1 || c.name.length > BR_LIMITS.chargeNameLength) return `layout.charges.${i}.name must be text of 1 to ${BR_LIMITS.chargeNameLength} characters`;
+      if (hasControlChars(c.name)) return `layout.charges.${i}.name must be plain text (no control characters)`;
+      if (c.chargeId !== null && (typeof c.chargeId !== 'string' || !isUUID(c.chargeId))) return `layout.charges.${i}.chargeId must be a charge id (uuid) or null`;
     }
   }
   return null;
@@ -109,7 +120,7 @@ export class ParseBillDto {
   @ApiPropertyOptional({ description: 'The supplier picked by hand. Omit = found by the GSTIN printed on the bill (or in its e-invoice QR).' })
   @IsOptional() @IsUUID() supplierId?: string;
 
-  @ApiPropertyOptional({ description: 'Teach screen: a layout to try that is not saved yet. { kind PDF | SCAN, table { x0, y0, x1, y1 }, headWords [], columns [ { meaning, x0, x1 } ], spots { billNo, billDate, total: { label, x, y, w, h } } }: every x / y a fraction of the page.',
+  @ApiPropertyOptional({ description: `Teach screen: a layout to try that is not saved yet. { kind PDF | SCAN, table { x0, y0, x1, y1 }, headWords [], columns [ { meaning, x0, x1 } ], spots { billNo, billDate, total: { label, x, y, w, h } }, charges? [ { name, chargeId } ] }: every x / y a fraction of the page. charges = the charges taught for printed rows (at most ${BR_LIMITS.layoutCharges}; name = the name as printed, 1 to ${BR_LIMITS.chargeNameLength} characters; chargeId = a purchase charge, null = the row is a charge picked in the bill); given, they are the picks of this reading, else the supplier's newest saved layout of either kind gives them.`,
     type: 'object', additionalProperties: true })
   @IsOptional() @Type(() => Object) @Validate(BillReadLayoutRule) layout?: BrLayout;
 

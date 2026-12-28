@@ -6,7 +6,7 @@ import { PUR, purNotFound, purRefuse } from '../common/purchase.errors';
 import { supplierCompanyProblem, supplierRow, type Tx } from '../common/purchase-doc.helpers';
 import { assertNotUnknownSupplier, GRN_UNKNOWN_SUPPLIER_KEY } from '../common/purchase-unknown-supplier';
 import { supplierByName } from './bill-read.supplier';
-import { chargeByName } from './bill-read.charges';
+import { chargeByName, chargePicksFor, markPickedCharges, taughtPick } from './bill-read.charges';
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { PurchaseInvoiceService } from '../invoice/purchase-invoice.service';
 import type { GrnLinesQueryDto } from '../invoice/dto/save-purchase-invoice.dto';
@@ -16,7 +16,7 @@ import type { BrPageRows } from './bill-read.rows';
 import { breather, runStepsAsync } from './bill-read.yield';
 import { BR_NAME_LETTERS, BrItemIndex, namesDisagree, normaliseBillItemName, sameUnit, type BrCandidate, type BrMatchItem } from './bill-read.match';
 import { BillReadLearnRepository } from './bill-read.repository';
-import { BR_HEADER_KEYS, BR_LINE_KEYS, type BrCell, type BrCheck, type BrEInvoiceQr, type BrHeaderKey, type BrLayout, type BrLine, type BrLineKey, type BrParsed } from './bill-read.types';
+import { BR_HEADER_KEYS, BR_LINE_KEYS, type BrCell, type BrChargePick, type BrCheck, type BrEInvoiceQr, type BrHeaderKey, type BrLayout, type BrLine, type BrLineKey, type BrParsed } from './bill-read.types';
 
 /**
  * OCR "Read bill" (Purchase Entry, menu 24) — POST purchase/bill-read/parse. WRITES NOTHING.
@@ -30,6 +30,8 @@ import { BR_HEADER_KEYS, BR_LINE_KEYS, type BrCell, type BrCheck, type BrEInvoic
  *   items      per line, first hit wins: barcode, supplier item code, learned name, similar name among the items this
  *              supplier has sold us (always for a look), else none: the printed name stays and the user picks. No item is created.
  *   tax, unit  the tax rate with the printed GST %, a unit of the item with the printed name
+ *   charges    lines printed as charges, and lines a taught pick names (marked); per charge the taught one (TAUGHT), else the
+ *              one its words name (NAME), else none (NONE)
  * Every read is bound to dto.companyId: items and suppliers of another company are never matched, listed or named.
  */
 
@@ -58,6 +60,8 @@ export const BR_SVC = {
 } as const;
 
 export type BillReadHow = 'BARCODE' | 'CODE' | 'LEARNED' | 'SIMILAR' | 'NONE';
+/** TAUGHT = a pick of the supplier's layout (Teach bill layout) names a usable purchase charge; NAME = the charge its words name; NONE = none (the user picks). */
+export type BillReadChargeHow = 'TAUGHT' | 'NAME' | 'NONE';
 export interface BillReadMatch { itemId: string | null; itemName: string | null; uomId: string | null; taxId: string | null; how: BillReadHow; candidates: BrCandidate[] }
 export interface BillReadAnswer {
   /** how NAME = found by the name printed on the bill (always for a look); nameRead = that name as printed (upper case), or null. */
@@ -66,11 +70,18 @@ export interface BillReadAnswer {
   waitingGrns: number;
   header: Record<BrHeaderKey, BrCell>;
   lines: { lineNo: number; page: number; cells: Record<BrLineKey, BrCell>; match: BillReadMatch }[];
-  /** Charges printed as lines (owner 26-12): out of `lines`, for the bill's Charges. chargeId = the one purchase charge of the
-   * master its words name (chargeByName), else null: the user picks it. */
-  charges: { lineNo: number; page: number; name: BrCell; amount: BrCell; chargeId: string | null; chargeName: string | null }[];
+  /** Charges printed as lines (owner 26-12): out of `lines`, for the bill's Charges. chargeId = the charge taught for the printed
+   * name when it is a purchase charge the bill can take (how TAUGHT), else the one purchase charge of the master its words name
+   * (chargeByName, how NAME), else null (how NONE): the user picks it. marked = a line read as an item that a taught pick made a charge.
+   * pickName = the name, as stored, of the pick that names the row (taughtPick: the first pick of exactly its name, its charge
+   * usable or not; else the pick that won by the start of the name), else null: the Teach clears or removes a pick by it. */
+  charges: { lineNo: number; page: number; name: BrCell; amount: BrCell; chargeId: string | null; chargeName: string | null; how: BillReadChargeHow; marked: boolean; pickName: string | null }[];
+  /** The charges taught that are in force for this reading (layout.charges given, else the supplier's newest saved layout of either
+   * kind; [] = none or no supplier), whatever layout read the bill: the Teach starts from them, also when it starts from a saved layout. */
+  chargePicks: BrChargePick[];
   checks: BrCheck[];
   layoutUsed: { id: string; kind: 'PDF' | 'SCAN'; version: number } | 'GENERAL' | 'GIVEN';
+  /** What the general reading found, with `charges` = the picks in force for this reading (the Teach starts from them). */
   detectedLayout: BrLayout | null;
   /** The e-invoice QR as decoded. Its signature is not verified (signatureVerified is always false). */
   einvoice: BrEInvoiceQr | null;
@@ -185,15 +196,25 @@ export class PurchaseBillReadService {
       waitingGrns = new Set(pending.filter((l) => !l.isUnknownSupplier).map((l) => l.grnId)).size;
     }
 
-    // ── charges printed as lines: the bill's Charges, by the purchase charges of the master; the rest are its items ──
-    const chargeLines = parsed.lines.filter((l) => l.charge);
+    // ── the charges taught for the supplier (Teach bill layout, owner 26-12): the layout tried, else its newest saved one of either kind ──
+    const picks: BrChargePick[] = dto.layout ? (dto.layout.charges ?? []).map((c) => ({ name: c.name, chargeId: c.chargeId }))
+      : supplier.id ? await this.learned.layoutCharges(companyId, supplier.id) : [];
+    const { lines: readLines, marked } = markPickedCharges(parsed.lines, picks);
+
+    // ── charges printed as lines (and those a pick marks): the bill's Charges, taught or by the purchase charges of the master; the rest are its items ──
+    const chargeLines = readLines.filter((l) => l.charge);
     const chargeNos = new Set(chargeLines.map((l) => l.lineNo));
-    const master = chargeLines.length ? await this.purchaseCharges() : [];
-    const charges: BillReadAnswer['charges'] = chargeLines.map((l) => {
-      const fit = chargeByName(String(l.cells.name?.value ?? ''), master);
-      return { lineNo: l.lineNo, page: l.page, name: l.cells.name ?? blank(l.page, 'name'), amount: l.cells.amount ?? blank(l.page, 'amount'), chargeId: fit?.id ?? null, chargeName: fit?.name ?? null };
+    const printedName = (l: BrLine) => String(l.cells.name?.value ?? '');
+    const pickedIds = [...new Set(chargeLines.flatMap((l) => chargePicksFor(printedName(l), picks).found).map((f) => f.pick.chargeId?.toLowerCase()).filter((id): id is string => !!id))];
+    const usable = pickedIds.length ? await this.usableCharges(pickedIds) : [];
+    const taught = chargeLines.map((l) => taughtPick(printedName(l), picks, usable));
+    const master = taught.some((t) => !t.charge) ? await this.purchaseCharges() : [];
+    const charges: BillReadAnswer['charges'] = chargeLines.map((l, i) => {
+      const fit = taught[i].charge ?? chargeByName(printedName(l), master);
+      return { lineNo: l.lineNo, page: l.page, name: l.cells.name ?? blank(l.page, 'name'), amount: l.cells.amount ?? blank(l.page, 'amount'),
+        chargeId: fit?.id ?? null, chargeName: fit?.name ?? null, how: taught[i].charge ? 'TAUGHT' : fit ? 'NAME' : 'NONE', marked: marked.has(l.lineNo), pickName: taught[i].pickName };
     });
-    const items: BrParsed = { ...parsed, lines: parsed.lines.filter((l) => !l.charge) };
+    const items: BrParsed = { ...parsed, lines: readLines.filter((l) => !l.charge) };
 
     // ── items, tax, unit ──
     const matches = await this.matchLines(companyId, supplier.id, dto.accYear, items, checks, (page) => dto.pages[page - 1]?.source === 'OCR');
@@ -203,9 +224,9 @@ export class PurchaseBillReadService {
       header: Object.fromEntries(BR_HEADER_KEYS.map((k) => [k, parsed.header[k]])) as Record<BrHeaderKey, BrCell>,
       lines: items.lines.map((l, i) => ({ lineNo: l.lineNo, page: l.page,
         cells: Object.fromEntries(BR_LINE_KEYS.map((k) => [k, l.cells[k] ?? blank(l.page, k)])) as Record<BrLineKey, BrCell>, match: matches[i] })),
-      charges,
+      charges, chargePicks: picks,
       checks: [...parsed.checks.filter((c) => c.lineNo === null || !chargeNos.has(c.lineNo)), ...checks],
-      layoutUsed, detectedLayout: parsed.detectedLayout, einvoice: parsed.einvoice,
+      layoutUsed, detectedLayout: parsed.detectedLayout ? { ...parsed.detectedLayout, charges: picks } : null, einvoice: parsed.einvoice,
     };
   }
 
@@ -228,6 +249,19 @@ export class PurchaseBillReadService {
       SELECT c.chg_id::text AS id, c.chg_name AS name
         FROM public.charge_master c
        WHERE c.chg_is_active AND NOT COALESCE(c.chg_is_deleted, false) AND c.chg_module IN ('P', 'B') AND c.chg_type = 'ADD' AND COALESCE(c.chg_on_bill, true)`;
+  }
+
+  /**
+   * Of these charge ids, the purchase charges the bill can take now: the set Purchase Entry's charge picker offers (grid 82
+   * with imodule_name P: switched on, not deleted, purchase or both). charge_master is one list for every company (no
+   * company column), so every such charge is within the company's reach. A deduction or an off-bill charge counts too: the
+   * owner picked it.
+   */
+  private async usableCharges(ids: string[]): Promise<{ id: string; name: string }[]> {
+    return this.prisma.$queryRaw<{ id: string; name: string }[]>`
+      SELECT c.chg_id::text AS id, c.chg_name AS name
+        FROM public.charge_master c
+       WHERE c.chg_id = ANY(${ids}::uuid[]) AND c.chg_is_active AND NOT c.chg_is_deleted AND c.chg_module IN ('P', 'B')`;
   }
 
   /** This company's live suppliers (and the shared ones), not the "supplier not known" placeholder of any company: to find one by its printed name. */

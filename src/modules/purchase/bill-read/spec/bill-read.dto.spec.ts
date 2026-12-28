@@ -1,6 +1,7 @@
 import { HttpException, ValidationPipe } from '@nestjs/common';
 import { HOUSE_VALIDATION_OPTIONS } from 'src/common/validation/house-validation';
 import { BR_LIMITS, layoutProblem, pagesProblem, ParseBillDto } from '../bill-read.dto';
+import { SaveBillLayoutDto } from '../bill-layouts';
 
 // OCR Read bill — the request is bounded before anything is parsed
 const word = { t: 'A', x: 1, y: 1, w: 5, h: 5, c: 90 };
@@ -53,6 +54,65 @@ describe('layoutProblem', () => {
     expect(layoutProblem({ ...layout, headWords: ['Sl', 'It\u0000em'] })).toMatch(/headWords must be plain text/);
     expect(layoutProblem({ ...layout, headWords: ['\ud800'] })).toMatch(/headWords must be plain text/);
     expect(layoutProblem({ ...layout, spots: { billNo: { label: 'Bill\u0000', x: 0, y: 0, w: 0, h: 0 } } })).toMatch(/billNo\.label must be plain text/);
+  });
+});
+
+describe('layoutProblem: the charges taught (Teach bill layout, owner 26-12)', () => {
+  const layout = { kind: 'PDF', table: { x0: 0.05, y0: 0.1, x1: 0.95, y1: 0.4 }, headWords: ['Item'], columns: [{ meaning: 'name', x0: 0.1, x1: 0.4 }], spots: {} };
+  const CHG = '385cc2f6-7517-47d1-8008-03e06315882b';
+  const pick = (over: Record<string, unknown> = {}) => ({ name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: CHG, ...over });
+  it('good: none, [], picks with a charge id, a pick with chargeId null (a row marked a charge, picked in the bill), 40 picks', () => {
+    expect(layoutProblem(layout)).toBeNull();
+    expect(layoutProblem({ ...layout, charges: [] })).toBeNull();
+    expect(layoutProblem({ ...layout, charges: [pick(), pick({ name: 'LABOUR', chargeId: null })] })).toBeNull();
+    expect(layoutProblem({ ...layout, charges: [pick({ chargeId: CHG.toUpperCase() })] })).toBeNull();
+    expect(layoutProblem({ ...layout, charges: [pick({ name: 'x'.repeat(BR_LIMITS.chargeNameLength) })] })).toBeNull();
+    expect(layoutProblem({ ...layout, charges: Array.from({ length: BR_LIMITS.layoutCharges }, (_, i) => pick({ name: `Charge ${i}` })) })).toBeNull();
+  });
+  it('too many, or not a list', () => {
+    expect(BR_LIMITS.layoutCharges).toBe(40);
+    expect(layoutProblem({ ...layout, charges: Array.from({ length: 41 }, () => pick()) })).toBe('layout.charges must be a list of at most 40 charges');
+    expect(layoutProblem({ ...layout, charges: pick() })).toBe('layout.charges must be a list of at most 40 charges');
+    expect(layoutProblem({ ...layout, charges: null })).toBe('layout.charges must be a list of at most 40 charges');
+  });
+  it('bad keys: exactly { name, chargeId }, both there', () => {
+    expect(layoutProblem({ ...layout, charges: [pick({ amount: 50 })] })).toBe('layout.charges.0 must be { name, chargeId }');
+    expect(layoutProblem({ ...layout, charges: [pick(), { name: 'LABOUR' }] })).toBe('layout.charges.1 must be { name, chargeId }');
+    expect(layoutProblem({ ...layout, charges: [{ chargeId: CHG }] })).toBe('layout.charges.0 must be { name, chargeId }');
+    expect(layoutProblem({ ...layout, charges: ['FREIGHT'] })).toBe('layout.charges.0 must be { name, chargeId }');
+    expect(layoutProblem({ ...layout, charges: [null] })).toBe('layout.charges.0 must be { name, chargeId }');
+  });
+  it('name: text of 1 to 200 characters', () => {
+    expect(layoutProblem({ ...layout, charges: [pick({ name: '' })] })).toBe('layout.charges.0.name must be text of 1 to 200 characters');
+    expect(layoutProblem({ ...layout, charges: [pick({ name: 'x'.repeat(201) })] })).toBe('layout.charges.0.name must be text of 1 to 200 characters');
+    expect(layoutProblem({ ...layout, charges: [pick({ name: 50 })] })).toBe('layout.charges.0.name must be text of 1 to 200 characters');
+    expect(layoutProblem({ ...layout, charges: [pick({ name: null })] })).toBe('layout.charges.0.name must be text of 1 to 200 characters');
+  });
+  it('name: plain text (no control characters)', () => {
+    expect(layoutProblem({ ...layout, charges: [pick({ name: 'FREIGHT\u0000' })] })).toBe('layout.charges.0.name must be plain text (no control characters)');
+    expect(layoutProblem({ ...layout, charges: [pick({ name: 'FREIGHT\n' })] })).toBe('layout.charges.0.name must be plain text (no control characters)');
+    expect(layoutProblem({ ...layout, charges: [pick({ name: '\ud800' })] })).toBe('layout.charges.0.name must be plain text (no control characters)');
+  });
+  it('chargeId: a uuid or null', () => {
+    const bad = 'layout.charges.0.chargeId must be a charge id (uuid) or null';
+    expect(layoutProblem({ ...layout, charges: [pick({ chargeId: 'c-frt' })] })).toBe(bad);
+    expect(layoutProblem({ ...layout, charges: [pick({ chargeId: '' })] })).toBe(bad);
+    expect(layoutProblem({ ...layout, charges: [pick({ chargeId: 7 })] })).toBe(bad);
+    expect(layoutProblem({ ...layout, charges: [pick({ chargeId: `${CHG}' OR 1=1` })] })).toBe(bad);
+  });
+  it('both routes take them through the house ValidationPipe and keep them as sent', async () => {
+    const pipe = new ValidationPipe(HOUSE_VALIDATION_OPTIONS);
+    const charges = [pick(), pick({ name: 'LABOUR', chargeId: null })];
+    const parse = await pipe.transform({ companyId: '01a2aaaa-0000-7000-8000-0000000000c0', branchId: '01a2aaaa-0000-7000-8000-0000000000b0', accYear: '2026-2027', pages: [page()], layout: { ...layout, charges } },
+      { type: 'body', metatype: ParseBillDto }) as ParseBillDto;
+    expect(parse.layout?.charges).toEqual(charges);
+    const save = await pipe.transform({ companyId: '01a2aaaa-0000-7000-8000-0000000000c0', supplierId: '01a2aaaa-0000-7000-8000-00000000005a', kind: 'PDF', layout: { ...layout, charges } },
+      { type: 'body', metatype: SaveBillLayoutDto }) as SaveBillLayoutDto;
+    expect(save.layout.charges).toEqual(charges);
+    let said = '';
+    try { await pipe.transform({ companyId: '01a2aaaa-0000-7000-8000-0000000000c0', supplierId: '01a2aaaa-0000-7000-8000-00000000005a', kind: 'PDF', layout: { ...layout, charges: [pick({ chargeId: 'x' })] } }, { type: 'body', metatype: SaveBillLayoutDto }); }
+    catch (e) { said = JSON.stringify((e as HttpException).getResponse()); }
+    expect(said).toMatch(/layout\.charges\.0\.chargeId must be a charge id \(uuid\) or null/);
   });
 });
 

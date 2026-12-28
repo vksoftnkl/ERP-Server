@@ -39,6 +39,26 @@ describe('activeLayout', () => {
   });
 });
 
+describe('layoutCharges: the charges taught, from the newest layout of either kind (owner 26-12: PDF and photo alike)', () => {
+  const picks = [{ name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: '385cc2f6-7517-47d1-8008-03e06315882b' }, { name: 'LABOUR', chargeId: null }];
+  it('reads the active live layouts of that company + supplier, of both kinds, the last saved first', async () => {
+    const t = build([{ layout: { ...layout, kind: 'SCAN', charges: picks } }, { layout: { ...layout, charges: [] } }]);
+    expect(await t.repo.layoutCharges(CO, SUP)).toEqual(picks);
+    expect(t.sql()).toMatch(/pbl_company_id = \?::uuid AND pbl_supplier_id = \?::uuid\s+AND pbl_is_active AND NOT pbl_is_deleted\s+ORDER BY COALESCE\(pbl_modified_on, pbl_created_on\) DESC, pbl_id/);
+    expect(t.sql()).not.toMatch(/pbl_kind/);                                                    // either kind
+    expect(t.values()).toEqual([CO, SUP]);
+  });
+  it('the newest rules even when it holds no picks (a pick taken out is out for both kinds)', async () => {
+    expect(await build([{ layout }, { layout: { ...layout, kind: 'SCAN', charges: picks } }]).repo.layoutCharges(CO, SUP)).toEqual([]);
+    expect(await build([{ layout: { ...layout, charges: [] } }, { layout: { ...layout, kind: 'SCAN', charges: picks } }]).repo.layoutCharges(CO, SUP)).toEqual([]);
+  });
+  it('a stored layout that is not a Layout is passed over; none at all: []', async () => {
+    expect(await build([{ layout: { kind: 'PDF', charges: [{ name: 'X', chargeId: null }] } }, { layout: { ...layout, charges: picks } }]).repo.layoutCharges(CO, SUP)).toEqual(picks);
+    expect(await build([{ layout: { ...layout, charges: [{ name: 'X', chargeId: 'not-a-uuid' }] } }]).repo.layoutCharges(CO, SUP)).toEqual([]);
+    expect(await build([]).repo.layoutCharges(CO, SUP)).toEqual([]);
+  });
+});
+
 describe('readBillEnabled (purchase.read_bill, company scope)', () => {
   it.each([['true', true], ['TRUE', true], ['false', false], ['', false], [null, false]])('value %j → %s', async (value, want) => {
     const t = build([{ value }]);
