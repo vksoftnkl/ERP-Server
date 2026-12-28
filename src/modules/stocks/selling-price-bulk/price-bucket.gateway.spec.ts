@@ -604,12 +604,12 @@ describe('PriceBucketGateway', () => {
       ).resolves.toEqual({ ipmId: IPM_ID });
 
       const statement = statementOf(tx.$queryRaw);
-      expect(statement.values).toEqual([COMPANY_ID, COMPANY_ID, BRANCH_ID, ITEM_ID, UOM_ID, 40, 38]);
+      expect(statement.values).toEqual([COMPANY_ID, BRANCH_ID, ITEM_ID, UOM_ID, 40, 38]);
       expect(statement.sql).toContain('FOR UPDATE');
-      // A company-less line of this company's own item is the same price (review 2026-11-23 point 2):
-      // taken when there is no company line, the company line first.
-      expect(statement.sql).toContain('ipm_company_id IS NULL');
-      expect(statement.sql).toContain('im.item_company_id =');
+      // A company-less line is updated in place for every company, whoever owns the item (owner
+      // 2026-12-28): taken when there is no company line, the company line first.
+      expect(statement.sql).toContain('(ipm_company_id = ?::uuid OR ipm_company_id IS NULL)');
+      expect(statement.sql).not.toContain('item_company_id');
       expect(statement.sql).toContain('ORDER BY (ipm_company_id IS NULL)');
       // A predicate on the scope, so a BRANCH search can never find the chain row.
       expect(statement.sql).toContain('ipm_branch_id  IS NOT DISTINCT FROM');
@@ -626,13 +626,58 @@ describe('PriceBucketGateway', () => {
 
       expect(statementOf(tx.$queryRaw).values).toEqual([
         COMPANY_ID,
-        COMPANY_ID,
         null,
         ITEM_ID,
         UOM_ID,
         null,
         null,
       ]);
+    });
+  });
+
+  // ── the same rule for many keys (owner 2026-12-28) ────────────────────────
+  describe('findPriceRows', () => {
+    const probe = {
+      companyId: COMPANY_ID,
+      branchId: null,
+      itemId: ITEM_ID,
+      uomId: UOM_ID,
+      mrp: null,
+      salePrice: null,
+    };
+
+    it("takes the company's own row first, else a company-less one, whoever owns the item", async () => {
+      tx.$queryRaw.mockResolvedValue([
+        { index: 0, ipmId: IPM_ID, effectiveFrom: '1900-01-01', future: false },
+      ]);
+      await expect(gateway.findPriceRows(txClient(), [probe], undefined)).resolves.toEqual([
+        { index: 0, ipmId: IPM_ID, effectiveFrom: '1900-01-01', future: false },
+      ]);
+      const { sql } = statementOf(tx.$queryRaw);
+      expect(sql).toContain('(p.ipm_company_id = q.company_id OR p.ipm_company_id IS NULL)');
+      expect(sql).not.toContain('item_company_id');
+      expect(sql).toContain('ORDER BY k.idx, (k.ipm_company_id IS NULL)');
+    });
+
+    it("branchesOffSharedRow: a branch with its own line, or whose company has its own All branches row", async () => {
+      tx.$queryRaw.mockResolvedValue([{ ord: 2n, branchId: 'BR-X' }]);
+      const key = { itemId: ITEM_ID, uomId: OTHER_IPM_ID, mrp: null, salePrice: null };
+      await expect(gateway.branchesOffSharedRow(txClient(), [key, key], ['BR-X'])).resolves.toEqual([new Set(), new Set(['br-x'])]);
+      const sql = statementOf(tx.$queryRaw).sql.replace(/\s+/g, ' ');
+      expect(sql).toContain('(o.ipm_branch_id = b.br_id AND (o.ipm_company_id IS NULL OR o.ipm_company_id = b.br_comp_id))');
+      expect(sql).toContain('(o.ipm_branch_id IS NULL AND o.ipm_company_id = b.br_comp_id)');
+      tx.$queryRaw.mockClear();
+      await expect(gateway.branchesOffSharedRow(txClient(), [key], [])).resolves.toEqual([new Set()]);
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it("leaves out a company-less scheduled row that starts under the company's own row", async () => {
+      await gateway.findPriceRows(txClient(), [probe], undefined, { inForce: false, future: true });
+      const sql = statementOf(tx.$queryRaw).sql.replace(/\s+/g, ' ');
+      expect(sql).toContain('k.ipm_company_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM keyed own');
+      expect(sql).toContain(
+        'k.ipm_effective_from BETWEEN own.ipm_effective_from AND own.ipm_effective_to',
+      );
     });
   });
 

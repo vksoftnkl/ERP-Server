@@ -107,6 +107,7 @@ export interface CostBulkLeftOutPage {
 export interface CostBulkLockedRecord {
   ipmId: string;
   itemId: string;
+  uomId: string;
   itemCode: string | null;
   itemName: string;
   unitName: string | null;
@@ -116,7 +117,7 @@ export interface CostBulkLockedRecord {
   itemIsBatchBased: boolean;
   presetTracks: boolean;
   isChain: boolean;
-  /** ipm_company_id IS NULL — shared by every company: the save writes a company copy instead. */
+  /** ipm_company_id IS NULL — shared by every company: the save rewrites it for all of them. */
   companyShared: boolean;
   rowToken: string;
   costPrice: Prisma.Decimal;
@@ -501,7 +502,7 @@ export class CostPriceBulkGateway {
          FOR UPDATE`;
     }
     const rows = await tx.$queryRaw<CostBulkLockedSqlRow[]>`
-      SELECT p.ipm_id AS "ipmId", p.ipm_item_id AS "itemId",
+      SELECT p.ipm_id AS "ipmId", p.ipm_item_id AS "itemId", p.ipm_uc_unit_id AS "uomId",
              i.item_code AS "itemCode", i.item_name_en AS "itemName", u.unit_name AS "unitName",
              (    p.ipm_is_deleted = false
               AND p.ipm_key_mrp = -1 AND p.ipm_key_sp = -1

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AuditLogModule } from 'src/modules/audit-log/audit-log.module';
 import { AppSettingsModule } from 'src/modules/settings/appSettings/app-settings.module';
+import { SellingPriceBulkModule } from '../selling-price-bulk/selling-price-bulk.module';
 import { ItemPriceLogModule } from '../../Inventory/item-price-log/item-price-log.module';
 import { CostPriceBulkExceptionFilter } from './cost-price-bulk-exception.filter';
 import { CostPriceBulkController } from './cost-price-bulk.controller';
@@ -14,7 +15,7 @@ import { CostPriceBulkService } from './cost-price-bulk.service';
  * extends Change Selling Price's (plus the numeric-overflow 422).
  */
 @Module({
-  imports: [AuditLogModule, AppSettingsModule, ItemPriceLogModule],
+  imports: [AuditLogModule, AppSettingsModule, ItemPriceLogModule, SellingPriceBulkModule],
   controllers: [CostPriceBulkController],
   providers: [CostPriceBulkService, CostPriceBulkGateway, CostPriceBulkExceptionFilter],
   // Qty-wise Prices (menu 244, plan 2026-11-05 §4.6 item 6) reads an item's

@@ -27,5 +27,9 @@ describe('PurchaseLookupService.itemContext — lastPurchases baseCostWot', () =
     const last = queryRaw.mock.calls.map((c) => (c[0] as TemplateStringsArray).join('?').replace(/\s+/g, ' ')).find((t) => t.includes('"baseCostWot"'))!;
     expect(last).toContain('pii.pii_landed_cost_wot AS "baseCostWot"');
     expect(last).not.toContain('pii_landed_cost_wot / NULLIF');
+    // the strip's price: branch, then the company's own row before one with no company; ipm_id settles a tie
+    const price = queryRaw.mock.calls.map((c) => (c[0] as TemplateStringsArray).join('?').replace(/\s+/g, ' ')).find((t) => t.includes('FROM inventory.item_price_master'))!;
+    expect(price).toContain('ORDER BY (ipm_branch_id IS NULL), (ipm_company_id IS NULL), ipm_godown_id NULLS FIRST');
+    expect(price).toMatch(/ipm_id LIMIT 1/);
   });
 });

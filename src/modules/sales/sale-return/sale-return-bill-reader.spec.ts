@@ -178,3 +178,104 @@ describe('SaleReturnBillReader — the amend preview add-back', () => {
     });
   });
 });
+
+/** Owner 2026-12-28: a price row with no company prices every company's return too. */
+describe("SaleReturnBillReader.todayPrice — the row a sale of the line would take today", () => {
+  const TODAY = '2026-12-28';
+  const row = (over: Record<string, unknown>) => ({
+    ipmId: 'row',
+    ipmUcUnitId: 'pcs',
+    ipmCompanyId: null,
+    ipmBranchId: null,
+    ipmKeyMrp: D(-1),
+    ipmKeySp: D(-1),
+    ipmEffectiveFrom: new Date('1900-01-01T00:00:00.000Z'),
+    ipmEffectiveTo: new Date('9999-12-31T00:00:00.000Z'),
+    ipmIsDeleted: false,
+    ipmSalesPriceA: D(0),
+    ipmPriceAWot: D(0),
+    itemUnitConversion: { iucToBaseFactor: D(1) },
+    ...over,
+  });
+  const priced = async (
+    rows: Record<string, unknown>[],
+    ask: { itemUnitId?: string; lotId?: string | null; factor?: number } = {},
+    trackMrp = false,
+  ) => {
+    const c = {
+      $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        if (sql.includes('CURRENT_DATE::text')) return [{ today: TODAY }];
+        if (sql.includes('trackMrp')) return [{ ord: 1n, trackMrp, trackSalePrice: false }];
+        return [{ item_default_tax_id: 'tax', item_hsn_code: null, tax_rate_perc: D(0), tax_cess_perc: D(0) }];
+      }),
+      itemPriceMaster: { findMany: jest.fn(async () => rows) },
+      stockLot: { findFirst: jest.fn(async () => ({ sltMrp: D(150), sltSalePrice: null })) },
+    };
+    const facts = await new SaleReturnBillReader().todayPrice(
+      c as unknown as Prisma.TransactionClient,
+      {
+        companyId: 'co',
+        branchId: 'br',
+        itemId: 'item',
+        itemUnitId: ask.itemUnitId ?? 'pcs',
+        lotId: ask.lotId ?? null,
+        priceLevel: 1,
+      },
+      D(ask.factor ?? 1),
+    );
+    return facts.rate.toNumber();
+  };
+  const blank = row({ ipmSalesPriceA: D(26) });
+  const own = row({ ipmCompanyId: 'co', ipmSalesPriceA: D(40) });
+  const branch = row({ ipmCompanyId: 'co', ipmBranchId: 'br', ipmSalesPriceA: D(45) });
+  const mrp150 = row({ ipmKeyMrp: D(150), ipmSalesPriceA: D(140) });
+
+  it('a row with no company prices the line', async () => {
+    expect(await priced([blank])).toBe(26);
+  });
+
+  it("this branch, then the company's own row, then the one with no company, in any read order", async () => {
+    expect(await priced([blank, own])).toBe(40);
+    expect(await priced([own, blank])).toBe(40);
+    expect(await priced([blank, own, branch])).toBe(45);
+  });
+
+  it('only the row in force today', async () => {
+    const from = (day: string, to: string, price: number) =>
+      row({
+        ipmEffectiveFrom: new Date(`${day}T00:00:00.000Z`),
+        ipmEffectiveTo: new Date(`${to}T00:00:00.000Z`),
+        ipmSalesPriceA: D(price),
+      });
+    const rows = [from('2026-12-29', '9999-12-31', 99), from('1900-01-01', '2026-12-28', 26)];
+    expect(await priced(rows)).toBe(26);
+    expect(await priced([rows[0]])).toBe(0);
+  });
+
+  it("the lot's MRP row when the item tracks MRP, before the company's own headline; the headline without a lot", async () => {
+    expect(await priced([own, mrp150], { lotId: 'lot' }, true)).toBe(140);
+    expect(await priced([mrp150, own], {}, true)).toBe(40);
+    expect(await priced([mrp150, own], { lotId: 'lot' }, false)).toBe(40);
+  });
+
+  it("a lot whose MRP has no price line of its own takes the headline, never another MRP's row", async () => {
+    // the lot's MRP is 150
+    const mrp200 = row({ ipmKeyMrp: D(200), ipmSalesPriceA: D(190) });
+    expect(await priced([mrp200, blank], { lotId: 'lot' }, true)).toBe(26);
+    expect(await priced([mrp200, blank, own], { lotId: 'lot' }, true)).toBe(40);
+  });
+
+  it('an item priced only per MRP answers a line without a lot with the dearest', async () => {
+    const mrp200 = row({ ipmKeyMrp: D(200), ipmSalesPriceA: D(190) });
+    expect(await priced([mrp150, mrp200], {}, true)).toBe(190);
+  });
+
+  it("a unit with no price takes the other unit's by the factors", async () => {
+    expect(await priced([blank], { itemUnitId: 'box', factor: 12 })).toBe(312);
+  });
+
+  it('no row at all: 0', async () => {
+    expect(await priced([])).toBe(0);
+  });
+});

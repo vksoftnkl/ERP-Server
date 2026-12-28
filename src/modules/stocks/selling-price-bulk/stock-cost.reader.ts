@@ -147,6 +147,37 @@ export function stockCostColumns(a: {
   };
 }
 
+/**
+ * TRUE when an All branches price of the key, as company `companyId` writes it on `day`, is the row
+ * with NO company that every company reads (owner 2026-12-28): the company has no own All branches
+ * row of the key in force, and there is a no-company one — or none at all, the item has no company
+ * and the company has no All branches headline of its own for the unit, so a new row is made with
+ * none. The rule of findBucketRowForUpdate + insertBucketPrice.
+ * `mrp` / `sp` are the policy-blanked key, NULL = none.
+ */
+export function sharedPriceLineSql(a: {
+  companyId: Prisma.Sql;
+  itemId: Prisma.Sql;
+  uomId: Prisma.Sql;
+  mrp: Prisma.Sql;
+  sp: Prisma.Sql;
+  day: Prisma.Sql;
+}): Prisma.Sql {
+  const NONE = Prisma.raw('NULL::numeric');
+  const row = (company: Prisma.Sql, mrp = a.mrp, sp = a.sp) => Prisma.sql`EXISTS (
+          SELECT 1 FROM inventory.item_price_master r
+           WHERE r.ipm_item_id = ${a.itemId} AND r.ipm_uc_unit_id = ${a.uomId}
+             AND r.ipm_company_id ${company} AND r.ipm_branch_id IS NULL
+             AND r.ipm_key_mrp = COALESCE(${mrp}, -1) AND r.ipm_key_sp = COALESCE(${sp}, -1)
+             AND r.ipm_is_deleted = false
+             AND ${a.day} BETWEEN r.ipm_effective_from AND r.ipm_effective_to)`;
+  return Prisma.sql`(NOT ${row(Prisma.sql`= ${a.companyId}`)}
+        AND (${row(Prisma.raw('IS NULL'))}
+             OR (EXISTS (SELECT 1 FROM inventory.item_master im
+                          WHERE im.item_id = ${a.itemId} AND im.item_company_id IS NULL)
+                 AND NOT ${row(Prisma.sql`= ${a.companyId}`, NONE, NONE)})))`;
+}
+
 /** One line to probe at the other branches: its item, unit and (policy-blanked) key. */
 export interface StockCostProbe {
   itemId: string;
@@ -162,6 +193,11 @@ export interface BranchStockCost {
   branchId: string;
   /** br_short, else br_name. */
   branchName: string;
+  /**
+   * The branch is ANOTHER company's (acrossCompanies): it is judged, never named — branchId and
+   * branchName are '' and its cost is not shown to the caller (branchProblems).
+   */
+  otherCompany?: boolean;
   /** On hand at that branch for the key, in the line's unit. */
   stockQty: number;
   /** Per one of the line's unit, WITH GST: stockCostWithGst(stockCostWot, the probe's taxPerc). */
@@ -179,14 +215,21 @@ export const StockCostReader = {
    * force on `onDate`, and a stock cost above 0. Answers one list per probe, in probe order,
    * each by branch name. The other branches' stock is matched on the key as the branch on
    * screen blanked it (a policy that differs per branch is not re-resolved here).
+   *
+   * `acrossCompanies` (owner 2026-12-28) — a line whose row has no company (sharedPriceLineSql) is
+   * read by every company: the active branches of the OTHER companies are probed too, less a
+   * company with its own All branches row of the key in force (and, as here, a branch with its own
+   * line). They answer unnamed (`otherCompany`). Off for the grid's spread.
    */
   async otherBranches(
     client: Pick<Prisma.TransactionClient, '$queryRaw'>,
     args: {
       companyId: string;
-      excludeBranchId: string;
+      /** The branch on screen, judged by its own caller; null = none left out. */
+      excludeBranchId: string | null;
       /** `YYYY-MM-DD`; today when absent. */
       onDate?: string;
+      acrossCompanies?: boolean;
       probes: readonly StockCostProbe[];
     },
   ): Promise<BranchStockCost[][]> {
@@ -195,11 +238,23 @@ export const StockCostReader = {
     }
     const day = args.onDate ? Prisma.sql`${args.onDate}::date` : Prisma.raw('CURRENT_DATE');
     const cost = stockCostColumns({ mc: 'mc', sic: 'sic', factor: 'p.factor', mrpKey: 'p.mrp IS NOT NULL' });
+    const company = Prisma.sql`${args.companyId}::uuid`;
+    const shared = args.acrossCompanies
+      ? sharedPriceLineSql({
+          companyId: company,
+          itemId: Prisma.raw('q.item_id'),
+          uomId: Prisma.raw('q.uom_id'),
+          mrp: Prisma.raw('q.mrp'),
+          sp: Prisma.raw('q.sp'),
+          day,
+        })
+      : Prisma.raw('false');
     const rows = await client.$queryRaw<
       Array<{
         ord: bigint;
         branchId: string;
         branchName: string;
+        otherCompany: boolean;
         stockQty: Prisma.Decimal | null;
         stockCostWot: Prisma.Decimal | null;
         basis: 'MRP' | 'ITEM' | null;
@@ -214,24 +269,30 @@ export const StockCostReader = {
                       ${args.probes.map((p) => (p.salePrice === null ? '' : String(p.salePrice)))}::text[])
                WITH ORDINALITY AS q(item_id, uom_id, mrp, sp, ord)
       ),
+      k AS MATERIALIZED (
+        SELECT q.*, ${shared} AS shared FROM q
+      ),
       br AS (
-        SELECT b.br_id, COALESCE(NULLIF(btrim(b.br_short), ''), b.br_name) AS br_label
+        SELECT b.br_id, b.br_comp_id, COALESCE(NULLIF(btrim(b.br_short), ''), b.br_name) AS br_label
           FROM public.branch_master b
-         WHERE b.br_comp_id    = ${args.companyId}::uuid
-           AND b.br_is_deleted = false
+          JOIN public.companys c ON c.comp_id = b.br_comp_id
+         WHERE b.br_is_deleted = false
            AND b.br_is_active  = true
-           AND b.br_id        <> ${args.excludeBranchId}::uuid
+           AND b.br_id IS DISTINCT FROM ${args.excludeBranchId}::uuid
+           AND (b.br_comp_id = ${company}
+                OR (c.comp_is_active AND NOT c.comp_is_deleted AND EXISTS (SELECT 1 FROM k WHERE k.shared)))
       ),
       p AS (
-        SELECT q.*, br.br_id, br.br_label, iuc.iuc_to_base_factor AS factor
-          FROM q
-          CROSS JOIN br
+        SELECT q.*, br.br_id, br.br_comp_id, br.br_label, iuc.iuc_to_base_factor AS factor
+          FROM k q
+          JOIN br ON br.br_comp_id = ${company} OR q.shared
           JOIN inventory.item_unit_conversion iuc
             ON iuc.iuc_id = q.uom_id AND iuc.iuc_item_id = q.item_id AND iuc.iuc_is_deleted = false
       )
       SELECT p.ord,
              p.br_id    AS "branchId",
              p.br_label AS "branchName",
+             (p.br_comp_id <> ${company}) AS "otherCompany",
              st.qty / NULLIF(p.factor, 0) AS "stockQty",
              ${cost.wot}   AS "stockCostWot",
              ${cost.basis} AS "basis"
@@ -239,7 +300,7 @@ export const StockCostReader = {
         CROSS JOIN LATERAL (
           SELECT SUM(b.sbl_on_hand_qty) AS qty
             FROM stock.stock_balance b
-           WHERE b.sbl_company_id = ${args.companyId}::uuid
+           WHERE b.sbl_company_id = p.br_comp_id
              AND b.sbl_branch_id  = p.br_id
              AND b.sbl_item_id    = p.item_id
              AND b.sbl_bucket     = 'SALEABLE'
@@ -248,13 +309,13 @@ export const StockCostReader = {
              AND (p.sp  IS NULL OR b.sbl_sale_price = p.sp)
         ) st
         LEFT JOIN LATERAL ${mrpLotCostLateral({
-          companyId: Prisma.sql`${args.companyId}::uuid`,
+          companyId: Prisma.raw('p.br_comp_id'),
           branchId: Prisma.raw('p.br_id'),
           itemId: Prisma.raw('p.item_id'),
           mrp: Prisma.raw('p.mrp'),
         })} mc ON p.mrp IS NOT NULL
         LEFT JOIN stock.stock_item_cost sic
-               ON sic.sic_company_id = ${args.companyId}::uuid
+               ON sic.sic_company_id = p.br_comp_id
               AND sic.sic_branch_id  = p.br_id
               AND sic.sic_item_id    = p.item_id
               AND sic.sic_is_deleted = false
@@ -264,8 +325,11 @@ export const StockCostReader = {
                  FROM inventory.item_price_master o
                 WHERE o.ipm_item_id    = p.item_id
                   AND o.ipm_uc_unit_id = p.uom_id
-                  AND o.ipm_branch_id  = p.br_id
-                  AND (o.ipm_company_id IS NULL OR o.ipm_company_id = ${args.companyId}::uuid)
+                  -- its own line; at another company, that company's own All branches row too
+                  AND (o.ipm_branch_id  = p.br_id
+                       OR (o.ipm_branch_id IS NULL AND o.ipm_company_id IS NOT NULL
+                           AND p.br_comp_id <> ${company}))
+                  AND (o.ipm_company_id IS NULL OR o.ipm_company_id = p.br_comp_id)
                   AND o.ipm_key_mrp    = COALESCE(p.mrp, -1)
                   AND o.ipm_key_sp     = COALESCE(p.sp, -1)
                   AND o.ipm_is_deleted = false
@@ -280,8 +344,9 @@ export const StockCostReader = {
         continue;
       }
       out[Number(row.ord) - 1]?.push({
-        branchId: row.branchId,
-        branchName: row.branchName,
+        branchId: row.otherCompany ? '' : row.branchId,
+        branchName: row.otherCompany ? '' : row.branchName,
+        ...(row.otherCompany ? { otherCompany: true } : {}),
         stockQty: row.stockQty === null ? 0 : toNumber(row.stockQty),
         stockCost,
         stockCostWot: row.stockCostWot === null ? 0 : toNumber(row.stockCostWot),

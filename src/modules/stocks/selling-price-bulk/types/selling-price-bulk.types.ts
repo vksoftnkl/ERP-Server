@@ -354,7 +354,8 @@ export interface SellingPriceProblem {
   /**
    * P1 §4.7 (A3 option C) — BELOW_COST only: which cost the price is under.
    * LINE_COST / STOCK_COST only when both costs are above 0 (the higher one is named);
-   * BRANCHES for another branch's stock cost (branchId / branchName set). Absent = one cost known.
+   * BRANCHES for another branch's stock cost (branchId / branchName set; another company's:
+   * branchName 'another company', branchId null, no cost figure). Absent = one cost known.
    */
   rule?: BelowCostRule;
   /** BELOW_COST: the cost judged against (the higher of the two, or that branch's stock cost). */
@@ -534,8 +535,13 @@ export interface FromBillLaterBill {
   /** `YYYY-MM-DD`. */
   docDate: string;
   branchName: string | null;
-  /** That bill's landing cost of ONE of this row's unit, with GST (2 decimals). */
-  cost: number;
+  /** That bill's landing cost of ONE of this row's unit, with GST (2 decimals); null = otherCompany. */
+  cost: number | null;
+  /**
+   * Owner 2026-12-28 — the later bill is another company's (the price row is for all companies):
+   * piId / accYear / refno / docDate are '' and branchName / cost null. Absent otherwise.
+   */
+  otherCompany?: true;
 }
 
 /** Review S3 — a newer change of the line after the bill (the price change log). */
@@ -670,8 +676,9 @@ export interface AfterPurchaseState {
    * latestLines: the newest by (doc date, doc datetime, id) among the later bills of the bill's
    * lines that are LATER_BILL now. Null when none is (and on a DRAFT / CANCELLED / NONE bill).
    * `docDate` in the answer's own date form ('2026-11-15T00:00:00.000Z', as header.piDocDate).
+   * Another company's: piId / refno / docDate '' and `otherCompany` true.
    */
-  laterBill: { piId: string; refno: string; docDate: string } | null;
+  laterBill: { piId: string; refno: string; docDate: string; otherCompany?: true } | null;
 }
 
 /** One entry of `pii_old_prices`: a price row the post wrote, for Cancel's put-back (§4.6 / §4.9). */

@@ -181,6 +181,9 @@ describe('PurchasePriceStepService', () => {
       // N4 — the scheduled rows of the probed keys; N1 — the key locks (taken BEFORE the row locks).
       findPriceRows: jest.fn(async (_tx: unknown, _probes: unknown[], _day: unknown, opts: { inForce?: boolean; future?: boolean } = {}) =>
         opts.future ? scheduled.filter((row) => row.future) : []),
+      // owner 2026-12-28 — which keys are on the row every company reads (none, unless a test says so).
+      sharedLines: jest.fn(async (_c: unknown, _co: string, probes: unknown[]) => probes.map(() => false)),
+      branchesOffSharedRow: jest.fn(async (_c: unknown, probes: unknown[]) => probes.map(() => new Set<string>())),
       lockPriceKeys: jest.fn(async (_tx: unknown, keys: string[]) => { if (keys.length) calls.push('keys'); }),
     };
     writer = { updatePrice: jest.fn(), softDeletePriceRow: jest.fn(), updateBucketPrice: jest.fn(async (_tx: unknown, id: string) => id) };
@@ -323,6 +326,83 @@ describe('PurchasePriceStepService', () => {
     const out = await run('UPDATE_PRICES');
     expect(out.lines.get('L1')!.result).toBe('UPDATED');
     expect(written(BOX)!.scope).toMatchObject({ targetScope: 'BRANCH', targetBranchId: BR });
+  });
+
+  // ── owner 2026-12-28: a row with no company is every company's ──────────────
+  const otherLine = (over: Partial<LaterLine> = {}) =>
+    laterLine({ piId: 'pB', refno: 'B-SECRET-9', docDate: '2026-11-29', branchId: 'brB', branchName: 'Secret Shop', landedCostWot: D('999'), otherCompany: true, ...over });
+  const everyCompany = () => priceGateway.sharedLines.mockImplementation(async (_c: unknown, _co: string, probes: unknown[]) => probes.map(() => true));
+
+  it("shared row: another company's later bill blocks the post; the note names nothing of it", async () => {
+    everyCompany();
+    later = [otherLine()];
+    const out = await run('UPDATE_PRICES');
+    expect(applied).toHaveLength(0);
+    expect(out.lines.get('L1')!.result).toBe('LATER_BILL');
+    expect(out.notes.map((n) => [n.code, n.rule, n.params])).toEqual([
+      ['PUR_PRICE_LATER_BILL', 'OTHER_COMPANY', { bill: 'A purchase in another company', date: 'the same or a later date', n: 1, item: 'GOLD WINNER OIL 1L' }],
+    ]);
+    expect(JSON.stringify(out.notes)).not.toMatch(/SECRET|Secret|29-11|999/);
+    // being posted now: no other company's bill of this date is later
+    expect(gateway.laterLines).toHaveBeenCalledWith(tx, expect.objectContaining({ sharedItemIds: [OIL], posted: false }));
+  });
+
+  it("shared row: a later bill at a branch that does not read it (its company's or its own line) does not count", async () => {
+    everyCompany();
+    later = [otherLine()];
+    priceGateway.branchesOffSharedRow.mockImplementation(async (_c: unknown, probes: unknown[]) => probes.map(() => new Set(['brb'])));
+    const out = await run('UPDATE_PRICES');
+    expect(out.lines.get('L1')!.result).toBe('UPDATED');
+    expect(out.notes).toEqual([]);
+    expect(priceGateway.branchesOffSharedRow).toHaveBeenCalledWith(tx, expect.arrayContaining([expect.objectContaining({ itemId: OIL, uomId: BOX })]), ['brB']);
+  });
+
+  it("the company's own row: another company's later bill does not count, and none is read", async () => {
+    later = [otherLine()];
+    const out = await run('UPDATE_PRICES');
+    expect(out.lines.get('L1')!.result).toBe('UPDATED');
+    expect(gateway.laterLines).toHaveBeenCalledWith(tx, expect.objectContaining({ sharedItemIds: [] }));
+  });
+
+  it('a store poster makes a branch row: never shared, so the other companies are not asked', async () => {
+    userType = 'USER';
+    everyCompany();
+    later = [otherLine()];
+    const out = await run('UPDATE_PRICES');
+    expect(out.lines.get('L1')!.result).toBe('UPDATED');
+    expect(priceGateway.sharedLines).toHaveBeenCalledWith(tx, CO, []);
+  });
+
+  it("purchase-lines: another company's later bill answers otherCompany with no detail", async () => {
+    everyCompany();
+    later = [otherLine()];
+    jest.spyOn(bulk, 'assertCanEditPrices').mockResolvedValue(undefined);
+    jest.spyOn(bulk, 'assertBranchAllowed').mockResolvedValue(undefined);
+    const view = await service.purchaseLines({ companyId: CO, branchId: BR, accYear: BILL.accYear, piId: BILL.piId });
+    expect(view.items[0].fromBill).toMatchObject({
+      kind: 'LATER_BILL', proposed: null, words: 'later purchase in another company',
+      laterBill: { piId: '', accYear: '', refno: '', docDate: '', branchName: null, cost: null, otherCompany: true },
+    });
+    expect(JSON.stringify(view)).not.toMatch(/SECRET|Secret|2026-11-29/);
+    // a POSTED bill is compared by when it was posted
+    expect(gateway.laterLines).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ posted: true }));
+  });
+
+  it("fromPurchase: another company's later bill on a shared row → 409 with no detail; on an own row it goes through", async () => {
+    later = [otherLine()];
+    jest.spyOn(bulk, 'assertCanEditPrices').mockResolvedValue(undefined);
+    jest.spyOn(bulk, 'assertBranchAllowed').mockResolvedValue(undefined);
+    const candidate = { lineNo: 1, itemId: OIL, uomId: BOX, mrp: null, salePrice: null, itemName: 'GOLD WINNER OIL 1L', unitName: 'BOX' } as BucketPriceCandidate;
+    const assertLatest = (svc: PurchasePriceStepService) =>
+      (svc as unknown as { assertLatest: (...a: unknown[]) => Promise<void> }).assertLatest(tx, BILL, lines, {
+        candidates: [candidate], costs: [{ trackMrp: false, trackSalePrice: false, unitFactor: 12 } as RowCost],
+        resolutions: [{ targetScope: 'CHAIN', targetBranchId: null } as ScopeResolution], from: undefined,
+      });
+    await expect(assertLatest(service)).resolves.toBeUndefined();
+    everyCompany();
+    const refused = await assertLatest(service).catch((error: { status: number; response: unknown }) => error);
+    expect(refused).toMatchObject({ status: 409, response: { errors: [expect.objectContaining({ code: 'STOCK_PRICE_LATER_PURCHASE', field: 'rows.1', rule: 'OTHER_COMPANY' })] } });
+    expect(JSON.stringify((refused as { response: unknown }).response)).not.toMatch(/SECRET|Secret|29-11|999|1,/);
   });
 
   it('C4: an All branches line (head office) counts the whole company — another branch\'s later bill blocks it', async () => {
@@ -868,8 +948,8 @@ describe('PurchasePriceStepService', () => {
       await run('UPDATE_PRICES');
       expect(calls.slice(0, 3)).toEqual(['keys', 'lock', 'later']);
       expect(priceGateway.lockPriceKeys.mock.calls[0][1]).toEqual([
-        [CO, BR, OIL, BOX, '-1', '-1'].join('|').toLowerCase(),
-        [CO, BR, OIL, PCS, '-1', '-1'].join('|').toLowerCase(),
+        [BR, OIL, BOX, '-1', '-1'].join('|').toLowerCase(),
+        [BR, OIL, PCS, '-1', '-1'].join('|').toLowerCase(),
       ]);
       expect(gateway.lockRows).toHaveBeenCalledTimes(1);
       expect(gateway.lockRows.mock.calls[0][1]).toEqual([IPM_BOX, IPM_PCS, 'sched-box']);
@@ -963,6 +1043,16 @@ describe('PurchasePriceStepService', () => {
       // afterPurchase.moved counts the rows in force; the scheduled ones apart
       lines = [billLine({ oldPrices: entries })];
       expect((await service.afterPurchaseState(BILL.piId, BILL.accYear)).moved).toEqual({ rows: 2, chain: 1, created: 0, scheduled: 1 });
+    });
+
+    it("N4: a scheduled no-company row under the company's own row is not this company's: only its own line's scheduled rows move", async () => {
+      // the SQL leaves it out (findPriceRows spec); the step must take what that read answers, asked with this company
+      await run('UPDATE_PRICES');
+      expect(priceGateway.findPriceRows).toHaveBeenCalledWith(
+        tx, expect.arrayContaining([expect.objectContaining({ companyId: CO, itemId: OIL, uomId: BOX })]), undefined, { inForce: false, future: true },
+      );
+      expect(writer.updateBucketPrice).not.toHaveBeenCalled();
+      expect(written(BOX)!.candidate.bucketId ?? IPM_BOX).toBe(IPM_BOX);
     });
 
     it('N4: COST_ONLY moves them too; one already at the new cost is not written; a kept line (D16) moves none', async () => {

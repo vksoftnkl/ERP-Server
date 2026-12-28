@@ -88,8 +88,8 @@ export class CostBulkRowDto {
   priceScope!: string;
   @ApiProperty({
     description:
-      'The row in force is shared by every company (ipm_company_id NULL). Saving it leaves it as it ' +
-      "is and writes this company's own row (the saved row then has companyCopy true and a new ipmId).",
+      'The row in force is shared by every company (ipm_company_id NULL). Saving it changes it in ' +
+      'place, for all companies.',
   })
   companyShared!: boolean;
   @ApiProperty({ enum: PROFIT_TYPES, description: "ipm_profit_type — the unit's rule." })
@@ -240,10 +240,10 @@ export class CostBulkSavedRowDto extends CostBulkRowDto {
   written!: boolean;
   @ApiProperty({
     format: 'uuid',
-    description: 'The ipmId the request sent (ipmId differs only on a company copy).',
+    description: 'The ipmId the request sent (always equal to ipmId since 2026-12-28).',
   })
   sourceIpmId!: string;
-  @ApiProperty({ description: "The sent row was company-shared: ipmId is this company's new row." })
+  @ApiProperty({ description: 'Always false since 2026-12-28: a company-shared row is changed in place, never copied.' })
   companyCopy!: boolean;
 }
 

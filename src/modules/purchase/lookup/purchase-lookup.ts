@@ -189,7 +189,8 @@ export class PurchaseLookupService {
        WHERE sbl_company_id = ${q.companyId}::uuid AND sbl_branch_id = ${q.branchId}::uuid AND sbl_item_id = ${q.itemId}::uuid
          AND NOT sbl_is_deleted`;
 
-    // the current price row for the unit: this branch before the company's, no godown before a godown's, latest effective
+    // the current price row for the unit: this branch before All branches, the company's own row before one with no company
+    // (owner 2026-12-28), then no godown before a godown's, latest effective, the dearest MRP
     const [price] = uomId ? await this.prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT ipm_sales_price_a AS "sellA", ipm_sales_price_b AS "sellB", ipm_sales_price_c AS "sellC", ipm_sales_price_d AS "sellD",
              ipm_bucket_mrp AS "mrp", ipm_cost_wot AS "costWot", ipm_effective_from AS "effectiveFrom"
@@ -199,7 +200,7 @@ export class PurchaseLookupService {
          AND (ipm_branch_id IS NULL OR ipm_branch_id = ${q.branchId}::uuid)
          AND (ipm_effective_from IS NULL OR ipm_effective_from::date <= ${onDate}::date)
          AND (ipm_effective_to IS NULL OR ipm_effective_to::date >= ${onDate}::date)
-       ORDER BY (ipm_branch_id IS NOT NULL) DESC, ipm_godown_id NULLS FIRST, ipm_effective_from DESC NULLS LAST, ipm_bucket_mrp DESC NULLS LAST
+       ORDER BY (ipm_branch_id IS NULL), (ipm_company_id IS NULL), ipm_godown_id NULLS FIRST, ipm_effective_from DESC NULLS LAST, ipm_bucket_mrp DESC NULLS LAST, ipm_id
        LIMIT 1` : [];
 
     return jsonSafe({

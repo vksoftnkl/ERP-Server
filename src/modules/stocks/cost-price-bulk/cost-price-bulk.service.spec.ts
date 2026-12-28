@@ -8,6 +8,7 @@ import {
 } from './cost-price-bulk.gateway';
 import { CostPriceBulkService } from './cost-price-bulk.service';
 import { overflowRefusal } from './cost-price-bulk-exception.filter';
+import { StockCostReader } from '../selling-price-bulk/stock-cost.reader';
 import { COST_BULK } from './types/cost-price-bulk.types';
 
 const CO = '019c8ea6-19e9-78a8-b15f-749e1cde7292';
@@ -21,6 +22,7 @@ const d = (value: string | number) => new Prisma.Decimal(value);
 const locked = (overrides: Partial<CostBulkLockedRecord> = {}): CostBulkLockedRecord => ({
   ipmId: IPM_1,
   itemId: ITEM,
+  uomId: '01000000-0000-7000-8000-000000000011',
   itemCode: 'FORRB1',
   itemName: 'Fortune Rice Bran Oil 1L',
   unitName: 'PKT',
@@ -97,9 +99,11 @@ describe('CostPriceBulkService', () => {
   let tx: Record<string, any>;
   let prisma: Record<string, any>;
   let gateway: Record<string, jest.Mock>;
-  let writer: { rewritePriceRows: jest.Mock; insertCompanyPriceRows: jest.Mock };
+  let writer: { rewritePriceRows: jest.Mock };
   let audit: { logEntityChange: jest.Mock };
   let userType: string;
+  let scope: Record<string, jest.Mock>;
+  let otherBranches: jest.SpyInstance;
   let service: CostPriceBulkService;
 
   beforeEach(() => {
@@ -137,7 +141,6 @@ describe('CostPriceBulkService', () => {
       listGrid: jest.fn().mockResolvedValue({ rows: [], total: 0, totalItems: 0 }),
     };
     writer = {
-      insertCompanyPriceRows: jest.fn().mockResolvedValue(new Map()),
       rewritePriceRows: jest.fn().mockResolvedValue({
         before: new Map([[IPM_1, { ipm_cost_price: 140 }]]),
         after: new Map([[IPM_1, { ipm_cost_price: 152 }]]),
@@ -155,6 +158,13 @@ describe('CostPriceBulkService', () => {
         .fn()
         .mockResolvedValue([{ asdKey: 'inventory.below_cost_price', value: 'warning' }]),
     };
+    scope = {
+      assertCompanyAllowed: jest.fn(),
+      assertBranchOfCompany: jest.fn().mockResolvedValue(undefined),
+      assertBranchAllowed: jest.fn().mockResolvedValue(undefined),
+    };
+    otherBranches = jest.spyOn(StockCostReader, 'otherBranches').mockResolvedValue([]);
+    otherBranches.mockClear();
     service = new CostPriceBulkService(
       prisma as never,
       audit as never,
@@ -162,6 +172,7 @@ describe('CostPriceBulkService', () => {
       settings as never,
       gateway as unknown as CostPriceBulkGateway,
       writer as never,
+      scope as never,
     );
   });
 
@@ -272,46 +283,83 @@ describe('CostPriceBulkService', () => {
     expect(result).toMatchObject({ saved: 0, unchanged: 1 });
   });
 
-  it('save: a company-shared row is copied to a company row — the shared row is not rewritten', async () => {
-    const COPY = '01000000-0000-7000-8000-000000000099';
+  it('save: a company-shared row is rewritten in place, for every company (owner 2026-12-28)', async () => {
+    const before = { ipm_id: IPM_1, ipm_company_id: null, ipm_cost_price: 150 };
+    const after = { ipm_id: IPM_1, ipm_company_id: null, ipm_cost_price: 152 };
     gateway.readRowsForSave.mockResolvedValue(new Map([[IPM_1, locked({ companyShared: true })]]));
-    writer.rewritePriceRows.mockResolvedValue({ before: new Map(), after: new Map() });
-    writer.insertCompanyPriceRows.mockResolvedValue(
-      new Map([[IPM_1, { ipmId: COPY, after: { ipm_id: COPY, ipm_cost_price: 152 } }]]),
-    );
+    writer.rewritePriceRows.mockResolvedValue({
+      before: new Map([[IPM_1, before]]),
+      after: new Map([[IPM_1, after]]),
+    });
     gateway.listGrid.mockResolvedValue({
-      rows: [unitRecord({ ipmId: COPY })],
+      rows: [unitRecord({ ipmId: IPM_1, companyShared: true })],
       total: 1,
       totalItems: 1,
     });
 
     const result = await service.save(body([row6]));
 
-    expect(writer.rewritePriceRows.mock.calls[0][2]).toEqual([]);
-    const [, origin, companyId, copies, actor] = writer.insertCompanyPriceRows.mock.calls[0];
+    expect(writer.rewritePriceRows).toHaveBeenCalledTimes(1);
+    const [, origin, rows, actor] = writer.rewritePriceRows.mock.calls[0];
     expect(origin).toEqual(PRICE_ORIGIN.BULK_COST_CHANGE);
-    expect(companyId).toBe(CO);
     expect(actor).toBe(USER);
-    expect(copies).toEqual([expect.objectContaining({ ipmId: IPM_1, profitType: 'By %' })]);
+    expect(rows).toEqual([expect.objectContaining({ ipmId: IPM_1, profitType: 'By %' })]);
     const [entry] = audit.logEntityChange.mock.calls[0];
     expect(entry).toMatchObject({
-      action: 'New',
-      pk: COPY,
-      originalRecord: null,
-      modifiedRecord: { ipm_id: COPY, ipm_cost_price: 152 },
+      action: 'update',
+      pk: IPM_1,
+      originalRecord: before,
+      modifiedRecord: after,
     });
-    expect(entry.notes).toContain(`copied from the shared row ${IPM_1}`);
+    expect(entry.notes).toContain('all companies');
     expect(result.rows).toEqual([
       expect.objectContaining({
-        ipmId: COPY,
+        ipmId: IPM_1,
         sourceIpmId: IPM_1,
-        companyCopy: true,
+        companyShared: true,
+        companyCopy: false,
         written: true,
         lineNo: 6,
       }),
     ]);
     // the level flags ride on every row
     expect(result.rows[0].levels.map((l) => l.active)).toEqual([true, true, false, false]);
+  });
+
+  describe('owner 2026-12-28 — a row with no company, and the scope checks of menu 30', () => {
+    const shared = () => {
+      userType = 'SUPER ADMIN';
+      gateway.readRowsForSave.mockResolvedValue(new Map([[IPM_1, locked({ isChain: true, companyShared: true })]]));
+    };
+    const at = (branchName: string, stockCost: number, otherCompany?: true) =>
+      ({ branchId: otherCompany ? '' : 'b', branchName: otherCompany ? '' : branchName, stockQty: 1, stockCost, stockCostWot: stockCost, basis: 'ITEM', ...(otherCompany ? { otherCompany } : {}) }) as never;
+
+    it('is judged at the stock cost of every branch reading it, other companies unnamed', async () => {
+      shared();
+      otherBranches.mockResolvedValue([[at('Trichy', 170), at('Secret', 180.55, true), at('Low', 100)]]);
+      const result = await service.validate(body([row6]));
+      expect(otherBranches).toHaveBeenCalledWith(tx, expect.objectContaining({ companyId: CO, excludeBranchId: null, acrossCompanies: true }));
+      expect(result.warnings.map((n) => n.code)).toEqual([COST_BULK.BELOW_COST]);
+      expect(result.warnings[0].message).toContain('below the stock cost at Trichy (170.00), another company. This price is for all companies.');
+      expect(result.warnings[0].message).not.toMatch(/180|Low/);
+    });
+
+    it("a company's own row or a branch row is not judged there (as before)", async () => {
+      userType = 'SUPER ADMIN';
+      gateway.readRowsForSave.mockResolvedValue(new Map([[IPM_1, locked({ isChain: true })]]));
+      await service.validate(body([row6]));
+      expect(otherBranches).not.toHaveBeenCalled();
+    });
+
+    it.each(['assertCompanyAllowed', 'assertBranchOfCompany', 'assertBranchAllowed'])('%s refuses list, validate and save before anything is read', async (check) => {
+      scope[check].mockImplementation(() => { throw new HttpException('no', 403); });
+      const query = { companyId: CO, branchId: BR } as never;
+      await expect(service.list(query)).rejects.toMatchObject({ status: 403 });
+      await expect(service.validate(body([row6]))).rejects.toMatchObject({ status: 403 });
+      await expect(service.save(body([row6]))).rejects.toMatchObject({ status: 403 });
+      expect(gateway.listGrid).not.toHaveBeenCalled();
+      expect(gateway.readRowsForSave).not.toHaveBeenCalled();
+    });
   });
 
   it('validate: inactive levels are not judged (a hidden level below cost blocks nothing)', async () => {

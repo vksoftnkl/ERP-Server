@@ -413,17 +413,11 @@ describe('Cost Price – Bulk Change rules', () => {
       expect(edge.write!.levels[0].markupPerc.toString()).toBe('999999.999');
     });
 
-    it('a company-shared row is written as a company copy', () => {
-      expect(
-        planRow(
-          request({ levels: row6Levels, mrp: d(199) }),
-          stored({ companyShared: true }),
-          ctx(),
-        ).companyCopy,
-      ).toBe(true);
-      expect(
-        planRow(request({ levels: row6Levels, mrp: d(199) }), stored(), ctx()).companyCopy,
-      ).toBe(false);
+    it('a company-shared row is planned exactly as a company row: the same row in place', () => {
+      const change = request({ levels: row6Levels, mrp: d(199) });
+      const shared = planRow(change, stored({ companyShared: true }), ctx());
+      expect(shared).toEqual(planRow(change, stored(), ctx()));
+      expect(shared.write!.ipmId).toBe(change.ipmId);
     });
 
     it('an all-branches row needs HQ', () => {

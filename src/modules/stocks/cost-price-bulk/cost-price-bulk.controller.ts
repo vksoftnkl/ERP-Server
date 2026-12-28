@@ -75,7 +75,8 @@ export class CostPriceBulkController {
       'row (NO_PRICE_ROW); the rule filter (profitType) is not applied to it. itemId = the blank-row add: ' +
       'an item that may not load answers 422 COST_BULK_INACTIVE / COST_BULK_NOT_PLAIN_STOCK / ' +
       'COST_BULK_NO_PRICE_ROW with reasonCode and trackedAs on the error; one not there, 404 ' +
-      'LOOKUP_ITEM_NOT_FOUND. Needs VIEW on menu 298 (403 COST_BULK_RIGHT_VIEW).',
+      'LOOKUP_ITEM_NOT_FOUND. Needs VIEW on menu 298 (403 COST_BULK_RIGHT_VIEW).' +
+      " Then menu 30's scope checks: 403 AUTH_COMPANY_NOT_ALLOWED (not the login's company), AUTH_BRANCH_NOT_ALLOWED (not a branch of it), STOCK_PRICE_BRANCH_HQ_ONLY (a store user, another branch).",
   })
   @ApiOkResponse({ type: CostBulkListSuccessDto })
   @ApiBadRequestResponse({ type: CostBulkErrorResponseDto })
@@ -103,7 +104,8 @@ export class CostPriceBulkController {
       '_INACTIVE, _NOT_PLAIN_STOCK, _ROW_CHANGED, _CHAIN_NEEDS_HQ, _ABOVE_MRP, _BELOW_MIN, and _BELOW_COST ' +
       'under inventory.below_cost_price = restrict) and warnings (_BELOW_COST under warning, ' +
       '_BY_USER_PRICES_KEPT), each {code, level, message, field, line, ipmId, overridable}. ok = a save with ' +
-      'these overrides would go through. Needs EDIT on menu 298 (403 COST_BULK_RIGHT_EDIT).',
+      'these overrides would go through. Needs EDIT on menu 298 (403 COST_BULK_RIGHT_EDIT).' +
+      " Then menu 30's scope checks: 403 AUTH_COMPANY_NOT_ALLOWED (not the login's company), AUTH_BRANCH_NOT_ALLOWED (not a branch of it), STOCK_PRICE_BRANCH_HQ_ONLY (a store user, another branch).",
   })
   @ApiOkResponse({ type: CostBulkValidateSuccessDto })
   @ApiBadRequestResponse({ type: CostBulkErrorResponseDto })
@@ -139,7 +141,8 @@ export class CostPriceBulkController {
       'column untouched; no stock or qty-slab table is read or written. One Price Change Log row per written ' +
       'row (source BULK_COST_CHANGE, menu 298, one change set) and one audit row under "Item Price Master", ' +
       'in the same transaction. A row equal to what is stored is not written (unchanged). At most 1,000 rows ' +
-      '(422 COST_BULK_TOO_MANY_ROWS). Needs EDIT on menu 298 (403 COST_BULK_RIGHT_EDIT).',
+      '(422 COST_BULK_TOO_MANY_ROWS). Needs EDIT on menu 298 (403 COST_BULK_RIGHT_EDIT).' +
+      " Then menu 30's scope checks: 403 AUTH_COMPANY_NOT_ALLOWED (not the login's company), AUTH_BRANCH_NOT_ALLOWED (not a branch of it), STOCK_PRICE_BRANCH_HQ_ONLY (a store user, another branch).",
   })
   @ApiOkResponse({ type: CostBulkSaveSuccessDto })
   @ApiBadRequestResponse({ type: CostBulkErrorResponseDto })

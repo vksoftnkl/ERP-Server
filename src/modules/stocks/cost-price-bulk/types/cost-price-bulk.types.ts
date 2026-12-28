@@ -129,8 +129,7 @@ export interface CostBulkRow {
   priceScope: CostBulkScope;
   /**
    * The row in force is shared by every company (ipm_company_id NULL). A save
-   * leaves it as it is and writes this company's own copy (companyCopy on the
-   * saved row).
+   * changes it in place, for all of them (owner 2026-12-28).
    */
   companyShared: boolean;
   profitType: string;
@@ -224,9 +223,9 @@ export interface CostBulkValidateResult {
 export interface CostBulkSavedRow extends CostBulkRow {
   /** True when this save wrote the row; false when it was unchanged. */
   written: boolean;
-  /** The ipmId the request sent. `ipmId` differs from it only on a company copy. */
+  /** The ipmId the request sent (always `ipmId` since 2026-12-28: a shared row is not copied). */
   sourceIpmId: string;
-  /** The sent row was company-shared: `ipmId` is the company's new row that now shadows it. */
+  /** Kept for the desktop; always false since 2026-12-28: a shared row is changed in place. */
   companyCopy: boolean;
 }
 

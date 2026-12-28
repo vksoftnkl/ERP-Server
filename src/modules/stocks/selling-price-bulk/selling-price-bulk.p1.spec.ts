@@ -437,6 +437,8 @@ describe('Change Selling Price P1 — SellingPriceBulkService', () => {
         companyId: COMPANY,
         excludeBranchId: BRANCH,
         onDate: TODAY,
+        // owner 2026-12-28 — a row with no company is judged at the other companies too
+        acrossCompanies: true,
         // 2026-11-27 — the item's GST %: the other branches' stock cost is made WITH it
         probes: [{ itemId: ITEM, uomId: UOM, mrp: null, salePrice: null, taxPerc: 5 }],
       });
@@ -560,7 +562,44 @@ describe('Change Selling Price P1 — SellingPriceBulkService', () => {
       expect(sql).toContain('WHERE st.qty > 0');
       expect(sql).toContain('AND NOT EXISTS');
       expect(sql).toContain('o.ipm_branch_id  = p.br_id');
-      expect(sql).toContain('b.br_id        <> ');
+      expect(sql).toContain('b.br_id IS DISTINCT FROM ');
+      expect(sql).toContain('false AS shared');
+    });
+
+    it('owner 2026-12-28: acrossCompanies asks which keys are shared, and names no other company', async () => {
+      const client = {
+        $queryRaw: jest.fn().mockResolvedValue([
+          { ord: 1n, branchId: 'secret-id', branchName: 'Secret Shop', otherCompany: true, stockQty: dec(5), stockCostWot: dec(200), basis: 'ITEM' },
+        ]),
+      };
+      const [[other]] = await StockCostReader.otherBranches(client, {
+        companyId: COMPANY,
+        excludeBranchId: null,
+        acrossCompanies: true,
+        probes: [{ itemId: ITEM, uomId: UOM, mrp: null, salePrice: null, taxPerc: 5 }],
+      });
+      expect(other).toMatchObject({ otherCompany: true, branchId: '', branchName: '', stockCost: 210 });
+      const [strings, ...values] = client.$queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+      const sql = Prisma.sql(strings, ...values).sql;
+      expect(sql).toContain('im.item_company_id IS NULL');
+      expect(sql).toContain('o.ipm_branch_id IS NULL AND o.ipm_company_id IS NOT NULL');
+      expect(client.$queryRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it("another company's branches: one problem a level, no name, id or figure; the policy decides as before", async () => {
+      cost = rowCost({ lineCost: 100, stockCostWot: wot5(90) });
+      const secret = (stockCost: number) => ({ ...counter2(stockCost), branchId: '', branchName: '', otherCompany: true });
+      gateway.otherBranchStockCosts.mockResolvedValue([[secret(777), secret(888)]]);
+      const result = await service.saveBulk(save([line({ levels: [{ level: 1, price: 120 }] })]));
+      expect(result.needsConfirm).toBe(true);
+      expect(result.problems).toEqual([
+        expect.objectContaining({
+          verdict: 'BELOW_COST', rule: 'BRANCHES', level: 1, branchId: null, branchName: 'another company', stockCost: null,
+          message: 'ZT-CSP-PLAIN: WS 120.00 is below the stock cost at another company.',
+          params: expect.objectContaining({ branch: 'another company', cost: 'cost not shown' }),
+        }),
+      ]);
+      expect(JSON.stringify(result.problems)).not.toMatch(/777|888/);
     });
   });
 

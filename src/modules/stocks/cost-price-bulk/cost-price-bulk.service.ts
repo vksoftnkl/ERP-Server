@@ -16,6 +16,8 @@ import { PriceMasterWriter } from '../../Inventory/item-price-log/price-master-w
 import { PRICE_ORIGIN } from '../../Inventory/item-price-log/types/price-change-log.types';
 import { resolveItemTaxRates, type ItemTaxRate } from '../../Inventory/utils/item-tax-rate.helper';
 import { resolveBelowCostPolicy } from '../selling-price-bulk/below-cost-policy.helper';
+import { SellingPriceBulkService } from '../selling-price-bulk/selling-price-bulk.service';
+import { StockCostReader } from '../selling-price-bulk/stock-cost.reader';
 import {
   isHqUserType,
   type BelowCostPolicy,
@@ -101,12 +103,25 @@ export class CostPriceBulkService {
     private readonly appSettingValueService: AppSettingValueService,
     private readonly gateway: CostPriceBulkGateway,
     private readonly writer: PriceMasterWriter,
+    private readonly sellingPrices: SellingPriceBulkService,
   ) {}
+
+  /**
+   * Menu 30's own scope checks (owner 2026-12-28), before anything is read: the company this login
+   * works in, a branch of that company, and for a store user only the own branch. Head office: any
+   * branch of the company.
+   */
+  private async assertScope(companyId: string, branchId: string): Promise<void> {
+    this.sellingPrices.assertCompanyAllowed(companyId);
+    await this.sellingPrices.assertBranchOfCompany(companyId, branchId);
+    await this.sellingPrices.assertBranchAllowed(branchId);
+  }
 
   // ── GET /stock/cost-bulk ───────────────────────────────────────────────────
 
   async list(query: ListCostPriceBulkQueryDto): Promise<CostBulkListResult> {
     const rights = await this.assertRight('view', 'open Cost Price – Bulk Change');
+    await this.assertScope(query.companyId, query.branchId);
     const policy = await this.belowCostPolicy(query.companyId, query.branchId);
     const limit = query.limit ?? DEFAULT_COST_BULK_PAGE;
     const page = query.page ?? 1;
@@ -237,6 +252,7 @@ export class CostPriceBulkService {
 
   async validate(dto: SaveCostPriceBulkDto): Promise<CostBulkValidateResult> {
     const rights = await this.assertRight('edit', 'change costs in Cost Price – Bulk Change');
+    await this.assertScope(dto.companyId, dto.branchId);
     this.assertShape(dto);
     const ctx = await this.contextOf(dto);
     const plans = await this.prisma.$transaction(
@@ -260,6 +276,7 @@ export class CostPriceBulkService {
 
   async save(dto: SaveCostPriceBulkDto): Promise<CostBulkSaveResult> {
     const rights = await this.assertRight('edit', 'change costs in Cost Price – Bulk Change');
+    await this.assertScope(dto.companyId, dto.branchId);
     this.assertShape(dto);
     const ctx = await this.contextOf(dto);
     const overrides = dto.overrides ?? [];
@@ -295,45 +312,35 @@ export class CostPriceBulkService {
         (plan): plan is RowPlan & { write: NonNullable<RowPlan['write']> } =>
           plan.changed && plan.write !== null,
       );
-      const inPlace = written.filter((plan) => !plan.companyCopy);
-      const copies = written.filter((plan) => plan.companyCopy);
-      // This company's own rows: rewritten in place.
+      // Rewritten in place: this company's own rows, and the ones with no company, which every
+      // company reads (owner 2026-12-28).
       const { before, after } = await this.writer.rewritePriceRows(
         tx,
         PRICE_ORIGIN.BULK_COST_CHANGE,
-        inPlace.map((plan) => ({ ...plan.write, reason: tickedReason(plan) })),
-        ctx.actor,
-      );
-      // Rows shared by every company: a company-scoped copy each, the shared row untouched.
-      const copied = await this.writer.insertCompanyPriceRows(
-        tx,
-        PRICE_ORIGIN.BULK_COST_CHANGE,
-        dto.companyId,
-        copies.map((plan) => ({ ...plan.write, reason: tickedReason(plan) })),
+        written.map((plan) => ({ ...plan.write, reason: tickedReason(plan) })),
         ctx.actor,
       );
       const stored = ctx.stored;
       for (const plan of written) {
         const row = stored.get(plan.ipmId)!;
         const ticked = plan.warnings.filter((w) => isOverridden(w, overrides));
-        const copy = plan.companyCopy ? copied.get(plan.ipmId) : undefined;
         await this.auditLogService.logEntityChange(
           {
-            action: copy ? 'New' : 'update',
+            action: 'update',
             tableName: ITEM_PRICE_TABLE_NAME,
             screenName: ITEM_PRICE_AUDIT_SCREEN_NAME,
             screenType: 'master',
-            pk: copy ? copy.ipmId : plan.ipmId,
+            pk: plan.ipmId,
             entityId: row.itemId,
             displayName:
               `${[row.itemCode, row.itemName].filter(Boolean).join(' ')} · ${row.unitName ?? ''}`.trim(),
-            originalRecord: copy ? null : (before.get(plan.ipmId) ?? null),
-            modifiedRecord: copy ? copy.after : (after.get(plan.ipmId) ?? null),
+            originalRecord: before.get(plan.ipmId) ?? null,
+            modifiedRecord: after.get(plan.ipmId) ?? null,
             userId: ctx.actor,
             branchId: dto.branchId,
             notes:
               `${AUDIT_SCREEN_NAME} (menu ${COST_BULK_MENU_ID}), ${row.isChain ? 'all branches' : 'this branch'}` +
-              (copy ? ` — this company's own row, copied from the shared row ${plan.ipmId}` : '') +
+              (row.companyShared ? ', all companies' : '') +
               ` — cost ${money(row.costPrice)} → ${money(plan.write.costPrice)}` +
               (ticked.length
                 ? ` — warnings ticked: ${ticked.map((w) => `${w.code} (${w.message})`).join('; ')}`
@@ -357,15 +364,13 @@ export class CostPriceBulkService {
       const writtenIds = new Set(written.map((plan) => plan.ipmId));
       const rows: CostBulkSavedRow[] = [];
       for (const input of dto.rows) {
-        // A shared row saved as a company copy reads back as the copy.
-        const copy = copied.get(input.ipmId);
-        const record = byId.get(copy ? copy.ipmId : input.ipmId);
+        const record = byId.get(input.ipmId);
         if (record) {
           rows.push({
             ...this.toRow(record, input.lineNo, taxes.get(record.itemId), levels),
             written: writtenIds.has(input.ipmId),
             sourceIpmId: input.ipmId,
-            companyCopy: copy !== undefined,
+            companyCopy: false,
           });
         }
       }
@@ -468,6 +473,7 @@ export class CostPriceBulkService {
       [...new Set([...stored.values()].map((row) => row.itemId))],
       dayDate(today),
     );
+    const readers = await this.readersOf(tx, dto, ctx, stored, taxes, today);
     const levels = await this.gateway.levels(tx);
     const levelNames = levels.map((level) => level.name) as [string, string, string, string];
     const levelActive = levels.map((level) => level.active) as [boolean, boolean, boolean, boolean];
@@ -493,9 +499,51 @@ export class CostPriceBulkService {
           levelNames,
           levelActive,
           actor: ctx.actor,
+          readers: readers.get(row.ipmId),
         },
       );
     });
+  }
+
+  /**
+   * The branches, of every company, that read each row with no company, and their stock cost
+   * (StockCostReader, as menu 30 judges an All branches line) — one read for all the rows. Not
+   * read under `allow`, which says nothing.
+   */
+  private async readersOf(
+    tx: Prisma.TransactionClient,
+    dto: SaveCostPriceBulkDto,
+    ctx: Awaited<ReturnType<CostPriceBulkService['contextOf']>>,
+    stored: ReadonlyMap<string, CostBulkLockedRecord>,
+    taxes: ReadonlyMap<string, ItemTaxRate>,
+    today: string,
+  ): Promise<Map<string, NonNullable<RowContext['readers']>>> {
+    const shared = [...stored.values()].filter((row) => row.usable && row.isChain && row.companyShared);
+    if (!shared.length || ctx.belowCostPolicy === 'allow') {
+      return new Map();
+    }
+    const found = await StockCostReader.otherBranches(tx, {
+      companyId: dto.companyId,
+      excludeBranchId: null,
+      onDate: today,
+      acrossCompanies: true,
+      probes: shared.map((row) => ({
+        itemId: row.itemId,
+        uomId: row.uomId,
+        mrp: null,
+        salePrice: null,
+        taxPerc: taxes.get(row.itemId)?.taxPerc ?? 0,
+      })),
+    });
+    return new Map(
+      shared.map((row, index) => [
+        row.ipmId,
+        (found[index] ?? []).map((branch) => ({
+          branchName: branch.otherCompany ? null : branch.branchName,
+          stockCost: dec(branch.stockCost),
+        })),
+      ]),
+    );
   }
 
   /** Menu 298's VIEW (the grid) or EDIT (validate, save; ticking a warning too). */

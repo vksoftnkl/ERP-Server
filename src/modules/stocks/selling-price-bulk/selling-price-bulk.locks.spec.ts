@@ -87,8 +87,9 @@ describe('SellingPriceBulkService — the sorted locks (review S5 / N1)', () => 
     expect(gateway.lockPriceKeys).toHaveBeenCalledWith(tx, [
       priceKeyLockId({ companyId: CO, branchId: BR, itemId: ITEM, uomId: PCS, mrp: 15, salePrice: null }),
     ]);
-    // company / branch / item / unit lower-cased, the keys at 6 dp, none = -1
-    expect(gateway.lockPriceKeys.mock.calls[0][1][0]).toBe([CO.toLowerCase(), BR, ITEM, PCS, '15.000000', '-1'].join('|'));
+    // branch / item / unit lower-cased, the keys at 6 dp, none = -1; no company: two companies
+    // may insert the one no-company line of a shared item (owner 2026-12-28)
+    expect(gateway.lockPriceKeys.mock.calls[0][1][0]).toBe([BR, ITEM, PCS, '15.000000', '-1'].join('|'));
     expect(gateway.lockPriceRows).toHaveBeenCalledWith(tx, ['ffff0000-0000-7000-8000-000000000001']);
     expect(p).toMatchObject({ locked: true, futureRows: [] });
     await service.lockTargets(tx, p);

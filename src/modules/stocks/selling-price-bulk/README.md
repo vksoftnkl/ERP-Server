@@ -71,6 +71,18 @@ loading, freight, loyalty and the unit remark from the headline, or a
 bucket-priced line would lose its cess at the till. `masterRowsSaved` is
 always 0 and goes after one release.
 
+**A row with no company** (`ipm_company_id` NULL; owner 2026-12-28). S1 takes the company's own
+row of the key first, else the no-company row, whether or not the item has a company, and updates
+it in place for every company; it never gets a company, and a scheduled price splits it into two
+no-company rows. A key with neither gets a new row (S3): with no company when it is an All branches
+row of an item with no company, else the caller's company. A company that has its OWN All branches
+headline of the unit in force that day prices the unit for itself: its new row is its own too,
+copied from that headline. A new no-company row copies godown, cess, discount, loading, freight …
+from a no-company headline only (defaults when there is none), never from a company's own. The same find rule runs in
+`findBucketRowForUpdate` and `findPriceRows`, so menu 30, Ctrl+R, menu 244's card, the purchase
+price update and Stock Conversion's prices all follow it. A purchase also moves the cost of a
+no-company scheduled row, unless the company's own row covers the day it starts.
+
 **Audit.** One audit row per price row written, under the table's own "Item
 Price Master" screen — an update with the row before and after, an insert with
 the row after — so a price's history reads the same whichever screen changed
@@ -138,6 +150,22 @@ headline: the item), no live own line for the unit and key on the day, a stock c
 named only where ITS stock cost is above the line cost and the price is under it (a price under
 the line cost is the same everywhere and was reported once): verdict BELOW_COST, `rule`
 BRANCHES, `branchId` / `branchName`, one problem per active level priced above 0.
+
+**Every company (owner 2026-12-28).** A line on the row with NO company (`sharedPriceLineSql`: the
+company has no own All branches row of the key in force, and a no-company one is there or would be
+made) is also judged at the branches of the OTHER companies that read it — not at a company with
+its own All branches row of the key, nor at a branch with its own line. Same read
+(`acrossCompanies`), the acting company's `inventory.below_cost_price`. One problem per level,
+`branchName` "another company", `branchId` / `stockCost` null, params.cost "cost not shown": the
+caller may not see that company. The grid's `otherBranchesStockCost` stays the own company's.
+
+**A later purchase (B5) on that row** counts the posted bills of every company
+that reads it (`branchesOffSharedRow`: not a company with its own All branches row of the key, nor
+a branch with its own line — the exclusion above). The own company's
+order is unchanged (doc date, doc datetime, id). Another company's bill is later when its doc date
+is, or on the same date when it was POSTED after ours (txn_status_log; a bill being posted is the
+latest of its date). It is told without any detail: 409 `STOCK_PRICE_LATER_PURCHASE` / note
+`PUR_PRICE_LATER_BILL` with rule OTHER_COMPANY; `laterBill` {otherCompany: true, the rest '' / null}.
 
 **The markup (decision 20).** A sent `levels[].markupPerc` is stored as sent when it reproduces
 the price — cost × (1 + % ÷ 100), rounded to the R.Off step, within 0.005 (the item card's

@@ -324,6 +324,18 @@ describe('B5 — laterMatch (§4.5, C4, Q5)', () => {
     expect(laterMatch(later, { ...probe, branchId: null })).not.toBeNull();
   });
 
+  it("another company's line counts only for a shared row, and after the company's own", () => {
+    const probe = { itemId: 'BRU', trackMrp: true, trackSalePrice: false, mrp: D(540), salePrice: null, factor: D(1), branchId: null };
+    const other = line({ refno: 'PI-B', otherCompany: true });
+    expect(laterMatch([other], probe)).toBeNull();
+    expect(laterMatch([other], { ...probe, shared: true })!.refno).toBe('PI-B');
+    expect(laterMatch([other, line({ refno: 'PI-A' })], { ...probe, shared: true })!.refno).toBe('PI-A');
+    expect(laterMatch([other], { ...probe, mrp: D(600), shared: true })).toBeNull();
+    // B2 does not read the row: its bill is passed over for the next reader's
+    expect(laterMatch([other], { ...probe, shared: true, offRow: new Set(['b2']) })).toBeNull();
+    expect(laterMatch([other, line({ refno: 'PI-C', branchId: 'B3', otherCompany: true })], { ...probe, shared: true, offRow: new Set(['b2']) })!.refno).toBe('PI-C');
+  });
+
   it('the latest first: the first match of a list ordered latest first', () => {
     const later = [line({ refno: 'PI-00140' }), line({ refno: 'PI-00131' })];
     expect(laterMatch(later, { itemId: 'BRU', trackMrp: true, trackSalePrice: false, mrp: D(540), salePrice: null, factor: D(1), branchId: null })!.refno).toBe('PI-00140');

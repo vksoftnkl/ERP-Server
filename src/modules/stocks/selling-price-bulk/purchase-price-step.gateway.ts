@@ -88,6 +88,11 @@ export interface LaterLine {
   mrp: Dec | null;
   salePrice: Dec | null;
   landedCostWot: Dec;
+  /**
+   * Owner 2026-12-28 — a bill of ANOTHER company: it counts only against a price row with no
+   * company, and nothing of it (number, date, branch, cost) is told to the caller.
+   */
+  otherCompany?: boolean;
 }
 
 /** D16 — the latest logged change of a key after the bill's business time. */
@@ -328,16 +333,47 @@ export class PurchasePriceStepGateway {
    * bill date ((pi_doc_date, pi_doc_datetime, pi_id), any acc year) for these items, with a
    * landed cost above 0, per bucket key, the latest first. DRAFT and CANCELLED bills do not
    * count; the caller narrows to the key and the scope (C4). `ix_pii_item` serves it.
+   *
+   * `sharedItemIds` (owner 2026-12-28) — items whose price row has no company: the later bills of
+   * the OTHER companies are read too (`otherCompany`). Two companies' bills of the SAME date are
+   * told apart by when they were POSTED (the POSTED step), not by when they were typed: A's bill of
+   * the 27th, then B's bill of the 27th posted on the 28th → B's is later. A bill of ours that is
+   * not posted yet is being posted now, so no bill of its date is later.
    */
   async laterLines(
     client: Client,
-    args: { companyId: string; piId: string; docDate: string; docDatetime: Date; itemIds: readonly string[] },
+    args: {
+      companyId: string;
+      piId: string;
+      docDate: string;
+      docDatetime: Date;
+      itemIds: readonly string[];
+      sharedItemIds?: readonly string[];
+      /** Our bill's status: POSTED reads when it was posted. */
+      posted?: boolean;
+    },
   ): Promise<LaterLine[]> {
     if (!args.itemIds.length) {
       return [];
     }
+    const sharedIds = [...(args.sharedItemIds ?? [])];
+    const postedAt = (id: Prisma.Sql) => Prisma.sql`(
+          SELECT t.tsl_changed_on FROM public.txn_status_log t
+           WHERE t.tsl_src_doc_type = 'PURCHASE_BILL' AND t.tsl_src_doc_id = ${id}
+             AND t.tsl_event = 'POSTED' AND t.tsl_is_deleted = false
+           ORDER BY t.tsl_changed_on DESC LIMIT 1)`;
+    const others = sharedIds.length
+      ? Prisma.sql`
+              OR (h.pi_company_id <> ${args.companyId}::uuid
+                  AND l.pii_item_id = ANY(${sharedIds}::uuid[])
+                  AND (h.pi_doc_date > ${args.docDate}::date
+                       OR (${args.posted === true} AND h.pi_doc_date = ${args.docDate}::date
+                           AND COALESCE(${postedAt(Prisma.raw('h.pi_id'))}, h.pi_doc_datetime)
+                               > COALESCE(${postedAt(Prisma.sql`${args.piId}::uuid`)}, ${args.docDatetime}::timestamptz))))`
+      : Prisma.empty;
     const rows = await client.$queryRaw<
       Array<{
+        otherCompany: boolean;
         piId: string;
         accYear: string;
         refno: string;
@@ -353,6 +389,7 @@ export class PurchasePriceStepGateway {
       }>
     >`
       SELECT DISTINCT
+             (h.pi_company_id <> ${args.companyId}::uuid) AS "otherCompany",
              h.pi_id::text          AS "piId",
              h.pi_acc_year::text    AS "accYear",
              h.pi_refno             AS "refno",
@@ -372,13 +409,13 @@ export class PurchasePriceStepGateway {
           ON a.pia_doc_type = 'PURCHASE_BILL' AND a.pia_line_id = l.pii_id
          AND a.pia_acc_year = l.pii_acc_year AND a.pia_is_deleted = false
         LEFT JOIN public.branch_master b ON b.br_id = h.pi_branch_id
-       WHERE h.pi_company_id = ${args.companyId}::uuid
-         AND h.pi_status = 'POSTED'
+       WHERE h.pi_status = 'POSTED'
          AND h.pi_is_deleted = false
          AND l.pii_item_id = ANY(${[...args.itemIds]}::uuid[])
          AND l.pii_landed_cost_wot > 0
-         AND (h.pi_doc_date, h.pi_doc_datetime, h.pi_id)
-             > (${args.docDate}::date, ${args.docDatetime}::timestamptz, ${args.piId}::uuid)
+         AND ((h.pi_company_id = ${args.companyId}::uuid
+               AND (h.pi_doc_date, h.pi_doc_datetime, h.pi_id)
+                   > (${args.docDate}::date, ${args.docDatetime}::timestamptz, ${args.piId}::uuid))${others})
        ORDER BY "docDate" DESC, "docDatetime" DESC, "piId" DESC
     `;
     const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
@@ -395,6 +432,7 @@ export class PurchasePriceStepGateway {
       mrp: row.mrp === null ? null : D(row.mrp),
       salePrice: row.sp === null ? null : D(row.sp),
       landedCostWot: D(row.landedCostWot),
+      ...(row.otherCompany ? { otherCompany: true } : {}),
     }));
   }
 

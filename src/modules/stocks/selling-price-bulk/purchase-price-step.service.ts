@@ -85,6 +85,7 @@ import {
   type AfterPurchaseState,
   type FromBill,
   type FromBillChange,
+  type FromBillLaterBill,
   type FromBillKind,
   type PriceLevel,
   type PurchaseOldPriceEntry,
@@ -121,7 +122,7 @@ export interface ItemPriceRowAnswer extends Omit<PriceRow, 'target'> {
   mrp: number | null;
   salePrice: number | null;
   locked: { mrp: boolean; levels: number[]; reason: string | null };
-  laterBill: { piId: string; accYear: string; refno: string; docDate: string; branchName: string | null; cost: number } | null;
+  laterBill: FromBillLaterBill | null;
 }
 
 /** A note the purchase post / cancel answers in `warnings[]` (the house PurIssue shape, plus words). */
@@ -443,15 +444,31 @@ export class PurchasePriceStepService {
    * B5 (§4.5, C4, Q4, Q5) — each target's latest LATER posted bill of the same item and key
    * (per base unit, any unit), at the company (an All branches line) or the branch (an own line
    * and "→ this branch"). Its cost is that bill's landing cost of one of the target's unit.
+   * A target on the row with no company (or a new one, made with none) is every company's: their
+   * later bills count too (owner 2026-12-28), told without any detail. `posting`: the bill is
+   * being posted in this transaction (its POSTED step is written after), so it counts as now.
    */
-  private async applyLater(client: Tx, bill: StepBill, targets: Target[]): Promise<void> {
+  private async applyLater(client: Tx, bill: StepBill, targets: Target[], posting = false): Promise<void> {
+    const chain = targets.filter((t) => t.scope.scope === 'CHAIN');
+    const keyOf = (t: Target) => ({
+      itemId: t.group.itemId,
+      uomId: t.row.uomId,
+      mrp: t.mrp === null ? null : t.mrp.toNumber(),
+      salePrice: t.salePrice === null ? null : t.salePrice.toNumber(),
+    });
+    const flags = await this.priceGateway.sharedLines(client, bill.companyId, chain.map(keyOf));
+    const shared = new Set(chain.filter((_, index) => flags[index]));
     const later = await this.gateway.laterLines(client, {
       companyId: bill.companyId,
       piId: bill.piId,
       docDate: bill.docDate,
       docDatetime: bill.docDatetime,
       itemIds: [...new Set(targets.map((t) => t.group.itemId))],
+      sharedItemIds: [...new Set([...shared].map((t) => t.group.itemId))],
+      posted: !posting && bill.status === 'POSTED',
     });
+    const offRow = await this.priceGateway.branchesOffSharedRow(client, [...shared].map(keyOf), otherBranchesOf(later));
+    const offOf = new Map([...shared].map((t, index) => [t, offRow[index]]));
     for (const target of targets) {
       const match = laterMatch(later, {
         itemId: target.group.itemId,
@@ -461,6 +478,8 @@ export class PurchasePriceStepService {
         salePrice: target.salePrice,
         factor: target.unitFactor,
         branchId: target.scope.laterScope === 'BRANCH' ? bill.branchId : null,
+        shared: shared.has(target),
+        offRow: offOf.get(target),
       });
       target.later = match
         ? {
@@ -774,16 +793,7 @@ export class PurchasePriceStepService {
             ? 'the MRP is the stock key'
             : null,
       },
-      laterBill: target.later
-        ? {
-            piId: target.later.piId,
-            accYear: target.later.accYear,
-            refno: target.later.refno,
-            docDate: target.later.docDate,
-            branchName: target.later.branchName,
-            cost: n2(target.later.cost),
-          }
-        : null,
+      laterBill: target.later ? laterBillAnswer(target.later) : null,
     };
   }
 
@@ -1122,7 +1132,9 @@ export class PurchasePriceStepService {
     const shown = this.billLineCost(target);
     const billLevels = proposal?.levels.filter((level) => level.from === 'BILL').map((level) => levelNames.get(level.level) ?? `Price ${'ABCD'[level.level - 1]}`) ?? [];
     let words: string;
-    if (kind === 'LATER_BILL' && target.later) {
+    if (kind === 'LATER_BILL' && target.later?.otherCompany) {
+      words = 'later purchase in another company';
+    } else if (kind === 'LATER_BILL' && target.later) {
       words = `later purchase ${target.later.refno} ${displayDate(target.later.docDate).slice(0, 5)}, cost ${money(target.later.cost)}`;
     } else if (kind === 'CHAIN' && target.chainFrom) {
       words =
@@ -1154,16 +1166,7 @@ export class PurchasePriceStepService {
       landedCost: n6(shown.cost),
       landedCostTax: shown.tax,
       chainFrom: target.chainFrom,
-      laterBill: target.later
-        ? {
-            piId: target.later.piId,
-            accYear: target.later.accYear,
-            refno: target.later.refno,
-            docDate: target.later.docDate,
-            branchName: target.later.branchName,
-            cost: n2(target.later.cost),
-          }
-        : null,
+      laterBill: target.later ? laterBillAnswer(target.later) : null,
       proposed: proposal
         ? {
             cost: n6(target.cost),
@@ -1267,13 +1270,33 @@ export class PurchasePriceStepService {
     }
     // Decision 20 — the rows are already locked (lockTargets: once, in ipm_id order, review S5);
     // only now are the later bills read.
+    const chain = mine.filter(({ index }) => prepared.resolutions[index].targetScope === 'CHAIN');
+    const flags = await this.priceGateway.sharedLines(
+      tx,
+      bill.companyId,
+      chain.map(({ candidate }) => candidate),
+      prepared.from,
+    );
+    const shared = new Map(chain.map(({ index }, at) => [index, flags[at]]));
     const later = await this.gateway.laterLines(tx, {
       companyId: bill.companyId,
       piId: bill.piId,
       docDate: bill.docDate,
       docDatetime: bill.docDatetime,
       itemIds: [...new Set(mine.map(({ candidate }) => candidate.itemId))],
+      sharedItemIds: [
+        ...new Set(chain.filter(({ index }) => shared.get(index)).map(({ candidate }) => candidate.itemId)),
+      ],
+      posted: bill.status === 'POSTED',
     });
+    const sharedMine = chain.filter(({ index }) => shared.get(index));
+    const offRow = await this.priceGateway.branchesOffSharedRow(
+      tx,
+      sharedMine.map(({ candidate }) => candidate),
+      otherBranchesOf(later),
+      prepared.from,
+    );
+    const offOf = new Map(sharedMine.map(({ index }, at) => [index, offRow[at]]));
     const taxRates = await this.bulk.resolveItemTaxRates(tx, [...new Set(mine.map(({ candidate }) => candidate.itemId))]);
     const errors: StockErrorDetail[] = [];
     for (const { candidate, index } of mine) {
@@ -1287,8 +1310,22 @@ export class PurchasePriceStepService {
         salePrice: candidate.salePrice === null ? null : D(candidate.salePrice),
         factor,
         branchId: prepared.resolutions[index].targetScope === 'CHAIN' ? null : bill.branchId,
+        shared: shared.get(index) === true,
+        offRow: offOf.get(index),
       });
       if (!match) {
+        continue;
+      }
+      if (match.otherCompany) {
+        errors.push({
+          field: `rows.${candidate.lineNo}`,
+          code: StockErrorCode.PRICE_LATER_PURCHASE,
+          message:
+            `Line ${candidate.lineNo}: there is a later purchase of ${candidate.itemName} ${candidate.unitName ?? ''} in another ` +
+            `company, and this price is for all companies. Load this bill's prices again.`,
+          ...OTHER_COMPANY_BILL,
+          params: { ...OTHER_COMPANY_BILL.params, item: candidate.itemName, unit: candidate.unitName ?? '', cost: 'its own cost', n: candidate.lineNo },
+        } as StockErrorDetail);
         continue;
       }
       const gst = D(taxRates.get(candidate.itemId)?.taxPerc ?? 0);
@@ -1354,6 +1391,20 @@ export class PurchasePriceStepService {
     const laterNote = (target: Target) => {
       const later = target.later!;
       const n = lineOf(target.group);
+      if (later.otherCompany) {
+        outcome.notes.push({
+          code: 'PUR_PRICE_LATER_BILL',
+          field: `lines.${n}`,
+          lineNo: n,
+          message:
+            `Line ${n}: there is a later purchase of ${itemLabel(target)}` +
+            `${target.kind === 'CHAIN' ? ` ${target.row.unitName ?? ''}` : ''} in another company, so this bill did not change ` +
+            'its cost or prices (they are for all companies).',
+          ...OTHER_COMPANY_BILL,
+          params: { ...OTHER_COMPANY_BILL.params, n, item: itemLabel(target) },
+        });
+        return;
+      }
       outcome.notes.push({
         code: 'PUR_PRICE_LATER_BILL',
         field: `lines.${n}`,
@@ -1375,7 +1426,7 @@ export class PurchasePriceStepService {
 
     if (args.mode === 'OPEN_CHANGE_SELLING') {
       // Review S5 — Open mode writes nothing, so it locks nothing: B5 only names LATER_BILL / TO_REVIEW.
-      await this.applyLater(tx, bill, targets);
+      await this.applyLater(tx, bill, targets, true);
       for (const target of live.filter((t) => t.kind !== 'CHAIN')) {
         if (target.later) {
           groupResult.set(target.group.id, 'LATER_BILL');
@@ -1425,7 +1476,7 @@ export class PurchasePriceStepService {
       ...targets.filter((t) => t.kind !== 'NO_PRICE' && t.row.bucketId).map((t) => t.row.bucketId!),
       ...scheduled.map((row) => row.ipmId),
     ]);
-    await this.applyLater(tx, bill, targets);
+    await this.applyLater(tx, bill, targets, true);
 
     const newer = await this.gateway.newerChanges(tx, {
       companyId: bill.companyId,
@@ -1635,8 +1686,8 @@ export class PurchasePriceStepService {
       // ── the write (S1 → S2 / S3), its "before", its audit ──────────────────
       const existing = await this.priceGateway.findBucketRowForUpdate(tx, candidate, resolution);
       if (!existing && !isNew) {
-        // "→ this branch" (or a shared row this company copies): the new row starts from the
-        // line's own MSP / R.Off / Profit Type, not the headline's.
+        // "→ this branch": the new row starts from the line's own MSP / R.Off / Profit Type, not
+        // the headline's.
         candidate = { ...candidate, minPrice: candidate.minPrice ?? (target.row.minPrice > 0 ? target.row.minPrice : null) };
       }
       const before = existing ? (await this.gateway.rowFigures(tx, [existing.ipmId])).get(existing.ipmId) ?? null : null;
@@ -2374,7 +2425,10 @@ export class PurchasePriceStepService {
       const { targets } = await this.resolveTargets(db, bill, lines, { isHq, withSpread: false });
       await this.applyLater(db, bill, targets);
       latestLines = targets.filter((target) => !target.later).length;
-      const asAnswer = (line: LaterLine) => ({ piId: line.piId, refno: line.refno, docDate: `${line.docDate}T00:00:00.000Z` });
+      const asAnswer = (line: LaterLine) =>
+        line.otherCompany
+          ? { piId: '', refno: '', docDate: '', otherCompany: true as const }
+          : { piId: line.piId, refno: line.refno, docDate: `${line.docDate}T00:00:00.000Z` };
       // The bill's own lines (not their chain units) that a later bill overtakes: the newest such bill.
       const bought = targets.filter((t) => t.kind !== 'CHAIN');
       const newest = newestLater(bought.map((t) => t.later));
@@ -2416,6 +2470,34 @@ export class PurchasePriceStepService {
       lineLaterBills,
     };
   }
+}
+
+/**
+ * What a refusal / note says of another company's later bill: no number, no date. `rule` picks its
+ * own wording row; `bill` and `date` keep the plain row readable until that row is seeded.
+ */
+const OTHER_COMPANY_BILL = {
+  rule: 'OTHER_COMPANY',
+  params: { bill: 'A purchase in another company', date: 'the same or a later date' },
+};
+
+/** The branches of the other companies' later bills. */
+function otherBranchesOf(later: readonly LaterLine[]): string[] {
+  return [...new Set(later.filter((line) => line.otherCompany).map((line) => line.branchId))];
+}
+
+/** A later bill as the answers name it; another company's (owner 2026-12-28) carries no detail. */
+function laterBillAnswer(later: LaterLine & { cost: Dec }): FromBillLaterBill {
+  return later.otherCompany
+    ? { piId: '', accYear: '', refno: '', docDate: '', branchName: null, cost: null, otherCompany: true }
+    : {
+        piId: later.piId,
+        accYear: later.accYear,
+        refno: later.refno,
+        docDate: later.docDate,
+        branchName: later.branchName,
+        cost: n2(later.cost),
+      };
 }
 
 /** B5's "later" order — (doc date, doc datetime, id) — the newest of these later bills, or null. */
@@ -2468,7 +2550,9 @@ export function sourceWords(source: string): string {
 /**
  * B5 — the latest later line of the same item whose key matches per base unit (MRP / sale price
  * when the item tracks it; any for a plain item), at the branch when one is named (C4).
- * `later` is ordered latest first.
+ * `later` is ordered latest first. Another company's bill counts only for a `shared` row (no
+ * company), only from a branch that reads that row (`offRow` = the ones that do not), and only
+ * when the company has none of its own to name.
  */
 export function laterMatch(
   later: readonly LaterLine[],
@@ -2480,19 +2564,23 @@ export function laterMatch(
     salePrice: Dec | null;
     factor: Dec;
     branchId: string | null;
+    shared?: boolean;
+    offRow?: ReadonlySet<string>;
   },
 ): LaterLine | null {
   const mrp = probe.trackMrp ? keyPerBase(probe.mrp, probe.factor) : null;
   const sp = probe.trackSalePrice ? keyPerBase(probe.salePrice, probe.factor) : null;
-  return (
+  const find = (otherCompany: boolean) =>
     later.find(
       (line) =>
+        (line.otherCompany === true) === otherCompany &&
+        !(otherCompany && probe.offRow?.has(line.branchId.toLowerCase())) &&
         line.itemId === probe.itemId &&
         (probe.branchId === null || line.branchId.toLowerCase() === probe.branchId.toLowerCase()) &&
         (!probe.trackMrp || sameKey(keyPerBase(line.mrp, line.factor), mrp)) &&
         (!probe.trackSalePrice || sameKey(keyPerBase(line.salePrice, line.factor), sp)),
-    ) ?? null
-  );
+    ) ?? null;
+  return find(false) ?? (probe.shared ? find(true) : null);
 }
 
 /**

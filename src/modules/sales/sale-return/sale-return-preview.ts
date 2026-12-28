@@ -355,6 +355,7 @@ export async function buildReturnMoney(
           branchId: input.branchId,
           itemId: ask.itemId,
           itemUnitId: ask.itemUnitId,
+          lotId: (item.sriLotId as string | null) ?? null,
           priceLevel: input.priceLevel,
         },
         ask.factor,

@@ -621,6 +621,8 @@ export class SellingPriceBulkService {
         companyId: dto.companyId,
         excludeBranchId: dto.branchId,
         onDate: from,
+        // Owner 2026-12-28 — a row with no company is every company's: judged at their branches too.
+        acrossCompanies: true,
         probes: chainAt.map((index) => ({
           itemId: candidates[index].itemId,
           uomId: candidates[index].uomId,

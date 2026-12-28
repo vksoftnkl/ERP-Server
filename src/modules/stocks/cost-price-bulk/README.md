@@ -11,6 +11,9 @@ By Rs / By User). **The client computes the rule** (and the round-up, and the ch
 following their parent); the server checks and writes what it is sent. Price wins: the
 w/o-tax figures and markups are recomputed from each price against the new cost.
 
+After the menu right, all three check the scope as menu 30 does (owner 2026-12-28): the login's
+company (403 `AUTH_COMPANY_NOT_ALLOWED`), a branch of it, and a store user's own branch only.
+
 Three routes, none cached (live prices, per user rights and per company):
 
 | Route | Right (menu 298) | What it is |
@@ -47,8 +50,8 @@ when the two agree within a RELATIVE 1e-4 of it (to-base factors are stored to 6
 page before it follows children.
 
 **Shared rows.** A row with `ipm_company_id` NULL is shared by every company. It is shown
-(it is what is in force; `companyShared: true`) but never rewritten in place — see "What a save
-writes".
+(it is what is in force; `companyShared: true`) and a save changes it for all of them — see
+"What a save writes".
 
 **Price levels.** `levels[].active` is `fixed.price_levels.price_lvl_is_active` (not
 deleted) for 1–4 — the house list the item card, menu 30 and quick rate use, NOT
@@ -77,7 +80,10 @@ chain, company before shared).
    none — `COST_BULK_ABOVE_MRP`; below the Min (new when sent) `COST_BULK_BELOW_MIN`; both
    refusals. Below the new cost: `inventory.below_cost_price` (AppSettingValueService, menu
    30's `resolveBelowCostPolicy`) — `restrict` refuses, `warning` warns, `allow` says nothing
-   — `COST_BULK_BELOW_COST`.
+   — `COST_BULK_BELOW_COST`. An all-branches row with no company (owner 2026-12-28) gets a
+   second `COST_BULK_BELOW_COST` when a level is below the stock cost (above the new cost) of a
+   branch, of any company, that reads the row (`StockCostReader.otherBranches`, acrossCompanies):
+   this company's branches by name and cost, the others only as "another company".
 5. **By User** (the rule after the save) whose cost changed while every active level keeps
    its stored price → warning `COST_BULK_BY_USER_PRICES_KEPT`.
 6. **A markup the column cannot hold** — `ipm_price_*_markup_perc` is numeric(9,3), at most
@@ -110,17 +116,13 @@ the bucket, discount, cess, charges or loyalty; never a stock table, never `item
 row is left alone: `scheduledFrom`). Tax is as of the database's today (`item_tax_history`,
 else the item default — `resolveItemTaxRates`).
 
-**A company-shared row** (`ipm_company_id` NULL) is never updated: that would move the price
-for every company. The save inserts THIS company's own row instead
-(`PriceMasterWriter.insertCompanyPriceRows`, as menu 30's S3 inserts one): the shared row's
-branch scope, item, unit, bucket, godown, sl no, round-off, discount, cess, charges, loyalty,
-remarks and active flag, with this company and the new figures; its period is the shared row's,
-clipped to the day after the company's last closed row of the same key and scope and to the day
-before its next scheduled one (so `ex_ipm_overlap` never meets a row). The shared row is left as
-it is. Logged as CREATE, audited as an insert; the saved row reads back with the new `ipmId`,
-`sourceIpmId` = the shared row's, `companyCopy: true`. The request's `rowToken` still guards
-the shared row; after the copy the shared row is no longer current here
-(`COST_BULK_ROW_NOT_CURRENT`). The all-branches HQ rule applies when the copy is branch-NULL.
+**A company-shared row** (`ipm_company_id` NULL) is rewritten in place like any other, so the
+price moves for every company that has no row of its own (owner 2026-12-28; until then the save
+copied it to a company row). It stays without a company. Logged as UPDATE, audited as an update
+("all companies" in the notes); `ipmId` = `sourceIpmId`, `companyCopy` always false. The
+`rowToken` guards it across companies: another company's save in between answers
+`COST_BULK_ROW_CHANGED`. The company's own row, when it has one, is the row in force here and the
+only one written.
 
 In the same transaction: one **Price Change Log** row per written row (the writer:
 `ipcl_source` `BULK_COST_CHANGE`, `ipcl_menu_id` 298, one change set per save, the ticked

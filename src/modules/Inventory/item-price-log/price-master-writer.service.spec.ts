@@ -271,6 +271,14 @@ describe('PriceMasterWriter', () => {
       expect(changeLog.record.mock.calls[2][1].origin).toEqual(PRICE_ORIGIN.BULK_COST_CHANGE);
     });
 
+    it("never writes the row's company or branch: a row with no company stays so (owner 2026-12-28)", async () => {
+      await writer.updateBucketPrice(txClient(), IPM_ID, candidate());
+      const statement = statementOf(tx.$executeRaw);
+      expect(statement.sql).not.toContain('ipm_company_id');
+      expect(statement.sql).not.toContain('ipm_branch_id');
+      expect(statement.values).not.toContain(COMPANY_ID);
+    });
+
     it('stores the nil-uuid actor as NULL, never as a user', async () => {
       await writer.updateBucketPrice(txClient(), IPM_ID, candidate({ actor: DEFAULT_ACTOR }));
 
@@ -289,8 +297,7 @@ describe('PriceMasterWriter', () => {
       ).resolves.toBe(OTHER_IPM_ID);
 
       const statement = statementOf(tx.$queryRaw);
-      expect(statement.values.slice(0, 6)).toEqual([
-        COMPANY_ID,
+      expect(statement.values.slice(0, 5)).toEqual([
         BRANCH_ID,
         ITEM_ID,
         UOM_ID,
@@ -313,6 +320,30 @@ describe('PriceMasterWriter', () => {
       expect(statement.sql).toContain('CURRENT_DATE');
       expect(statement.sql).toContain("DATE '1900-01-01'");
       expect(statement.sql).toContain("DATE '9999-12-31'");
+    });
+
+    it('an All branches row of an item with no company gets none; any other the caller\'s (owner 2026-12-28)', async () => {
+      tx.$queryRaw.mockResolvedValue([{ ipmId: OTHER_IPM_ID }]);
+
+      await writer.insertBucketPrice(txClient(), candidate(), chainScope);
+
+      const sql = statementOf(tx.$queryRaw).sql.replace(/\s+/g, ' ');
+      expect(sql).toContain('SELECT t.company_id, ?::uuid,');
+      expect(sql).toContain(
+        'CASE WHEN ?::uuid IS NULL AND im.item_company_id IS NULL AND NOT EXISTS ( SELECT 1 FROM inventory.item_price_master own',
+      );
+      // …unless the company has its own All branches headline of the unit in force that day
+      expect(sql).toContain(
+        "own.ipm_branch_id IS NULL AND own.ipm_key_mrp = -1 AND own.ipm_key_sp = -1 AND own.ipm_is_deleted = false AND CURRENT_DATE BETWEEN own.ipm_effective_from AND own.ipm_effective_to) THEN NULL::uuid ELSE ?::uuid END AS company_id",
+      );
+      // a no-company row never copies a company's own godown, cess, discount, freight, loading
+      expect(sql).toContain('(hp.ipm_company_id IS NULL OR hp.ipm_company_id = t.company_id)');
+      expect(sql).toContain(
+        'ORDER BY (hp.ipm_branch_id IS NULL), (hp.ipm_company_id IS DISTINCT FROM t.company_id)',
+      );
+      // the period and the attributes are read at the company the row is stored with
+      expect(sql.match(/k\.ipm_company_id IS NOT DISTINCT FROM t\.company_id/g)).toHaveLength(2);
+      expect(sql).toContain('(hp.ipm_company_id IS DISTINCT FROM t.company_id)');
     });
 
     it("stores a passed profit type ahead of the headline's", async () => {
@@ -338,7 +369,7 @@ describe('PriceMasterWriter', () => {
 
       const values = statementOf(tx.$queryRaw).values;
       expect(values).not.toContain(DEFAULT_ACTOR);
-      expect(values.slice(0, 2)).toEqual([COMPANY_ID, null]);
+      expect(values[0]).toBeNull();
     });
   });
 
@@ -504,82 +535,6 @@ describe('PriceMasterWriter', () => {
         DEFAULT_ACTOR,
       );
       expect(statementOf(tx.$executeRaw).values[0]).toBeNull();
-    });
-  });
-
-  // ── Cost Price – Bulk Change: a company copy of a company-shared row ───────
-  describe('insertCompanyPriceRows', () => {
-    const dec = (value: string) => new Prisma.Decimal(value);
-    const level = (price: string) => ({
-      price: dec(price),
-      priceWot: dec('0'),
-      markupPerc: dec('0'),
-    });
-    const copy = (overrides: Record<string, unknown> = {}) => ({
-      ipmId: IPM_ID,
-      costPrice: dec('152'),
-      costWot: dec('144.761905'),
-      maxPrice: dec('199'),
-      minPrice: dec('150'),
-      profitType: 'By %',
-      levels: [level('167.5'), level('182.5'), level('175'), level('190')] as const,
-      ...overrides,
-    });
-
-    it('inserts a company row from the shared one (its scope, period, attributes), logged as CREATE', async () => {
-      tx.$queryRaw.mockResolvedValue([{ ipmId: OTHER_IPM_ID }]);
-      const created = ipmRow({ ipm_id: OTHER_IPM_ID, ipm_company_id: COMPANY_ID });
-      snapshots = [new Map([[OTHER_IPM_ID, created]])];
-
-      const result = await writer.insertCompanyPriceRows(
-        txClient(),
-        PRICE_ORIGIN.BULK_COST_CHANGE,
-        COMPANY_ID,
-        [copy({ reason: 'Ticked: below cost' })],
-        USER_ID,
-      );
-
-      const statement = statementOf(tx.$queryRaw);
-      expect(statement.sql).toContain('INSERT INTO inventory.item_price_master');
-      // copied from the shared row, which must still be shared
-      expect(statement.sql).toContain('FROM inventory.item_price_master o');
-      expect(statement.sql).toContain('o.ipm_company_id IS NULL');
-      expect(statement.sql).toContain(
-        'o.ipm_branch_id, o.ipm_item_id, o.ipm_uc_unit_id, o.ipm_godown_id',
-      );
-      expect(statement.sql).toContain('o.ipm_round_off');
-      // the shared row's period, clipped to the company's own rows of the key
-      expect(statement.sql).toContain('GREATEST(o.ipm_effective_from');
-      expect(statement.sql).toContain('LEAST(o.ipm_effective_to');
-      expect(statement.sql).toContain('k.ipm_company_id = ?::uuid');
-      expect(statement.values[0]).toBe(COMPANY_ID);
-      expect(statement.values).toContain('152');
-      expect(statement.values).toContain('By %');
-      expect(statement.values.at(-1)).toBe(IPM_ID);
-      // no UPDATE: the shared row itself is never written
-      expect(tx.$executeRaw).not.toHaveBeenCalled();
-
-      expect(recorded()).toEqual({
-        table: 'IPM',
-        rowId: OTHER_IPM_ID,
-        origin: { ...PRICE_ORIGIN.BULK_COST_CHANGE, reason: 'Ticked: below cost' },
-        before: null,
-        after: created,
-      });
-      expect(result.get(IPM_ID)).toEqual({ ipmId: OTHER_IPM_ID, after: created });
-    });
-
-    it('a row that is no longer shared inserts nothing and logs nothing', async () => {
-      tx.$queryRaw.mockResolvedValue([]);
-      const result = await writer.insertCompanyPriceRows(
-        txClient(),
-        PRICE_ORIGIN.BULK_COST_CHANGE,
-        COMPANY_ID,
-        [copy()],
-        USER_ID,
-      );
-      expect(result.size).toBe(0);
-      expect(changeLog.record).not.toHaveBeenCalled();
     });
   });
 });

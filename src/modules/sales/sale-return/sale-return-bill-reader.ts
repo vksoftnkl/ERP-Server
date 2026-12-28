@@ -1,4 +1,12 @@
 import { Prisma } from '@prisma/client';
+import type { PriceRowWithUnit } from '../../master-lookup/types/master-lookup-internal.types';
+import { databaseToday } from '../../Inventory/items-price-master/price-period.helper';
+import { livePriceRows, resolveEffectivePrice } from '../../Inventory/items-price-master/price-resolver';
+import { provisionalBucket } from '../../Inventory/items-price-master/sale-line-price';
+import {
+  bucketKeyFor,
+  readBucketTrackFlags,
+} from '../../stocks/stock-voucher/stock-voucher-posting.helper';
 import {
   D,
   ZERO,
@@ -1271,8 +1279,8 @@ export class SaleReturnBillReader {
 
   /**
    * D56 step 3 — today's price at the customer's price level, without tax,
-   * per unit of `itemUnitId`. This branch's price row first, then the
-   * company's; a row in another unit is converted by the factors.
+   * per unit of `itemUnitId`: the price row a sale of the line would take today
+   * (`todayPriceRow`); a row in another unit is converted by the factors.
    */
   async todayPrice(
     c: Client,
@@ -1281,22 +1289,13 @@ export class SaleReturnBillReader {
       branchId: string;
       itemId: string;
       itemUnitId: string;
+      /** The line's lot: its MRP / sale price is the bucket the line is priced at. */
+      lotId: string | null;
       priceLevel: number | null;
     },
     askFactor: Dec,
   ): Promise<TodayPriceFacts> {
-    const rows = await c.$queryRaw<Record<string, unknown>[]>`
-      SELECT p.ipm_uc_unit_id, iuc.iuc_to_base_factor,
-             p.ipm_sales_price_a, p.ipm_sales_price_b, p.ipm_sales_price_c, p.ipm_sales_price_d,
-             p.ipm_price_a_wot, p.ipm_price_b_wot, p.ipm_price_c_wot, p.ipm_price_d_wot,
-             p.ipm_max_price, p.ipm_min_price, p.ipm_cost_price, p.ipm_cost_wot
-        FROM inventory.item_price_master p
-        LEFT JOIN inventory.item_unit_conversion iuc ON iuc.iuc_id = p.ipm_uc_unit_id
-       WHERE p.ipm_company_id = ${q.companyId}::uuid AND p.ipm_item_id = ${q.itemId}::uuid
-         AND p.ipm_is_deleted = false AND p.ipm_is_active = true
-         AND (p.ipm_branch_id = ${q.branchId}::uuid OR p.ipm_branch_id IS NULL)
-       ORDER BY (p.ipm_uc_unit_id = ${q.itemUnitId}::uuid) DESC, (p.ipm_branch_id IS NULL), (p.ipm_godown_id IS NULL) DESC
-       LIMIT 1`;
+    const p = await this.todayPriceRow(c, q);
     const [item] = await c.$queryRaw<Record<string, unknown>[]>`
       SELECT im.item_default_tax_id, im.item_hsn_code, t.tax_rate_perc, t.tax_cess_perc
         FROM inventory.item_master im
@@ -1305,21 +1304,20 @@ export class SaleReturnBillReader {
     const taxPerc = dec(item?.tax_rate_perc);
     const cessPerc = dec(item?.tax_cess_perc);
     const level = q.priceLevel ?? 1;
-    const p = rows[0];
     let incl = ZERO;
     let wot = ZERO;
     if (p) {
-      const col = ['a', 'b', 'c', 'd'][level - 1];
+      const col = (['A', 'B', 'C', 'D'] as const)[level - 1];
       if (col) {
-        incl = dec(p[`ipm_sales_price_${col}`]);
-        wot = dec(p[`ipm_price_${col}_wot`]);
+        incl = dec(p[`ipmSalesPrice${col}`]);
+        wot = dec(p[`ipmPrice${col}Wot`]);
       } else if (level === 5) {
-        incl = dec(p.ipm_max_price);
+        incl = dec(p.ipmMaxPrice);
       } else if (level === 6) {
-        incl = dec(p.ipm_min_price);
+        incl = dec(p.ipmMinPrice);
       } else if (level === 7) {
-        incl = dec(p.ipm_cost_price);
-        wot = dec(p.ipm_cost_wot);
+        incl = dec(p.ipmCostPrice);
+        wot = dec(p.ipmCostWot);
       }
       const gross = ONE_HUNDRED.plus(taxPerc).plus(cessPerc);
       if (wot.lte(0) && incl.gt(0)) {
@@ -1329,8 +1327,8 @@ export class SaleReturnBillReader {
         incl = wot.times(gross).dividedBy(ONE_HUNDRED);
       }
       // A row in another unit: per base unit, then per the ask's unit.
-      if (String(p.ipm_uc_unit_id) !== q.itemUnitId) {
-        const rowFactor = resolveFactor(null, dec(p.iuc_to_base_factor));
+      if (p.ipmUcUnitId !== q.itemUnitId) {
+        const rowFactor = resolveFactor(null, dec(p.itemUnitConversion.iucToBaseFactor));
         incl = incl.dividedBy(rowFactor).times(askFactor);
         wot = wot.dividedBy(rowFactor).times(askFactor);
       }
@@ -1344,6 +1342,75 @@ export class SaleReturnBillReader {
       cessPerc,
       priceLevel: level,
     };
+  }
+
+  /**
+   * The row that prices the item today (owner 2026-12-28), by the sale lookup's own rule
+   * (`resolveEffectivePrice`): in force today, the MRP / sale price of the line's lot (blanked by
+   * the item's policy) before the headline, this branch before All branches, the company's own row
+   * before one with no company. An item priced only per MRP answers a line without a lot with the
+   * dearest one, as a sale does. The line's own unit when it has any price today, else the item's
+   * first unit that is priced (a branch's row before All branches, own before no company).
+   */
+  private async todayPriceRow(
+    c: Client,
+    q: {
+      companyId: string;
+      branchId: string;
+      itemId: string;
+      itemUnitId: string;
+      lotId: string | null;
+    },
+  ): Promise<PriceRowWithUnit | null> {
+    const today = await databaseToday(c);
+    const caller = { companyId: q.companyId, branchId: q.branchId };
+    const found = await c.itemPriceMaster.findMany({
+      where: {
+        ipmItemId: q.itemId,
+        ipmIsDeleted: false,
+        ipmIsActive: true,
+        AND: [
+          { OR: [{ ipmCompanyId: q.companyId }, { ipmCompanyId: null }] },
+          { OR: [{ ipmBranchId: q.branchId }, { ipmBranchId: null }] },
+        ],
+      },
+      include: { itemUnitConversion: { include: { unit: true } } },
+      orderBy: [{ itemUnitConversion: { iucUnitSlno: 'asc' } }, { ipmId: 'asc' }],
+    });
+    const live = livePriceRows(found, today, caller);
+    if (live.length === 0) {
+      return null;
+    }
+    const [policy] = await readBucketTrackFlags(c, [q], today);
+    const lot = q.lotId
+      ? await c.stockLot.findFirst({
+          where: { sltId: q.lotId, sltItemId: q.itemId },
+          select: { sltMrp: true, sltSalePrice: true },
+        })
+      : null;
+    const key = bucketKeyFor(policy, {
+      mrp: lot?.sltMrp?.toNumber() ?? null,
+      salePrice: lot?.sltSalePrice?.toNumber() ?? null,
+    });
+    const rowOf = (unitId: string): PriceRowWithUnit | null => {
+      const unitRows = live.filter((row) => row.ipmUcUnitId === unitId);
+      const answer =
+        resolveEffectivePrice(unitRows, key, today, caller) ??
+        provisionalBucket(unitRows, key, today, caller);
+      return answer?.row ?? null;
+    };
+    if (live.some((row) => row.ipmUcUnitId === q.itemUnitId)) {
+      return rowOf(q.itemUnitId);
+    }
+    const rank = (row: PriceRowWithUnit): number =>
+      (row.ipmBranchId === null ? 2 : 0) + (row.ipmCompanyId === null ? 1 : 0);
+    return [...new Set(live.map((row) => row.ipmUcUnitId))]
+      .map(rowOf)
+      .filter((row): row is PriceRowWithUnit => row !== null)
+      .reduce<PriceRowWithUnit | null>(
+        (best, row) => (best === null || rank(row) < rank(best) ? row : best),
+        null,
+      );
   }
 
   /** The company's state code and e-invoice flag (supply nature, the register). */

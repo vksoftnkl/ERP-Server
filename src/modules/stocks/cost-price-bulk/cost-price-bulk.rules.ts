@@ -198,9 +198,8 @@ export interface StoredPriceRow {
   /** ipm_branch_id IS NULL — the all-branches row. */
   isChain: boolean;
   /**
-   * ipm_company_id IS NULL — a row shared by every company. It is never
-   * rewritten in place: the save writes a company-scoped copy that shadows it
-   * for this company (as menu 30's S3 does), and leaves it as it is.
+   * ipm_company_id IS NULL — a row shared by every company. The save rewrites
+   * it in place, for all of them (owner 2026-12-28).
    */
   companyShared: boolean;
   rowToken: string;
@@ -242,6 +241,11 @@ export interface RowContext {
    */
   levelActive: readonly [boolean, boolean, boolean, boolean];
   actor: string;
+  /**
+   * A row with no company (owner 2026-12-28): the stock cost, with GST, at each branch of every
+   * company that reads it. `branchName` null = another company's branch, never named.
+   */
+  readers?: ReadonlyArray<{ branchName: string | null; stockCost: Dec }>;
 }
 
 /** ipm_price_<a-d>_markup_perc is numeric(9,3): the largest markup it can store. */
@@ -254,8 +258,6 @@ export interface RowPlan {
   warnings: CostBulkNote[];
   /** True when the user-facing values differ from the stored ones. */
   changed: boolean;
-  /** The row is company-shared: the write is a company-scoped copy, not an update in place. */
-  companyCopy: boolean;
   /** The write when the row is usable and changed (refused or not — the caller decides). */
   write: PriceRowRewrite | null;
 }
@@ -306,7 +308,10 @@ function whoOf(row: StoredPriceRow | null, request: RowRequest): string {
  *     screen and not judged): above the MRP — the new one when sent — is
  *     ABOVE_MRP (MRP 0 = none), below the Min is BELOW_MIN, both refusals;
  *     below the new cost is BELOW_COST, by `inventory.below_cost_price`:
- *     restrict refuses, warning warns (tick to save), allow says nothing;
+ *     restrict refuses, warning warns (tick to save), allow says nothing; on a row with no company
+ *     a level below the stock cost of a branch that reads it (`readers`, only where that is above
+ *     the new cost, as menu 30) is a second BELOW_COST note: this company's branches by name,
+ *     another company only as such;
  *  5. a By User row (its rule after the save) whose cost changed while every
  *     active level keeps its stored price warns BY_USER_PRICES_KEPT;
  *  6. a markup (any level, active or not — all four are written) that the
@@ -323,7 +328,6 @@ export function planRow(request: RowRequest, row: StoredPriceRow | null, ctx: Ro
     refusals: [],
     warnings: [],
     changed: false,
-    companyCopy: row?.companyShared === true,
     write: null,
   };
   const who = whoOf(row, request);
@@ -429,6 +433,25 @@ export function planRow(request: RowRequest, row: StoredPriceRow | null, ctx: Ro
       refuse(COST_BULK.BELOW_COST, text, field);
     } else {
       plan.warnings.push(note(COST_BULK.BELOW_COST, 'WARN', request, who, text, field));
+    }
+  }
+
+  const under = (reader: { stockCost: Dec }) =>
+    reader.stockCost.gt(cost) ? inUse.filter((level) => level.price.lt(reader.stockCost)) : [];
+  const readers = (ctx.readers ?? []).filter((reader) => under(reader).length > 0);
+  if (readers.length && ctx.belowCostPolicy !== 'allow') {
+    const lossy = inUse.filter((level) => readers.some((reader) => under(reader).includes(level)));
+    const places = readers
+      .filter((reader) => reader.branchName !== null)
+      .map((reader) => `${reader.branchName} (${money(reader.stockCost)})`);
+    if (readers.some((reader) => reader.branchName === null)) {
+      places.push('another company');
+    }
+    const text = `${list(lossy)} ${verb(lossy)} below the stock cost at ${places.join(', ')}. This price is for all companies.`;
+    if (ctx.belowCostPolicy === 'restrict') {
+      refuse(COST_BULK.BELOW_COST, text, 'levels');
+    } else {
+      plan.warnings.push(note(COST_BULK.BELOW_COST, 'WARN', request, who, text, 'levels'));
     }
   }
 

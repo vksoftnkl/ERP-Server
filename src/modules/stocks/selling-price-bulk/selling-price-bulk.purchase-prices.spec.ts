@@ -70,6 +70,8 @@ describe('PurchasePriceStepService.afterPurchase — the line MSP (P9)', () => {
       // P2 review N4 / N1 — no scheduled rows; the key locks.
       findPriceRows: jest.fn(async () => []),
       lockPriceKeys: jest.fn(async () => undefined),
+      sharedLines: jest.fn(async (_c: unknown, _co: string, probes: unknown[]) => probes.map(() => false)),
+      branchesOffSharedRow: jest.fn(async (_c: unknown, probes: unknown[]) => probes.map(() => new Set<string>())),
     };
     const bulk = new SellingPriceBulkService(
       {} as PrismaService, {} as AuditLogService, {} as RequestContextService, {} as AppSettingValueService,

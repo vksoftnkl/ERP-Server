@@ -154,7 +154,10 @@ export class PriceMasterWriter {
   // ── item_price_master — Change Selling Price (SellingPriceBulkService) ───
   // S2 / S3 and the notes 140 period writes, moved from PriceBucketGateway.
 
-  /** S2 — update the row S1 found. Min price and round-off keep their stored value when not sent. */
+  /**
+   * S2 — update the row S1 found. Min price and round-off keep their stored value when not sent.
+   * The row's company and branch are never written: a row with no company stays so.
+   */
   async updateBucketPrice(
     tx: Prisma.TransactionClient,
     ipmId: string,
@@ -200,8 +203,18 @@ export class PriceMasterWriter {
   /**
    * S3 — insert a row at the target scope, returning its `ipm_id`.
    *
+   * THE COMPANY (owner 2026-12-28, "on default all company all branch"): an All
+   * branches row of an item with NO company is every company's, so it is stored
+   * with none — unless the caller's company has its OWN All branches headline of
+   * the unit in force that day: it prices the unit for itself, so the new row is
+   * its own too. Any other row (an item of a company, or a branch's own row)
+   * carries the caller's company. sharedPriceLineSql (stock-cost.reader) answers
+   * the same question before the write: change both.
+   *
    * The ATTRIBUTES come from the headline row of the same unit at the target
-   * scope or wider — godown, cess, discount, loading, freight, loyalty points,
+   * scope or wider: a no-company row copies a no-company headline only, never a
+   * company's own (defaults when there is none); a company's row its own
+   * headline first, else the no-company one — godown, cess, discount, loading, freight, loyalty points,
    * the unit remark. Without the copy a bucket-priced line would lose its cess
    * and loading charge at the till, which is exactly the fault the two-table
    * design had. `ipm_max_price` is the bucket's MRP (ck_ipm_bucket_mrp_is_max),
@@ -232,7 +245,7 @@ export class PriceMasterWriter {
         ? Prisma.sql`COALESCE(${candidate.mrp}::numeric, h.ipm_max_price, 0)`
         : Prisma.sql`COALESCE(${candidate.mrp}::numeric, ${typedMax}::numeric, h.ipm_max_price, 0)`;
     const sameKey = Prisma.sql`
-             k.ipm_company_id IS NOT DISTINCT FROM ${candidate.companyId}::uuid
+             k.ipm_company_id IS NOT DISTINCT FROM t.company_id
          AND k.ipm_branch_id  IS NOT DISTINCT FROM ${scope.targetBranchId}::uuid
          AND k.ipm_item_id    = ${candidate.itemId}::uuid
          AND k.ipm_uc_unit_id = ${candidate.uomId}::uuid
@@ -258,7 +271,7 @@ export class PriceMasterWriter {
         ipm_effective_from, ipm_effective_to,
         ipm_created_on, ipm_created_by, ipm_updated_on, ipm_updated_by
       )
-      SELECT ${candidate.companyId}::uuid, ${scope.targetBranchId}::uuid,
+      SELECT t.company_id, ${scope.targetBranchId}::uuid,
              ${candidate.itemId}::uuid, ${candidate.uomId}::uuid,
              h.ipm_godown_id, COALESCE(h.ipm_sl_no, 0),
              ${candidate.costRate}, ${candidate.costWot},
@@ -282,7 +295,21 @@ export class PriceMasterWriter {
                         WHERE ${sameKey} AND k.ipm_effective_from > ${day}),
                       DATE '9999-12-31'),
              now(), ${actor}::uuid, now(), ${actor}::uuid
-        FROM (SELECT 1) one
+        FROM (SELECT CASE WHEN ${scope.targetBranchId}::uuid IS NULL AND im.item_company_id IS NULL
+                           AND NOT EXISTS (
+                             SELECT 1 FROM inventory.item_price_master own
+                              WHERE own.ipm_item_id    = ${candidate.itemId}::uuid
+                                AND own.ipm_uc_unit_id = ${candidate.uomId}::uuid
+                                AND own.ipm_company_id = ${candidate.companyId}::uuid
+                                AND own.ipm_branch_id IS NULL
+                                AND own.ipm_key_mrp = -1 AND own.ipm_key_sp = -1
+                                AND own.ipm_is_deleted = false
+                                AND ${day} BETWEEN own.ipm_effective_from AND own.ipm_effective_to)
+                          THEN NULL::uuid
+                          ELSE ${candidate.companyId}::uuid END AS company_id
+                FROM inventory.item_master im
+               WHERE im.item_id = ${candidate.itemId}::uuid) t
+        -- LEFT: a unit may have no headline yet; the new row then takes the defaults
         LEFT JOIN LATERAL (
           SELECT hp.*
             FROM inventory.item_price_master hp
@@ -291,9 +318,9 @@ export class PriceMasterWriter {
              AND hp.ipm_key_mrp = -1 AND hp.ipm_key_sp = -1
              AND hp.ipm_is_deleted = false
              AND ${day} BETWEEN hp.ipm_effective_from AND hp.ipm_effective_to
-             AND (hp.ipm_company_id IS NULL OR hp.ipm_company_id = ${candidate.companyId}::uuid)
+             AND (hp.ipm_company_id IS NULL OR hp.ipm_company_id = t.company_id)
              AND (hp.ipm_branch_id  IS NULL OR hp.ipm_branch_id  = ${scope.targetBranchId}::uuid)
-           ORDER BY (hp.ipm_branch_id IS NULL), (hp.ipm_company_id IS NULL), hp.ipm_id
+           ORDER BY (hp.ipm_branch_id IS NULL), (hp.ipm_company_id IS DISTINCT FROM t.company_id), hp.ipm_id
            LIMIT 1
         ) h ON true
       RETURNING ipm_id AS "ipmId"
@@ -434,7 +461,8 @@ export class PriceMasterWriter {
    * (`ipm_profit_type`), and the four levels' price / w/o tax / markup, every
    * figure as the caller computed it; stamped now and by `actor`. No new dated
    * row, no period change. The caller has locked the rows (FOR UPDATE) and
-   * checked them.
+   * checked them. A row with no company (`ipm_company_id` NULL) is rewritten in
+   * place too, for every company, and stays without one (owner 2026-12-28).
    *
    * Logged like every write here: one snapshot of all the rows before, the
    * statement, one after, then one log row per changed row — all in the one
@@ -509,108 +537,6 @@ export class PriceMasterWriter {
       });
     }
     return { before, after };
-  }
-
-  /**
-   * Cost Price – Bulk Change (review fix 1, 2026-11-05) — a row SHARED by every
-   * company (`ipm_company_id` NULL) is never rewritten in place: that would
-   * move the price for every company. Each is COPIED to a company-scoped row,
-   * as menu 30's S3 inserts one, and the shared row is left as it is.
-   *
-   * The copy is the shared row (same branch scope, item, unit, bucket, godown,
-   * sl no, round-off, discount, cess, charges, loyalty, remarks, active flag)
-   * with this company and the caller's figures — cost, cost w/o tax, MRP, Min,
-   * the rule and the four levels. Its PERIOD is the shared row's, so it shadows
-   * it for this company wherever the company has no row of its own: clipped to
-   * the day after the company's last closed row of the same key and scope
-   * before today, and to the day before its next scheduled one, so
-   * `ex_ipm_overlap` never meets an existing row.
-   *
-   * Logged as CREATE (one row each, the caller's change set); answers the new
-   * row per source row, with its to_jsonb for the caller's audit insert.
-   */
-  async insertCompanyPriceRows(
-    tx: Prisma.TransactionClient,
-    origin: PriceWriteOrigin,
-    companyId: string,
-    rows: readonly PriceRowRewrite[],
-    actor: string,
-  ): Promise<Map<string, { ipmId: string; after: PriceRowSnapshot | null }>> {
-    const out = new Map<string, { ipmId: string; after: PriceRowSnapshot | null }>();
-    const by = actorColumn(actor);
-    for (const row of rows) {
-      const [a, b, c, d] = row.levels;
-      const sameKey = Prisma.sql`
-               k.ipm_company_id = ${companyId}::uuid
-           AND k.ipm_branch_id IS NOT DISTINCT FROM o.ipm_branch_id
-           AND k.ipm_item_id    = o.ipm_item_id
-           AND k.ipm_uc_unit_id = o.ipm_uc_unit_id
-           AND k.ipm_key_mrp    = o.ipm_key_mrp
-           AND k.ipm_key_sp     = o.ipm_key_sp
-           AND k.ipm_is_deleted = false`;
-      const [created] = await tx.$queryRaw<Array<{ ipmId: string }>>`
-        INSERT INTO inventory.item_price_master (
-          ipm_company_id, ipm_branch_id, ipm_item_id, ipm_uc_unit_id, ipm_godown_id, ipm_sl_no,
-          ipm_cost_price, ipm_cost_wot,
-          ipm_sales_price_a, ipm_sales_price_b, ipm_sales_price_c, ipm_sales_price_d,
-          ipm_price_a_wot, ipm_price_b_wot, ipm_price_c_wot, ipm_price_d_wot,
-          ipm_price_a_markup_perc, ipm_price_b_markup_perc, ipm_price_c_markup_perc, ipm_price_d_markup_perc,
-          ipm_max_price, ipm_min_price, ipm_disc_perc, ipm_disc_qty, ipm_addl_cess,
-          ipm_profit_type, ipm_round_off, ipm_loading_charge, ipm_freight_charge, ipm_loyalty_points,
-          ipm_uom_remarks, ipm_cost_remarks, ipm_is_active, ipm_bucket_mrp, ipm_bucket_sp,
-          ipm_effective_from, ipm_effective_to,
-          ipm_created_on, ipm_created_by, ipm_updated_on, ipm_updated_by
-        )
-        SELECT ${companyId}::uuid, o.ipm_branch_id, o.ipm_item_id, o.ipm_uc_unit_id, o.ipm_godown_id, o.ipm_sl_no,
-               ${row.costPrice.toFixed()}::numeric, ${row.costWot.toFixed()}::numeric,
-               ${a.price.toFixed()}::numeric, ${b.price.toFixed()}::numeric,
-               ${c.price.toFixed()}::numeric, ${d.price.toFixed()}::numeric,
-               ${a.priceWot.toFixed()}::numeric, ${b.priceWot.toFixed()}::numeric,
-               ${c.priceWot.toFixed()}::numeric, ${d.priceWot.toFixed()}::numeric,
-               ${a.markupPerc.toFixed()}::numeric, ${b.markupPerc.toFixed()}::numeric,
-               ${c.markupPerc.toFixed()}::numeric, ${d.markupPerc.toFixed()}::numeric,
-               ${row.maxPrice.toFixed()}::numeric, ${row.minPrice.toFixed()}::numeric,
-               o.ipm_disc_perc, o.ipm_disc_qty, o.ipm_addl_cess,
-               ${row.profitType}::varchar, o.ipm_round_off,
-               o.ipm_loading_charge, o.ipm_freight_charge, o.ipm_loyalty_points,
-               o.ipm_uom_remarks, o.ipm_cost_remarks, o.ipm_is_active, o.ipm_bucket_mrp, o.ipm_bucket_sp,
-               GREATEST(o.ipm_effective_from,
-                        COALESCE((SELECT MAX(k.ipm_effective_to) + 1
-                                    FROM inventory.item_price_master k
-                                   WHERE ${sameKey} AND k.ipm_effective_to < CURRENT_DATE),
-                                 o.ipm_effective_from)),
-               LEAST(o.ipm_effective_to,
-                     COALESCE((SELECT MIN(k.ipm_effective_from) - 1
-                                 FROM inventory.item_price_master k
-                                WHERE ${sameKey} AND k.ipm_effective_from > CURRENT_DATE),
-                              o.ipm_effective_to)),
-               now(), ${by}::uuid, now(), ${by}::uuid
-          FROM inventory.item_price_master o
-         WHERE o.ipm_id = ${row.ipmId}::uuid
-           AND o.ipm_company_id IS NULL
-        RETURNING ipm_id AS "ipmId"
-      `;
-      if (created) {
-        out.set(row.ipmId, { ipmId: created.ipmId, after: null });
-      }
-    }
-    const ids = [...out.values()].map((entry) => entry.ipmId);
-    const after = await this.changeLog.snapshot(tx, 'IPM', ids);
-    for (const row of rows) {
-      const entry = out.get(row.ipmId);
-      if (!entry) {
-        continue;
-      }
-      entry.after = after.get(entry.ipmId) ?? null;
-      await this.changeLog.record(tx, {
-        table: 'IPM',
-        rowId: entry.ipmId,
-        origin: row.reason ? { ...origin, reason: row.reason } : origin,
-        before: null,
-        after: entry.after,
-      });
-    }
-    return out;
   }
 
   // ── item_qty_price — the qty slab screen (ItemsQtyPriceMasterService) ────

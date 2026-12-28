@@ -12,6 +12,7 @@ import { resolveItemTaxRates } from '../../Inventory/utils/item-tax-rate.helper'
 import {
   StockCostReader,
   mrpLotCostLateral,
+  sharedPriceLineSql,
   stockCostColumns,
   stockFirstCostRate,
   type BranchStockCost,
@@ -219,12 +220,12 @@ export interface FoundPriceRow {
 /**
  * The advisory-lock key of a price key at a scope (N1): the same text for every writer, so two
  * transactions that would both INSERT the line of one key wait for each other instead of one
- * failing on ex_ipm_overlap.
+ * failing on ex_ipm_overlap. The company is not part of it (owner 2026-12-28): two companies may
+ * both insert the one no-company line of an item with no company (a branch names its company).
  */
 export function priceKeyLockId(probe: PriceKeyProbe): string {
   const key = (value: number | null) => (value === null ? '-1' : new Prisma.Decimal(value).toFixed(6));
   return [
-    probe.companyId.toLowerCase(),
     (probe.branchId ?? '').toLowerCase(),
     probe.itemId.toLowerCase(),
     probe.uomId.toLowerCase(),
@@ -408,6 +409,37 @@ function paramsOf(
 function ownCostOf(candidate: BucketPriceCandidate): number | null {
   const own = candidate.ownCost !== undefined ? candidate.ownCost : candidate.costRate;
   return own !== null && own > 0 ? own : null;
+}
+
+/** What a message calls another company that reads the same no-company price row (never its name). */
+export const OTHER_COMPANY = 'another company';
+
+/** A price under the stock cost of another company that reads the row: said without its name or figures. */
+function otherCompanyProblem(
+  candidate: BucketPriceCandidate,
+  level: PriceLevel,
+  price: number,
+  name: string,
+  levelNames?: ReadonlyMap<number, string>,
+): SellingPriceProblem {
+  const text = `${name} ${money(price)} is below the stock cost at ${OTHER_COMPANY}.`;
+  return {
+    lineNo: candidate.lineNo,
+    itemId: candidate.itemId,
+    itemCode: candidate.itemCode,
+    itemName: candidate.itemName,
+    uomId: candidate.uomId,
+    bucketId: candidate.bucketId,
+    level,
+    verdict: 'BELOW_COST',
+    message: candidate.itemName ? `${candidate.itemName}: ${text}` : text,
+    code: PRICE_VERDICT_CODE.BELOW_COST,
+    rule: 'BRANCHES',
+    stockCost: null,
+    branchId: null,
+    branchName: OTHER_COMPANY,
+    params: paramsOf(candidate, level, price, levelNames, { branch: OTHER_COMPANY, cost: 'cost not shown' }),
+  };
 }
 
 function belowCostOf(
@@ -1214,7 +1246,9 @@ export class PriceBucketGateway {
    * above the line's own cost — and the price is under it: a price under the line cost is the
    * same at every branch and was reported once, at the branch on screen. One problem per
    * level priced above 0 (and active, when `activeLevels` is given) per branch, verdict
-   * BELOW_COST, rule BRANCHES.
+   * BELOW_COST, rule BRANCHES. The other companies reading a no-company row (owner 2026-12-28)
+   * give ONE problem a level, "another company": no branch, no cost figure (the caller may not
+   * see that company).
    */
   branchProblems(
     candidates: readonly BucketPriceCandidate[],
@@ -1225,6 +1259,7 @@ export class PriceBucketGateway {
     const judged = opts.activeLevels ? new Set(opts.activeLevels) : null;
     candidates.forEach((candidate, index) => {
       const own = ownCostOf(candidate);
+      const seenElsewhere = new Set<number>();
       for (const branch of branches[index] ?? []) {
         if (!(branch.stockCost > (own ?? 0))) {
           continue;
@@ -1237,6 +1272,13 @@ export class PriceBucketGateway {
             continue;
           }
           const name = levelLabel(level.level, opts.levelNames);
+          if (branch.otherCompany) {
+            if (!seenElsewhere.has(level.level)) {
+              seenElsewhere.add(level.level);
+              problems.push(otherCompanyProblem(candidate, level.level, level.price, name, opts.levelNames));
+            }
+            continue;
+          }
           const text = `${name} ${money(level.price)} is below the stock cost at ${branch.branchName} (${money(branch.stockCost)}).`;
           problems.push({
             lineNo: candidate.lineNo,
@@ -1268,13 +1310,88 @@ export class PriceBucketGateway {
     return problems;
   }
 
+  /**
+   * Which of these keys an All branches write by `companyId` puts on the row EVERY company reads
+   * (sharedPriceLineSql), in probe order. One read for all.
+   */
+  async sharedLines(
+    client: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    companyId: string,
+    probes: ReadonlyArray<{ itemId: string; uomId: string; mrp: number | null; salePrice: number | null }>,
+    onDate?: string,
+  ): Promise<boolean[]> {
+    if (!probes.length) {
+      return [];
+    }
+    const rows = await client.$queryRaw<Array<{ ord: bigint; shared: boolean }>>`
+      SELECT q.ord,
+             ${sharedPriceLineSql({
+               companyId: Prisma.sql`${companyId}::uuid`,
+               itemId: Prisma.raw('q.item_id::uuid'),
+               uomId: Prisma.raw('q.uom_id::uuid'),
+               mrp: Prisma.raw("NULLIF(q.mrp, '')::numeric"),
+               sp: Prisma.raw("NULLIF(q.sp, '')::numeric"),
+               day: onDate ? Prisma.sql`${onDate}::date` : Prisma.raw('CURRENT_DATE'),
+             })} AS "shared"
+        FROM unnest(${probes.map((p) => p.itemId)}::text[],
+                    ${probes.map((p) => p.uomId)}::text[],
+                    ${probes.map((p) => (p.mrp === null ? '' : String(p.mrp)))}::text[],
+                    ${probes.map((p) => (p.salePrice === null ? '' : String(p.salePrice)))}::text[])
+             WITH ORDINALITY AS q(item_id, uom_id, mrp, sp, ord)`;
+    const out = probes.map(() => false);
+    for (const row of rows) {
+      out[Number(row.ord) - 1] = row.shared === true;
+    }
+    return out;
+  }
+
+  /**
+   * Of these branches (any company), the ones that do NOT read the no-company row of each key:
+   * their company has its own All branches row of the key in force, or the branch its own line —
+   * the exclusion of StockCostReader.otherBranches (change both). Per probe, in order; lower case.
+   */
+  async branchesOffSharedRow(
+    client: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    probes: ReadonlyArray<{ itemId: string; uomId: string; mrp: number | null; salePrice: number | null }>,
+    branchIds: readonly string[],
+    onDate?: string,
+  ): Promise<Array<Set<string>>> {
+    const out = probes.map(() => new Set<string>());
+    if (!probes.length || !branchIds.length) {
+      return out;
+    }
+    const rows = await client.$queryRaw<Array<{ ord: bigint; branchId: string }>>`
+      SELECT q.ord, b.br_id::text AS "branchId"
+        FROM unnest(${probes.map((p) => p.itemId)}::text[],
+                    ${probes.map((p) => p.uomId)}::text[],
+                    ${probes.map((p) => (p.mrp === null ? '' : String(p.mrp)))}::text[],
+                    ${probes.map((p) => (p.salePrice === null ? '' : String(p.salePrice)))}::text[])
+             WITH ORDINALITY AS q(item_id, uom_id, mrp, sp, ord)
+        JOIN public.branch_master b ON b.br_id = ANY(${[...branchIds]}::uuid[])
+       WHERE EXISTS (
+               SELECT 1 FROM inventory.item_price_master o
+                WHERE o.ipm_item_id = q.item_id::uuid AND o.ipm_uc_unit_id = q.uom_id::uuid
+                  AND o.ipm_key_mrp = COALESCE(NULLIF(q.mrp, '')::numeric, -1)
+                  AND o.ipm_key_sp  = COALESCE(NULLIF(q.sp, '')::numeric, -1)
+                  AND o.ipm_is_deleted = false
+                  AND ${daySql(onDate)} BETWEEN o.ipm_effective_from AND o.ipm_effective_to
+                  AND ((o.ipm_branch_id = b.br_id
+                        AND (o.ipm_company_id IS NULL OR o.ipm_company_id = b.br_comp_id))
+                       OR (o.ipm_branch_id IS NULL AND o.ipm_company_id = b.br_comp_id)))`;
+    for (const row of rows) {
+      out[Number(row.ord) - 1].add(row.branchId.toLowerCase());
+    }
+    return out;
+  }
+
   /** P1 §4.7 — StockCostReader.otherBranches, in the caller's transaction. */
   otherBranchStockCosts(
     client: Pick<Prisma.TransactionClient, '$queryRaw'>,
     args: {
       companyId: string;
-      excludeBranchId: string;
+      excludeBranchId: string | null;
       onDate?: string;
+      acrossCompanies?: boolean;
       probes: readonly StockCostProbe[];
     },
   ): Promise<BranchStockCost[][]> {
@@ -1380,20 +1497,16 @@ export class PriceBucketGateway {
     scope: ScopeResolution,
     onDate?: string,
   ): Promise<LockedPriceRow | null> {
-    // The company's own row first; failing that, a row with NO company on an item of
-    // this company (the item card wrote such lines): it is this company's price, so it is
-    // updated in place — inserting a company row beside it made two prices for one line
-    // (change-selling-price review 2026-11-23, point 2). A SHARED item's company-less row
-    // serves every company and is never taken here: this company gets its own row.
+    // The company's own row first; failing that, a row with NO company, whether or not the
+    // item has one (owner 2026-12-28: "update the blank row for all companies"): it is updated
+    // in place and stays without a company — inserting a company row beside it made two prices
+    // for one line. findPriceRows and Cost Price – Bulk Change follow the same rule.
     const [row] = await tx.$queryRaw<LockedPriceRow[]>`
       SELECT ipm_id                   AS "ipmId",
              ipm_effective_from::text AS "effectiveFrom",
              ipm_effective_to::text   AS "effectiveTo"
         FROM inventory.item_price_master p
-       WHERE (ipm_company_id IS NOT DISTINCT FROM ${candidate.companyId}::uuid
-              OR (ipm_company_id IS NULL
-                  AND EXISTS (SELECT 1 FROM inventory.item_master im
-                               WHERE im.item_id = p.ipm_item_id AND im.item_company_id = ${candidate.companyId}::uuid)))
+       WHERE (ipm_company_id = ${candidate.companyId}::uuid OR ipm_company_id IS NULL)
          AND ipm_branch_id  IS NOT DISTINCT FROM ${scope.targetBranchId}::uuid
          AND ipm_item_id    = ${candidate.itemId}::uuid
          AND ipm_uc_unit_id = ${candidate.uomId}::uuid
@@ -1411,9 +1524,10 @@ export class PriceBucketGateway {
   /**
    * Change Selling Price P2 review S5 / N4 — S1's search for MANY keys at once, with NO lock:
    * per probe the row in force on `onDate` (today when omitted) by S1's own rule (the company's
-   * row first, else a company-less row of an item of this company), and — `future` — every live
-   * row of the key that starts after that day (a scheduled change). The caller locks what it
-   * found with lockPriceRows, sorted, before it writes.
+   * row first, else the company-less row), and — `future` — every live row of the key that starts
+   * after that day (a scheduled change): the company's own, and a company-less one unless a row of
+   * the company's own is in force on the day it starts (this company never reads that one). The
+   * caller locks what it found with lockPriceRows, sorted, before it writes.
    */
   async findPriceRows(
     client: Pick<Prisma.TransactionClient, '$queryRaw'>,
@@ -1450,10 +1564,7 @@ export class PriceBucketGateway {
            AND p.ipm_key_sp = q.key_sp
            AND p.ipm_branch_id IS NOT DISTINCT FROM q.branch_id
            AND p.ipm_is_deleted = false
-           AND (p.ipm_company_id = q.company_id
-                OR (p.ipm_company_id IS NULL
-                    AND EXISTS (SELECT 1 FROM inventory.item_master im
-                                 WHERE im.item_id = p.ipm_item_id AND im.item_company_id = q.company_id)))
+           AND (p.ipm_company_id = q.company_id OR p.ipm_company_id IS NULL)
       )
       (SELECT DISTINCT ON (k.idx) k.idx AS "index", k.ipm_id::text AS "ipmId",
               k.ipm_effective_from::text AS "effectiveFrom", false AS "future"
@@ -1465,7 +1576,11 @@ export class PriceBucketGateway {
       (SELECT k.idx, k.ipm_id::text, k.ipm_effective_from::text, true
          FROM keyed k
         WHERE ${future}::boolean
-          AND k.ipm_effective_from > ${daySql(onDate)})
+          AND k.ipm_effective_from > ${daySql(onDate)}
+          AND (k.ipm_company_id IS NOT NULL
+               OR NOT EXISTS (SELECT 1 FROM keyed own
+                               WHERE own.idx = k.idx AND own.ipm_company_id IS NOT NULL
+                                 AND k.ipm_effective_from BETWEEN own.ipm_effective_from AND own.ipm_effective_to)))
     `;
     return rows
       .map((row) => ({ index: Number(row.index), ipmId: row.ipmId, effectiveFrom: row.effectiveFrom, future: row.future === true }))

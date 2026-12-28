@@ -60,8 +60,11 @@ export class FromBillLaterBillDto {
   @ApiPropertyOptional({ type: String, nullable: true })
   branchName!: string | null;
 
-  @ApiProperty({ example: 470, description: "That bill's landing cost of one of this row's unit, with GST." })
-  cost!: number;
+  @ApiPropertyOptional({ type: Number, nullable: true, example: 470, description: "That bill's landing cost of one of this row's unit, with GST. Null when otherCompany." })
+  cost!: number | null;
+
+  @ApiPropertyOptional({ description: "true = another company's bill (the price row is for all companies): the other keys are '' / null. Absent otherwise." })
+  otherCompany?: true;
 }
 
 export class FromBillChangeDto {
