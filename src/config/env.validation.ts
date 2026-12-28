@@ -38,6 +38,9 @@ export const envValidationSchema = Joi.object({
   APP_COMMIT: Joi.string().allow('').optional(),
   APP_PACKAGE_DIR: Joi.string().allow('').optional(),
   APP_RELEASES_IMPORT: Joi.string().allow('').optional(),
+  // Desktop self-update: the folder of the desktop zip the tills download
+  // (empty = desktop-releases beside package.json / the exe).
+  DESKTOP_RELEASE_DIR: Joi.string().allow('').optional(),
   DATABASE_URL: Joi.string()
     .uri({
       scheme: ['postgres', 'postgresql'],

@@ -53,6 +53,19 @@ export function locatePackageFile(
   return null;
 }
 
+/** The folder the package files belong in, whether or not any is there. Same order as above. */
+export function packageDir(
+  env: NodeJS.ProcessEnv = process.env,
+  startDir: string = __dirname,
+  execPath: string | null = isPackedExe() ? process.execPath : null,
+): string | null {
+  const configured = env.APP_PACKAGE_DIR?.trim();
+  if (configured) {
+    return isAbsolute(configured) ? configured : resolve(process.cwd(), configured);
+  }
+  return execPath ? dirname(execPath) : packageRoot(startDir);
+}
+
 /** Locates and parses one package file. Never throws. */
 export function readPackageFile(
   name: string,

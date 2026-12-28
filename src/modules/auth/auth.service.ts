@@ -42,6 +42,8 @@ type LoginRequestMetadata = {
    * the response is exactly what it always was.
    */
   client?: ClientInfo | null;
+  /** `https://host:port` the client called: a desktop 426 names its download there. */
+  origin?: string | null;
   /**
    * Txn date rule P0 (decision 40): the PC's clock, from the `X-Client-Time` header (UTC `Z`),
    * never a body key. Absent (an old build) = not judged.
@@ -86,7 +88,10 @@ export class AuthService {
     const client = requestMetadata.client ?? null;
     const platform: ClientPlatform | null =
       client?.platform ?? this.resolveLoginChannel(loginAuthDto.device_type);
-    this.buildPolicy.assertClientBuild(platform, client?.build ?? null);
+    this.buildPolicy.assertClientBuild(platform, client?.build ?? null, {
+      origin: requestMetadata.origin ?? null,
+      deviceOs: client?.deviceOs ?? null,
+    });
     /*
      * Review step 6 (U9): the user is found by login name WHATEVER its state (a live row
      * before a deleted one), the password is checked, and only then the state. A wrong
@@ -287,7 +292,11 @@ export class AuthService {
     }
     return appUpdate ? { ...response, appUpdate } : response;
   }
-  async refresh(refreshToken: string, client: ClientInfo | null = null): Promise<LoginResponseDto> {
+  async refresh(
+    refreshToken: string,
+    client: ClientInfo | null = null,
+    origin: string | null = null,
+  ): Promise<LoginResponseDto> {
     const refreshPayload = this.tokenService.verifyRefreshToken(refreshToken);
     // Part B Step 2 Rev 2: a refresh token from before the last backend update
     // is dead (401 AUTH_BACKEND_UPDATED). Then the build check (§5.2): the
@@ -296,6 +305,7 @@ export class AuthService {
     this.buildPolicy.assertClientBuild(
       client?.platform ?? refreshPayload.platform ?? null,
       client?.build ?? null,
+      { origin, deviceOs: client?.deviceOs ?? null },
     );
     await this.authSessionService.assertRefreshTokenIsActive(refreshToken, refreshPayload);
     // Re-read the user so role/company changes and lockouts take effect on the

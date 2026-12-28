@@ -10,6 +10,7 @@ import {
  * routes, so these codes have no fixed.error_message wording rows. A code with
  * no row simply goes out without a `user` block. UPDATE_REQUIRED (426) is the
  * one a cashier sees; its body carries its own `message` (update-required.exception.ts).
+ * DESKTOP_PACKAGE_NOT_FOUND can reach a till too, and has a wording row.
  */
 export enum AppVersionErrorCode {
   /** 403: the caller is signed in but is not an ADMIN / SUPER ADMIN (decision D5). */
@@ -34,6 +35,8 @@ export enum AppVersionErrorCode {
    * refresh, before the password is checked.
    */
   UPDATE_REQUIRED = 'UPDATE_REQUIRED',
+  /** 404: the desktop zip asked for is not the expected build, or is not on this server yet. */
+  DESKTOP_PACKAGE_NOT_FOUND = 'APP_DESKTOP_PACKAGE_NOT_FOUND',
 }
 
 export interface AppVersionErrorDetail extends ModuleErrorDetail {

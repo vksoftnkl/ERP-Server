@@ -22,6 +22,9 @@ export interface UpdateRequiredBody {
   expectedBuild: number;
   message: string;
   downloadUrl: string | null;
+  /** Desktop only: lowercase hex and bytes of the zip at downloadUrl; null when unknown. */
+  downloadSha256?: string | null;
+  downloadSize?: number | null;
   errors: AppVersionErrorDetail[];
 }
 
@@ -43,6 +46,8 @@ export class UpdateRequiredException extends HttpException {
     expectedBuild: number;
     message: string | null;
     downloadUrl: string | null;
+    downloadSha256?: string | null;
+    downloadSize?: number | null;
   }) {
     const message = input.message?.trim() || defaultUpdateMessage(input.platform);
     const body: UpdateRequiredBody = {
@@ -54,6 +59,11 @@ export class UpdateRequiredException extends HttpException {
       expectedBuild: input.expectedBuild,
       message,
       downloadUrl: input.downloadUrl,
+      // The web and mobile answers stay as they were.
+      ...(input.platform === 'desktop' && {
+        downloadSha256: input.downloadSha256 ?? null,
+        downloadSize: input.downloadSize ?? null,
+      }),
       errors: [{ field: 'x-app-build', code: AppVersionErrorCode.UPDATE_REQUIRED, message }],
     };
     super(body, UPDATE_REQUIRED_STATUS);

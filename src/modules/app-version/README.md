@@ -75,6 +75,8 @@ switched on by hand reaches a running client at its next refresh (≤ 15 min).
   "expectedBuild": 12,
   "message": "Please update VK Nex Desktop to continue.",
   "downloadUrl": "https://…/setup.exe",
+  "downloadSha256": null,
+  "downloadSize": null,
   "errors": [{ "field": "x-app-build", "code": "UPDATE_REQUIRED", "message": "…" }],
   "path": "/api/v1/auth/login",
   "timestamp": "…"
@@ -86,6 +88,55 @@ the policy's `abp_message`, else `Please update VK Nex <Platform> to continue.`
 `success` / `errors[]` keep the house shape, so a client that words refusals
 from `errors[0].code` (today's Qt app) shows the message instead of a bare 426.
 A newer build is refused too: the match is exact.
+`downloadSha256` / `downloadSize` are in a desktop answer only (next section).
+
+### Desktop download (self-update, 2026-12-26)
+
+The three download fields of a desktop 426, and the same three of
+`GET desktop/package` (one method: `BuildPolicyService.downloadOf`):
+
+| Case | `downloadUrl` | `downloadSha256`, `downloadSize` |
+|---|---|---|
+| The policy has a link (admin or manifest) | that link | null: the file is not ours |
+| The zip of the expected build is ready here, and `X-Device-Os` is absent or contains "windows" | `<protocol>://<Host header>/api/v1/app-version/desktop/<N>/download` (the real prefix and version) | lowercase hex, bytes |
+| Anything else | null | null |
+
+`GET desktop/package` is for `NexERP-Update.exe` on a billing PC:
+
+```json
+{ "expectedBuild": 12, "enforce": true, "ready": true, "downloadUrl": "https://…",
+  "downloadSha256": "…", "downloadSize": 41234567 }
+```
+
+`ready` = there is a `downloadUrl`. With no policy or no expected build,
+`expectedBuild` is null and `ready` false; that is not an error.
+
+**Where the zip comes from** (`services/desktop-package.service.ts`,
+`desktop/`): `vknex-desktop-<ver>-b<N>-win-x64.zip` in `desktop-releases/`
+beside `package.json` or the packed exe (inside `APP_PACKAGE_DIR` when that is
+set; `DESKTOP_RELEASE_DIR` overrides). Put it there by hand, or let the server
+fetch it: with an `update-feed.json` beside `package.json` (the file
+`update-erp-server.ps1` uses: `feedUrl`, `feedUser`, `feedPassword`, optional
+`desktopFeedUrl`; by default `/backend/latest.json` becomes
+`/desktop/latest.json`) it reads `releases/b<N>.json` of the desktop feed,
+downloads to a `.part` file, checks size and sha256, and renames.
+
+- Runs in the background: after the boot, and when a 426, `desktop/package` or
+  the download is asked for while no zip is ready. One at a time; after a
+  failure the update server is left alone for 1 minute. It never delays or
+  fails a boot or a login. Not under `NODE_ENV=test`.
+- The login goes only to the origin of `feedUrl`. A redirect to another origin
+  is refused. The password is never logged.
+- Once build N is ready, lower builds are deleted except the highest of them
+  (for a rollback), and `.part` files older than 10 minutes. Higher builds
+  (staged for the next release) and other files are left alone.
+- A zip put there by hand is used only when it is whole (the zip end record is
+  at its end) and has stopped changing. One changed or deleted later is noticed
+  (size, time) and checked again.
+- Desktop enforced, but no usable zip and no usable `update-feed.json`: one
+  warning at boot names the folder to put the zip into.
+- The feed is read with `node:http(s)`, not `fetch`: undici 6 (Node 22) can end
+  the whole process when a server answers `Connection: close`.
 
 ### 401 AUTH_BACKEND_UPDATED
 
@@ -185,6 +236,8 @@ which IS the registry.
 | Route | Auth | |
 |---|---|---|
 | `GET check?platform=&build=` | public | update notice; query falls back to the headers; never blocked by the build check |
+| `GET desktop/package` | public | expected desktop build and its download (above); `Cache-Control: no-store` |
+| `GET desktop/:build/download` | public | the zip, streamed: `application/zip`, `Content-Length`, file name. Only the expected build; anything else, or a zip not ready, is 404 `APP_DESKTOP_PACKAGE_NOT_FOUND` |
 | `GET policy` | admin | build policy of web, desktop, mobile |
 | `PATCH policy/:platform` | admin | `{enforce?, expectedBuild?, message?, downloadUrl?}`; only the fields sent change; `null` clears. Setting `expectedBuild` / `message` / `downloadUrl` makes the row `manual` (backend updates leave it alone); switching `enforce` alone does not. `enforce:false` = emergency switch, applies at once |
 | `POST policy/:platform/use-manifest` | admin | hand the row back to the bundled `compat.json` (its values, source `manifest`, enforce kept); 409 `APP_POLICY_NO_MANIFEST` if this server has none |
@@ -233,6 +286,7 @@ except 401 and 404 as one `[HttpError]` line, 426 included:
 |---|---|
 | `APP_BUILD` / `APP_VERSION` / `APP_COMMIT` | override `build-info.json` field by field (the cloud). On-prem: leave empty |
 | `APP_PACKAGE_DIR` | read `build-info.json`, `compat.json`, `releases.json` from this folder |
+| `DESKTOP_RELEASE_DIR` | folder of the desktop zip, instead of `desktop-releases/` |
 | `APP_RELEASES_IMPORT` | `false` = never import `releases.json` (the cloud registry backend) |
 
 `/health` (public, never blocked) adds `version`, `build`, `commit`, `builtAt`,

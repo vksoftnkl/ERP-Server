@@ -28,7 +28,8 @@ import { BuildPolicyService } from './build-policy.service';
  *      about them. Under the lock, so it cannot catch a login made on a second
  *      process (that process is still waiting on the lock, port closed).
  *   4. Load the epoch and the policies into memory, and re-read both every
- *      STATE_REFRESH_INTERVAL_MS.
+ *      STATE_REFRESH_INTERVAL_MS. Then the expected desktop zip is got ready in
+ *      the background (DesktopPackageService); the boot does not wait for it.
  *
  * Runs in onApplicationBootstrap, which Nest finishes before the HTTP port
  * opens, so no request meets a stale epoch or policy. A failure in any step is
@@ -65,6 +66,7 @@ export class BackendUpdateService implements OnApplicationBootstrap, OnModuleDes
       await this.runStartupCheck();
     }
     await this.refresh();
+    this.policies.prepareDesktopPackage();
     this.timer = setInterval(() => {
       void this.tick();
     }, STATE_REFRESH_INTERVAL_MS);

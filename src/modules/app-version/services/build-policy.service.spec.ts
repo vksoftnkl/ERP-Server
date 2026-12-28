@@ -6,6 +6,7 @@ import type {
   BuildPolicyValues,
 } from './app-version-state.store';
 import { BuildPolicyService } from './build-policy.service';
+import type { DesktopPackageService } from './desktop-package.service';
 
 const policy = (overrides: Partial<BuildPolicy>): BuildPolicy => ({
   platform: 'desktop',
@@ -181,5 +182,106 @@ describe('BuildPolicyService (Part B Step 2 Rev 2)', () => {
     release([policy({})]); // ...then the stale answer arrives
     await slowRead;
     expect(outcome('desktop', 10)).toBe('ok');
+  });
+
+  describe('desktop download in the 426 and in GET desktop/package', () => {
+    const ZIP = { build: 12, fileName: 'z.zip', sha256: 'ab'.repeat(32), size: 5 };
+    const WINDOWS = { origin: 'https://shop:3000', deviceOs: 'Windows 11 23H2' };
+    const LINK = 'https://shop:3000/api/v1/app-version/desktop/12/download';
+    const NONE = { downloadUrl: null, downloadSha256: null, downloadSize: null };
+    const READY = { downloadUrl: LINK, downloadSha256: ZIP.sha256, downloadSize: 5 };
+    let desktop: { ready: jest.Mock; downloadUrl: jest.Mock; prepareInBackground: jest.Mock };
+
+    beforeEach(() => {
+      desktop = {
+        ready: jest.fn().mockReturnValue(ZIP),
+        downloadUrl: jest.fn(
+          (origin: string, build: number) =>
+            `${origin}/api/v1/app-version/desktop/${build}/download`,
+        ),
+        prepareInBackground: jest.fn(),
+      };
+      service = new BuildPolicyService(
+        store as unknown as AppVersionStateStore,
+        desktop as unknown as DesktopPackageService,
+      );
+    });
+    const refusal = (
+      platform: BuildPolicy['platform'],
+      request?: Parameters<BuildPolicyService['assertClientBuild']>[2],
+    ) => {
+      try {
+        service.assertClientBuild(platform, 10, request);
+      } catch (error: unknown) {
+        return (error as HttpException).getResponse();
+      }
+      throw new Error('no 426');
+    };
+
+    it('names the own zip for Windows, or when no OS was sent', async () => {
+      await load(policy({}));
+      expect(refusal('desktop', WINDOWS)).toMatchObject(READY);
+      expect(refusal('desktop', { ...WINDOWS, deviceOs: null })).toMatchObject(READY);
+      expect(service.desktopDownload(WINDOWS)).toEqual({
+        expectedBuild: 12,
+        enforce: true,
+        ready: true,
+        ...READY,
+      });
+    });
+
+    it('no link for another OS, an unknown host, or a zip that is not ready', async () => {
+      await load(policy({}));
+      expect(refusal('desktop', { ...WINDOWS, deviceOs: 'Ubuntu 24.04' })).toMatchObject(NONE);
+      expect(refusal('desktop', { ...WINDOWS, origin: null })).toMatchObject(NONE);
+      expect(refusal('desktop')).toMatchObject(NONE);
+      desktop.ready.mockReturnValue(null);
+      expect(refusal('desktop', WINDOWS)).toMatchObject(NONE);
+      expect(service.desktopDownload(WINDOWS)).toEqual({
+        expectedBuild: 12,
+        enforce: true,
+        ready: false,
+        ...NONE,
+      });
+      expect(desktop.ready).toHaveBeenLastCalledWith(12, true);
+    });
+
+    it("the policy's own link wins, with no sha256 or size", async () => {
+      await load(policy({ downloadUrl: 'https://x/setup.exe' }));
+      const link = { ...NONE, downloadUrl: 'https://x/setup.exe' };
+      expect(refusal('desktop', WINDOWS)).toMatchObject(link);
+      expect(service.desktopDownload(WINDOWS)).toMatchObject({ ready: true, ...link });
+      expect(desktop.ready).not.toHaveBeenCalled();
+    });
+
+    it('web and mobile answers have no new field', async () => {
+      await load(policy({ platform: 'web' }), policy({ platform: 'mobile' }));
+      for (const platform of ['web', 'mobile'] as const) {
+        const body = refusal(platform, WINDOWS);
+        expect(body).toMatchObject({ downloadUrl: null });
+        expect(body).not.toHaveProperty('downloadSha256');
+        expect(body).not.toHaveProperty('downloadSize');
+      }
+      expect(desktop.ready).not.toHaveBeenCalled();
+    });
+
+    it('no policy or no expected build: nothing to download, not an error', async () => {
+      const nothing = { expectedBuild: null, enforce: false, ready: false, ...NONE };
+      expect(service.desktopDownload(WINDOWS)).toEqual(nothing);
+      await load(policy({ enforce: false, expectedBuild: null }));
+      expect(service.desktopDownload(WINDOWS)).toEqual(nothing);
+      service.prepareDesktopPackage();
+      expect(desktop.prepareInBackground).not.toHaveBeenCalled();
+      await load(policy({}));
+      service.prepareDesktopPackage();
+      expect(desktop.prepareInBackground).toHaveBeenLastCalledWith(12, true);
+      // nothing to warn about: nobody is refused, or the policy has its own link
+      await load(policy({ enforce: false }));
+      service.prepareDesktopPackage();
+      expect(desktop.prepareInBackground).toHaveBeenLastCalledWith(12, false);
+      await load(policy({ downloadUrl: 'https://x/setup.exe' }));
+      service.prepareDesktopPackage();
+      expect(desktop.prepareInBackground).toHaveBeenLastCalledWith(12, false);
+    });
   });
 });

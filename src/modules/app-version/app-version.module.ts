@@ -9,6 +9,7 @@ import { BackendUpdateService } from './services/backend-update.service';
 import { BuildPolicyService } from './services/build-policy.service';
 import { ClientInstallationService } from './services/client-installation.service';
 import { ClientTrackingService } from './services/client-tracking.service';
+import { DesktopPackageService } from './services/desktop-package.service';
 import { LegacyUsageService } from './services/legacy-usage.service';
 
 /**
@@ -33,6 +34,7 @@ import { LegacyUsageService } from './services/legacy-usage.service';
     ClientTrackingService,
     AppVersionStateStore,
     AuthEpochService,
+    DesktopPackageService,
     BuildPolicyService,
     BackendUpdateService,
     AppVersionAdminGuard,

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { locatePackageFile, readPackageFile } from './package-files';
+import { locatePackageFile, packageDir, readPackageFile } from './package-files';
 
 describe('package files (Part B Step 4)', () => {
   let dir: string;
@@ -28,6 +28,14 @@ describe('package files (Part B Step 4)', () => {
     expect(locatePackageFile('releases.json', {}, start, join(exeDir, 'erp-server.exe'))).toBe(
       join(exeDir, 'releases.json'),
     );
+  });
+
+  it('packageDir: APP_PACKAGE_DIR, else beside the packed exe, else the package root', () => {
+    expect(packageDir({}, start, null)).toBe(dir);
+    expect(packageDir({}, start, join(dir, 'install', 'erp-server.exe'))).toBe(
+      join(dir, 'install'),
+    );
+    expect(packageDir({ APP_PACKAGE_DIR: join(dir, 'pkg') }, start, null)).toBe(join(dir, 'pkg'));
   });
 
   it('APP_PACKAGE_DIR is final: a missing file there is reported, not looked for elsewhere', () => {

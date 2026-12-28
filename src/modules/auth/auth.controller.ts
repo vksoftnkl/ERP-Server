@@ -12,6 +12,7 @@ import { clientInfoOf } from '../../common/client-info/client-info';
 import { Public } from '../../common/decorators/public.decorator';
 import { AllowWhilePasswordChangeRequired } from '../../common/decorators/password-change-allowed.decorator';
 import { HttpErrorResponseDto } from '../../common/dto/http-error-response.dto';
+import { requestOriginOf } from '../app-version/desktop/request-origin';
 import { AuthService } from './auth.service';
 import { ChangePasswordDto, ChangePasswordResponseDto } from './dto/change-password.dto';
 import { LoginAuthDto } from './dto/login-auth.dto';
@@ -54,6 +55,7 @@ export class AuthController {
       userAgent: this.extractHeader(request.headers['user-agent']),
       appVersion: this.extractHeader(request.headers['x-app-version']),
       client: clientInfoOf(request),
+      origin: requestOriginOf(request),
       // Txn date rule P0 (decision 40): the PC's time travels only as this header.
       clientTime: this.extractHeader(request.headers['x-client-time']),
     });
@@ -70,7 +72,11 @@ export class AuthController {
     @Body() refreshTokenDto: RefreshTokenDto,
     @Req() request: Request,
   ): Promise<LoginResponseDto> {
-    return this.authService.refresh(refreshTokenDto.refresh_token, clientInfoOf(request));
+    return this.authService.refresh(
+      refreshTokenDto.refresh_token,
+      clientInfoOf(request),
+      requestOriginOf(request),
+    );
   }
   // Review list 11-19, task 1: NOT @Public — the user is the access token's.
   // Review step 6 (U8): the one route a session whose password must change may call.

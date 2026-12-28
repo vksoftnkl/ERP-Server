@@ -4,13 +4,17 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
+  NotFoundException,
   Param,
   Patch,
   Post,
   Query,
   Req,
+  Res,
+  StreamableFile,
   UseGuards,
   Version,
 } from '@nestjs/common';
@@ -23,20 +27,23 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiProduces,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { clientInfoOf } from '../../common/client-info/client-info';
 import { API_VERSION } from '../../common/constants/api-version';
 import { Public } from '../../common/decorators/public.decorator';
 import { HttpErrorResponseDto } from '../../common/dto/http-error-response.dto';
+import { requestOriginOf } from './desktop/request-origin';
 import {
   BuildPolicyResponseDto,
   PolicyPlatformParamsDto,
   UpdateBuildPolicyDto,
 } from './dto/build-policy.dto';
 import { AppUpdateInfoDto, CheckUpdateQueryDto } from './dto/check-update.dto';
+import { DesktopPackageResponseDto } from './dto/desktop-package.dto';
 import {
   CreateReleaseDto,
   ListReleasesQueryDto,
@@ -59,6 +66,7 @@ import {
   type InstallationRow,
   type PlatformInstallationSummary,
 } from './services/client-installation.service';
+import { DesktopPackageService } from './services/desktop-package.service';
 import { LegacyUsageService, type LegacyUsageRow } from './services/legacy-usage.service';
 import { AppVersionErrorCode, appVersionErrorBody } from './types/app-version-error-codes';
 
@@ -81,10 +89,10 @@ const ReleaseRoute = (): MethodDecorator => applyDecorators(AdminRoute(), Releas
  * Part B Step 2: version tracking, the update notice, and (Rev 2) the
  * enforced build policy.
  *
- * Only /check is public: it must answer before login and is never blocked by
- * the build check. Every other route needs a signed-in ADMIN / SUPER ADMIN;
- * the release list and release registration also take a RELEASE MANAGER (the
- * CI user, Step 4 E5). The X-Ops-Key of the first version is gone. Writes stamp the user's id into
+ * Only /check and the two desktop/ routes are public: they must answer before
+ * login and are never blocked by the build check. Every other route needs a
+ * signed-in ADMIN / SUPER ADMIN; the release list and release registration also
+ * take a RELEASE MANAGER (the CI user, Step 4 E5). The X-Ops-Key of the first version is gone. Writes stamp the user's id into
  * *_created_by / *_modified_by.
  */
 @ApiTags('App Version')
@@ -96,6 +104,7 @@ export class AppVersionController {
     private readonly legacyUsage: LegacyUsageService,
     private readonly policies: BuildPolicyService,
     private readonly backendUpdate: BackendUpdateService,
+    private readonly desktopPackage: DesktopPackageService,
   ) {}
 
   @Public()
@@ -131,6 +140,67 @@ export class AppVersionController {
       );
     }
     return this.updates.check(platform, build);
+  }
+
+  /** For NexERP-Update.exe on a billing PC, also one whose NexERP has no update popup yet. */
+  @Public()
+  @Get('desktop/package')
+  @Version(API_VERSION)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'The desktop build this server expects and where to download it (public, read-only)',
+    description: 'The same download fields as the 426 of a login. No policy is not an error.',
+  })
+  @ApiOkResponse({ type: DesktopPackageResponseDto })
+  desktopPackageInfo(@Req() request: Request): DesktopPackageResponseDto {
+    return this.policies.desktopDownload({
+      origin: requestOriginOf(request),
+      deviceOs: clientInfoOf(request).deviceOs,
+    });
+  }
+
+  /** `build` is only compared with the expected build; it never becomes part of a path. */
+  @Public()
+  @Get('desktop/:build/download')
+  @Version(API_VERSION)
+  // no-transform: compression() must leave the zip and its Content-Length alone.
+  @Header('Cache-Control', 'no-store, no-transform')
+  @ApiOperation({ summary: 'The Windows zip of the expected desktop build (public, read-only)' })
+  @ApiProduces('application/zip')
+  @ApiOkResponse({ schema: { type: 'string', format: 'binary' } })
+  @ApiNotFoundResponse({
+    type: HttpErrorResponseDto,
+    description: 'APP_DESKTOP_PACKAGE_NOT_FOUND',
+  })
+  async downloadDesktop(
+    @Param('build') build: string,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<StreamableFile> {
+    const expected = this.policies.get('desktop')?.expectedBuild ?? null;
+    const zip =
+      expected !== null && build === String(expected)
+        ? await this.desktopPackage.openZip(expected)
+        : null;
+    if (!zip) {
+      throw new NotFoundException(
+        appVersionErrorBody(
+          'This desktop build is not on the server',
+          'build',
+          AppVersionErrorCode.DESKTOP_PACKAGE_NOT_FOUND,
+        ),
+      );
+    }
+    const { file, stream } = zip;
+    // A till that gives up half way must not leave the file open.
+    response.once('close', () => stream.destroy());
+    if (response.destroyed) {
+      stream.destroy();
+    }
+    return new StreamableFile(stream, {
+      type: 'application/zip',
+      length: file.size,
+      disposition: `attachment; filename="${file.fileName}"`,
+    });
   }
 
   @Post('releases')

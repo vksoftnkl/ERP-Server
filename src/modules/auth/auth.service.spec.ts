@@ -789,6 +789,8 @@ describe('AuthService', () => {
         expectedBuild: 12,
         message: 'Please update VK Nex Desktop to continue.',
         downloadUrl: 'https://downloads.example.com/nexerp-12.exe',
+        downloadSha256: null,
+        downloadSize: null,
         errors: [
           {
             field: 'x-app-build',

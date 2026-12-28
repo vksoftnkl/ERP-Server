@@ -1,7 +1,15 @@
-import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { CLIENT_PLATFORMS, type ClientPlatform } from '../../../common/client-info/client-info';
 import type { CompatManifest } from '../compat/compat-manifest';
+import type { UpdateRequest } from '../desktop/request-origin';
 import type { UpdateBuildPolicyDto } from '../dto/build-policy.dto';
+import type { DesktopPackageResponseDto } from '../dto/desktop-package.dto';
 import { AppVersionErrorCode, appVersionErrorBody } from '../types/app-version-error-codes';
 import { UpdateRequiredException } from '../types/update-required.exception';
 import {
@@ -9,6 +17,7 @@ import {
   type BuildPolicy,
   type BuildPolicyValues,
 } from './app-version-state.store';
+import { DesktopPackageService } from './desktop-package.service';
 
 /**
  * Part B Step 2 Rev 2 §3B: the enforced frontend build match.
@@ -34,7 +43,12 @@ export class BuildPolicyService {
   /** Raised by every local write; a read that started before one is dropped. */
   private generation = 0;
 
-  constructor(private readonly store: AppVersionStateStore) {}
+  constructor(
+    private readonly store: AppVersionStateStore,
+    // Optional so the specs that build this service by hand keep working: without it a
+    // 426 carries only the policy's own downloadUrl.
+    @Optional() private readonly desktopPackage?: DesktopPackageService,
+  ) {}
 
   async reload(): Promise<void> {
     this.inFlight ??= this.read().finally(() => {
@@ -55,8 +69,13 @@ export class BuildPolicyService {
   /**
    * §5.2. `platform` null (the client named none, by header, login body or
    * token) means no policy applies. Throws UpdateRequiredException (426).
+   * `request` lets a desktop 426 name this server's own download address.
    */
-  assertClientBuild(platform: ClientPlatform | null, clientBuild: number | null): void {
+  assertClientBuild(
+    platform: ClientPlatform | null,
+    clientBuild: number | null,
+    request: UpdateRequest | null = null,
+  ): void {
     if (platform === null) {
       return;
     }
@@ -72,8 +91,49 @@ export class BuildPolicyService {
       clientBuild,
       expectedBuild: policy.expectedBuild,
       message: policy.message,
-      downloadUrl: policy.downloadUrl,
+      ...this.downloadOf(policy, policy.expectedBuild, request),
     });
+  }
+
+  /** At start, once the policies are loaded: get the expected desktop zip ready, in the background. */
+  prepareDesktopPackage(): void {
+    const policy = this.get('desktop');
+    if (policy && policy.expectedBuild !== null) {
+      // With a link of its own the policy does not depend on the zip.
+      const enforced = policy.enforce && !policy.downloadUrl;
+      this.desktopPackage?.prepareInBackground(policy.expectedBuild, enforced);
+    }
+  }
+
+  /** GET desktop/package: the download a 426 would name, for a caller that is not logging in. */
+  desktopDownload(request: UpdateRequest): DesktopPackageResponseDto {
+    const policy = this.get('desktop') ?? noPolicy('desktop');
+    const { expectedBuild, enforce } = policy;
+    const download =
+      expectedBuild === null ? NO_DOWNLOAD : this.downloadOf(policy, expectedBuild, request);
+    return { expectedBuild, enforce, ready: download.downloadUrl !== null, ...download };
+  }
+
+  /**
+   * A link set by an admin or the manifest wins (its file is not ours: no
+   * sha256 or size). Else a Windows till gets this server's own zip when it is
+   * ready; when it is not, asking for it here starts the preparation and the
+   * answer has no link yet.
+   */
+  private downloadOf(policy: BuildPolicy, build: number, request: UpdateRequest | null): Download {
+    if (policy.downloadUrl || policy.platform !== 'desktop' || !this.desktopPackage) {
+      return { ...NO_DOWNLOAD, downloadUrl: policy.downloadUrl || null };
+    }
+    const zip = this.desktopPackage.ready(build, policy.enforce);
+    const windows = !request?.deviceOs || request.deviceOs.toLowerCase().includes('windows');
+    if (!zip || !request?.origin || !windows) {
+      return NO_DOWNLOAD;
+    }
+    return {
+      downloadUrl: this.desktopPackage.downloadUrl(request.origin, build),
+      downloadSha256: zip.sha256,
+      downloadSize: zip.size,
+    };
   }
 
   /**
@@ -176,6 +236,14 @@ export class BuildPolicyService {
     }
   }
 }
+
+type Download = Pick<DesktopPackageResponseDto, 'downloadUrl' | 'downloadSha256' | 'downloadSize'>;
+
+const NO_DOWNLOAD: Readonly<Download> = {
+  downloadUrl: null,
+  downloadSha256: null,
+  downloadSize: null,
+};
 
 function assertBuildForEnforce(platform: ClientPlatform, next: BuildPolicyValues): void {
   if (next.enforce && next.expectedBuild === null) {
