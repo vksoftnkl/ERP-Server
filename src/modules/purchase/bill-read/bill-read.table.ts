@@ -113,8 +113,8 @@ const CONTINUED = ['continued', 'contd', 'continuedonnextpage', 'continuedonpage
 
 export type BrStop = 'TOTALS' | 'CONTINUED';
 
-/** Is this row the end of the item rows (a totals label, "continued", the footer)? */
-export function stopKind(row: BrRow, fuzzy: boolean): BrStop | null {
+/** Why a row ends the item rows: its kind, and the weak word that ends it (null = a strong label or "continued"). */
+function stopOf(row: BrRow, fuzzy: boolean): { kind: BrStop; weak: string | null } | null {
   const keys = row.toks.map((t) => brKey(t.t)).filter((k) => k !== '');
   if (!keys.length) return null;
   const alpha = keys.filter((k) => /[a-z]/.test(k) && !/\d/.test(k)).length;
@@ -122,13 +122,32 @@ export function stopKind(row: BrRow, fuzzy: boolean): BrStop | null {
   for (const s of starts) {
     for (let len = Math.min(4, keys.length - s); len >= 1; len--) {
       const phrase = keys.slice(s, s + len).join('');
-      if (CONTINUED.some((w) => nearWord(phrase, w, fuzzy)) || /^continued/.test(phrase) || /^contd/.test(phrase)) return 'CONTINUED';
-      if (STOP_STRONG.some((w) => nearWord(phrase, w, fuzzy))) return 'TOTALS';
+      if (CONTINUED.some((w) => nearWord(phrase, w, fuzzy)) || /^continued/.test(phrase) || /^contd/.test(phrase)) return { kind: 'CONTINUED', weak: null };
+      if (STOP_STRONG.some((w) => nearWord(phrase, w, fuzzy))) return { kind: 'TOTALS', weak: null };
       // a weak word ends the table only when little else is on the row ("Total 55,082.00", not "Total Care Shampoo 2 L …")
-      if (len === 1 && s === 0 && STOP_WEAK.includes(phrase) && alpha <= 3) return 'TOTALS';
+      if (len === 1 && s === 0 && STOP_WEAK.includes(phrase) && alpha <= 3) return { kind: 'TOTALS', weak: phrase };
     }
   }
   return null;
+}
+
+/** Is this row the end of the item rows (a totals label, "continued", the footer)? */
+export function stopKind(row: BrRow, fuzzy: boolean): BrStop | null {
+  return stopOf(row, fuzzy)?.kind ?? null;
+}
+
+/** The weak words that end the general reading but may stand on a line a layout's table takes in below them (a charge-like line). */
+const LINE_WEAK = new Set(['freight', 'packing', 'transport', 'cartage', 'loading']);
+/**
+ * A row of the totals block or the footer: Taxable, CGST, SGST, IGST, Round off, Total, the amount in words, Bank, Terms,
+ * "continued" … (every row that ends the item rows, but for a charge-like weak word: LINE_WEAK). Never an item line, also
+ * where a layout's table runs on below them (readPageTableByLayout).
+ */
+export function totalsRow(row: BrRow, fuzzy: boolean): boolean {
+  const s = stopOf(row, fuzzy);
+  if (s) return !(s.weak && LINE_WEAK.has(s.weak));
+  const keys = row.toks.map((t) => brKey(t.t)).filter((k) => k !== '');
+  return keys.some((k, i) => k === 'inwords' || k === 'rupees' || (k === 'words' && keys[i - 1] === 'in'));   // "Amount Chargeable (in words)", "INR Rupees …"
 }
 
 // ── columns ──────────────────────────────────────────────────────────────
@@ -600,13 +619,13 @@ export function* readPageTableByLayout(pr: BrPageRows, layout: BrLayout): Genera
   else { const top = layout.table.y0 * pr.height; from = pr.rows.findIndex((r) => r.y >= top); if (from < 0) return null; }
   const { body: toStop, stop, stopIndex } = bodyOf(pr, from);
   const bottom = layout.table.y1 * pr.height;
-  const body = headIndex >= 0 || !(bottom > 0) ? toStop : toStop.filter((r) => r.y <= bottom);
+  const main = headIndex >= 0 || !(bottom > 0) ? toStop : toStop.filter((r) => r.y <= bottom);
   const base: BrCol[] = layout.columns.map((c) => ({ meaning: c.meaning, x0: c.x0 * pr.width, x1: c.x1 * pr.width, head: null, pct: false, byHead: true })).sort((a, b) => a.x0 - b.x0);
   if (!base.length) return null;
   // a scan never lies on the glass twice the same way: slide the taught columns sideways to where the words sit best
   let shift = 0;
   if (layout.kind === 'SCAN' || pr.source === 'OCR') {
-    const toks = body.flatMap((r) => r.toks).filter((t) => !JUNK.test(t.t));
+    const toks = main.flatMap((r) => r.toks).filter((t) => !JUNK.test(t.t));
     const inside = (dx: number) => {
       let n = 0;
       for (const t of toks) for (const c of base) if (t.x0 >= c.x0 + dx - 1 && t.x1 <= c.x1 + dx + 1) { n++; break; }
@@ -617,6 +636,13 @@ export function* readPageTableByLayout(pr: BrPageRows, layout: BrLayout): Genera
     for (let k = -40; k <= 40; k++) { if (k % 10 === 0) yield; const n = inside(k * step); if (n > best || (n === best && Math.abs(k * step) < Math.abs(shift))) { best = n; shift = k * step; } }
   }
   const cols = base.map((c) => ({ ...c, x0: c.x0 + shift, x1: c.x1 + shift }));
+  // the layout's table runs on down to its y1, past the row that ends the general reading (owner 28-12, "grow the table": a line
+  // printed under the totals, boxed on the Teach as an Item). There a row is a line only when it is no totals row (totalsRow),
+  // has a word and a figure in the Amount column; stopIndex stays at the first stop row, so the totals are read as before.
+  const amountCol = cols.find((c) => c.meaning === 'amount');
+  const inAmount = (t: BrTok) => !!amountCol && /\d/.test(t.t) && (t.x0 + t.x1) / 2 >= amountCol.x0 - pr.charW && (t.x0 + t.x1) / 2 <= amountCol.x1 + pr.charW;
+  const past = bottom > 0 && amountCol ? pr.rows.slice(stopIndex).filter((r) => r.y <= bottom && !totalsRow(r, fuzzy) && r.toks.some((t) => /[A-Za-z]{2,}/.test(t.t)) && r.toks.some(inAmount)) : [];
+  const body = past.length ? [...main, ...past] : main;
   const lines = assembleLines(cols, fillRows(cols, body), pr);
   return { page: pr.page, headIndex, cols, lines, stop, stopIndex, bodyRows: body, headRow: headIndex >= 0 ? pr.rows[headIndex] : null };
 }

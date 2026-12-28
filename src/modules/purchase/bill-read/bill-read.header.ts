@@ -25,12 +25,13 @@ export function cellOf(toks: BrTok[], value: BrCell['value'], page: number, src:
 export const emptyCell = (page: number, state: BrState = 'OK'): BrCell => ({ value: null, raw: '', page, box: null, conf: 0, state });
 
 /** A token's label key: "Inv#" → "invno", "#" → "no", "No." → "no". */
-const labelKey = (t: string): string => brKey(t) + (t.includes('#') ? 'no' : '');
+export const labelKey = (t: string): string => brKey(t) + (t.includes('#') ? 'no' : '');
 
-interface LabelHit { row: BrRow; from: number; to: number }
+/** A label found on a row: its words are row.toks[from .. to - 1] (a "&" or ":" between them included). */
+export interface LabelHit { row: BrRow; from: number; to: number }
 
 /** Every place a label (one of the word sequences) stands on the rows; `notAfter` = a word before it that makes it another label ("Due Date"). */
-function findLabels(rows: BrRow[], sequences: string[][], fuzzy: boolean, notAfter: string[] = []): LabelHit[] {
+export function findLabels(rows: BrRow[], sequences: string[][], fuzzy: boolean, notAfter: string[] = []): LabelHit[] {
   const hits: LabelHit[] = [];
   for (const row of rows) {
     const keys = row.toks.map((t) => labelKey(t.t));
@@ -447,7 +448,9 @@ export function amountInWords(rows: BrRow[]): { value: number; toks: BrTok[] } |
 }
 
 export interface BrTotalRead { toks: BrTok[]; read: BrNumberRead }
-export interface BrTotals { taxable: BrTotalRead | null; taxParts: { kind: TotalKind; r: BrTotalRead }[]; taxTotal: BrTotalRead | null; roundOff: BrTotalRead | null; total: BrTotalRead | null; /** the total comes from an "Amount Due" line, or a bare "Total" and an "Amount Due" differ: not sure unless the arithmetic proves it */ totalDoubt: boolean; igst: boolean; cgstSgst: boolean }
+export interface BrTotals { taxable: BrTotalRead | null; taxParts: { kind: TotalKind; r: BrTotalRead }[]; taxTotal: BrTotalRead | null; roundOff: BrTotalRead | null; total: BrTotalRead | null; /** the total comes from an "Amount Due" line, or a bare "Total" and an "Amount Due" differ: not sure unless the arithmetic proves it */ totalDoubt: boolean; igst: boolean; cgstSgst: boolean;
+  /** Every word of a row the totals block names (Taxable, CGST, SGST, IGST, Round off, Total …, its figures with it) and a figure taken off the next row: a charge drawn on the Teach never takes one (bill-read.drawn.ts). */
+  taken: Set<BrTok> }
 
 /** A count, not money: "58" before "NOS", "4NO", "16 Pcs." (the Total row of an item table counts the quantity too). */
 const UNIT_AFTER = /^(nos?|pcs?|pieces?|qty|units?|pkts?|box(es)?|bags?|kgs?|ltrs?|doz|sets?|prs?|pairs?)$/;
@@ -475,9 +478,28 @@ function rowAmount(toks: BrTok[], charW: number): BrTotalRead | null {
   return { toks: take, read };
 }
 
+/**
+ * The amount of a charge printed after its name (a charge drawn on the Teach, owner 28-12-2026): the right-most figure of the
+ * words that follow, up to a word that starts another label after a figure ("Freight 50.00  CGST @ 9% 45.00" → 50.00). Words
+ * before the figure belong with the name ("Freight (Rs.) 50.00"); a unit after a count ("2 Nos") goes on; a percent and a
+ * count are no amount (rowAmount). A dash standing alone ("-", "–", "—", "(-)") is a separator, never a minus sign
+ * ("Transport - 75.00" is 75.00, api-tester 28-12): a charge is never below 0 (rowAmount's sign stays for the totals' round off).
+ */
+export function chargeAmount(toks: BrTok[], charW: number): BrTotalRead | null {
+  const plain = toks.filter((t) => !LONE_DASH.test(t.t));
+  let end = plain.length, fig = false;
+  for (let i = 0; i < plain.length; i++) {
+    const t = plain[i];
+    if (/\d/.test(t.t) && !/%$/.test(t.t)) { fig = true; continue; }
+    if (fig && /[A-Za-z]{2,}/.test(t.t) && !UNIT_AFTER.test(brKey(t.t))) { end = i; break; }
+  }
+  return rowAmount(plain.slice(0, end), charW);
+}
+const LONE_DASH = /^(\(-\)|-|—|–)$/;
+
 /** The totals block: every labelled amount on the rows (those below the item table). */
 export function readTotals(rows: BrRow[], ocr: boolean, charW: number): BrTotals {
-  const out: BrTotals = { taxable: null, taxParts: [], taxTotal: null, roundOff: null, total: null, totalDoubt: false, igst: false, cgstSgst: false };
+  const out: BrTotals = { taxable: null, taxParts: [], taxTotal: null, roundOff: null, total: null, totalDoubt: false, igst: false, cgstSgst: false, taken: new Set<BrTok>() };
   let weak: BrTotalRead | null = null, due: BrTotalRead | null = null;
   // the tax summary under the bill (Tally's "HSN/SAC | Taxable Value | CGST | SGST | Total Tax Amount"): its own "Total" row is not the bill's
   let summary = false;
@@ -499,6 +521,7 @@ export function readTotals(rows: BrRow[], ocr: boolean, charW: number): BrTotals
       }
     }
     if (!hit) continue;
+    for (const t of row.toks) out.taken.add(t);
     // "Total Qty 16", "Total Items 3" count something else than money
     if (hit.kind === 'totalWeak' && COUNTED.test(keys.slice(hit.end).find((k) => k !== '') ?? '')) continue;
     // the summary's own Total row (three figures or more: taxable value first, the tax last) is never the bill's total
@@ -517,7 +540,7 @@ export function readTotals(rows: BrRow[], ocr: boolean, charW: number): BrTotals
       const labelEnd = row.toks[hit.end - 1].x1;
       const fig = next && next.y - row.y < Math.max(row.h, next.h) * 1.8 ? next.toks[next.toks.length - 1] : undefined;
       const read = fig && fig.x0 > labelEnd + charW * 20 ? readNumber([fig.t]) : null;
-      if (fig && read && read.value !== null && read.decimals === 2) amount = { toks: [fig], read };
+      if (fig && read && read.value !== null && read.decimals === 2) { amount = { toks: [fig], read }; out.taken.add(fig); }
     }
     if (!amount) continue;
     if (hit.kind === 'taxable') out.taxable ??= amount;

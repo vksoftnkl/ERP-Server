@@ -295,7 +295,8 @@ describe('charges taught for the supplier (Teach bill layout, owner 26-12)', () 
     expect(r.charges.map((c) => [c.lineNo, c.name.value, c.amount.value, c.chargeId, c.chargeName, c.how, c.marked])).toEqual([
       [2, 'Packing & Forwarding', 80, PF.toLowerCase(), 'PACKING & FORWARDING CHARGES (GST)', 'TAUGHT', false],
       [3, 'Courier Charges', 50, COURIER, 'Courier Charges', 'TAUGHT', false]]);
-    expect(Object.keys(r.charges[0])).toEqual(['lineNo', 'page', 'name', 'amount', 'chargeId', 'chargeName', 'how', 'marked', 'pickName']);
+    expect(Object.keys(r.charges[0])).toEqual(['lineNo', 'page', 'name', 'amount', 'chargeId', 'chargeName', 'how', 'marked', 'pickName', 'drawn']);
+    expect(r.charges.map((c) => c.drawn)).toEqual([false, false]);                          // charges of table lines
     expect(r.charges.map((c) => c.pickName)).toEqual(['PACKING & FORWARDING', 'courier charges']);       // exact picks: the name as stored, not as printed
     const q = seen.filter((x) => x.sql.includes('FROM public.charge_master c'));
     expect(q).toHaveLength(1);                                                             // the usable ones only: every charge line is taught
@@ -389,6 +390,97 @@ describe('charges taught for the supplier (Teach bill layout, owner 26-12)', () 
     const m = await build({ suppliers: [ours] }).service.parse(dto({ layout: misfit }));
     expect(m.layoutUsed).toBe('GENERAL');
     expect(m.detectedLayout?.charges).toEqual([{ name: 'LABOUR', chargeId: null }]);
+  });
+});
+
+describe('charges drawn on the Teach (owner 28-12): a box round a charge printed outside the table', () => {
+  const FRT = '385cc2f6-7517-47d1-8008-03e06315882b', PF = '38e9ee36-187d-4db7-9f7b-acc29e05f4d9';
+  const usable = [{ id: FRT, name: 'ZT Freight (supplier)' }, { id: PF, name: 'PACKING & FORWARDING CHARGES (GST)' }];
+  const SPOT = { x: 0.2, y: 0.225, w: 0.7, h: 0.015 };
+  // the freight row under the items ends the table: a charge the table does not read
+  const withFreight = () => { const p = bill(); p.words.push(...[['Freight', 160], ['Charges', 200], ['50.00', 567]].map(([t, x]) => ({ t: t as string, x: x as number, y: 184, w: (t as string).length * 5, h: 8, c: 100 }))); return p; };
+  const saved = (picks: { name: string; chargeId: string | null; spot?: typeof SPOT }[]) => jest.fn(async (..._a: unknown[]) => picks);
+
+  it('Teach (layout tried): the drawn pick comes back as a charge, drawn true, TAUGHT, lineNo after the last line; chargePicks keep the spot', async () => {
+    const charges = [{ name: 'Freight Charges', chargeId: FRT, spot: SPOT }];
+    const layout = { ...parseBill([withFreight()]).detectedLayout!, charges };
+    const layoutCharges = saved([]);
+    const { service, seen } = build({ suppliers: [ours], usable }, { layoutCharges });
+    const r = await service.parse(dto({ pages: [withFreight()], layout }));
+    expect(r.layoutUsed).toBe('GIVEN');
+    expect(layoutCharges).not.toHaveBeenCalled();
+    expect(r.lines).toHaveLength(4);
+    expect(r.charges.map((c) => [c.lineNo, c.page, c.name.value, c.amount.value, c.chargeId, c.chargeName, c.how, c.marked, c.pickName, c.drawn])).toEqual([
+      [5, 1, 'Freight Charges', 50, FRT, 'ZT Freight (supplier)', 'TAUGHT', false, 'Freight Charges', true]]);
+    expect(Object.keys(r.charges[0])).toEqual(['lineNo', 'page', 'name', 'amount', 'chargeId', 'chargeName', 'how', 'marked', 'pickName', 'drawn']);
+    expect(r.charges[0].amount).toEqual({ value: 50, raw: '50.00', page: 1, box: { x: 567, y: 184, w: 25, h: 8 }, conf: 100, state: 'OK' });
+    expect(r.chargePicks).toEqual(charges);
+    expect(seen.find((q) => q.sql.includes('c.chg_id = ANY'))?.values[0]).toEqual([FRT]);
+    expect(seen.some((q) => q.sql.includes("chg_type = 'ADD'"))).toBe(false);               // taught: the master is not asked for a name
+  });
+  it('a drawn pick with no charge yet, or one switched off since: NAME by the purchase charges of the master, else NONE', async () => {
+    const layout = { ...parseBill([withFreight()]).detectedLayout!, charges: [{ name: 'Freight Charges', chargeId: null, spot: SPOT }] };
+    const named = await build({ suppliers: [ours], usable, charges: [{ id: 'c-frt', name: 'Freight' }] }).service.parse(dto({ pages: [withFreight()], layout }));
+    expect(named.charges.map((c) => [c.chargeId, c.chargeName, c.how, c.pickName, c.drawn])).toEqual([['c-frt', 'Freight', 'NAME', 'Freight Charges', true]]);
+    const off = { ...layout, charges: [{ name: 'Freight Charges', chargeId: '0c0c0c0c-0000-4000-8000-000000000000', spot: SPOT }] };
+    const none = await build({ suppliers: [ours], usable, charges: [] }).service.parse(dto({ pages: [withFreight()], layout: off }));
+    expect(none.charges.map((c) => [c.chargeId, c.how, c.pickName, c.drawn])).toEqual([[null, 'NONE', 'Freight Charges', true]]);
+  });
+  it('the supplier\'s saved picks with a spot: the bill is read again with them, the charge found; detectedLayout and chargePicks keep the spot', async () => {
+    const picks = [{ name: 'Freight Charges', chargeId: FRT, spot: SPOT }, { name: 'LABOUR', chargeId: null }];
+    const r = await build({ suppliers: [ours], usable }, { layoutCharges: saved(picks) }).service.parse(dto({ pages: [withFreight()] }));
+    expect(r.layoutUsed).toBe('GENERAL');
+    expect(r.charges.map((c) => [c.lineNo, c.amount.value, c.how, c.drawn])).toEqual([[5, 50, 'TAUGHT', true]]);
+    expect(r.chargePicks).toEqual(picks);
+    expect(r.detectedLayout?.charges).toEqual(picks);
+    expect(r.detectedLayout?.charges?.[0].spot).toEqual(SPOT);
+    // the same saved picks without the spot: the freight below the table is not a charge (as before 28-12)
+    const before = await build({ suppliers: [ours], usable }, { layoutCharges: saved([{ name: 'Freight Charges', chargeId: FRT }]) }).service.parse(dto({ pages: [withFreight()] }));
+    expect(before.charges).toEqual([]);
+  });
+  it('a drawn pick of a charge the table reads as a line is not doubled: the line\'s charge only, drawn false', async () => {
+    const layoutCharges = saved([{ name: 'Packing & Forwarding Charges (GST)', chargeId: PF, spot: SPOT }]);
+    const r = await build({ suppliers: [ours], usable }, { layoutCharges }).service.parse(dto({ pages: [withCharges()] }));
+    expect(r.charges.map((c) => [c.lineNo, c.name.value, c.how, c.drawn])).toEqual([[2, 'Packing & Forwarding', 'TAUGHT', false], [3, 'Courier Charges', 'NONE', false]]);
+  });
+});
+
+describe('a row taught as an item (Teach "Item", owner 28-12: "if I choose Item it goes to item")', () => {
+  const PF = '385cc2f6-7517-47d1-8008-03e06315882b';
+  const saved = (picks: { name: string; chargeId: string | null; item?: boolean }[]) => jest.fn(async (..._a: unknown[]) => picks);
+  const ITEM = { name: 'PACKING & FORWARDING', chargeId: null, item: true };
+
+  it('saved: the line the reading took for a charge by its words stays among the lines, matched as an item; chargePicks and detectedLayout echo item', async () => {
+    const before = await build({ suppliers: [ours], charges: [{ id: 'c-pf', name: 'Packing and Forwarding' }] }).service.parse(dto({ pages: [withCharges()] }));
+    expect(before.charges.map((c) => c.lineNo)).toEqual([2, 3]);
+    const layoutCharges = saved([ITEM]);
+    const r = await build({ suppliers: [ours], charges: [{ id: 'c-pf', name: 'Packing and Forwarding' }] }, { layoutCharges }).service.parse(dto({ pages: [withCharges()] }));
+    expect(layoutCharges).toHaveBeenCalledWith(CO, SUP_ID);
+    expect(r.lines.map((l) => [l.lineNo, l.cells.name.value, l.cells.amount.value])).toEqual([[1, 'Green Tea', 600], [2, 'Packing & Forwarding', 80]]);
+    expect(r.lines[1].match.itemId).toBeNull();                                                     // no item yet: the user picks one
+    // no qty and no rate printed: qty 1 and rate = amount put in, for a look (read again with the saved item pick)
+    expect([r.lines[1].cells.qty, r.lines[1].cells.rate]).toEqual([{ value: 1, raw: '', page: 1, box: null, conf: 0, state: 'LOOK' }, { value: 80, raw: '', page: 1, box: null, conf: 0, state: 'LOOK' }]);
+    expect(r.checks.filter((c) => c.lineNo === 2).map((c) => [c.code, c.level, c.cells])).toEqual([['BR_QTY_RATE_PUT_IN', 'LOOK', ['qty', 'rate']]]);
+    expect(r.charges.map((c) => [c.lineNo, c.name.value, c.how, c.marked, c.pickName, c.drawn])).toEqual([[3, 'Courier Charges', 'NONE', false, null, false]]);
+    expect(r.chargePicks).toEqual([ITEM]);
+    expect(r.detectedLayout?.charges).toEqual([ITEM]);
+    expect(r.checks.filter((c) => c.lineNo === null)).toEqual(before.checks.filter((c) => c.lineNo === null));   // the bill's own checks as before
+  });
+  it('Teach (layout tried): the same; a charge pick of the same name loses to the item pick', async () => {
+    const layout = { ...parseBill([withCharges()]).detectedLayout!, charges: [{ name: 'Packing & Forwarding', chargeId: PF }, ITEM] };
+    const r = await build({ suppliers: [ours], usable: [{ id: PF, name: 'PACKING & FORWARDING CHARGES (GST)' }] }).service.parse(dto({ pages: [withCharges()], layout }));
+    expect(r.layoutUsed).toBe('GIVEN');
+    expect(r.lines.map((l) => l.cells.name.value)).toEqual(['Green Tea', 'Packing & Forwarding']);
+    expect(r.charges.map((c) => [c.lineNo, c.name.value, c.marked, c.pickName])).toEqual([[3, 'Courier Charges', false, null]]);
+    expect(r.chargePicks).toEqual([{ name: 'Packing & Forwarding', chargeId: PF }, ITEM]);
+  });
+  it('an item pick of a name the bill does not print, or one that only starts alike, changes nothing', async () => {
+    const plain = await build({ suppliers: [ours] }).service.parse(dto({ pages: [withCharges()] }));
+    for (const name of ['Garden Hose Pipe', 'PACKING & FORWARDING CHARGES (GST)']) {
+      const r = await build({ suppliers: [ours] }, { layoutCharges: saved([{ name, chargeId: null, item: true }]) }).service.parse(dto({ pages: [withCharges()] }));
+      expect({ ...r, chargePicks: [], detectedLayout: null }).toEqual({ ...plain, chargePicks: [], detectedLayout: null });
+      expect(r.charges.map((c) => c.lineNo)).toEqual([2, 3]);
+    }
   });
 });
 

@@ -9,6 +9,8 @@ import { isGstRate, lineAdds } from './bill-read.table';
  * The rule of this file: a value is shown as OK on a scan only when the print is clear AND, for qty / rate / amount and the
  * totals, the arithmetic agrees. A likely correction ("434 97" is 434.97; a missing qty is 6) is OFFERED in a check's
  * `suggest` and never written into the cell: the cell keeps value null (or what was read) until the user takes it.
+ * The one exception: BR_QTY_RATE_PUT_IN (coordinator 28-12) — a line taught as an item that prints no qty and no rate gets
+ * qty 1 and rate = amount written into its cells, both LOOK, raw '' (bill-read.charges.ts fillItemQtyRate).
  */
 export const BR = {
   /** qty x rate (less disc) is not the amount. ERROR on the three cells. */
@@ -49,6 +51,11 @@ export const BR = {
   LAYOUT_MISMATCH: 'BR_LAYOUT_MISMATCH',
   /** The total figure was not read, or differs from the amount in words: the words are taken, for a look. */
   TOTAL_FROM_WORDS: 'BR_TOTAL_FROM_WORDS',
+  /**
+   * A line taught as an item (an item pick, owner 28-12) prints no qty and no rate, only an amount: qty 1 and rate = amount
+   * were put in, for a look (in place of the two CELL_UNREAD). The one place a value not printed is written into cells.
+   */
+  QTY_RATE_PUT_IN: 'BR_QTY_RATE_PUT_IN',
 } as const;
 
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
@@ -206,23 +213,42 @@ export function checkLineArithmetic(work: BrWorkLine[], checks: BrCheck[]): void
 /** `taxParts` = how many printed amounts make up the tax (CGST + SGST = 2): each is rounded to the paisa on its own, so their sum may be a paisa off per part. */
 export interface BrTotalsWork { reads: Partial<Record<'taxable' | 'tax' | 'roundOff' | 'total', BrNumberRead>>; ocr: boolean; taxParts: number }
 
-/** taxable + tax + round off = total; the lines add up to the bill; Σ tax; GST rates. */
-export function checkTotals(header: BrHeader, tw: BrTotalsWork, work: BrWorkLine[], checks: BrCheck[]): void {
+/** The distinct sums of some of the amounts (0 = none of them), of the first 4: which drawn charges the bill prints after the tax. */
+function someOf(amounts: number[]): Prisma.Decimal[] {
+  let sums = [D(0)];
+  for (const a of amounts.slice(0, 4)) sums = [...sums, ...sums.map((s) => s.plus(a))];
+  const seen = new Set<string>();
+  return sums.filter((s) => { const k = s.toFixed(2); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+
+/**
+ * taxable + tax + round off = total; the lines add up to the bill; Σ tax; GST rates.
+ * `drawn` = the charges drawn on the Teach that this bill prints outside its table (owner 28-12-2026). They count like a charge
+ * printed as a line: in the lines' sum, against the taxable value, taxable + tax, and total less round off. One printed after
+ * the tax also counts as lines + charges + tax + round off = total, and as taxable + tax + it + round off = total (the sums
+ * of some of them are tried: which of them come after the tax). None = the checks exactly as they were.
+ */
+export function checkTotals(header: BrHeader, tw: BrTotalsWork, work: BrWorkLine[], checks: BrCheck[], drawn: BrWorkLine[] = []): void {
   const keys = ['taxable', 'tax', 'roundOff', 'total'] as const;
   const C = Object.fromEntries(keys.map((k) => [k, cands(header[k].raw ? header[k] : null, tw.reads[k], tw.ocr)])) as Record<(typeof keys)[number], Cand[]>;
+  const drawnSum = drawn.reduce((s, w) => s.plus(valueOf(w.line.cells.amount) ?? 0), D(0));
+  const extras = someOf(drawn.map((w) => valueOf(w.line.cells.amount)).filter((v): v is number => v !== null));
   let sumProven = false;
+  /** Of the drawn charges, what the proven sum took as printed after the tax (0 = none, or not proven). */
+  let afterTax = D(0);
   if (C.taxable.length && C.total.length && (C.tax.length || !header.tax.raw)) {
-    const fits: Cand[][] = [];
+    const fits: { f: Cand[]; extra: Prisma.Decimal }[] = [];
     const zero: Cand[] = [{ v: 0, why: 'READ', cost: 0 }];
-    for (const t of C.taxable) for (const x of C.tax.length ? C.tax : zero) for (const ro of C.roundOff.length ? C.roundOff : zero) for (const tot of C.total)
-      if (D(t.v).plus(x.v).plus(ro.v).minus(tot.v).abs().lessThanOrEqualTo(D('0.005').times(tw.taxParts).plus('0.001'))) fits.push([t, x, ro, tot]);
+    for (const t of C.taxable) for (const x of C.tax.length ? C.tax : zero) for (const ro of C.roundOff.length ? C.roundOff : zero) for (const tot of C.total) for (const e of extras)
+      if (D(t.v).plus(x.v).plus(ro.v).plus(e).minus(tot.v).abs().lessThanOrEqualTo(D('0.005').times(tw.taxParts).plus('0.001'))) fits.push({ f: [t, x, ro, tot], extra: e });
     const guesses = (f: Cand[]) => f.reduce((s, c) => s + c.cost, 0);
-    const least = fits.length ? Math.min(...fits.map(guesses)) : -1;
-    const best = fits.filter((f) => guesses(f) === least);
+    const least = fits.length ? Math.min(...fits.map((x) => guesses(x.f))) : -1;
+    const best = fits.filter((x) => guesses(x.f) === least);
     if (best.length === 1) {
       sumProven = least === 0;
+      afterTax = best[0].extra;
       keys.forEach((k, i) => {
-        const cell = header[k], c = best[0][i];
+        const cell = header[k], c = best[0].f[i];
         if (!cell.raw) return;
         if (c.why === 'READ') cell.state = 'OK'; else { cell.state = cell.value === null ? 'LOOK' : 'ERROR'; offer(checks, null, k, c, cell.raw); }
       });
@@ -233,30 +259,34 @@ export function checkTotals(header: BrHeader, tw: BrTotalsWork, work: BrWorkLine
     } else for (const k of keys) if (header[k].raw && header[k].state === 'OK' && tw.ocr) header[k].state = 'LOOK';
   } else for (const k of keys) if (header[k].raw && header[k].state === 'OK' && tw.ocr) header[k].state = 'LOOK';
 
-  // the lines against the bill
-  const amounts = work.map((w) => valueOf(w.line.cells.amount));
+  // the lines against the bill (the drawn charges with them, as charge lines are)
+  const all = drawn.length ? [...work, ...drawn] : work;
+  const amounts = all.map((w) => valueOf(w.line.cells.amount));
   const taxable = valueOf(header.taxable), tax = valueOf(header.tax), total = valueOf(header.total), ro = valueOf(header.roundOff) ?? 0;
   if (work.length && amounts.every((v) => v !== null)) {
     const sum = amounts.reduce((s, v) => s.plus(v as number), D(0));
-    const targets = [taxable, taxable !== null && tax !== null ? D(taxable).plus(tax).toNumber() : null, total !== null ? D(total).minus(ro).toNumber() : null].filter((v): v is number => v !== null);
+    const targets = [taxable, taxable !== null && tax !== null ? D(taxable).plus(tax).toNumber() : null, total !== null ? D(total).minus(ro).toNumber() : null,
+      // a drawn charge printed after the tax: lines + charges + tax + round off = total
+      drawn.length && total !== null && tax !== null ? D(total).minus(ro).minus(tax).toNumber() : null].filter((v): v is number => v !== null);
     if (targets.length) {
       if (targets.some((t) => sum.minus(t).abs().lessThanOrEqualTo('0.011'))) {
-        if (sumProven || !tw.ocr) for (const w of work) { const c = w.line.cells.amount; if (c && c.state === 'LOOK' && c.value !== null) c.state = 'OK'; }
+        if (sumProven || !tw.ocr) for (const w of all) { const c = w.line.cells.amount; if (c && c.state === 'LOOK' && c.value !== null) c.state = 'OK'; }
       } else {
         const says = taxable ?? targets[0];
-        checks.push({ code: BR.LINES_TOTAL, level: 'ERROR', lineNo: null, cells: taxable !== null ? ['taxable', 'total'] : ['total'], message: `The lines add up to ${money(sum)}, the bill says ${money(says)}: a line may be missing or misread.` });
+        checks.push({ code: BR.LINES_TOTAL, level: 'ERROR', lineNo: null, cells: taxable !== null ? ['taxable', 'total'] : ['total'], message: `The lines ${drawn.length ? 'and charges ' : ''}add up to ${money(sum)}, the bill says ${money(says)}: a line may be missing or misread.` });
       }
     }
   } else if (work.length && amounts.filter((v) => v === null).length === 1 && taxable !== null && sumProven) {
-    // one amount unread and the bill's own total is proven: the rest of it is that line's
+    // one amount unread and the bill's own total is proven: the rest of it is that line's (a drawn charge always has its amount;
+    // one printed after the tax is not in the taxable value)
     const i = amounts.findIndex((v) => v === null);
-    const rest = D(taxable).minus(amounts.reduce((s, v) => s.plus(v ?? 0), D(0)));
-    const cell = work[i].line.cells.amount;
+    const rest = D(taxable).minus(amounts.reduce((s, v) => s.plus(v ?? 0), D(0))).plus(afterTax);
+    const cell = all[i].line.cells.amount;
     // … unless what was read there (some digits) looks nothing like it: then the doubt is elsewhere and nothing is offered
     const seen = (cell?.raw ?? '').replace(/\D/g, '');
     const alike = !seen || editDistance(seen, rest.toFixed(2).replace('.', ''), 2) <= 2;
-    if (cell && alike && rest.greaterThan(0) && !checks.some((c) => c.lineNo === work[i].line.lineNo && c.suggest?.cell === 'amount')) {
-      checks.push({ code: BR.CELL_FROM_OTHERS, level: 'LOOK', lineNo: work[i].line.lineNo, cells: ['amount'], message: `Amount could not be read. The bill's taxable value less the other lines gives ${money(rest)}.`, suggest: { cell: 'amount', value: rest.toNumber() } });
+    if (cell && alike && rest.greaterThan(0) && !checks.some((c) => c.lineNo === all[i].line.lineNo && c.suggest?.cell === 'amount')) {
+      checks.push({ code: BR.CELL_FROM_OTHERS, level: 'LOOK', lineNo: all[i].line.lineNo, cells: ['amount'], message: `Amount could not be read. The bill's taxable value less the other lines gives ${money(rest)}.`, suggest: { cell: 'amount', value: rest.toNumber() } });
     }
   }
 
@@ -265,7 +295,10 @@ export function checkTotals(header: BrHeader, tw: BrTotalsWork, work: BrWorkLine
     const g = w.line.cells.gst;
     if (g && typeof g.value === 'number' && !isGstRate(g.value)) { g.state = 'LOOK'; checks.push({ code: BR.GST_RATE, level: 'LOOK', lineNo: w.line.lineNo, cells: ['gst'], message: `Line ${w.line.lineNo}: ${g.value} % is not a GST rate.` }); }
   }
-  if (tax !== null && work.length && work.every((w) => valueOf(w.line.cells.gst) !== null && valueOf(w.line.cells.amount) !== null)) {
+  // a drawn charge within the taxable value is taxed at a rate the bill does not print beside it: as for a charge line
+  // without a GST %, the tax is not worked out from the lines then
+  const taxed = afterTax.equals(drawnSum) ? work : all;
+  if (tax !== null && work.length && taxed.every((w) => valueOf(w.line.cells.gst) !== null && valueOf(w.line.cells.amount) !== null)) {
     const on = work.reduce((s, w) => s.plus(D(valueOf(w.line.cells.amount) as number).times(valueOf(w.line.cells.gst) as number).div(100)), D(0));
     const within = work.reduce((s, w) => { const g = valueOf(w.line.cells.gst) as number; return s.plus(D(valueOf(w.line.cells.amount) as number).times(g).div(D(100).plus(g))); }, D(0));
     const tol = D('0.05').plus(D('0.02').times(work.length));

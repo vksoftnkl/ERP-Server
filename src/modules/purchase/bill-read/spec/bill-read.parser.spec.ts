@@ -42,6 +42,50 @@ const plain = page([...top, head,
   item(152, '3', [['Hair', 55], ['Cream', 80], ['90', 110], ['ml', 125]], '330510', '18', '2', 'PCS', '250.25', '500.50'),
   ...tail(180, '1,505.50', '70.17', '0.16', '1,646.00')]);
 
+describe('a layout whose table is grown past the totals (owner 28-12, "grow the table": a line under the Total boxed as an Item)', () => {
+  // 3 lines in the table, the 4th printed under the Net Amount; the totals are of all 4: 1,604.50 + 79.08 x 2 + 0.34 = 1,763.00
+  const under = page([...top, head,
+    item(120, '1', [['Green', 55], ['Tea', 85]], '090240', '5', '6', 'NOS', '100.00', '600.00'),
+    item(136, '2', [['Brown', 55], ['Bread', 85]], '190590', '5', '10', 'PKT', '40.50', '405.00'),
+    item(152, '3', [['Hair', 55], ['Cream', 80]], '330510', '18', '2', 'PCS', '250.25', '500.50'),
+    ...tail(180, '1,604.50', '79.08', '0.34', '1,763.00'),
+    item(256, '4', [['Garden', 55], ['Hose', 90]], '391739', '18', '1', 'NOS', '99.00', '99.00')]);
+  const general = parseBill([under], { buyerGstin: US });
+  const grown = { ...general.detectedLayout!, table: { ...general.detectedLayout!.table, y1: 270 / 800 } };
+  it('the general reading (and the layout as taught) ends at the Taxable row: 3 lines, they do not add up', () => {
+    expect(general.lines.map((l) => l.cells.name?.value)).toEqual(['Green Tea', 'Brown Bread', 'Hair Cream']);
+    expect(general.checks.map((c) => c.code)).toContain(BR.LINES_TOTAL);
+    expect(general.detectedLayout!.table.y1).toBeLessThan(180 / 800);
+    expect(parseBill([under], { buyerGstin: US, layout: general.detectedLayout }).lines).toHaveLength(3);
+  });
+  it('grown to take in the line under the Total: it is an item line; the totals rows are no lines and are read as before (all OK)', () => {
+    const r = parseBill([under], { buyerGstin: US, layout: grown });
+    expect(r.layoutUsed).toBe('GIVEN');
+    expect(r.lines.map((l) => [l.lineNo, l.cells.name?.value, l.cells.qty?.value, l.cells.rate?.value, l.cells.amount?.value, !!l.charge])).toEqual([
+      [1, 'Green Tea', 6, 100, 600, false], [2, 'Brown Bread', 10, 40.5, 405, false], [3, 'Hair Cream', 2, 250.25, 500.5, false], [4, 'Garden Hose', 1, 99, 99, false]]);
+    expect([r.header.taxable, r.header.tax, r.header.roundOff, r.header.total].map((c) => [c.value, c.state])).toEqual([[1604.5, 'OK'], [158.16, 'OK'], [0.34, 'OK'], [1763, 'OK']]);
+    expect(r.checks).toEqual([]);
+  });
+  it('a charge-like line there (Packing & Forwarding) is a line too: a charge by its words, an item with an item pick; Total / words rows never', () => {
+    const pf = page([...top, head,
+      item(120, '1', [['Green', 55], ['Tea', 85]], '090240', '5', '6', 'NOS', '100.00', '600.00'),
+      item(136, '2', [['Brown', 55], ['Bread', 85]], '190590', '5', '10', 'PKT', '40.50', '405.00'),
+      ...tail(180, '1,055.00', '26.38', '0.24', '1,108.00'),
+      [250, [['Packing', 55], ['&', 95], ['Forwarding', 105], ['Charges', 160], ['50.00', 515]]],
+      [262, [['Despatched', 55], ['through', 110], ['VRL', 150], ['LR', 175], ['45213', 250]]],       // no figure in the Amount column: no line
+      [274, [['Amount', 30], ['Chargeable', 70], ['(in', 125], ['words)', 145], ['1,108.00', 515]]]]);
+    const lay = parseBill([pf], { buyerGstin: US }).detectedLayout!;
+    const big = { ...lay, table: { ...lay.table, y1: 290 / 800 } };
+    const r = parseBill([pf], { buyerGstin: US, layout: big });
+    expect(r.lines.map((l) => [l.cells.name?.value, l.cells.amount?.value, !!l.charge])).toEqual([['Green Tea', 600, false], ['Brown Bread', 405, false], ['Packing & Forwarding Charges', 50, true]]);
+    expect(r.checks.map((c) => c.code)).not.toContain(BR.LINES_TOTAL);
+    expect(r.header.total).toMatchObject({ value: 1108, state: 'OK' });
+    const asItem = parseBill([pf], { buyerGstin: US, layout: big, picks: [{ name: 'Packing & Forwarding Charges', chargeId: null, item: true }] });
+    expect(asItem.lines.map((l) => [l.cells.name?.value, l.cells.qty?.value, l.cells.rate?.value, !!l.charge])[2]).toEqual(['Packing & Forwarding Charges', 1, 50, false]);
+    expect(asItem.checks.map((c) => c.code)).not.toContain(BR.LINES_TOTAL);
+  });
+});
+
 describe('a plain digital bill', () => {
   const r = parseBill([plain], { buyerGstin: US });
   it('reads the header by its labels', () => {
@@ -149,6 +193,48 @@ describe('a head printed over two rows, quantities with their unit, charges as l
   });
   it('the charge line is marked for the bill\'s Charges (owner 26-12); the item lines are not', () => {
     expect(r.lines.map((l) => !!l.charge)).toEqual([false, false, true]);
+  });
+  it('taught as an item (owner 28-12, "if I choose Item it goes to item"): the line stays an item line, the arithmetic still adds up', () => {
+    const pfItem = { name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: null, item: true };
+    const it1 = parseBill([bill], { buyerGstin: US, picks: [pfItem] });
+    expect(it1.lines.map((l) => !!l.charge)).toEqual([false, false, false]);
+    expect(it1.lines[2].cells.amount?.value).toBe(50);
+    expect(it1.drawn).toEqual([]);
+    expect(it1.checks.map((c) => c.code)).not.toContain(BR.LINES_TOTAL);
+    expect(it1.checks.filter((c) => c.level === 'ERROR')).toEqual([]);
+    expect(it1.checks.filter((c) => c.lineNo === null)).toEqual(r.checks.filter((c) => c.lineNo === null));   // the bill's arithmetic as when it is a charge line
+    // no qty and no rate printed (coordinator 28-12): qty 1 and rate = amount put in, for a look, in place of the two "could not be read"
+    expect(it1.lines[2].cells.qty).toEqual({ value: 1, raw: '', page: 1, box: null, conf: 0, state: 'LOOK' });
+    expect(it1.lines[2].cells.rate).toEqual({ value: 50, raw: '', page: 1, box: null, conf: 0, state: 'LOOK' });
+    expect(it1.lines[2].cells.amount).toMatchObject({ value: 50, raw: '50.00', state: 'OK' });
+    expect(it1.checks.filter((c) => c.lineNo === 3)).toEqual([{ code: BR.QTY_RATE_PUT_IN, level: 'LOOK', lineNo: 3, cells: ['qty', 'rate'],
+      message: 'Line 3: no qty or rate printed: qty 1 and rate = amount were put in. Check them.' }]);
+    expect(it1.checks.map((c) => c.code)).not.toContain(BR.CELL_UNREAD);
+    // without the item pick the line's qty and rate are left unread (a charge line: the service drops its checks)
+    expect(r.lines[2].cells.qty).toMatchObject({ value: null, state: 'ERROR' });
+    expect(r.checks.filter((c) => c.lineNo === 3).map((c) => [c.code, c.cells])).toEqual([[BR.CELL_UNREAD, ['qty']], [BR.CELL_UNREAD, ['rate']]]);
+    // only by exactly its name: one that only starts alike leaves it a charge line
+    expect(parseBill([bill], { buyerGstin: US, picks: [{ ...pfItem, name: 'Packing & Forwarding' }] }).lines.map((l) => !!l.charge)).toEqual([false, false, true]);
+  });
+  it('an item pick of a name the bill does not print, or of a line whose qty and rate are printed, changes nothing', () => {
+    const other = parseBill([bill], { buyerGstin: US, picks: [{ name: 'Garden Hose Pipe', chargeId: null, item: true }] });
+    expect(JSON.stringify(other)).toBe(JSON.stringify(r));
+    const tea = parseBill([bill], { buyerGstin: US, picks: [{ name: 'Green Tea 500 g', chargeId: null, item: true }] });
+    expect(JSON.stringify(tea)).toBe(JSON.stringify(r));
+  });
+  it('a line no item pick names, with no qty and no rate read: unchanged, still "could not be read"', () => {
+    const labour = page([...top, ...twoRowHead,
+      [130, [['1', 30], ['Green', 55], ['Tea', 85], ['500', 105], ['g', 125], ['090240', 230], ['6NOS', 310], ['105.00', 365], ['100.00', 440], ['NOS', 480], ['600.00', 525]]],
+      [146, [['2', 30], ['Brown', 55], ['Bread', 85], ['090240', 230], ['10', 305], ['PKT.', 320], ['42.53', 370], ['40.50', 445], ['PKT', 480], ['405.00', 525]]],
+      [170, [['Labour', 55], ['Work', 90], ['Done', 120], ['50.00', 530]]],
+      ...tail(200, '1,055.00', '26.38', '0.24', '1,108.00')]);
+    const plain = parseBill([labour], { buyerGstin: US });
+    const picked = parseBill([labour], { buyerGstin: US, picks: [{ name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: null, item: true }] });
+    expect(JSON.stringify(picked)).toBe(JSON.stringify(plain));
+    expect(plain.lines[2].cells.name?.value).toBe('Labour Work Done');
+    expect(plain.lines[2].charge).toBeUndefined();                                                  // an item line by its words
+    expect(plain.checks.filter((c) => c.lineNo === 3).map((c) => [c.code, c.cells])).toEqual([[BR.CELL_UNREAD, ['qty']], [BR.CELL_UNREAD, ['rate']]]);
+    expect(plain.lines[2].cells.qty).toMatchObject({ value: null, state: 'ERROR' });
   });
   it('a quantity glued to its unit is split only for a unit word', () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires

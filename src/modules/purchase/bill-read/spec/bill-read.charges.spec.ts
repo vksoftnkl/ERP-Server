@@ -1,4 +1,6 @@
-import { BR_CHARGE_WORDS, chargeByName, chargePicksFor, chargeWords, isChargeLine, markPickedCharges, picksFor, taughtCharge, taughtPick } from '../bill-read.charges';
+import { BR_CHARGE_WORDS, chargeByName, chargePicksFor, chargeWords, drawnPicksFree, fillItemQtyRate, isChargeLine, isItemPicked, itemPickNames, markPickedCharges, picksFor, picksOf, taughtCharge, taughtPick } from '../bill-read.charges';
+import { BR } from '../bill-read.checks';
+import type { BrCheck } from '../bill-read.types';
 import type { BrCell, BrLine, BrLineKey } from '../bill-read.types';
 
 // Charges printed as lines of the item table (owner 26-12-2026): the bill's Charges, with the printed amount
@@ -152,5 +154,79 @@ describe('the pick that names a charge row (pickName: the Teach clears or remove
     expect(taughtPick('PACKING & FORWARDING CHARGES', [{ name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: 'c-off' }], usable)).toEqual({ charge: null, pickName: null });
     expect(taughtPick('COURIER CHARGES', [{ name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: 'c-pf' }], usable)).toEqual({ charge: null, pickName: null });
     expect(taughtPick('COURIER CHARGES', [], usable)).toEqual({ charge: null, pickName: null });
+  });
+});
+
+describe('a row taught as an item (Teach "Item", owner 28-12: "if I choose Item it goes to item")', () => {
+  const at = (lineNo: number, cells: Partial<Record<BrLineKey, string | number | null>>, charge?: boolean): BrLine => ({ ...line(cells), lineNo, ...(charge ? { charge } : {}) });
+  const PF_ITEM = { name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: null, item: true };
+  const usable = [{ id: 'c-pf', name: 'Packing and Forwarding' }];
+  it('a line that is a charge by its words and that an item pick names exactly is an item line again: charge false, not marked', () => {
+    const lines = [at(1, { name: 'Green Tea', qty: 6, rate: 100, amount: 600 }), at(2, { name: 'Packing & Forwarding Charges (GST)', amount: 50 }, true), at(3, { name: 'Courier Charges', amount: 40 }, true)];
+    expect(isChargeLine(lines[1])).toBe(true);
+    const { lines: out, marked } = markPickedCharges(lines, [PF_ITEM]);
+    expect(out.map((l) => !!l.charge)).toEqual([false, false, true]);
+    expect(marked.size).toBe(0);
+    expect(lines[1].charge).toBe(true);                                                            // not changed in place
+    expect(isItemPicked(lines[1], itemPickNames([PF_ITEM]))).toBe(true);
+  });
+  it('an item pick wins over a charge pick of the same name; an item pick never marks a line a charge', () => {
+    const lines = [at(1, { name: 'PACKING & FORWARDING CHARGES (GST)', qty: 1, rate: 50, amount: 50 }), at(2, { name: 'LABOUR', amount: 200 })];
+    const both = markPickedCharges(lines, [{ name: 'Packing & Forwarding Charges (GST)', chargeId: 'c-pf' }, PF_ITEM, { name: 'LABOUR', chargeId: null, item: true }]);
+    expect(both.lines.map((l) => !!l.charge)).toEqual([false, false]);
+    expect(both.marked.size).toBe(0);
+  });
+  it('exactly its name: no start-alike rule for an item pick ("PACKING & FORWARDING" leaves "… CHARGES (GST)" a charge)', () => {
+    const l = at(2, { name: 'Packing & Forwarding Charges (GST)', amount: 50 }, true);
+    expect(markPickedCharges([l], [{ name: 'PACKING & FORWARDING', chargeId: null, item: true }]).lines[0].charge).toBe(true);
+    expect(markPickedCharges([l], [{ name: 'PACKING & FORWARDING CHARGES (GST) EXTRA', chargeId: null, item: true }]).lines[0].charge).toBe(true);
+  });
+  it('an item pick never names a charge: not among the picks of a printed name, exact or by the start, nor the taught one', () => {
+    expect(picksFor('PACKING & FORWARDING CHARGES (GST)', [PF_ITEM])).toEqual([]);
+    expect(chargePicksFor('PACKING & FORWARDING CHARGES (GST)', [PF_ITEM])).toEqual({ exact: false, found: [] });
+    expect(chargePicksFor('PACKING & FORWARDING CHARGES', [PF_ITEM])).toEqual({ exact: false, found: [] });
+    const charge = { name: 'PACKING & FORWARDING CHARGES', chargeId: 'c-pf' };
+    expect(chargePicksFor('PACKING & FORWARDING CHARGES (GST)', [PF_ITEM, charge]).found.map((f) => f.pick)).toEqual([charge]);
+    expect(taughtPick('PACKING & FORWARDING CHARGES', [{ ...PF_ITEM, name: 'PACKING & FORWARDING CHARGES' }], usable)).toEqual({ charge: null, pickName: null });
+  });
+  it('a drawn pick is free when the line of its name is an item line; an item pick is never looked for', () => {
+    const lines = [at(2, { name: 'Packing & Forwarding Charges (GST)', amount: 50 })];
+    const drawn = { name: 'Packing & Forwarding Charges (GST)', chargeId: 'c-pf', spot: { x: 0.5, y: 0.6, w: 0.4, h: 0.02 } };
+    expect(drawnPicksFree(lines, [drawn])).toEqual([]);                                            // a charge line of its name already
+    expect(drawnPicksFree(lines, [drawn, PF_ITEM])).toEqual([]);                                   // the line is an item now: never drawn again (T1)
+    const other = { ...drawn, name: 'Courier Charges' };
+    expect(drawnPicksFree(lines, [other, PF_ITEM])).toEqual([other]);
+    expect(drawnPicksFree(lines, [{ ...PF_ITEM, spot: { x: 0.5, y: 0.6, w: 0.4, h: 0.02 } } as never])).toEqual([]);
+  });
+  it('qty 1 and rate = amount put in (LOOK, raw \'\', no box) for an item-picked line printing neither; one LOOK check', () => {
+    const empty = (): BrCell => ({ value: null, raw: '', page: 1, box: null, conf: 0, state: 'OK' });
+    const work = (cells: Partial<Record<BrLineKey, BrCell | null>>, ocr = false) => ({ line: { lineNo: 3, page: 1, slPrinted: null, cells: { name: cell('Packing & Forwarding Charges (GST)'), qty: empty(), rate: empty(), disc: null, amount: cell(50), ...cells } as BrLine['cells'] }, nums: {}, ocr });
+    const names = itemPickNames([PF_ITEM]);
+    const checks: BrCheck[] = [];
+    const w = work({});
+    expect(fillItemQtyRate(w, names, checks)).toBe(true);
+    expect(w.line.cells.qty).toEqual({ value: 1, raw: '', page: 1, box: null, conf: 0, state: 'LOOK' });
+    expect(w.line.cells.rate).toEqual({ value: 50, raw: '', page: 1, box: null, conf: 0, state: 'LOOK' });
+    expect(w.line.cells.amount?.state).toBe('OK');
+    expect(checks).toEqual([{ code: BR.QTY_RATE_PUT_IN, level: 'LOOK', lineNo: 3, cells: ['qty', 'rate'], message: 'Line 3: no qty or rate printed: qty 1 and rate = amount were put in. Check them.' }]);
+    const ocr = work({}, true);
+    expect(fillItemQtyRate(ocr, names, [])).toBe(true);
+    expect(ocr.line.cells.amount?.state).toBe('LOOK');                                              // a picture's amount: for a look until the totals prove it
+    // not put in: no item pick of the name, a qty or a rate read or printed, a disc printed, no amount / 0, no qty or rate column
+    const no: [string, ReturnType<typeof work>, Set<string>][] = [
+      ['no pick', work({}), itemPickNames([{ name: 'LABOUR', chargeId: null, item: true }])],
+      ['charge pick', work({}), itemPickNames([{ name: PF_ITEM.name, chargeId: null }])],
+      ['qty read', work({ qty: cell(1) }), names], ['rate read', work({ rate: cell(50) }), names],
+      ['qty printed, unread', work({ qty: { ...empty(), raw: 'l' } }), names], ['disc printed', work({ disc: cell(10) }), names],
+      ['amount 0', work({ amount: cell(0) }), names], ['amount unread', work({ amount: empty() }), names], ['no rate column', work({ rate: null }), names]];
+    for (const [tag, x, n] of no) {
+      const before = JSON.stringify(x), said: BrCheck[] = [];
+      expect([tag, fillItemQtyRate(x, n, said), said.length, JSON.stringify(x) === before]).toEqual([tag, false, 0, true]);
+    }
+  });
+  it('echoed: item true kept, the key only when true; no spot on an item pick', () => {
+    expect(picksOf([PF_ITEM, { name: 'Freight', chargeId: 'c-frt', item: false }, { name: 'LABOUR', chargeId: null }])).toEqual([
+      { name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: null, item: true }, { name: 'Freight', chargeId: 'c-frt' }, { name: 'LABOUR', chargeId: null }]);
+    expect(Object.keys(picksOf([{ name: 'Freight', chargeId: 'c-frt', item: false }])[0])).toEqual(['name', 'chargeId']);
   });
 });

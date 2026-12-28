@@ -6,7 +6,7 @@ import { PUR, purNotFound, purRefuse } from '../common/purchase.errors';
 import { supplierCompanyProblem, supplierRow, type Tx } from '../common/purchase-doc.helpers';
 import { assertNotUnknownSupplier, GRN_UNKNOWN_SUPPLIER_KEY } from '../common/purchase-unknown-supplier';
 import { supplierByName } from './bill-read.supplier';
-import { chargeByName, chargePicksFor, markPickedCharges, taughtPick } from './bill-read.charges';
+import { chargeByName, chargePicksFor, markPickedCharges, picksOf, taughtPick } from './bill-read.charges';
 import { loadPurchaseSettings } from '../common/purchase-settings';
 import { PurchaseInvoiceService } from '../invoice/purchase-invoice.service';
 import type { GrnLinesQueryDto } from '../invoice/dto/save-purchase-invoice.dto';
@@ -30,8 +30,8 @@ import { BR_HEADER_KEYS, BR_LINE_KEYS, type BrCell, type BrChargePick, type BrCh
  *   items      per line, first hit wins: barcode, supplier item code, learned name, similar name among the items this
  *              supplier has sold us (always for a look), else none: the printed name stays and the user picks. No item is created.
  *   tax, unit  the tax rate with the printed GST %, a unit of the item with the printed name
- *   charges    lines printed as charges, and lines a taught pick names (marked); per charge the taught one (TAUGHT), else the
- *              one its words name (NAME), else none (NONE)
+ *   charges    lines printed as charges (but for one an item pick names: an item line), and lines a taught pick names (marked); charges drawn on the Teach, printed outside the
+ *              table (drawn); per charge the taught one (TAUGHT), else the one its words name (NAME), else none (NONE)
  * Every read is bound to dto.companyId: items and suppliers of another company are never matched, listed or named.
  */
 
@@ -74,10 +74,13 @@ export interface BillReadAnswer {
    * name when it is a purchase charge the bill can take (how TAUGHT), else the one purchase charge of the master its words name
    * (chargeByName, how NAME), else null (how NONE): the user picks it. marked = a line read as an item that a taught pick made a charge.
    * pickName = the name, as stored, of the pick that names the row (taughtPick: the first pick of exactly its name, its charge
-   * usable or not; else the pick that won by the start of the name), else null: the Teach clears or removes a pick by it. */
-  charges: { lineNo: number; page: number; name: BrCell; amount: BrCell; chargeId: string | null; chargeName: string | null; how: BillReadChargeHow; marked: boolean; pickName: string | null }[];
+   * usable or not; else the pick that won by the start of the name), else null: the Teach clears or removes a pick by it.
+   * drawn = a charge of a pick with a spot (a box drawn on the Teach, owner 28-12), printed outside the table: found by the pick's
+   * words, else in its box (bill-read.drawn.ts); its lineNo follows the table's lines, pickName is that pick's, marked false. */
+  charges: { lineNo: number; page: number; name: BrCell; amount: BrCell; chargeId: string | null; chargeName: string | null; how: BillReadChargeHow; marked: boolean; pickName: string | null; drawn: boolean }[];
   /** The charges taught that are in force for this reading (layout.charges given, else the supplier's newest saved layout of either
-   * kind; [] = none or no supplier), whatever layout read the bill: the Teach starts from them, also when it starts from a saved layout. */
+   * kind; [] = none or no supplier), whatever layout read the bill: the Teach starts from them, also when it starts from a saved layout.
+   * A pick's spot (a box drawn on the Teach) comes back with it. */
   chargePicks: BrChargePick[];
   checks: BrCheck[];
   layoutUsed: { id: string; kind: 'PDF' | 'SCAN'; version: number } | 'GENERAL' | 'GIVEN';
@@ -125,9 +128,13 @@ export class PurchaseBillReadService {
     const kind: 'PDF' | 'SCAN' = dto.pages.every((p) => p.source === 'PDF_TEXT') ? 'PDF' : 'SCAN';
     const today = todayIst();
     const rows: BrPageRows[] = [];                                                   // worked out once, also for a second reading by the supplier's layout
-    const read = (layout: BrLayout | null) => parseBillAsync(dto.pages, { layout, buyerGstin: ourGstin, today, rows });
+    const read = (layout: BrLayout | null, picks: BrChargePick[]) => parseBillAsync(dto.pages, { layout, picks, buyerGstin: ourGstin, today, rows });
+    // the picks of the layout tried (Teach) are known before the reading; the supplier's own only once the supplier is
+    const tried: BrChargePick[] | null = dto.layout ? picksOf(dto.layout.charges) : null;
     let saved = !dto.layout && given ? await this.learned.activeLayout(companyId, given.sup_id, kind) : null;
-    let parsed = await read(dto.layout ?? saved?.layout ?? null);
+    // what `parsed` was read by: a charge drawn on the Teach is found by the reading itself (it counts in the arithmetic)
+    let readBy: { layout: BrLayout | null; picks: BrChargePick[] } = { layout: dto.layout ?? saved?.layout ?? null, picks: tried ?? [] };
+    let parsed = await read(readBy.layout, readBy.picks);
     const checks: BrCheck[] = [];
 
     // ── supplier ──
@@ -142,7 +149,7 @@ export class PurchaseBillReadService {
         supplier.id = found[0].id; supplier.name = found[0].name; supplier.how = 'GSTIN';
         // the supplier is known only now: read again by its saved layout, when it has one that fits
         saved = dto.layout ? null : await this.learned.activeLayout(companyId, found[0].id, kind);
-        if (saved) { const again = await read(saved.layout); if (again.layoutUsed === 'GIVEN') parsed = again; else saved = null; }
+        if (saved) { const again = await read(saved.layout, readBy.picks); if (again.layoutUsed === 'GIVEN') { parsed = again; readBy = { ...readBy, layout: saved.layout }; } else saved = null; }
       } else if (found.length > 1) {
         checks.push({ code: BR_SVC.SUPPLIER_AMBIGUOUS, level: 'LOOK', lineNo: null, cells: ['gstin'], message: `GSTIN ${sureGstin} is on ${found.length} suppliers (${found.slice(0, 3).map((f) => f.name).join(', ')}${found.length > 3 ? ' …' : ''}). Pick the supplier.` });
       } else gstinNobodys = true;
@@ -156,7 +163,7 @@ export class PurchaseBillReadService {
           ? `${m.supplier.name} is taken by the name on the bill (${nameRead}): no supplier has its GSTIN ${sureGstin}. Check the supplier, and add this GSTIN to its master.`
           : `${m.supplier.name} is taken by the name on the bill (${nameRead}): its GSTIN could not be read. Check the supplier.` });
         saved = dto.layout ? null : await this.learned.activeLayout(companyId, m.supplier.id, kind);
-        if (saved) { const again = await read(saved.layout); if (again.layoutUsed === 'GIVEN') parsed = again; else saved = null; }
+        if (saved) { const again = await read(saved.layout, readBy.picks); if (again.layoutUsed === 'GIVEN') { parsed = again; readBy = { ...readBy, layout: saved.layout }; } else saved = null; }
         gstinNobodys = false;
       } else if (m.kind === 'MANY') {
         checks.push({ code: BR_SVC.SUPPLIER_AMBIGUOUS, level: 'LOOK', lineNo: null, cells: ['gstin'],
@@ -197,22 +204,32 @@ export class PurchaseBillReadService {
     }
 
     // ── the charges taught for the supplier (Teach bill layout, owner 26-12): the layout tried, else its newest saved one of either kind ──
-    const picks: BrChargePick[] = dto.layout ? (dto.layout.charges ?? []).map((c) => ({ name: c.name, chargeId: c.chargeId }))
-      : supplier.id ? await this.learned.layoutCharges(companyId, supplier.id) : [];
+    const picks: BrChargePick[] = tried ?? (supplier.id ? await this.learned.layoutCharges(companyId, supplier.id) : []);
+    // a box drawn on the Teach (owner 28-12) is looked for by the reading, and an item pick's line gets its qty 1 / rate there:
+    // read again by the same layout with the supplier's picks
+    if (picks !== readBy.picks && picks.some((p) => p.spot || p.item)) { readBy = { ...readBy, picks }; parsed = await read(readBy.layout, picks); }
     const { lines: readLines, marked } = markPickedCharges(parsed.lines, picks);
 
     // ── charges printed as lines (and those a pick marks): the bill's Charges, taught or by the purchase charges of the master; the rest are its items ──
     const chargeLines = readLines.filter((l) => l.charge);
     const chargeNos = new Set(chargeLines.map((l) => l.lineNo));
     const printedName = (l: BrLine) => String(l.cells.name?.value ?? '');
-    const pickedIds = [...new Set(chargeLines.flatMap((l) => chargePicksFor(printedName(l), picks).found).map((f) => f.pick.chargeId?.toLowerCase()).filter((id): id is string => !!id))];
+    const pickedIds = [...new Set([...chargeLines.flatMap((l) => chargePicksFor(printedName(l), picks).found).map((f) => f.pick), ...parsed.drawn.map((d) => d.pick)]
+      .map((p) => p.chargeId?.toLowerCase()).filter((id): id is string => !!id))];
     const usable = pickedIds.length ? await this.usableCharges(pickedIds) : [];
     const taught = chargeLines.map((l) => taughtPick(printedName(l), picks, usable));
-    const master = taught.some((t) => !t.charge) ? await this.purchaseCharges() : [];
+    // a drawn charge is its own pick's: TAUGHT when the pick names a usable purchase charge
+    const drawnTaught = parsed.drawn.map((d) => { const id = d.pick.chargeId?.toLowerCase(); return id ? usable.find((c) => c.id.toLowerCase() === id) ?? null : null; });
+    const master = taught.some((t) => !t.charge) || drawnTaught.some((t) => !t) ? await this.purchaseCharges() : [];
     const charges: BillReadAnswer['charges'] = chargeLines.map((l, i) => {
       const fit = taught[i].charge ?? chargeByName(printedName(l), master);
       return { lineNo: l.lineNo, page: l.page, name: l.cells.name ?? blank(l.page, 'name'), amount: l.cells.amount ?? blank(l.page, 'amount'),
-        chargeId: fit?.id ?? null, chargeName: fit?.name ?? null, how: taught[i].charge ? 'TAUGHT' : fit ? 'NAME' : 'NONE', marked: marked.has(l.lineNo), pickName: taught[i].pickName };
+        chargeId: fit?.id ?? null, chargeName: fit?.name ?? null, how: taught[i].charge ? 'TAUGHT' : fit ? 'NAME' : 'NONE', marked: marked.has(l.lineNo), pickName: taught[i].pickName, drawn: false };
+    });
+    parsed.drawn.forEach((d, i) => {
+      const fit = drawnTaught[i] ?? chargeByName(String(d.name.value ?? d.pick.name), master);
+      charges.push({ lineNo: d.lineNo, page: d.page, name: d.name, amount: d.amount, chargeId: fit?.id ?? null, chargeName: fit?.name ?? null,
+        how: drawnTaught[i] ? 'TAUGHT' : fit ? 'NAME' : 'NONE', marked: false, pickName: d.pick.name, drawn: true });
     });
     const items: BrParsed = { ...parsed, lines: readLines.filter((l) => !l.charge) };
 

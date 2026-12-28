@@ -87,12 +87,34 @@ export function layoutProblem(layout: unknown): string | null {
     if (!Array.isArray(layout.charges) || layout.charges.length > BR_LIMITS.layoutCharges) return `layout.charges must be a list of at most ${BR_LIMITS.layoutCharges} charges`;
     for (let i = 0; i < layout.charges.length; i++) {
       const c: unknown = layout.charges[i];
-      if (!isObj(c) || onlyKeys(c, ['name', 'chargeId']) || !('name' in c) || !('chargeId' in c)) return `layout.charges.${i} must be { name, chargeId }`;
+      if (!isObj(c) || onlyKeys(c, ['name', 'chargeId', 'spot', 'item']) || !('name' in c) || !('chargeId' in c)) return `layout.charges.${i} must be { name, chargeId }, { name, chargeId, spot } or { name, chargeId: null, item: true }`;
       if (typeof c.name !== 'string' || c.name.length < 1 || c.name.length > BR_LIMITS.chargeNameLength) return `layout.charges.${i}.name must be text of 1 to ${BR_LIMITS.chargeNameLength} characters`;
       if (hasControlChars(c.name)) return `layout.charges.${i}.name must be plain text (no control characters)`;
       if (c.chargeId !== null && (typeof c.chargeId !== 'string' || !isUUID(c.chargeId))) return `layout.charges.${i}.chargeId must be a charge id (uuid) or null`;
+      const bad = spotProblem(c.spot, `layout.charges.${i}.spot`);
+      if (bad) return bad;
+      // a row taught as an item (owner 28-12-2026): it takes no charge and no box
+      if (c.item !== undefined && typeof c.item !== 'boolean') return `layout.charges.${i}.item must be true or false`;
+      if (c.item === true && c.chargeId !== null) return `layout.charges.${i} is an item (item true): its chargeId must be null`;
+      if (c.item === true && c.spot !== undefined && c.spot !== null) return `layout.charges.${i} is an item (item true): it takes no box (leave spot out)`;
     }
   }
+  return null;
+}
+
+/** A box may end this far past the page's edge: fractions worked out from pixels and rounded (4 places) can sum to 1.0001. */
+const SPOT_SLACK = 0.001;
+
+/**
+ * The box drawn round a charge on the Teach (owner 28-12-2026): absent or null = none; else exactly { x, y, w, h }, fractions
+ * of the page, w and h above 0, the box on the page. What is wrong, in words; null = fine.
+ */
+function spotProblem(s: unknown, at: string): string | null {
+  if (s === undefined || s === null) return null;
+  if (!isObj(s) || onlyKeys(s, ['x', 'y', 'w', 'h']) || !['x', 'y', 'w', 'h'].every((n) => n in s)) return `${at} must be { x, y, w, h }`;
+  if (!['x', 'y', 'w', 'h'].every((n) => isNum(s[n], 0, 1))) return `${at}: x, y, w, h must be fractions of the page (0 to 1)`;
+  if (!((s.w as number) > 0 && (s.h as number) > 0)) return `${at}: w and h must be above 0 (a box, not a point)`;
+  if ((s.x as number) + (s.w as number) > 1 + SPOT_SLACK || (s.y as number) + (s.h as number) > 1 + SPOT_SLACK) return `${at} must lie on the page: x + w and y + h at most 1`;
   return null;
 }
 
@@ -120,7 +142,7 @@ export class ParseBillDto {
   @ApiPropertyOptional({ description: 'The supplier picked by hand. Omit = found by the GSTIN printed on the bill (or in its e-invoice QR).' })
   @IsOptional() @IsUUID() supplierId?: string;
 
-  @ApiPropertyOptional({ description: `Teach screen: a layout to try that is not saved yet. { kind PDF | SCAN, table { x0, y0, x1, y1 }, headWords [], columns [ { meaning, x0, x1 } ], spots { billNo, billDate, total: { label, x, y, w, h } }, charges? [ { name, chargeId } ] }: every x / y a fraction of the page. charges = the charges taught for printed rows (at most ${BR_LIMITS.layoutCharges}; name = the name as printed, 1 to ${BR_LIMITS.chargeNameLength} characters; chargeId = a purchase charge, null = the row is a charge picked in the bill); given, they are the picks of this reading, else the supplier's newest saved layout of either kind gives them.`,
+  @ApiPropertyOptional({ description: `Teach screen: a layout to try that is not saved yet. { kind PDF | SCAN, table { x0, y0, x1, y1 }, headWords [], columns [ { meaning, x0, x1 } ], spots { billNo, billDate, total: { label, x, y, w, h } }, charges? [ { name, chargeId, spot? { x, y, w, h } | null, item? true } ] }: every x / y a fraction of the page. charges = the charges taught for printed rows (at most ${BR_LIMITS.layoutCharges}; name = the name as printed, 1 to ${BR_LIMITS.chargeNameLength} characters; chargeId = a purchase charge, null = the row is a charge picked in the bill; spot = the box drawn round a charge printed outside the table (w, h above 0, on the page): the bill's charges[] gets it, drawn true, found by its name's words outside the table lines, else in the box on the table's last page; item true (chargeId null, no spot) = the row is an item, not a charge: a table line of exactly that name stays an item line); given, they are the picks of this reading, else the supplier's newest saved layout of either kind gives them.`,
     type: 'object', additionalProperties: true })
   @IsOptional() @Type(() => Object) @Validate(BillReadLayoutRule) layout?: BrLayout;
 

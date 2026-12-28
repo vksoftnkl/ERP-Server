@@ -48,7 +48,9 @@ describe('save', () => {
   });
   it('the charges taught ride in the layout JSON, as sent (owner 26-12: no column of their own)', async () => {
     const t = build();
-    const charges = [{ name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: '385cc2f6-7517-47d1-8008-03e06315882b' }, { name: 'LABOUR', chargeId: null }];
+    const charges = [{ name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: '385cc2f6-7517-47d1-8008-03e06315882b' }, { name: 'LABOUR', chargeId: null },
+      { name: 'Freight Charges', chargeId: null, spot: { x: 0.5, y: 0.6, w: 0.4, h: 0.02 } },                     // a box drawn round a charge (28-12)
+      { name: 'PACKING & FORWARDING', chargeId: null, item: true }];                                               // a row taught as an item (28-12)
     await t.service.save(dto({ layout: { ...layout, charges } }));
     expect(JSON.parse(t.writes[0].values[4] as string).charges).toEqual(charges);
   });

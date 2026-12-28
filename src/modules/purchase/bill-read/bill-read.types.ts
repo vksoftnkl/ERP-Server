@@ -33,7 +33,25 @@ export interface BrLayoutSpot { label: string; x: number; y: number; w: number; 
  * name cell), `chargeId` = the purchase charge picked for it, null = "this row is a charge, pick it in the bill".
  * Matched by normaliseBillItemName (bill-read.match.ts), never by a near name.
  */
-export interface BrChargePick { name: string; chargeId: string | null }
+export interface BrChargePick {
+  name: string; chargeId: string | null;
+  /**
+   * The box drawn round the charge on the Teach (owner 28-12-2026: a charge printed outside the table, e.g. below the
+   * totals), fractions of the page. Next bills find the charge by its name's words, the box only when the words are not
+   * there (bill-read.drawn.ts). Absent = a pick of a row the table reads (26-12).
+   */
+  spot?: BrBox | null;
+  /**
+   * true = the row is an ITEM, not a charge (Teach "Item", owner 28-12-2026): a table line the reading takes for a charge by
+   * its words, whose name this pick names exactly, stays an item line. chargeId null, no spot. Absent / false = a charge pick.
+   */
+  item?: boolean;
+}
+/**
+ * A charge found for a pick with a spot (a box drawn on the Teach), outside the table lines: by its name's words (`by` NAME),
+ * else in its box (BOX). lineNo follows the table's lines. Its amount counts in the bill's arithmetic like a charge line's.
+ */
+export interface BrDrawnCharge { lineNo: number; page: number; pick: BrChargePick; name: BrCell; amount: BrCell; by: 'NAME' | 'BOX' }
 /** A supplier's layout: every x / y is a fraction of the page (0..1). */
 export interface BrLayout {
   kind: 'PDF' | 'SCAN';
@@ -71,6 +89,8 @@ export interface BrParsed {
   /** IGST / CGST+SGST as the totals block names them. */
   taxKinds: { igst: boolean; cgstSgst: boolean };
   lines: BrLine[];
+  /** Charges drawn on the Teach that this bill prints outside its table (opts.picks with a spot): not lines, not items. */
+  drawn: BrDrawnCharge[];
   checks: BrCheck[];
   einvoice: BrEInvoiceQr | null;
   /** The supplier's name as printed (upper case), and the header rows above the buyer's block that may hold it: to find the supplier by name. */
@@ -88,4 +108,9 @@ export interface BrParseOptions {
   buyerGstin?: string | null;
   /** yyyy-mm-dd: a bill dated after it, or more than 400 days before, is doubtful. Omit = no such check. */
   today?: string | null;
+  /**
+   * The charges taught that are in force for this reading (the service's picks). Those with a spot are looked for outside the
+   * table (BrParsed.drawn) unless a charge line of the table is theirs already; the rest only tell which lines they make charges.
+   */
+  picks?: BrChargePick[] | null;
 }

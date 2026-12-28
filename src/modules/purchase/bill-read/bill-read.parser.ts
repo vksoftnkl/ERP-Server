@@ -1,9 +1,10 @@
-import type { BrCell, BrCheck, BrHeader, BrLayout, BrLayoutSpot, BrLine, BrLineCells, BrLineKey, BrPage, BrParsed, BrParseOptions, BrState } from './bill-read.types';
+import type { BrCell, BrCheck, BrDrawnCharge, BrHeader, BrLayout, BrLayoutSpot, BrLine, BrLineCells, BrLineKey, BrPage, BrParsed, BrParseOptions, BrState } from './bill-read.types';
 import { BR_LINE_KEYS } from './bill-read.types';
 import { pageRows, unionBox, type BrPageRows, type BrRow, type BrTok } from './bill-read.rows';
 import { brKey, parseBillDate, parseExpiry, parsePercent, readNumber, type BrNumberRead } from './bill-read.text';
 import { readPageTable, readPageTableByLayout, splitQtyUnit, UNIT_WORDS, type BrCol, type BrPageTable, type BrRawLine } from './bill-read.table';
-import { isChargeLine } from './bill-read.charges';
+import { drawnPicksFree, fillItemQtyRate, isChargeLine, isItemPicked, itemPickNames } from './bill-read.charges';
+import { findDrawnCharges } from './bill-read.drawn';
 import { amountInWords, BR_CONF_OK, cellOf, decodeEInvoiceQr, emptyCell, findAckNo, findBillNoAndDate, findGstins, findIrn, findSupplierName, readSpot, readTotals, srcOf, type BrSrc, type BrTotalRead } from './bill-read.header';
 import { applyQr, BR, checkGstin, checkLineArithmetic, checkSerials, checkTotals, closeTotals, type BrTotalsWork, type BrWorkLine } from './bill-read.checks';
 import { runSteps, runStepsAsync } from './bill-read.yield';
@@ -228,10 +229,26 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
     }
   }
 
+  // ── charges drawn on the Teach (owner 28-12): printed outside the table; they count in the arithmetic below like charge lines ──
+  const free = drawnPicksFree(lines, opts.picks ?? []);
+  let drawn: BrDrawnCharge[] = [];
+  if (free.length) {
+    const tableRows = new Set<BrRow>(tables.flatMap((t) => [...(t.headRow ? [t.headRow] : []), ...t.lines.flatMap((l) => l.rows)]));
+    drawn = findDrawnCharges(free, { prs, tableRows, below: totalRows, lastPage: page, taken: totals.taken, firstLineNo: lines.length + 1,
+      total: typeof header.total.value === 'number' ? header.total.value : null });
+  }
+  const drawnWork: BrWorkLine[] = drawn.map((d) => ({
+    line: { lineNo: d.lineNo, page: d.page, slPrinted: null, cells: Object.fromEntries(BR_LINE_KEYS.map((k) => [k, k === 'name' ? d.name : k === 'amount' ? d.amount : null])) as BrLineCells },
+    nums: {}, ocr: srcOf(prs[d.page - 1]).ocr }));
+
   // ── checks ──
   if (found > BR_MOST_LINES) checks.push({ code: BR.LINE_MISSING, level: 'ERROR', lineNo: null, cells: [], message: `This bill has ${found} lines; only the first ${BR_MOST_LINES} were read.` });
-  for (let i = 0; i < work.length; i += 50) { checkLineArithmetic(work.slice(i, i + 50), checks); yield; }
-  checkTotals(header, tw, work, checks);
+  // a row taught as an item that prints no qty and no rate (coordinator 28-12): qty 1 and rate = amount put in, for a look
+  const itemNames = itemPickNames(opts.picks ?? []);
+  const filled = new Set<BrWorkLine>(itemNames.size ? work.filter((w) => fillItemQtyRate(w, itemNames, checks)) : []);
+  const toCheck = filled.size ? work.filter((w) => !filled.has(w)) : work;
+  for (let i = 0; i < toCheck.length; i += 50) { checkLineArithmetic(toCheck.slice(i, i + 50), checks); yield; }
+  checkTotals(header, tw, work, checks, drawnWork);
   checkSerials(lines, checks);
   const taxKinds = { igst: totals.igst, cgstSgst: totals.cgstSgst };
   checkGstin(gstins, opts.buyerGstin ?? null, taxKinds, checks);
@@ -254,12 +271,13 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
     if (days < 0 || days > 400) { header.billDate.state = worse(header.billDate.state, 'LOOK'); checks.push({ code: BR.DATE_DOUBT, level: 'LOOK', lineNo: null, cells: ['billDate'], message: days < 0 ? `The bill date ${header.billDate.value} is after today.` : `The bill date ${header.billDate.value} is more than 400 days old.` }); }
   }
 
-  // charges printed as lines (owner 26-12): marked for the bill's Charges; they still count in the arithmetic above
-  for (const l of lines) if (isChargeLine(l)) l.charge = true;
+  // charges printed as lines (owner 26-12): marked for the bill's Charges; they still count in the arithmetic above.
+  // A line an item pick names exactly (Teach "Item", owner 28-12) stays an item line.
+  for (const l of lines) if (isChargeLine(l) && !isItemPicked(l, itemNames)) l.charge = true;
 
   const general = layoutUsed === 'GENERAL' ? tables[0] : undefined;
   const supplierName = findSupplierName(headRows, ocr1.ocr);
-  return { header, gstins, taxKinds, lines, checks, einvoice, supplierName, layoutUsed, detectedLayout: general ? layoutOf(general, prs[general.page - 1], header, pages) : null };
+  return { header, gstins, taxKinds, lines, drawn, checks, einvoice, supplierName, layoutUsed, detectedLayout: general ? layoutOf(general, prs[general.page - 1], header, pages) : null };
 }
 
 const RANK: Record<BrState, number> = { OK: 0, LOOK: 1, ERROR: 2 };

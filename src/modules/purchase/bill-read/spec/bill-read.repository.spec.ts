@@ -52,6 +52,16 @@ describe('layoutCharges: the charges taught, from the newest layout of either ki
     expect(await build([{ layout }, { layout: { ...layout, kind: 'SCAN', charges: picks } }]).repo.layoutCharges(CO, SUP)).toEqual([]);
     expect(await build([{ layout: { ...layout, charges: [] } }, { layout: { ...layout, kind: 'SCAN', charges: picks } }]).repo.layoutCharges(CO, SUP)).toEqual([]);
   });
+  it('a pick\'s spot (a box drawn on the Teach, 28-12) comes with it; a bad spot makes the layout no Layout', async () => {
+    const drawn = [{ name: 'Freight Charges', chargeId: null, spot: { x: 0.5, y: 0.6, w: 0.4, h: 0.02 } }, { name: 'LABOUR', chargeId: null, spot: null }];
+    expect(await build([{ layout: { ...layout, charges: drawn } }]).repo.layoutCharges(CO, SUP)).toEqual([drawn[0], { name: 'LABOUR', chargeId: null }]);
+    expect(await build([{ layout: { ...layout, charges: [{ name: 'X', chargeId: null, spot: { x: 0.9, y: 0, w: 0.5, h: 0.1 } }] } }, { layout: { ...layout, charges: picks } }]).repo.layoutCharges(CO, SUP)).toEqual(picks);
+  });
+  it('an item pick (a row taught as an item, 28-12) comes with item true, the key only when true; one with a charge id makes the layout no Layout', async () => {
+    const mixed = [{ name: 'PACKING & FORWARDING', chargeId: null, item: true }, { name: 'LABOUR', chargeId: null, item: false }];
+    expect(await build([{ layout: { ...layout, charges: mixed } }]).repo.layoutCharges(CO, SUP)).toEqual([mixed[0], { name: 'LABOUR', chargeId: null }]);
+    expect(await build([{ layout: { ...layout, charges: [{ name: 'X', chargeId: '385cc2f6-7517-47d1-8008-03e06315882b', item: true }] } }, { layout: { ...layout, charges: picks } }]).repo.layoutCharges(CO, SUP)).toEqual(picks);
+  });
   it('a stored layout that is not a Layout is passed over; none at all: []', async () => {
     expect(await build([{ layout: { kind: 'PDF', charges: [{ name: 'X', chargeId: null }] } }, { layout: { ...layout, charges: picks } }]).repo.layoutCharges(CO, SUP)).toEqual(picks);
     expect(await build([{ layout: { ...layout, charges: [{ name: 'X', chargeId: 'not-a-uuid' }] } }]).repo.layoutCharges(CO, SUP)).toEqual([]);

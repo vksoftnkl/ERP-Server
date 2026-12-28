@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from 'src/database/prisma/prisma.service';
+import { picksOf } from './bill-read.charges';
 import { layoutProblem } from './bill-read.dto';
 import type { BrChargePick, BrLayout } from './bill-read.types';
 
@@ -45,7 +46,8 @@ export class BillReadLearnRepository {
   /**
    * The charges taught for the supplier (owner 26-12-2026: PDF and photo alike): those of its NEWEST active layout of
    * EITHER kind in this company, newest by the last save (pbl_modified_on, else pbl_created_on), so the last save wins and
-   * a pick taken out is out for both kinds. A stored layout that is not a Layout is passed over. None = [].
+   * a pick taken out is out for both kinds. A stored layout that is not a Layout is passed over. None = []. A pick's spot (a box
+   * drawn on the Teach, 28-12) comes with it.
    * No LIMIT: a supplier has at most one row per kind (pbl_id = billLayoutId(company, supplier, kind)).
    */
   async layoutCharges(companyId: string, supplierId: string): Promise<BrChargePick[]> {
@@ -56,7 +58,7 @@ export class BillReadLearnRepository {
          AND pbl_is_active AND NOT pbl_is_deleted
        ORDER BY COALESCE(pbl_modified_on, pbl_created_on) DESC, pbl_id`;
     const newest = rows.find((r) => !layoutProblem(r.layout));
-    return ((newest?.layout as BrLayout | undefined)?.charges ?? []).map((c) => ({ name: c.name, chargeId: c.chargeId }));
+    return picksOf((newest?.layout as BrLayout | undefined)?.charges);
   }
 
   /**
