@@ -38,6 +38,7 @@ export interface QuickCouponCustomer {
   name: string;
   mobile: string | null;
   waOffers: boolean;
+  /** He, or the number a coupon would go to, typed STOP. */
   waStopped: boolean;
   /** The shop's default (cash) customer: make refuses him (QCPN_WALKIN). */
   isWalkIn: boolean;
@@ -80,6 +81,13 @@ export interface QuickCouponPayload {
   usedAt: string;
   status: string;
   message: CouponMessage;
-  /** Always null until sending exists (step 7). */
+  /** Its last WhatsApp message in the log; null = none yet. */
+  wmlId: string | null;
+  /** SENDING, SENT, DELIVERED, READ or FAILED. */
   waStatus: string | null;
+  /** Why that one failed, in plain words. */
+  waReason: string | null;
+  /** May `send` be pressed now; else why not, in plain words. */
+  canSend: boolean;
+  cannotSendReason: string | null;
 }

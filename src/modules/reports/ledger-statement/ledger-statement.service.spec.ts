@@ -50,6 +50,7 @@ const ROUTES: Array<[string, (text: string) => boolean]> = [
   ['typeRoots', (t) => t.includes('WITH RECURSIVE chain AS')],
   // Party Outstanding's billsWith reads c.cus_credit_amt_limit and the adjustments: first.
   ['pendingBills', (t) => t.includes('AS od_n')],
+  ['numberStopped', (t) => t.includes('public.wa_stopped_number')],
   ['facts', (t) => t.includes('c.cus_credit_amt_limit')],
   ['voucherHeader', (t) => t.includes('avh_voucher_refno AS refno, avh_voucher_date AS vdate')],
   ['legs', (t) => t.includes('v.av_row_no AS row_no')],
@@ -203,6 +204,7 @@ describe('LedgerStatementService', () => {
         default_lang: null,
       },
     ]);
+    h.numberStopped.mockReturnValue([{ stopped: false }]);
     context = { getUserId: jest.fn().mockReturnValue(USER_ID) };
     service = new LedgerStatementService(db.prisma as unknown as PrismaService, context as never);
   });
@@ -1315,6 +1317,16 @@ describe('LedgerStatementService', () => {
       const { ledger } = await service.header(range);
 
       expect(ledger).toMatchObject({ waOff: true, whatsappNo: '0431-2412345' });
+    });
+
+    it('says WhatsApp is off when only the number typed STOP', async () => {
+      facts({ led_whatsapp_no: '98650 11111' });
+      db.handlers.numberStopped.mockReturnValue([{ stopped: true }]);
+
+      const { ledger } = await service.header(range);
+
+      expect(ledger.waOff).toBe(true);
+      expect(valuesOf(db.handlers.numberStopped)).toContain('919865011111');
     });
 
     it.each([

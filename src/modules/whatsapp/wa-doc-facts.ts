@@ -1,13 +1,13 @@
 import { Prisma } from '@prisma/client';
 import { waRefuse } from './wa-errors';
-import { WA_CODES, WA_KIND_OF_DOC, WA_VT, type WaDocType, type WaKind } from './wa.constants';
+import { WA_CODES, WA_KIND_OF_DOC, WA_VT, type WaDocType, type WaDocKind } from './wa.constants';
 
 type Raw = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
 /** What a send needs to know of one posted document (§5.2 step 2). */
 export interface DocFacts {
   docType: WaDocType;
-  kind: WaKind;
+  kind: WaDocKind;
   docId: string;
   accYear: string;
   companyId: string;

@@ -10,6 +10,23 @@ const refusal = (status: number, code: string, extra: Record<string, unknown> = 
     errors: [{ field: 'request', code, message: code, ...extra }],
   });
 
+describe('what became of a message', () => {
+  const ask = (status: number, body: unknown) => {
+    const client = new WaRelayClient();
+    client.fetchFn = jest.fn().mockResolvedValue({ ok: status === 200, status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
+    return client.byRef('http://relay', 'k', 'ref').catch(() => 'nobody knows');
+  };
+  it('only an answer of the route itself counts', async () => {
+    const never = { found: false, state: null, wamid: null, metaErrorCode: null, metaErrorTitle: null };
+    expect(await ask(200, { success: true, data: never })).toEqual(never);
+    expect(await ask(200, { success: true, data: {} })).toBe('nobody knows');
+    expect(await ask(200, { success: true, data: null })).toBe('nobody knows');
+    expect(await ask(404, { success: false, code: 'RELAY_NOT_FOUND' })).toBe('nobody knows');
+    expect(await ask(404, '<html>404</html>')).toBe('nobody knows');
+    expect(await ask(502, '<html>502</html>')).toBe('nobody knows');
+  });
+});
+
 describe('relay → ERP codes (wa-relay-keys §5, P1 notes)', () => {
   it.each([
     [401, 'RELAY_KEY_INVALID', 'WA_KEY_REVOKED'],
@@ -113,4 +130,42 @@ describe('WaRelayClient — offline fails at once (Q12)', () => {
       jest.useRealTimers();
     }
   });
+});
+
+describe('may the message have gone?', () => {
+  const ask = async (fetchFn: jest.Mock): Promise<WaRelayError> => {
+    const client = new WaRelayClient();
+    client.fetchFn = fetchFn as unknown as typeof fetch;
+    const meta = { clientRef: 'c', to: '919800012345', templateName: 't', lang: 'en', params: {}, couponCode: 'QC1' };
+    return client.send('http://relay', 'k', meta, null).then(
+      () => {
+        throw new Error('expected a failure');
+      },
+      (e: WaRelayError) => e,
+    );
+  };
+  const broken = (code: string) => jest.fn().mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code } }));
+  const answer = (status: number, body: string) =>
+    jest.fn().mockResolvedValue({ ok: status < 300, status, text: async () => body });
+  const refused = (status: number, code: string) =>
+    answer(status, JSON.stringify({ success: false, message: 'm', errors: [{ code, message: 'm', field: 'x' }] }));
+
+  it.each<[string, () => jest.Mock, boolean]>([
+    ['refused connection', () => broken('ECONNREFUSED'), false],
+    ['unknown host', () => broken('ENOTFOUND'), false],
+    ['connect timeout', () => broken('UND_ERR_CONNECT_TIMEOUT'), false],
+    ['bad certificate', () => broken('CERT_HAS_EXPIRED'), false],
+    ['connection cut', () => broken('ECONNRESET'), true],
+    ['socket closed', () => broken('UND_ERR_SOCKET'), true],
+    ['page of a proxy, 502', () => answer(502, '<html>'), true],
+    ['page of a proxy, 503', () => answer(503, '<html>'), false],
+    ['page of a proxy, 413', () => answer(413, '<html>'), false],
+    ['200 that is no JSON', () => answer(200, 'ok'), true],
+    ['the relay is not sure', () => refused(504, 'RELAY_SEND_UNCONFIRMED'), true],
+    ['the relay broke', () => refused(500, 'RELAY_INTERNAL'), true],
+    ['a code this server does not know', () => refused(500, 'RELAY_SOMETHING_NEW'), true],
+    ['key turned off', () => refused(401, 'RELAY_KEY_REVOKED'), false],
+    ['bad request', () => refused(400, 'RELAY_BAD_REQUEST'), false],
+    ['refused by Meta', () => refused(502, 'RELAY_META_ERROR'), false],
+  ])('%s', async (_, fetchFn, maybe) => expect((await ask(fetchFn())).maybeSent).toBe(maybe));
 });

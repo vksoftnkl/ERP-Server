@@ -14,6 +14,10 @@ import {
   AppSettingScope,
 } from '../../settings/appSettings/types/app-settings-api.types';
 import { businessTodayFor } from '../../txn-date/business-day';
+import { reasonText } from '../../whatsapp/wa-offer.rule';
+import { WaOfferService } from '../../whatsapp/wa-offer.service';
+import { waRefuse } from '../../whatsapp/wa-errors';
+import { WA_CODES } from '../../whatsapp/wa.constants';
 import { CouponErrorCode } from '../coupon/types/coupon-error-codes';
 import { addDays } from '../posting/sales-doc.utils';
 import { CouponPersonalService, type OccasionGroup } from '../quick-coupon/coupon-personal.service';
@@ -33,6 +37,7 @@ import {
   isBranchOf,
   lastBills,
   monthCounts,
+  occasionsOf,
   type OccasionClient,
 } from './occasion-coupon.sql';
 import {
@@ -44,7 +49,9 @@ import {
   type OccasionSettings,
   type OccasionTerms,
   OCCASIONS,
+  MOST_AT_ONCE,
   type PrepareResult,
+  type SendResult,
   type ToGiveTerms,
 } from './occasion-coupon.types';
 
@@ -79,8 +86,8 @@ const minBillError = (part: string): OccasionCouponErrorDetail => ({
 /**
  * Birthday and Wedding Coupons (menu 329). Works on the main server only, so nobody can get two (plan D11).
  *
- * Sending on WhatsApp is not built. When it is, `prepare` is the one place that decides what a new coupon is: today every
- * coupon is given at once, so its code can be told at the counter.
+ * `prepare` gives every coupon at once, so its code can be told at the counter whatever becomes of a message. `send` only
+ * sends the message of a coupon already given. Nothing is sent by itself: coupon.occasion_send_mode = AUTO is not built.
  */
 @Injectable()
 export class OccasionCouponService {
@@ -90,6 +97,7 @@ export class OccasionCouponService {
     private readonly appSettings: AppSettingValueService,
     private readonly ctx: RequestContextService,
     private readonly config: ConfigService,
+    private readonly offers: WaOfferService,
   ) {}
 
   // ─── "Set once" ─────────────────────────────────────────────────────────────
@@ -224,8 +232,35 @@ export class OccasionCouponService {
       });
   }
 
+  /** The messages of these coupons, one transaction each; they go out behind the answer. */
+  async send(requestId: string, couponIds: string[]): Promise<SendResult> {
+    this.assertMainServer();
+    const companyId = this.companyId();
+    const ids = [...new Set(couponIds.map((id) => id.toLowerCase()))];
+    if (ids.length === 0) waRefuse(WA_CODES.BATCH_EMPTY, 'couponIds is empty', 'couponIds');
+    if (ids.length > MOST_AT_ONCE) {
+      throwSalesBadRequest<OccasionCouponErrorDetail, OccasionCouponErrorResponse>('Too many', [
+        {
+          field: 'couponIds',
+          message: `${ids.length} coupons in one request, at most ${MOST_AT_ONCE}`,
+          code: OccasionCouponErrorCode.TOO_MANY,
+        },
+      ]);
+    }
+    const occasions = await occasionsOf(this.prisma, companyId, ids);
+    const { repeated, results } = await this.offers.sendMany({
+      companyId,
+      batchId: requestId.toLowerCase(),
+      // One that is no birthday or wedding coupon of this company is refused there: not found.
+      items: ids.map((couponId) => ({ couponId, messageKey: occasions.get(couponId) ?? null })),
+      trigger: 'BULK',
+    });
+    const started = results.filter((r) => r.started).length;
+    return { requestId, repeated, started, notSent: results.length - started, results };
+  }
+
   /** The tiles, the list and what `prepare` would give. Writes nothing. */
-  async due(branchId: string | null): Promise<OccasionDue> {
+  async due(branchId: string | null, mayCreate = false): Promise<OccasionDue> {
     this.assertMainServer();
     const companyId = this.companyId();
     if (branchId && !(await isBranchOf(this.prisma, companyId, branchId))) {
@@ -243,12 +278,19 @@ export class OccasionCouponService {
       walkInCustomers(this.prisma, companyId),
     ]);
     const q = { companyId, today, walkIns, branchId };
-    const [coupons, people, month] = await Promise.all([
+    const [coupons, people, month, site] = await Promise.all([
       dueCoupons(this.prisma, { ...q, windows: this.windows(settings) }),
       this.people(this.prisma, q, settings),
       monthCounts(this.prisma, q),
+      this.offers.site(companyId),
     ]);
-    const rows = dueRows(coupons, people, today);
+    const offers = await this.offers.views(
+      site,
+      coupons.map((c) => ({ couponId: c.couponId, messageKey: c.occasion })),
+    );
+    const rows = dueRows(coupons, people, today, offers, mayCreate);
+    const noSend = site.block?.code ?? (mayCreate ? null : 'OCC_RIGHT_CREATE');
+    const { ratePerOffer, rateGstPercent } = site.settings;
     const give = toGive(people, today);
     const terms = (occasion: Occasion): ToGiveTerms => {
       const { amount, minBill, daysAfter } = settings[PART[occasion]];
@@ -263,6 +305,14 @@ export class OccasionCouponService {
         sentThisMonth: month.sent,
         usedThisMonth: month.used,
         noDate: month.noDate,
+      },
+      send: {
+        canSend: noSend === null,
+        cannotSendReason: noSend && reasonText(noSend, site.block?.text),
+        costPerMessage: ratePerOffer
+          .times(rateGstPercent.div(100).plus(1))
+          .toDecimalPlaces(4)
+          .toNumber(),
       },
       toGive: {
         token: giveToken(companyId, today, settings, give),

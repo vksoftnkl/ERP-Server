@@ -19,6 +19,7 @@ import {
   templateParams,
   type DocFacts,
 } from './wa-doc-facts';
+import { isStopped } from './wa-consent';
 import { WaRelayError, waRefuse } from './wa-errors';
 import { pickLanguage, type TemplateMirror } from './wa-language';
 import { choosePhone, normalisePhone, phoneCandidates } from './wa-phone';
@@ -32,9 +33,11 @@ import {
   WA_SYNC_ANSWER_MS,
   WA_TEMPLATE_OF_KIND,
   WA_TEST_LANG,
+  waOfferMetaCode,
   type WaDocType,
   type WaKind,
   type WaPhoneSource,
+  type WaSrcDocType,
   type WaStatus,
   type WaTrigger,
 } from './wa.constants';
@@ -51,6 +54,14 @@ export interface WaSendOutcome {
   langNote: string | null;
   errorCode: string | null;
   errorText: string | null;
+}
+
+/** The document of a log row, as its wml_src_* columns name it. */
+export interface SourceRef {
+  docType: WaSrcDocType;
+  docId: string;
+  accYear: string;
+  refno: string;
 }
 
 /** A log row written (SENDING, SKIPPED or FAILED) and what step 7–9 need to finish it. */
@@ -73,6 +84,12 @@ export interface PreparedSend {
   /** Null for a template without a DOCUMENT header (hello_world). */
   pdf: { purposeCode: string; docId: string | null; docAccYear: string | null; params: Record<string, unknown>; filename: string } | null;
   doc: DocFacts | null;
+  /** What the log row is about when it is no posted document: a coupon. It has no status steps. */
+  src?: SourceRef | null;
+  /** The value of the Copy code button (a coupon). */
+  couponCode?: string;
+  /** Whose STOP date counts besides the number's own. None for a test and for the walk-in customer. */
+  stopPartyId?: string | null;
   actor: WaActor;
   /**
    * A document row written FAILED inside the caller's transaction (a retry):
@@ -86,10 +103,13 @@ type StepInput = Pick<PreparedSend, 'wmlId' | 'templateName' | 'lang' | 'phone' 
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** wml_error_text; the user reads the words of WA_OPTED_OUT. */
+const STOPPED = 'This customer or number typed STOP';
+
 /** The poller / sweeper as the actor of a step it files. */
 const SYSTEM_ACTOR: WaActor = { userId: null, userName: 'SYSTEM', deviceId: null, branchId: null };
 
-interface RowInput {
+export interface RowInput {
   accYear: string;
   companyId: string;
   branchId: string | null;
@@ -97,6 +117,8 @@ interface RowInput {
   trigger: WaTrigger;
   batchId?: string | null;
   doc?: DocFacts | null;
+  /** Default: the document. */
+  src?: SourceRef | null;
   partyId: string | null;
   partyName: string | null;
   asOn?: string | null;
@@ -245,9 +267,10 @@ export class WaSendService {
     // A popup number is validated above and goes first, so TYPED + bodyPhone = the popup's.
     const popupPhone = choice.source === 'TYPED' && !!p.bodyPhone;
     // 4 · consent
-    if (party?.allOffOn && !walkIn) {
+    const stopPartyId = walkIn ? null : (party?.partyId ?? null);
+    if (await isStopped(tx ?? this.store.prisma, p.companyId, choice.phone, stopPartyId)) {
       if (!onPost) {
-        waRefuse(WA_CODES.OPTED_OUT, `${party.name} asked for no WhatsApp messages (STOP)`, 'docId');
+        waRefuse(WA_CODES.OPTED_OUT, STOPPED, popupPhone ? 'phone' : 'docId');
       }
       return this.writeSkipOrFail({
         ...base,
@@ -256,7 +279,7 @@ export class WaSendService {
         popupPhone,
         status: 'SKIPPED',
         errorCode: WA_CODES.OPTED_OUT,
-        errorText: 'The customer said STOP',
+        errorText: STOPPED,
       }, tx);
     }
     // 5 · language
@@ -294,6 +317,7 @@ export class WaSendService {
       params,
       status: 'SENDING',
     }, tx);
+    prepared.stopPartyId = stopPartyId;
     prepared.pdf =
       pick.template.headerKind === 'DOCUMENT'
         ? {
@@ -317,6 +341,9 @@ export class WaSendService {
     const v = normalisePhone(p.phone);
     if (!v.ok) {
       waRefuse(WA_CODES.BAD_NUMBER, `${p.phone} is not a full mobile number`, 'phone');
+    }
+    if (await isStopped(tx ?? this.store.prisma, p.companyId, v.phone, null)) {
+      waRefuse(WA_CODES.OPTED_OUT, STOPPED, 'phone');
     }
     const settings = await this.settings.read(p.companyId);
     const templateName = WA_TEMPLATE_OF_KIND.TEST;
@@ -399,11 +426,13 @@ export class WaSendService {
     );
   }
 
-  private async writeRow(r: RowInput, tx?: Prisma.TransactionClient): Promise<PreparedSend> {
+  /** The one insert into the log. A coupon's row has no wml_sending_on until it goes to the relay (WaOfferService.claim). */
+  async writeRow(r: RowInput, tx?: Prisma.TransactionClient): Promise<PreparedSend> {
     const client = tx ?? this.store.prisma;
     const now = new Date();
     // wml_params = the template values sent, plus the S5 popup mark (never sent to the relay).
     const stored = r.popupPhone ? { ...(r.params ?? {}), [WA_POPUP_PHONE_MARK]: true } : r.params;
+    const src = r.src ?? r.doc;
     let created: { wmlId: string; wmlAccYear: string };
     try {
       created = await client.waMessageLog.create({
@@ -414,10 +443,10 @@ export class WaSendService {
           wmlKind: r.kind,
           wmlTrigger: r.trigger,
           wmlBatchId: r.batchId ?? null,
-          wmlSrcDocType: r.doc?.docType ?? null,
-          wmlSrcDocId: r.doc?.docId ?? null,
-          wmlSrcAccYear: r.doc?.accYear ?? null,
-          wmlSrcDocRefno: r.doc?.refno?.slice(0, 100) || null,
+          wmlSrcDocType: src?.docType ?? null,
+          wmlSrcDocId: src?.docId ?? null,
+          wmlSrcAccYear: src?.accYear ?? null,
+          wmlSrcDocRefno: src?.refno?.slice(0, 100) || null,
           wmlVchrTypeId: r.doc?.vchrTypeId ?? null,
           wmlPartyId: r.partyId,
           wmlPartyName: r.partyName?.slice(0, 150) ?? null,
@@ -430,7 +459,7 @@ export class WaSendService {
           wmlLangNote: r.langNote?.slice(0, 120) ?? null,
           wmlParams: stored === null ? Prisma.JsonNull : (stored as Prisma.InputJsonValue),
           wmlStatus: r.status,
-          wmlSendingOn: r.status === 'SENDING' ? now : null,
+          wmlSendingOn: r.status === 'SENDING' && r.kind !== 'COUPON' ? now : null,
           wmlFailedOn: r.status === 'FAILED' ? now : null,
           wmlErrorCode: r.errorCode ?? null,
           wmlErrorText: r.errorText?.slice(0, 300) ?? null,
@@ -438,7 +467,7 @@ export class WaSendService {
           wmlRetryOf: r.retryOf ?? null,
           wmlGapOverride: r.gapOverride ?? false,
           wmlOverrideReason: r.overrideReason?.slice(0, 200) ?? null,
-          wmlCostRate: r.settings.ratePerMessage,
+          wmlCostRate: r.kind === 'COUPON' ? r.settings.ratePerOffer : r.settings.ratePerMessage,
           wmlCostGstPct: r.settings.rateGstPercent,
           wmlDeviceId: r.actor.deviceId,
           wmlUserId: r.actor.userId,
@@ -450,7 +479,9 @@ export class WaSendService {
       });
     } catch (error) {
       // Review N8 — say which document lost its log row (an ON_POST caller swallows the throw).
-      const what = r.doc ? `${r.doc.docType} ${r.doc.docId} (${r.doc.refno || 'no refno'})` : `${r.kind} to ${r.phone ?? '-'}`;
+      // The number of a coupon is as good as money: never in the server's log.
+      const refno = r.kind === 'COUPON' ? '' : ` (${src?.refno || 'no refno'})`;
+      const what = src ? `${src.docType} ${src.docId}${refno}` : `${r.kind} to ${r.phone ?? '-'}`;
       this.logger.error(
         `WhatsApp log row NOT written for ${what}, company ${r.companyId}, log year ${r.accYear}: ${String(error).slice(0, 300)}. ` +
           `A year with no fiscal year row usually lacks its partition too: ensure_acc_year_partitions('${r.accYear}').`,
@@ -475,6 +506,7 @@ export class WaSendService {
       params: r.params ?? {},
       pdf: null,
       doc: r.doc ?? null,
+      src: r.src ?? null,
       actor: r.actor,
     };
     // A FAILED-before-the-relay document send still files its status step
@@ -490,8 +522,17 @@ export class WaSendService {
   //  Steps 7–9
   // ═════════════════════════════════════════════════════════════════════════
 
-  /** PDF → relay → row → status step. Never throws: the outcome is the row. */
-  async deliver(p: PreparedSend): Promise<WaSendOutcome> {
+  /**
+   * PDF → relay → row → status step. Never throws: the outcome is the row.
+   *
+   * STOP is looked up here for every message, as the last thing before the relay call: no other code calls relay.send.
+   * `lastCheck` (a coupon) runs right before that and stops the send with a reason. Once a coupon was given to the
+   * relay, only a clear answer fails it: anything else leaves it SENDING, for the event poll or the sweeper.
+   */
+  async deliver(
+    p: PreparedSend,
+    lastCheck?: () => Promise<{ code: string; text: string } | null>,
+  ): Promise<WaSendOutcome> {
     if (p.status !== 'SENDING') {
       if (p.pendingStep) {
         p.pendingStep = false;
@@ -500,6 +541,7 @@ export class WaSendService {
       return this.outcome(p);
     }
     this.inFlight.add(p.wmlId);
+    let mayHaveGone = false;
     try {
       const conn = await this.store.row(p.companyId);
       if (!conn || conn.wacState !== 'CONNECTED') {
@@ -544,6 +586,12 @@ export class WaSendService {
       } catch {
         return await this.fail(p, WA_CODES.KEY_MISSING, 'The WhatsApp key cannot be read on this server (WA_CRED_KEY)');
       }
+      const block = await lastCheck?.();
+      if (block) return await this.fail(p, block.code, block.text);
+      if (await isStopped(this.store.prisma, p.companyId, p.phone, p.stopPartyId ?? null)) {
+        return await this.fail(p, WA_CODES.OPTED_OUT, STOPPED);
+      }
+      mayHaveGone = p.kind === 'COUPON';
       try {
         const res = await this.relay.send(
           conn.wacRelayUrl,
@@ -555,6 +603,7 @@ export class WaSendService {
             lang: p.lang ?? 'en',
             params: p.params,
             ...(pdf ? { documentFilename: pdf.filename } : {}),
+            ...(p.couponCode ? { couponCode: p.couponCode } : {}),
           },
           pdf,
         );
@@ -572,7 +621,7 @@ export class WaSendService {
         await this.store.fastPoll(p.companyId);
         return this.outcome(p);
       } catch (error) {
-        if (error instanceof WaRelayError && error.unconfirmed) {
+        if (error instanceof WaRelayError && (error.unconfirmed || (p.kind === 'COUPON' && error.maybeSent))) {
           // Review S3 — the relay could not confirm in time: the message may have
           // gone. Not FAILED (no "No internet", no retry while it is SENDING): the
           // event poll settles the row by its clientRef (= wml_id), or the sweeper
@@ -590,12 +639,15 @@ export class WaSendService {
         }
         if (error instanceof WaRelayError) {
           await this.store.noteRelayError(conn, error, p.actor.userName);
-          return await this.fail(p, error.waCode, error.message, error.relay.metaCode ?? null);
+          const metaCode = error.relay.metaCode ?? null;
+          const code = p.kind === 'COUPON' && metaCode !== null ? waOfferMetaCode(metaCode) : error.waCode;
+          return await this.fail(p, code, error.message, metaCode);
         }
         throw error;
       }
     } catch (error) {
       this.logger.error(`WhatsApp send ${p.wmlId} broke: ${error instanceof Error ? error.stack : String(error)}`);
+      if (mayHaveGone) return this.outcome(p);
       return this.fail(p, WA_CODES.RELAY_ERROR, `The send stopped on a server error: ${String(error).slice(0, 200)}`).catch(() =>
         this.outcome(p),
       );
@@ -609,13 +661,17 @@ export class WaSendService {
    * send takes longer than `ms` (a slow relay; the house request timeout is
    * 15 s) — the row as it stands now (SENDING), while the send runs on.
    */
-  async deliverForAnswer(p: PreparedSend, ms = WA_SYNC_ANSWER_MS): Promise<WaSendOutcome> {
+  async deliverForAnswer(
+    p: PreparedSend,
+    ms = WA_SYNC_ANSWER_MS,
+    deliver = () => this.deliver(p),
+  ): Promise<WaSendOutcome> {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), ms);
     });
     try {
-      const done = await Promise.race([this.deliver(p), late]);
+      const done = await Promise.race([deliver(), late]);
       if (done) return done;
       this.logger.warn(`WhatsApp send ${p.wmlId}: no result in ${ms / 1000} s, answered ${p.status}; the send runs on`);
       return this.outcome(p);
@@ -733,6 +789,7 @@ export class WaSendService {
           FROM public.wa_message_log
          WHERE wml_id = ${wmlId}::uuid AND wml_acc_year = ${accYear}::bpchar`;
       if (!r?.wml_src_doc_type || !r.wml_src_doc_id || !r.wml_src_acc_year) return;
+      if (r.wml_src_doc_type === 'COUPON') return; // no posted document: it has no status steps
       const doc = await readDocFacts(this.store.prisma, {
         companyId: r.wml_company_id,
         docType: r.wml_src_doc_type as WaDocType,

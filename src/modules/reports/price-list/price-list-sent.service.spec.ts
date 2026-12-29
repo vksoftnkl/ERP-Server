@@ -70,9 +70,11 @@ function runFor(customer: RunCustomer | null): StoredRun {
 
 const A: RunCustomer = { id: CUS_A, name: 'ZT Annai', area: 'Gandhipuram', levelId: 1, levelName: 'Whole Sale', lang: 'en' };
 
-function makeService(run: StoredRun, cus: { ok: boolean; stopped: boolean } = { ok: true, stopped: false }) {
+function makeService(run: StoredRun, ok = true, stopped = false) {
   const prisma = {
-    $queryRaw: jest.fn().mockResolvedValue([cus]),
+    $queryRaw: jest.fn(async (strings: string[]) =>
+      strings.join('?').includes('AS stopped') ? [{ stopped }] : [{ ok }],
+    ) as jest.Mock,
     priceListSent: {
       create: jest.fn().mockImplementation(({ data }: { data: { plsSentOn: Date } }) =>
         Promise.resolve({ plsId: 'sent-1', plsSentOn: data.plsSentOn }),
@@ -140,9 +142,19 @@ describe('PriceListSentService.record — S1 a customer list goes only to that c
   });
 
   it('an unknown / inactive customer is CUSTOMER_NOT_FOUND before the run-customer check', async () => {
-    const { service } = makeService(runFor(A), { ok: false, stopped: false });
+    const { service } = makeService(runFor(A), false);
     const r = await refusal(service.record({ runId: RUN_ID, customerId: CUS_B, number: '9876543210' }));
     expect(r.errors[0].code).toBe('PRICE_LIST_CUSTOMER_NOT_FOUND');
+  });
+
+  it('a stopped customer or number is refused, a typed number too', async () => {
+    const { service, prisma } = makeService(runFor(null), true, true);
+    for (const customerId of [CUS_B, null]) {
+      const r = await refusal(service.record({ runId: RUN_ID, customerId, number: '9876543210' }));
+      expect([r.status, r.errors[0].code]).toEqual([422, 'PRICE_LIST_SENT_STOPPED']);
+      expect(prisma.$queryRaw.mock.calls.at(-1).slice(2)).toEqual(['919876543210', customerId]);
+    }
+    expect(prisma.priceListSent.create).not.toHaveBeenCalled();
   });
 
   it('the number check (400) and TEXT_TOO_LONG still come first', async () => {
@@ -184,5 +196,17 @@ describe('PriceListSentService.customers — S2 grid 240 needs Send', () => {
     const { service } = makeService(runFor(null));
     await expect(service.customers({ companyId: CO })).resolves.toMatchObject({ items: [] });
     expect(runPriceListGrid).toHaveBeenCalledTimes(1);
+  });
+
+  it('a number that typed STOP shows its day; the day on the ledger stays', async () => {
+    const { runPriceListGrid } = jest.requireMock('./price-list-grids') as { runPriceListGrid: jest.Mock };
+    const item = (number: string, stopped_on_text = '') => ({ number, stopped_on_text });
+    const items = [item('98765 43210'), item('9876543211'), item('+919876543210', '01/12/2026 09:00 AM'), item('')];
+    runPriceListGrid.mockResolvedValueOnce({ items, meta: {} });
+    const { service, prisma } = makeService(runFor(null));
+    prisma.$queryRaw.mockResolvedValueOnce([{ phone: '919876543210', since: new Date('2026-12-14T10:00:00Z') }]);
+    const page = await service.customers({ companyId: CO });
+    expect(page.items.map((i) => i.stopped_on_text)).toEqual(['14/12/2026 03:30 PM', '', '01/12/2026 09:00 AM', '']);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ddmmyyyy } from '../../txn-date/business-day';
+import { type OfferView, offerWords } from '../../whatsapp/wa-offer.rule';
 import type { DueCoupon, DueCustomer } from './occasion-coupon.sql';
 import type { OccasionRow, OccasionSettings, OccasionStatus } from './occasion-coupon.types';
 
@@ -81,7 +82,7 @@ export function giveToken(
 type State = Pick<OccasionRow, 'status' | 'statusText'>;
 const say = (status: OccasionStatus, statusText: string): State => ({ status, statusText });
 
-function stateOfCoupon(c: DueCoupon, today: string): State {
+function stateOfCoupon(c: DueCoupon, today: string, offer?: OfferView): State {
   if (c.state === 'REDEEMED') {
     const on = c.usedOn ? ` ${dayMonth(c.usedOn)}` : '';
     return say('USED', `Used${on}${c.billNo ? `, bill ${c.billNo}` : ''}`);
@@ -90,7 +91,7 @@ function stateOfCoupon(c: DueCoupon, today: string): State {
   if (c.state === 'EXPIRED' || c.validUpto < today) {
     return say('ENDED', `Not used, ended ${dayMonth(c.validUpto)}`);
   }
-  return say('GIVEN', 'Tell the code at the counter');
+  return say('GIVEN', (offer && offerWords(offer)) ?? 'Tell the code at the counter');
 }
 
 function stateOfCustomer(c: DuePerson, today: string): State {
@@ -104,6 +105,8 @@ export function dueRows(
   coupons: DueCoupon[],
   customers: DuePerson[],
   today: string,
+  offers: Map<string, OfferView> = new Map(),
+  maySend = false,
 ): OccasionRow[] {
   const key = (r: { custId: string; occasion: string }) => `${r.custId}|${r.occasion}`;
   const row = (
@@ -121,11 +124,12 @@ export function dueRows(
     code: coupon?.code ?? null,
     validUpto: coupon?.validUpto ?? null,
     ...state,
-    canSend: false,
+    canSend: maySend && coupon !== null && offers.get(coupon.couponId)?.block === null,
+    waStatus: (coupon && offers.get(coupon.couponId)?.last?.status) ?? null,
   });
   const listed = new Set(coupons.map(key));
   const rows = [
-    ...coupons.map((c) => row(c, stateOfCoupon(c, today), c)),
+    ...coupons.map((c) => row(c, stateOfCoupon(c, today, offers.get(c.couponId)), c)),
     ...customers
       .filter((c) => c.isActive && c.atBranch && !listed.has(key(c)))
       .map((c) => row(c, stateOfCustomer(c, today), null)),

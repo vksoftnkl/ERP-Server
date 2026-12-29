@@ -4,7 +4,7 @@ import { Prisma, type WaConnection } from '@prisma/client';
 import { hostname } from 'node:os';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
-import { assertMenuRight, type MenuRight } from 'src/common/posting/rights';
+import { assertMenuRight, loadRights, NO_RIGHTS, type MenuRight, type MenuRights } from 'src/common/posting/rights';
 import { isOfflineSite } from 'src/config/offline-site';
 import { WaCryptoService } from './wa-crypto.service';
 import { WaRelayError, waRefuse } from './wa-errors';
@@ -13,7 +13,7 @@ import type { RelayConnection } from './wa-relay.client';
 import { wacStateOf } from './wa-status';
 import { WA_CODES, WA_POLL, type WacState } from './wa.constants';
 
-const PURPOSES = ['BILL', 'ORDER', 'RECEIPT', 'REMINDER', 'TEST'];
+const PURPOSES = ['BILL', 'ORDER', 'RECEIPT', 'REMINDER', 'TEST', 'COUPON'];
 const TPL_STATUSES = ['APPROVED', 'PENDING', 'REJECTED', 'PAUSED', 'DISABLED', 'NOT_SUBMITTED'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -65,14 +65,24 @@ export class WaStore {
     return id && UUID.test(id) ? id : null;
   }
 
-  async right(menuId: number, right: MenuRight, action: string): Promise<void> {
+  /** The company this login works in (a coupon never crosses it, whatever the body says). */
+  loginCompanyId(): string | null {
+    return this.requestContext.getCompanyId();
+  }
+
+  async right(menuId: number, right: MenuRight, action: string, codePrefix = 'WA'): Promise<void> {
     await assertMenuRight(this.prisma, {
       userId: this.userId(),
       menuId,
       right,
-      codePrefix: 'WA',
+      codePrefix,
       action,
     });
+  }
+
+  async rights(menuId: number): Promise<MenuRights> {
+    const userId = this.userId();
+    return userId ? loadRights(this.prisma, userId, menuId) : { ...NO_RIGHTS };
   }
 
   async actor(): Promise<WaActor> {
@@ -298,12 +308,17 @@ export class WaStore {
 
   /** Unique numbers this company messaged since IST midnight (the 24-h tier counts new customers). */
   async usedToday(companyId: string): Promise<number> {
-    const [r] = await this.prisma.$queryRaw<{ n: number }[]>`
-      SELECT count(DISTINCT wml_phone)::int AS n FROM public.wa_message_log
+    return (await this.phonesToday(this.prisma, companyId)).size;
+  }
+
+  /** The numbers themselves: a customer messaged today already does not count again. */
+  async phonesToday(client: Pick<Prisma.TransactionClient, '$queryRaw'>, companyId: string): Promise<Set<string>> {
+    const rows = await client.$queryRaw<{ phone: string }[]>`
+      SELECT DISTINCT wml_phone AS phone FROM public.wa_message_log
        WHERE wml_company_id = ${companyId}::uuid
          AND wml_status IN ('SENDING', 'SENT', 'DELIVERED', 'READ')
-         AND wml_kind <> 'TEST'
+         AND wml_kind <> 'TEST' AND wml_phone IS NOT NULL
          AND wml_created_on >= (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')`;
-    return r?.n ?? 0;
+    return new Set(rows.map((r) => r.phone));
   }
 }

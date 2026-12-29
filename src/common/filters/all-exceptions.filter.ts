@@ -9,6 +9,7 @@ import {
 import { Request, Response } from 'express';
 import { frameworkValidationCode } from '../validation/house-validation';
 import { wordedResponse } from '../error-wording/error-wording';
+import { logUrl } from '../utils/log-url';
 import { houseErrorCodeOf, reportServerError } from '../bug-capture/server-error-sink';
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -24,7 +25,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       exception instanceof HttpException ? exception.getResponse() : 'Internal server error';
     if (statusCode >= 500) {
       this.logger.error(
-        `${request.method} ${request.url}`,
+        `${request.method} ${logUrl(request.url)}`,
         exception instanceof Error ? exception.stack : JSON.stringify(exception),
       );
       // Bug capture P2: the error goes to audit.bug_log too (queued, never in the way).

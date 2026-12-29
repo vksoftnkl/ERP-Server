@@ -13,6 +13,7 @@ import {
   MakeQuickCouponDto,
   QuickCouponDefaultsQueryDto,
   QuickCouponGetQueryDto,
+  SendQuickCouponDto,
 } from './quick-coupon.dto';
 import { QuickCouponDefaults, QuickCouponPayload } from './quick-coupon.types';
 
@@ -32,12 +33,12 @@ export class QuickCouponController {
     private readonly ctx: RequestContextService,
   ) {}
 
-  private right(right: MenuRight, action: string): Promise<MenuRights> {
+  private right(right: MenuRight, action: string, codePrefix = 'QCPN'): Promise<MenuRights> {
     return assertMenuRight(this.prisma, {
       userId: this.ctx.getUserId(),
       menuId: QUICK_COUPON_MENU_ID,
       right,
-      codePrefix: 'QCPN',
+      codePrefix,
       action,
     });
   }
@@ -48,8 +49,8 @@ export class QuickCouponController {
   async defaults(
     @Query() query: QuickCouponDefaultsQueryDto,
   ): Promise<SalesSuccessResponse<QuickCouponDefaults>> {
-    const { create } = await this.right('view', 'open quick coupons');
-    const data = await this.service.defaults(query.custId ?? null, create);
+    const may = await this.right('view', 'open quick coupons');
+    const data = await this.service.defaults(query.custId ?? null, may);
     return { success: true, message: 'Defaults fetched', data };
   }
 
@@ -60,8 +61,9 @@ export class QuickCouponController {
     summary: 'Make and give one coupon. The same couponId again answers the same coupon.',
   })
   async make(@Body() dto: MakeQuickCouponDto): Promise<SalesSuccessResponse<QuickCouponPayload>> {
-    await this.right('create', 'give quick coupons');
-    return { success: true, message: 'Coupon given', data: await this.service.makeQuick(dto) };
+    const { print } = await this.right('create', 'give quick coupons');
+    const data = await this.service.makeQuick(dto, print);
+    return { success: true, message: 'Coupon given', data };
   }
 
   @Get('get')
@@ -70,8 +72,19 @@ export class QuickCouponController {
   async get(
     @Query() query: QuickCouponGetQueryDto,
   ): Promise<SalesSuccessResponse<QuickCouponPayload>> {
-    await this.right('view', 'open quick coupons');
-    const data = await this.service.get(query.couponId, query.messageKey);
+    const { print } = await this.right('view', 'open quick coupons');
+    const data = await this.service.get(query.couponId, query.messageKey, print);
     return { success: true, message: 'Coupon fetched', data };
+  }
+
+  /** The same right as sending a Sales Order: Print, on the menu of the screen. */
+  @Post('send')
+  @HttpCode(200)
+  @Version(API_VERSION)
+  @ApiOperation({ summary: 'Send the coupon to its customer on WhatsApp. One coupon goes once.' })
+  async send(@Body() dto: SendQuickCouponDto): Promise<SalesSuccessResponse<QuickCouponPayload>> {
+    await this.right('print', 'send coupons on WhatsApp', 'WA');
+    const data = await this.service.send(dto.couponId, dto.messageKey);
+    return { success: true, message: 'WhatsApp message handled', data };
   }
 }

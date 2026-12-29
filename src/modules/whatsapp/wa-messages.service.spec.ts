@@ -38,18 +38,26 @@ function harness(loaded: Row, chain: Row[]) {
     }),
   };
   const store = {
-    prisma: { $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)) },
+    prisma: { $queryRaw: jest.fn(async () => [loaded]), $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)) },
     right: jest.fn(),
     assertMainServer: jest.fn(),
+    loginCompanyId: () => 'co',
     actor: jest.fn().mockResolvedValue({ userId: null, userName: 'VKPOS', deviceId: null, branchId: null }),
   };
   const sends = {
     prepareDocument: jest.fn().mockResolvedValue({ wmlId: 'new', status: 'SENDING' }),
-    prepareTest: jest.fn().mockResolvedValue({ wmlId: 'new', status: 'SENDING' }),
+    prepareTest: jest.fn().mockResolvedValue({ wmlId: 'new', status: 'SENDING', kind: 'TEST' }),
     deliverForAnswer: jest.fn().mockResolvedValue({ wmlId: 'new', status: 'SENT' }),
   };
-  const svc = new WaMessagesService(store as never, sends as never);
-  return { svc, tx, sends, sqls, store };
+  const offers = {
+    assertRight: jest.fn(),
+    settle: jest.fn(),
+    ready: jest.fn().mockResolvedValue('ready'),
+    prepareCoupon: jest.fn().mockResolvedValue({ wmlId: 'new', status: 'SENDING', kind: 'COUPON' }),
+    deliverForAnswer: jest.fn().mockResolvedValue({ wmlId: 'new', status: 'SENT' }),
+  };
+  const svc = new WaMessagesService(store as never, sends as never, offers as never);
+  return { svc, tx, sends, sqls, store, offers };
 }
 
 async function refusal(p: Promise<unknown>): Promise<{ status: number; error: Record<string, unknown> }> {
@@ -146,5 +154,39 @@ describe('retry (review S5): a popup number keeps its place before the master nu
     expect(typedInPopup({ wml_phone_source: 'PHONE1', wml_phone: '91', wml_params: { $typedInPopup: true } })).toBe(false);
     expect(typedInPopup({ wml_phone_source: 'TYPED', wml_phone: null, wml_params: { $typedInPopup: true } })).toBe(false);
     expect(typedInPopup({ wml_phone_source: 'TYPED', wml_phone: '91', wml_params: null })).toBe(false);
+  });
+});
+
+describe('retry of a coupon: by the rules of a first send', () => {
+  const coupon = (over: Row = {}) =>
+    row({ wml_kind: 'COUPON', wml_src_doc_type: 'COUPON', wml_src_doc_id: 'c1', wml_template_name: 'nex_coupon_wedding_v1', ...over });
+
+  it('goes through prepareCoupon with the same wording, and confirmResend changes nothing', async () => {
+    const a = coupon({ wml_status: 'READ' });
+    const h = harness(a, [a]);
+    await h.svc.retry(dto({ confirmResend: true }));
+    expect(h.offers.prepareCoupon).toHaveBeenCalledWith(h.tx, expect.objectContaining({ ready: 'ready', couponId: 'c1', messageKey: 'WEDDING', trigger: 'RETRY' }));
+    expect(h.offers.deliverForAnswer).toHaveBeenCalled();
+    expect(h.sends.prepareDocument).not.toHaveBeenCalled();
+    expect(h.sends.deliverForAnswer).not.toHaveBeenCalled();
+  });
+
+  it('needs the right of the coupon itself, and asks the relay about an open end first', async () => {
+    const a = coupon();
+    const h = harness(a, [a]);
+    await h.svc.retry(dto());
+    expect(h.offers.assertRight).toHaveBeenCalledWith('co', 'c1');
+    expect(h.offers.settle).toHaveBeenCalledWith('co', ['c1']);
+    h.offers.assertRight.mockRejectedValue(new HttpException({ errors: [{ code: 'OCC_RIGHT_CREATE' }] }, 403));
+    h.offers.prepareCoupon.mockClear();
+    expect((await refusal(h.svc.retry(dto()))).error).toMatchObject({ code: 'OCC_RIGHT_CREATE' });
+    expect(h.offers.prepareCoupon).not.toHaveBeenCalled();
+  });
+
+  it('a coupon of another company than the login is not found', async () => {
+    const a = coupon({ wml_company_id: 'other' });
+    const h = harness(a, [a]);
+    expect((await refusal(h.svc.retry(dto({ companyId: 'other' })))).error).toMatchObject({ code: 'WA_DOC_NOT_FOUND' });
+    expect(h.offers.prepareCoupon).not.toHaveBeenCalled();
   });
 });

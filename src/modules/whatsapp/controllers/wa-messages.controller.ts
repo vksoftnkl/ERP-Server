@@ -1,10 +1,11 @@
 import { CacheTTL } from '@nestjs/cache-manager';
-import { Body, Controller, Post, UseFilters, Version } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Query, UseFilters, Version } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { API_VERSION } from 'src/common/constants/api-version';
-import { WaRetryDto, WaSendDto } from '../dto/wa.dto';
+import { WaAllowAgainDto, WaRetryDto, WaSendDto, WaStoppedQueryDto } from '../dto/wa.dto';
 import { WaExceptionFilter } from '../wa-exception.filter';
 import { WaMessagesService } from '../wa-messages.service';
+import { WaStopService } from '../wa-stop.service';
 
 const ok = <T>(message: string, data: T) => ({ success: true as const, message, data });
 
@@ -18,7 +19,10 @@ const ok = <T>(message: string, data: T) => ({ success: true as const, message, 
 @Controller('whatsapp')
 @UseFilters(WaExceptionFilter)
 export class WaMessagesController {
-  constructor(private readonly messages: WaMessagesService) {}
+  constructor(
+    private readonly messages: WaMessagesService,
+    private readonly stops: WaStopService,
+  ) {}
 
   @Post('messages/send')
   @Version(API_VERSION)
@@ -45,5 +49,32 @@ export class WaMessagesController {
   })
   async retry(@Body() dto: WaRetryDto) {
     return ok('WhatsApp message sent again', await this.messages.retry(dto));
+  }
+
+  @Get('parties/stopped')
+  @Version(API_VERSION)
+  @CacheTTL(0)
+  @ApiOperation({
+    summary:
+      'May a message go to this number / party? Any login, any live company and any ledger of it → { stopped, stoppedOn, stoppedOnText, numbers, ' +
+      "sameNumber, otherNumberOnly, canAllow }; about another company than the login's only the first three. " +
+      'With phone: this number, or the STOP date of the party. Without: the date and all numbers of the ' +
+      'party (the customer and supplier card). 404 WA_PARTY_NOT_FOUND, LOOKUP_COMPANY_NOT_FOUND; 400 WA_BAD_NUMBER when neither is given.',
+  })
+  async stopped(@Query() dto: WaStoppedQueryDto) {
+    return ok('WhatsApp STOP read', await this.stops.status(dto));
+  }
+
+  @Post('parties/allow-again')
+  @HttpCode(200)
+  @Version(API_VERSION)
+  @ApiOperation({
+    summary:
+      'The customer or supplier asked for messages again → as parties/stopped. Edit on his card (menu 10 or 22). ' +
+      '400 WA_ALLOW_AGAIN_CONFIRM; 403 CUSTOMER_RIGHT_EDIT / PURCHASE_SUPPLIER_RIGHT_EDIT; 404 WA_PARTY_NOT_FOUND, ' +
+      'LOOKUP_COMPANY_NOT_FOUND; 409 WA_SITE_OFFLINE.',
+  })
+  async allowAgain(@Body() dto: WaAllowAgainDto) {
+    return ok('WhatsApp messages allowed again', await this.stops.allowAgain(dto));
   }
 }

@@ -86,7 +86,7 @@ export interface LedgerFacts {
   whatsappNo: string | null;
   /** 2026-12-15 — led_wa_lang, else the company's whatsapp.default_language, else 'en'. */
   waLang: 'en' | 'ta';
-  /** 2026-12-15 — led_wa_all_off_on is set: the party asked for no WhatsApp messages. */
+  /** The party (led_wa_all_off_on), or whatsappNo itself, asked for no WhatsApp messages. */
   waOff: boolean;
 }
 

@@ -94,3 +94,22 @@ describe('wacStateOf (relay shop state → ck_wac_state)', () => {
     expect(wacStateOf('CLOSED')).toBe('SUSPENDED');
   });
 });
+
+it('a coupon marked "not sure" takes the FAILED of Meta, and a delivery; an ordinary FAILED keeps its reason', () => {
+  const unsure: StatusRowState = { ...sending, status: 'FAILED', failedOn: at(0), errorCode: 'WA_OFFER_NOT_SURE', errorText: 'x' };
+  const failed = { status: 'FAILED' as const, at: at(9), metaErrorCode: 131050, metaErrorTitle: 'off' };
+  expect(mergeStatus(unsure, failed, true)).toMatchObject({ status: 'FAILED', errorCode: 'WA_META_131050', metaErrorCode: 131050 });
+  expect(mergeStatus(unsure, { ...failed, status: 'DELIVERED', metaErrorCode: null }).status).toBe('DELIVERED');
+  expect(mergeStatus({ ...unsure, errorCode: 'WA_META_131026' }, failed).errorCode).toBe('WA_META_131026');
+});
+
+it.each([
+  [131049, 'WA_META_131049'],
+  [131066, 'WA_META_131049'],
+  [131050, 'WA_META_131050'],
+  [131026, 'WA_META_131026'],
+])('Meta %s: the words about offers are for a coupon only', (metaErrorCode, code) => {
+  const ev = { status: 'FAILED' as const, at: at(5), metaErrorCode };
+  expect(mergeStatus(sending, ev, true).errorCode).toBe(code);
+  expect(mergeStatus(sending, ev).errorCode).toBe(metaErrorCode === 131026 ? code : 'WA_META_OTHER');
+});

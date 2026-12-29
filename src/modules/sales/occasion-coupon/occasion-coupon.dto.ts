@@ -1,7 +1,16 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { Equals, IsDefined, IsString, Matches, Max, ValidateNested } from 'class-validator';
-import { NullableNumber, OptionalUuid } from 'src/common/dto/dtoDecorators';
+import {
+  Equals,
+  IsArray,
+  IsDefined,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  ValidateNested,
+} from 'class-validator';
+import { NullableNumber, OptionalUuid, RequiredUuid } from 'src/common/dto/dtoDecorators';
 import { USED_AT } from './occasion-coupon.types';
 
 /** What the money columns behind a coupon hold with room to spare. */
@@ -63,6 +72,21 @@ export class PrepareOccasionCouponsDto {
   })
   @Matches(/^[0-9a-f]{64}$/)
   token!: string;
+}
+
+/** How many is judged by the service, so it is worded for the user (WA_BATCH_EMPTY, OCC_TOO_MANY). */
+export class SendOccasionCouponsDto {
+  @ApiProperty({
+    format: 'uuid',
+    description: 'Made by the screen for one press of Send. The same one again sends nothing.',
+  })
+  @RequiredUuid()
+  requestId!: string;
+
+  @ApiProperty({ type: [String], format: 'uuid', maxItems: 200 })
+  @IsArray()
+  @IsUUID('all', { each: true })
+  couponIds!: string[];
 }
 
 export class OccasionDueQueryDto {

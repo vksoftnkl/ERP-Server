@@ -1,4 +1,4 @@
-import { waMetaCode, type WaStatus } from './wa.constants';
+import { WA_CODES, waMetaCode, waOfferMetaCode, type WaStatus } from './wa.constants';
 
 /** A relay STATUS event's status (wa-relay-keys §1, GET /v1/events). */
 export type RelayStatus = 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
@@ -21,6 +21,8 @@ export type RelayStatus = 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
  * wins sets them, a DELIVERED / READ that wins clears them (an ERP-side
  * "No internet" on a message that did go, or a FAILED that READ overtook), so
  * FAILED-then-READ and READ-then-FAILED end in the same row.
+ *
+ * A coupon marked "not sure if it was sent" (WA_OFFER_NOT_SURE) takes Meta's own FAILED: then it is sure.
  */
 const RANK: Record<string, number> = { SENDING: 0, SENT: 1, FAILED: 2, DELIVERED: 3, READ: 4 };
 
@@ -42,7 +44,7 @@ export interface StatusEvent {
   metaErrorTitle?: string | null;
 }
 
-export function mergeStatus(row: StatusRowState, ev: StatusEvent): StatusRowState {
+export function mergeStatus(row: StatusRowState, ev: StatusEvent, isOffer = false): StatusRowState {
   if (row.status === 'SKIPPED') {
     return row;
   }
@@ -61,10 +63,11 @@ export function mergeStatus(row: StatusRowState, ev: StatusEvent): StatusRowStat
       next.failedOn = row.failedOn ?? ev.at;
       break;
   }
-  if ((RANK[ev.status] ?? -1) > (RANK[row.status] ?? -1)) {
+  const nowSure = ev.status === 'FAILED' && row.errorCode === WA_CODES.OFFER_NOT_SURE;
+  if (nowSure || (RANK[ev.status] ?? -1) > (RANK[row.status] ?? -1)) {
     next.status = ev.status;
     if (ev.status === 'FAILED') {
-      next.errorCode = waMetaCode(ev.metaErrorCode ?? null);
+      next.errorCode = (isOffer ? waOfferMetaCode : waMetaCode)(ev.metaErrorCode ?? null);
       next.metaErrorCode = ev.metaErrorCode ?? null;
       next.errorText = (ev.metaErrorTitle ?? null)?.slice(0, 300) ?? null;
     } else if (ev.status === 'DELIVERED' || ev.status === 'READ') {

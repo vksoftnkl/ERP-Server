@@ -12,7 +12,7 @@ import {
   Matches,
   ValidateNested,
 } from 'class-validator';
-import { NullableStringStrict, OptionalBoolean, RequiredUuid, TrimmedString } from 'src/common/dto/dtoDecorators';
+import { NullableStringStrict, OptionalBoolean, OptionalUuid, RequiredUuid, TrimmedString } from 'src/common/dto/dtoDecorators';
 
 /**
  * WhatsApp plan §5.3 — request bodies and queries of /api/v1/whatsapp/*.
@@ -145,4 +145,24 @@ export class WaRetryDto extends WaCompanyDto {
   @ApiPropertyOptional({ description: 'Send a DELIVERED / READ message again (answer to 409 WA_ALREADY_DELIVERED)' })
   @OptionalBoolean()
   confirmResend?: boolean;
+}
+
+export class WaStoppedQueryDto extends WaCompanyDto {
+  @ApiPropertyOptional({ format: 'uuid', description: 'The customer or supplier (led_id)' })
+  @OptionalUuid()
+  partyId?: string;
+
+  @ApiPropertyOptional({ description: 'The number a message would go to, as typed. Without it: all numbers of the party' })
+  @NullableStringStrict(40)
+  phone?: string | null;
+}
+
+export class WaAllowAgainDto extends WaCompanyDto {
+  @ApiProperty({ format: 'uuid', description: 'The customer or supplier (led_id)' })
+  @RequiredUuid()
+  partyId!: string;
+
+  @ApiProperty({ type: Boolean, description: 'true = the user confirmed that he asked for it; else 400 WA_ALLOW_AGAIN_CONFIRM' })
+  @IsOptional()
+  customerAsked?: unknown;
 }

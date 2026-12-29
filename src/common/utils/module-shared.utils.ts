@@ -16,6 +16,7 @@ import { PrismaService } from '../../database/prisma/prisma.service';
 import { frameworkValidationCode } from '../validation/house-validation';
 import { wordedResponse } from '../error-wording/error-wording';
 import { houseErrorCodeOf, reportServerError } from '../bug-capture/server-error-sink';
+import { logUrl } from './log-url';
 export const DEFAULT_ACTOR = '00000000-0000-0000-0000-000000000000';
 export const DEFAULT_PAGE = 1;
 export const DEFAULT_LIMIT = 20;
@@ -378,7 +379,7 @@ export abstract class ModuleExceptionFilter<
     // shows only the status line — the stack is the whole diagnosis.
     const request = httpContext.getRequest<Request>();
     this.logger.error(
-      `${request.method} ${request.url}`,
+      `${request.method} ${logUrl(request.url)}`,
       exception instanceof Error ? exception.stack : JSON.stringify(exception),
     );
     // A number in the request outgrew its column. Nothing broke server-side,

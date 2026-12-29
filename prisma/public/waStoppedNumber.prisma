@@ -1,0 +1,42 @@
+/// public.wa_stopped_number: the numbers that typed STOP on WhatsApp, per
+/// company (migration 20261229120000_wa_stopped_number, Shared/Prathap/sales/
+/// coupons/step7-whatsapp/allow-again/plan.md section 3.1).
+///
+/// One row per STOP. An active row = nothing is sent to the number, whichever
+/// customer has it. "Allow again" closes the row (wsnAllowedOn / By and
+/// wsnIsActive = false in the same UPDATE); a later STOP is a new row, so the
+/// rows are the history. Never deleted. Kind MASTER (syncs both ways), but only
+/// the main server writes: it alone gets the STOP events.
+///
+/// CHECK constraints (DB-only):
+///   ck_wsn_phone  11 to 15 digits
+///   ck_wsn_open   wsn_is_active = (wsn_allowed_on IS NULL)
+/// Partial indexes (DB-only): ux_wsn_open UNIQUE (wsnCompanyId, wsnPhone)
+/// WHERE wsn_is_active AND NOT wsn_is_deleted (also the look-up before a send);
+/// ix_sync_pending_wa_stopped_number.
+model WaStoppedNumber {
+  wsnId          String    @id(map: "pk_wa_stopped_number") @default(dbgenerated("uuidv7()")) @db.Uuid @map("wsn_id")
+  wsnCompanyId   String    @db.Uuid                               @map("wsn_company_id")
+  /// Digits with country code, as normalisePhone writes them: 919000012345.
+  wsnPhone       String    @db.VarChar(16)                        @map("wsn_phone")
+  /// When he typed STOP.
+  wsnStoppedOn   DateTime  @db.Timestamptz(6)                     @map("wsn_stopped_on")
+  /// NULL = still stopped.
+  wsnAllowedOn   DateTime? @db.Timestamptz(6)                     @map("wsn_allowed_on")
+  wsnAllowedBy   String?   @db.Uuid                               @map("wsn_allowed_by")
+  /// true = still stopped, always the opposite of wsnAllowedOn being filled.
+  wsnIsActive    Boolean   @default(true)                         @map("wsn_is_active")
+  wsnIsDeleted   Boolean   @default(false)                        @map("wsn_is_deleted")
+  wsnCreatedOn   DateTime  @default(now()) @db.Timestamptz(6)     @map("wsn_created_on")
+  wsnCreatedBy   String    @db.VarChar(60)                        @map("wsn_created_by")
+  wsnModifiedOn  DateTime? @db.Timestamptz(6)                     @map("wsn_modified_on")
+  wsnModifiedBy  String?   @db.VarChar(60)                        @map("wsn_modified_by")
+  /// NULL = not synced yet. Written by the sync only.
+  wsnSyncDate    DateTime? @db.Timestamptz(6)                     @map("wsn_sync_date")
+
+  company        Company     @relation("WaStoppedNumberCompany",   fields: [wsnCompanyId], references: [compId], onUpdate: Cascade, onDelete: Restrict, map: "fk_wsn_company")
+  allowedByUser  UserMaster? @relation("WaStoppedNumberAllowedBy", fields: [wsnAllowedBy], references: [usrId],  onUpdate: Cascade, onDelete: Restrict, map: "fk_wsn_allowed_by")
+
+  @@map("wa_stopped_number")
+  @@schema("public")
+}

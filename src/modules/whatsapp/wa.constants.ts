@@ -4,6 +4,8 @@
  * Meta token, only the relay's install key (encrypted, WA_CRED_KEY).
  */
 
+import type { MessageKey } from '../sales/quick-coupon/coupon-message';
+
 /** §2 F23 — the three menus (seeded hidden by 20261119100000_whatsapp). */
 export const WA_MENU = {
   /** Settings › Configuration › WhatsApp: {VIEW, EDIT}. */
@@ -13,6 +15,11 @@ export const WA_MENU = {
   SALE_BILL: 12,
   SALES_ORDER: 11,
   RECEIPT: 99,
+  /** The cards "Allow again" is on. */
+  CUSTOMER: 10,
+  SUPPLIER: 22,
+  QUICK_COUPON: 328,
+  BIRTHDAY_COUPON: 329,
 } as const;
 
 /** §5.6 — every refusal / skip / failure code (fixed.error_message, 62 rows). */
@@ -60,6 +67,16 @@ export const WA_CODES = {
   SEND_INTERRUPTED: 'WA_SEND_INTERRUPTED',
   ALLOW_AGAIN_CONFIRM: 'WA_ALLOW_AGAIN_CONFIRM',
   META_OTHER: 'WA_META_OTHER',
+  OFFER_NOT_AGREED: 'WA_OFFER_NOT_AGREED',
+  OFFER_ALREADY_SENT: 'WA_OFFER_ALREADY_SENT',
+  /** The relay was asked but never answered: it may have gone, so it is never sent again. */
+  OFFER_NOT_SURE: 'WA_OFFER_NOT_SURE',
+  /** The coupon is used, blocked, cancelled or over. */
+  OFFER_COUPON_CLOSED: 'WA_OFFER_COUPON_CLOSED',
+  /** Meta holds offers back from this customer: wait a day. */
+  META_HELD_BACK: 'WA_META_131049',
+  /** The customer switched off offers in WhatsApp. */
+  META_OFFERS_OFF: 'WA_META_131050',
 } as const;
 
 export type WaCode = (typeof WA_CODES)[keyof typeof WA_CODES] | `WA_META_${number}`;
@@ -69,10 +86,21 @@ export const WA_META_CODES_WORDED: readonly number[] = [
   131026, 131042, 130429, 131056, 132001, 132015, 131031, 131053, 132000, 190,
 ];
 
+/** Meta holds offers back from this customer. From March 2027 131066 takes the place of 131049 for some causes. */
+export const WA_META_HELD_BACK: readonly number[] = [131049, 131066];
+export const WA_META_OFFERS_OFF = 131050;
+
 export function waMetaCode(metaCode: number | null | undefined): string {
   return typeof metaCode === 'number' && WA_META_CODES_WORDED.includes(metaCode)
     ? `WA_META_${metaCode}`
     : WA_CODES.META_OTHER;
+}
+
+/** The same for a coupon: these two are about offers, so an order never shows them. */
+export function waOfferMetaCode(metaCode: number | null | undefined): string {
+  if (metaCode === WA_META_OFFERS_OFF) return WA_CODES.META_OFFERS_OFF;
+  if (typeof metaCode === 'number' && WA_META_HELD_BACK.includes(metaCode)) return WA_CODES.META_HELD_BACK;
+  return waMetaCode(metaCode);
 }
 
 /** ck_wac_state. */
@@ -81,10 +109,14 @@ export type WacState = 'ACTIVATED' | 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED'
 export type WaConnectionState = WacState | 'NOT_ACTIVATED';
 
 /** ck_wml_kind / ck_wml_trigger / ck_wml_status. */
-export type WaKind = 'BILL' | 'ORDER' | 'RECEIPT' | 'REMINDER' | 'TEST';
-export type WaTrigger = 'ON_POST' | 'MANUAL' | 'BULK' | 'RETRY' | 'TEST';
+export type WaKind = 'BILL' | 'ORDER' | 'RECEIPT' | 'REMINDER' | 'TEST' | 'COUPON';
+/** The kinds with one wording of their own; a coupon has WA_TEMPLATE_OF_COUPON. */
+export type WaDocKind = Exclude<WaKind, 'COUPON'>;
+export type WaTrigger = 'ON_POST' | 'MANUAL' | 'BULK' | 'RETRY' | 'TEST' | 'AUTO';
 export type WaStatus = 'SKIPPED' | 'SENDING' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
 export type WaDocType = 'SALE_BILL' | 'SALES_ORDER' | 'RECEIPT';
+/** What a log row can be about: a posted document, or a coupon. */
+export type WaSrcDocType = WaDocType | 'COUPON';
 export type WaPhoneSource = 'WHATSAPP' | 'PHONE1' | 'PHONE2' | 'TYPED';
 
 /**
@@ -95,7 +127,7 @@ export type WaPhoneSource = 'WHATSAPP' | 'PHONE1' | 'PHONE2' | 'TYPED';
  */
 export const WA_POPUP_PHONE_MARK = '$typedInPopup';
 
-export const WA_KIND_OF_DOC: Record<WaDocType, WaKind> = {
+export const WA_KIND_OF_DOC: Record<WaDocType, WaDocKind> = {
   SALE_BILL: 'BILL',
   SALES_ORDER: 'ORDER',
   RECEIPT: 'RECEIPT',
@@ -108,13 +140,21 @@ export const WA_MENU_OF_DOC: Record<WaDocType, number> = {
 };
 
 /** VK's fixed templates (relay catalogue, Q17) and the test one. */
-export const WA_TEMPLATE_OF_KIND: Record<WaKind, string> = {
+export const WA_TEMPLATE_OF_KIND: Record<WaDocKind, string> = {
   BILL: 'nex_bill_v1',
   ORDER: 'nex_order_confirm_v1',
   RECEIPT: 'nex_receipt_v1',
   REMINDER: 'nex_payment_reminder_v1',
   TEST: 'hello_world',
 };
+/** A coupon has one wording per occasion: Copy code button, no document. */
+export const WA_TEMPLATE_OF_COUPON: Record<MessageKey, string> = {
+  BIRTHDAY: 'nex_coupon_birthday_v1',
+  WEDDING: 'nex_coupon_wedding_v1',
+  GENERAL: 'nex_coupon_general_v1',
+};
+/** What the Copy code button takes (Meta: at most 20). */
+export const WA_COUPON_CODE = /^[A-Za-z0-9]{1,20}$/;
 /** hello_world is Meta's own sample: en_US, no document. */
 export const WA_TEST_LANG = 'en_US';
 export const WA_LANGS = ['en', 'ta'] as const;
@@ -133,6 +173,8 @@ export const WA_SETTING = {
   TO: 'whatsapp.reminder_to',
   DEFAULT_LANGUAGE: 'whatsapp.default_language',
   RATE: 'whatsapp.rate_per_message',
+  /** Meta charges more for an offer (kind COUPON). */
+  RATE_OFFER: 'whatsapp.rate_per_offer',
   GST: 'whatsapp.rate_gst_percent',
   FALLBACK: 'whatsapp.fallback_click_to_chat',
   RETENTION_YEARS: 'whatsapp.log_retention_years',
@@ -164,6 +206,21 @@ export const WA_RELAY_SEND_TIMEOUT_MS = 60_000;
 export const WA_SYNC_ANSWER_MS = 12_000;
 /** The /get "is the relay there" probe: short, so the screen never waits on it. */
 export const WA_HEALTH_TIMEOUT_MS = 3_000;
+
+/**
+ * A list of coupons goes out one start every 600 ms per company, at most 5 at once: the relay
+ * takes 120 calls a minute from one server, the event polls included.
+ */
+export const WA_OFFER_PACE = { GAP_MS: 600, AT_ONCE: 5 } as const;
+
+/**
+ * What became of a coupon the relay never answered for: the relay is asked, once every try has surely ended (a call
+ * ends after 60 s, the relay's own after 25 s). The relay forgets a message after 35 days, so an old one is not asked.
+ */
+export const WA_ASK = { AFTER_MINUTES: 2, DAYS: 7, AT_ONCE: 5, MOST: 40, TIMEOUT_MS: 3_000, BUDGET_MS: 5_000 } as const;
+
+/** A STOP counts as typed before "Allow again" only when it is this much older: the relay's clock is not this server's. */
+export const WA_STOP_CLOCK_MS = 5 * 60_000;
 
 /** Decision 20 — polling. */
 export const WA_POLL = {

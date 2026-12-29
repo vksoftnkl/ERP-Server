@@ -4,6 +4,8 @@ import { looseSearchSql } from '../../../common/search/loose-search';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { loadRights } from '../../../common/posting/rights';
+import { isStopped } from '../../whatsapp/wa-consent';
+import { normalisedOrNull } from '../../whatsapp/wa-phone';
 import {
   countedLegsSql,
   createdByJoinSql,
@@ -1356,6 +1358,7 @@ export class LedgerStatementService {
        WHERE l.led_id = ${scope.ledgerId}::uuid`;
     const isCustomer =
       r.is_customer === true || r.cus_credit_days !== null || r.cus_credit_amt_limit !== null;
+    const whatsappNo = trimmed(r.led_whatsapp_no) ?? trimmed(r.led_phone1);
     const lang = (r.led_wa_lang ?? r.default_lang ?? 'en').trim().toLowerCase();
     return {
       isCustomer,
@@ -1377,9 +1380,11 @@ export class LedgerStatementService {
         code: trimmed(r.cus_code),
         area: trimmed(r.arm_name),
         groupParentName: trimmed(r.parent_name),
-        whatsappNo: trimmed(r.led_whatsapp_no) ?? trimmed(r.led_phone1),
+        whatsappNo,
         waLang: lang === 'ta' ? 'ta' : 'en',
-        waOff: r.wa_off === true,
+        waOff:
+          r.wa_off === true ||
+          (await isStopped(this.prisma, scope.companyId, normalisedOrNull(whatsappNo), null)),
       },
     };
   }

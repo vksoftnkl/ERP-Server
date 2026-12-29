@@ -14,6 +14,8 @@ import { WA_CODES, WA_ON_POST_SERVED, WA_SETTING, WA_TEMPLATE_OF_KIND } from './
 export interface WaSettings {
   defaultLanguage: 'en' | 'ta';
   ratePerMessage: Prisma.Decimal;
+  /** Of an offer (kind COUPON). */
+  ratePerOffer: Prisma.Decimal;
   rateGstPercent: Prisma.Decimal;
   fallbackClickToChat: boolean;
   logRetentionYears: number;
@@ -32,6 +34,7 @@ export interface WaOnPostType {
 export const WA_SETTING_DEFAULTS: WaSettings = {
   defaultLanguage: 'en',
   ratePerMessage: new Prisma.Decimal('0.115'),
+  ratePerOffer: new Prisma.Decimal('0.8631'),
   rateGstPercent: new Prisma.Decimal('18'),
   fallbackClickToChat: true,
   logRetentionYears: 2,
@@ -108,6 +111,7 @@ export class WaSettingsService {
     return {
       defaultLanguage: lang === 'ta' ? 'ta' : 'en',
       ratePerMessage: decIn(v(WA_SETTING.RATE), 0, null, 4) ?? d.ratePerMessage,
+      ratePerOffer: decIn(v(WA_SETTING.RATE_OFFER), 0, null, 4) ?? d.ratePerOffer,
       rateGstPercent: decIn(v(WA_SETTING.GST), 0, 100, 2) ?? d.rateGstPercent,
       fallbackClickToChat: boolOf(v(WA_SETTING.FALLBACK)) ?? d.fallbackClickToChat,
       logRetentionYears: intIn(v(WA_SETTING.RETENTION_YEARS), 1, 10) ?? d.logRetentionYears,

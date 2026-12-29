@@ -27,6 +27,16 @@ export class QuickCouponGetQueryDto {
   messageKey?: MessageKey;
 }
 
+export class SendQuickCouponDto {
+  @ApiProperty({ format: 'uuid' })
+  @RequiredUuid()
+  couponId!: string;
+
+  @ApiProperty({ enum: MESSAGE_KEYS, description: 'The wording on the screen' })
+  @IsIn(MESSAGE_KEYS)
+  messageKey!: MessageKey;
+}
+
 /** The amounts and days are judged by the service, so a wrong one is worded for the user (QCPN_*). */
 export class MakeQuickCouponDto {
   @ApiProperty({

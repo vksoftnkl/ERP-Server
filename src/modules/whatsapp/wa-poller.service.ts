@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { WaCryptoService } from './wa-crypto.service';
 import { WaEventsService } from './wa-events.service';
+import { WaOfferService } from './wa-offer.service';
 import { WaSendService } from './wa-send.service';
 import { WaSettingsService } from './wa-settings.service';
 import { WaStore } from './wa-store.service';
@@ -48,6 +49,7 @@ export class WaPollerService implements OnApplicationBootstrap, OnModuleDestroy 
     private readonly sends: WaSendService,
     private readonly settings: WaSettingsService,
     private readonly crypto: WaCryptoService,
+    private readonly offers: WaOfferService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -109,16 +111,21 @@ export class WaPollerService implements OnApplicationBootstrap, OnModuleDestroy 
    * Risk 6 — a send cut off by a restart (or one the relay never confirmed and
    * no event settled): SENDING for 10 minutes → FAILED WA_SEND_INTERRUPTED, and,
    * like the send path, a WHATSAPP_FAILED status step on its document (review N6).
+   * A coupon the relay was asked to send (wml_sending_on) may have gone. The relay is asked first; if nobody
+   * knows, WA_OFFER_NOT_SURE: not sent again unless the relay can tell later that it never went.
    */
   async sweepSending(): Promise<number> {
+    await this.offers.settleAll().catch((e: unknown) => this.logger.warn(`open coupon messages not settled: ${String(e)}`));
     const busy = [...this.sends.inFlight];
     const swept = await this.store.prisma.$queryRaw<{ wml_id: string; wml_acc_year: string; wml_src_doc_id: string | null }[]>`
       UPDATE public.wa_message_log
-         SET wml_status = 'FAILED', wml_error_code = ${WA_CODES.SEND_INTERRUPTED},
+         SET wml_status = 'FAILED',
+             wml_error_code = CASE WHEN wml_kind = 'COUPON' AND wml_sending_on IS NOT NULL
+                                   THEN ${WA_CODES.OFFER_NOT_SURE} ELSE ${WA_CODES.SEND_INTERRUPTED} END,
              wml_error_text = 'The server stopped while this message was being sent',
              wml_failed_on = COALESCE(wml_failed_on, now()), wml_modified_on = now()
        WHERE wml_status = 'SENDING'
-         AND wml_created_on < now() - (${WA_POLL.SENDING_SWEEP_MINUTES}::int * interval '1 minute')
+         AND COALESCE(wml_sending_on, wml_created_on) < now() - (${WA_POLL.SENDING_SWEEP_MINUTES}::int * interval '1 minute')
          AND NOT (wml_id = ANY(${busy}::uuid[]))
       RETURNING wml_id, wml_acc_year, wml_src_doc_id`;
     if (swept.length > 0) {

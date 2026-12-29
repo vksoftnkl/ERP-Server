@@ -38,14 +38,14 @@ describe('the lease (two API processes on one DB)', () => {
       keyOf: jest.fn(),
     };
     const relay = { events: jest.fn(), ack: jest.fn(), connection: jest.fn() };
-    const events = new WaEventsService(store as never, relay as never, {} as never, {} as never);
+    const events = new WaEventsService(store as never, relay as never, {} as never, {} as never, {} as never);
     await expect(events.pullOnce('co')).resolves.toMatchObject({ pulled: false, error: 'lease held elsewhere', cursor: '7' });
     expect(relay.events).not.toHaveBeenCalled();
     expect(store.keyOf).not.toHaveBeenCalled();
   });
   it('N5: the lease UPDATE takes only a free or expired lease — not re-entrant, not even for this process', async () => {
     const store = { processName: '1@box', prisma: { $queryRaw: jest.fn().mockResolvedValue([{ wac_id: 'w' }]) } };
-    const events = new WaEventsService(store as never, {} as never, {} as never, {} as never);
+    const events = new WaEventsService(store as never, {} as never, {} as never, {} as never, {} as never);
     await expect(events.takeLease('w')).resolves.toBe(true);
     const [strings, ...values] = store.prisma.$queryRaw.mock.calls[0];
     const sql = (strings as string[]).join('?');
@@ -82,7 +82,7 @@ describe('the lease (two API processes on one DB)', () => {
         ack: jest.fn(),
         connection: jest.fn(),
       };
-      const events = new WaEventsService(store as never, relay as never, {} as never, { statusStepForRow: jest.fn() } as never);
+      const events = new WaEventsService(store as never, relay as never, {} as never, { statusStepForRow: jest.fn() } as never, {} as never);
       (events as unknown as { lastConnectionRead: Map<string, number> }).lastConnectionRead.set('co', t);
       await events.pullOnce('co');
       expect(relay.events).toHaveBeenCalledTimes(2); // 70 s, 140 s: the third page would start past 120 s
@@ -93,11 +93,14 @@ describe('the lease (two API processes on one DB)', () => {
 });
 
 describe('the SENDING sweeper (risk 6)', () => {
+  const offers = { settleAll: jest.fn().mockRejectedValue(new Error('relay away')) };
   it('fails rows SENDING for 10 minutes as WA_SEND_INTERRUPTED, leaving this process\'s live sends alone', async () => {
     const $queryRaw = jest.fn().mockResolvedValue([{ wml_id: 'a' }]);
     const sends = { inFlight: new Set(['live-1']), statusStepForRow: jest.fn() };
-    const poller = new WaPollerService({ prisma: { $queryRaw } } as never, {} as never, sends as never, {} as never, {} as never);
+    const poller = new WaPollerService({ prisma: { $queryRaw } } as never, {} as never, sends as never, {} as never, {} as never, offers as never);
     await expect(poller.sweepSending()).resolves.toBe(1);
+    // The relay is asked first; whatever comes of it, the sweep goes on.
+    expect(offers.settleAll.mock.invocationCallOrder[0]).toBeLessThan($queryRaw.mock.invocationCallOrder[0]);
     const [strings, ...values] = $queryRaw.mock.calls[0];
     const sql = (strings as string[]).join('?');
     expect(sql).toContain("wml_status = 'SENDING'");
@@ -111,7 +114,7 @@ describe('the SENDING sweeper (risk 6)', () => {
       { wml_id: 'b', wml_acc_year: '2026-2027', wml_src_doc_id: null },
     ]);
     const sends = { inFlight: new Set<string>(), statusStepForRow: jest.fn() };
-    const poller = new WaPollerService({ prisma: { $queryRaw } } as never, {} as never, sends as never, {} as never, {} as never);
+    const poller = new WaPollerService({ prisma: { $queryRaw } } as never, {} as never, sends as never, {} as never, {} as never, offers as never);
     await expect(poller.sweepSending()).resolves.toBe(2);
     expect(sends.statusStepForRow).toHaveBeenCalledTimes(1);
     expect(sends.statusStepForRow).toHaveBeenCalledWith('a', '2026-2027', 'FAILED');
@@ -123,7 +126,7 @@ describe('retention (F21)', () => {
     const $queryRaw = jest.fn().mockResolvedValue([{ id: 'co' }]);
     const $executeRaw = jest.fn().mockResolvedValue(4);
     const settings = { read: jest.fn().mockResolvedValue({ logRetentionYears: 2 }) };
-    const poller = new WaPollerService({ prisma: { $queryRaw, $executeRaw } } as never, {} as never, {} as never, settings as never, {} as never);
+    const poller = new WaPollerService({ prisma: { $queryRaw, $executeRaw } } as never, {} as never, {} as never, settings as never, {} as never, {} as never);
     await expect(poller.purge()).resolves.toBe(4);
     const [strings, ...values] = $executeRaw.mock.calls[0];
     const sql = (strings as string[]).join('?');

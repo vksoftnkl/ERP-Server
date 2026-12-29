@@ -16,7 +16,14 @@ function harness(fetchImpl: jest.Mock, conn: Record<string, unknown> | null = { 
     },
     deviceMaster: { findFirst: jest.fn().mockResolvedValue(null) },
   };
+  const asked: unknown[][] = [];
+  const stopped = { now: false };
   const prisma = {
+    // the only read of deliver: isStopped
+    $queryRaw: jest.fn(async (_strings: TemplateStringsArray, ...values: unknown[]) => {
+      asked.push(values.slice(1));
+      return [{ stopped: stopped.now }];
+    }),
     $executeRaw: jest.fn(async (strings: TemplateStringsArray) => {
       executed.push(strings.join('?'));
       return 1;
@@ -36,7 +43,7 @@ function harness(fetchImpl: jest.Mock, conn: Record<string, unknown> | null = { 
     renderForWhatsApp: jest.fn().mockResolvedValue({ ok: true, bytes: Buffer.from('%PDF'), versionId: 'v1', templateCode: 'X', assignmentMode: 'WHATSAPP' }),
   };
   const service = new WaSendService(store as never, {} as never, relay, print as never, {} as never);
-  return { service, prisma, executed, steps, store, print, tx };
+  return { service, prisma, executed, steps, store, print, tx, asked, stopped };
 }
 
 const prepared = (): PreparedSend => ({
@@ -106,6 +113,26 @@ describe('WaSendService.deliver — offline fails at once (Q12)', () => {
     expect(h.steps[0]).toMatchObject({ tslEvent: 'WHATSAPP_SENT' });
     expect(h.store.fastPoll).toHaveBeenCalledWith('co');
     expect(h.print.renderForWhatsApp).toHaveBeenCalledWith(expect.objectContaining({ purposeCode: 'SALE_ORDER' }));
+  });
+
+  it('STOP is looked up for every message, after the PDF: refused, the relay not called, the step filed', async () => {
+    const fetchImpl = jest.fn();
+    const h = harness(fetchImpl);
+    h.stopped.now = true;
+    const out = await h.service.deliver({ ...prepared(), stopPartyId: 'p' });
+    expect(out).toMatchObject({ status: 'FAILED', errorCode: 'WA_OPTED_OUT' });
+    expect(h.asked).toEqual([['919800012345', 'p']]);
+    expect(h.print.renderForWhatsApp).toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(h.steps).toEqual([expect.objectContaining({ tslEvent: 'WHATSAPP_FAILED' })]);
+  });
+
+  it('STOP cannot be looked up: not sent', async () => {
+    const fetchImpl = jest.fn();
+    const h = harness(fetchImpl);
+    h.prisma.$queryRaw.mockRejectedValue(new Error('no such table'));
+    expect((await h.service.deliver(prepared())).status).toBe('FAILED');
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('no print design: FAILED WA_PDF_NO_DESIGN and the relay is not called', async () => {
@@ -228,5 +255,57 @@ describe('WaSendService.deliver — offline fails at once (Q12)', () => {
     const fetchImpl = jest.fn().mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
     const h = harness(fetchImpl);
     await expect(h.service.deliverForAnswer(prepared(), 12_000)).resolves.toMatchObject({ status: 'FAILED', errorCode: 'WA_RELAY_UNREACHABLE' });
+  });
+});
+
+describe('WaSendService.deliver: a coupon', () => {
+  const coupon = (): PreparedSend => ({
+    ...prepared(),
+    kind: 'COUPON',
+    templateName: 'nex_coupon_general_v1',
+    pdf: null,
+    doc: null,
+    src: { docType: 'COUPON', docId: 'c1', accYear: '2026-2027', refno: 'QC1031-4TWM7K' },
+    couponCode: 'QC10314TWM7K',
+  });
+  const broken = (code: string) => jest.fn().mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code } }));
+
+  it('goes without a document, with its code, and writes no status step', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ success: true, data: { relayMsgId: '01a1e9ef-0000-7000-8000-000000000001', wamid: 'w', acceptedAt: '2026-11-17T10:00:00Z' } }),
+    });
+    const h = harness(fetchImpl);
+    expect((await h.service.deliver(coupon(), async () => null)).status).toBe('SENT');
+    const form = fetchImpl.mock.calls[0][1].body as FormData;
+    expect(JSON.parse(String(form.get('meta')))).toMatchObject({ couponCode: 'QC10314TWM7K' });
+    expect(form.get('document')).toBeNull();
+    expect(h.steps).toEqual([]);
+  });
+
+  it('the last check stops it before the relay is called', async () => {
+    const fetchImpl = jest.fn();
+    const out = await harness(fetchImpl).service.deliver(coupon(), async () => ({ code: 'WA_OPTED_OUT', text: 'STOP' }));
+    expect(out).toMatchObject({ status: 'FAILED', errorCode: 'WA_OPTED_OUT' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('a STOP after its last check still stops it', async () => {
+    const fetchImpl = jest.fn();
+    const h = harness(fetchImpl);
+    const out = await h.service.deliver(coupon(), async () => {
+      h.stopped.now = true;
+      return null;
+    });
+    expect(out).toMatchObject({ status: 'FAILED', errorCode: 'WA_OPTED_OUT' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('a cut connection leaves it SENDING (it may have gone); a refused one fails it', async () => {
+    expect((await harness(broken('ECONNRESET')).service.deliver(coupon())).status).toBe('SENDING');
+    expect(await harness(broken('ECONNREFUSED')).service.deliver(coupon())).toMatchObject({ status: 'FAILED', errorCode: 'WA_RELAY_UNREACHABLE' });
+    // a document fails at once, as before
+    expect((await harness(broken('ECONNRESET')).service.deliver(prepared())).status).toBe('FAILED');
   });
 });

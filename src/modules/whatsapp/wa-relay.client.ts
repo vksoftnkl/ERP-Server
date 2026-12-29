@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { WaRelayError } from './wa-errors';
 import {
   RELAY_CODES,
+  WA_ASK,
   WA_CODES,
   WA_HEALTH_TIMEOUT_MS,
   WA_RELAY_SEND_TIMEOUT_MS,
@@ -61,6 +62,8 @@ export interface RelaySendMeta {
   lang: string;
   params: Record<string, string>;
   documentFilename?: string;
+  /** The value of the Copy code button; the relay refuses a coupon wording without it. */
+  couponCode?: string;
 }
 
 export interface RelaySendResult {
@@ -68,6 +71,16 @@ export interface RelaySendResult {
   wamid: string | null;
   acceptedAt: string;
   duplicate: boolean;
+}
+
+/** GET /v1/messages/by-ref: what became of one send. */
+export interface RelayMessageState {
+  /** False: the relay never started this send, so nothing went to Meta. */
+  found: boolean;
+  state: 'ACCEPTED' | 'REFUSED' | 'UNCONFIRMED' | null;
+  wamid: string | null;
+  metaErrorCode: number | null;
+  metaErrorTitle: string | null;
 }
 
 type FetchFn = typeof fetch;
@@ -166,6 +179,19 @@ export class WaRelayClient {
     return this.request(baseUrl, 'POST', '/v1/messages', key, form, WA_RELAY_SEND_TIMEOUT_MS);
   }
 
+  /** Throws unless the relay itself answers: an older relay has no such route, and then nobody can say. */
+  async byRef(baseUrl: string, key: string, clientRef: string): Promise<RelayMessageState> {
+    const path = `/v1/messages/by-ref/${clientRef}`;
+    const data = await this.request<RelayMessageState | null>(baseUrl, 'GET', path, key, undefined, WA_ASK.TIMEOUT_MS);
+    if (typeof data?.found !== 'boolean') {
+      throw new WaRelayError(WA_CODES.RELAY_ERROR, 'The WhatsApp service did not say what became of the message', {
+        httpStatus: 200,
+        relayCode: null,
+      });
+    }
+    return data;
+  }
+
   /** GET /health within 3 s: true only for `{success:true, data:{ok:true}}`. */
   async healthy(baseUrl: string): Promise<boolean> {
     try {
@@ -221,6 +247,7 @@ export class WaRelayClient {
       throw new WaRelayError(WA_CODES.RELAY_UNREACHABLE, `The WhatsApp service could not be reached: ${why}`, {
         httpStatus: null,
         relayCode: null,
+        maybeSent: controller.signal.aborted || !neverConnected(error),
       });
     } finally {
       clearTimeout(timer);
@@ -243,6 +270,15 @@ export class WaRelayClient {
 function errorText(error: unknown): string {
   const e = error as { message?: string; cause?: { code?: string; message?: string } };
   return (e?.cause?.code ?? e?.cause?.message ?? e?.message ?? 'network error').toString().slice(0, 120);
+}
+
+/** The connection was never made, so the relay got nothing. */
+function neverConnected(error: unknown): boolean {
+  const code = (error as { cause?: { code?: string } })?.cause?.code ?? '';
+  return (
+    /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$/.test(code) ||
+    /CERT|SIGNATURE|^ERR_TLS|^ERR_SSL/.test(code)
+  );
 }
 
 /** A relay refusal body → the ERP's WaRelayError. Exported for the unit tests. */
@@ -273,8 +309,13 @@ export function mapRelayFailure(httpStatus: number, body: unknown, rawText = '')
     relayMsgId: typeof first?.relayMsgId === 'string' ? first.relayMsgId : null,
   };
   const err = (code: string, text: string) => new WaRelayError(code, text, relay);
+  // Said after the relay may have passed the message on: a broken answer, or its own failure.
+  const unsure = (code: string, text: string) => new WaRelayError(code, text, { ...relay, maybeSent: true });
   if (b.success !== false || !relayCode) {
-    return err(WA_CODES.RELAY_ERROR, `The WhatsApp service gave an answer this server cannot read (HTTP ${httpStatus})`);
+    const text = `The WhatsApp service gave an answer this server cannot read (HTTP ${httpStatus})`;
+    // A 4xx or a 503 of a proxy in front of the relay: it never got there.
+    const refused = (httpStatus >= 400 && httpStatus < 500) || httpStatus === 503;
+    return refused ? err(WA_CODES.RELAY_ERROR, text) : unsure(WA_CODES.RELAY_ERROR, text);
   }
   switch (relayCode) {
     case RELAY_CODES.KEY_INVALID:
@@ -306,7 +347,9 @@ export function mapRelayFailure(httpStatus: number, body: unknown, rawText = '')
     case RELAY_CODES.SEND_UNCONFIRMED:
       // `unconfirmed` is true: WaSendService keeps the row SENDING and never shows this code.
       return err(WA_CODES.RELAY_ERROR, message || 'The WhatsApp service has not confirmed the send yet');
+    case RELAY_CODES.NOT_FOUND:
+      return err(WA_CODES.RELAY_ERROR, message || 'The WhatsApp service does not know this request');
     default:
-      return err(WA_CODES.RELAY_ERROR, message || `The WhatsApp service failed (${relayCode})`);
+      return unsure(WA_CODES.RELAY_ERROR, message || `The WhatsApp service failed (${relayCode})`);
   }
 }

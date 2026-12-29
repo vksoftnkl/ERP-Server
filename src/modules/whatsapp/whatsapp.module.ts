@@ -10,10 +10,12 @@ import { WaCryptoService } from './wa-crypto.service';
 import { WaEventsService } from './wa-events.service';
 import { WaExceptionFilter } from './wa-exception.filter';
 import { WaMessagesService } from './wa-messages.service';
+import { WaOfferService } from './wa-offer.service';
 import { WaPollerService } from './wa-poller.service';
 import { WaRelayClient } from './wa-relay.client';
 import { WaSendService } from './wa-send.service';
 import { WaSettingsService } from './wa-settings.service';
+import { WaStopService } from './wa-stop.service';
 import { WaStore } from './wa-store.service';
 
 /**
@@ -36,6 +38,8 @@ import { WaStore } from './wa-store.service';
     WaRelayClient,
     WaSettingsService,
     WaSendService,
+    WaOfferService,
+    WaStopService,
     WaEventsService,
     WaConnectionService,
     WaMessagesService,
@@ -43,5 +47,7 @@ import { WaStore } from './wa-store.service';
     WaPollerService,
     WaExceptionFilter,
   ],
+  // Quick Coupon and Birthday and Wedding Coupons send through it.
+  exports: [WaOfferService],
 })
 export class WhatsappModule {}

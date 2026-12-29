@@ -17,6 +17,8 @@ export enum OccasionCouponErrorCode {
   SETTING_WRONG = 'OCC_SETTING_WRONG',
   /** What would be given now is not what the screen showed: nothing is given. */
   CHANGED = 'OCC_CHANGED',
+  /** More than MOST_AT_ONCE coupons in one request. */
+  TOO_MANY = 'OCC_TOO_MANY',
 }
 export type OccasionCouponErrorDetail = SalesErrorDetail;
 export type OccasionCouponErrorResponse = SalesErrorResponse<OccasionCouponErrorDetail>;
@@ -33,7 +35,7 @@ export interface OccasionSettings {
   birthday: OccasionTerms;
   wedding: OccasionTerms;
   usedAt: UsedAt;
-  /** The four below are for sending on WhatsApp, which is not built: shown, not saved here. */
+  /** The four below are for sending by itself, which is not built: shown, not saved here. */
   sendMode: string;
   autoSendTime: string;
   autoDailyLimit: number;
@@ -78,8 +80,10 @@ export interface OccasionRow {
   validUpto: string | null;
   status: OccasionStatus;
   statusText: string;
-  /** Always false until sending exists. */
+  /** Its message can go now. */
   canSend: boolean;
+  /** Its last WhatsApp message: SENDING, SENT, DELIVERED, READ or FAILED; null = none yet. */
+  waStatus: string | null;
 }
 
 export interface ToGiveTerms {
@@ -89,6 +93,24 @@ export interface ToGiveTerms {
   minBill: number;
   /** The coupon works up to so many days after the day. */
   daysAfter: number;
+}
+
+export const MOST_AT_ONCE = 200;
+
+export interface SendResult {
+  requestId: string;
+  /** This request was done before: nothing was sent again. */
+  repeated: boolean;
+  /** Messages on their way; what becomes of each is on the list. */
+  started: number;
+  notSent: number;
+  results: {
+    couponId: string;
+    started: boolean;
+    /** The refusal and its plain words; null when started. */
+    code: string | null;
+    reason: string | null;
+  }[];
 }
 
 /** What the user is asked to confirm. `prepare` gives exactly this, or nothing. */
@@ -108,6 +130,13 @@ export interface OccasionDue {
     sentThisMonth: number;
     usedThisMonth: number;
     noDate: number;
+  };
+  /** Can this user send at all now; else why not, in plain words. */
+  send: {
+    canSend: boolean;
+    cannotSendReason: string | null;
+    /** Rupees for one message, GST included. */
+    costPerMessage: number;
   };
   /** For the whole company, also when the list is of one branch. */
   toGive: ToGive;

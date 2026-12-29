@@ -8,6 +8,8 @@ import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
 import { AppSettingValueService } from '../../settings/appSettings/app-setting-value.service';
 import { PromotionSchemeService } from '../promotion-scheme/promotion-scheme.service';
+import type { OfferBlock } from '../../whatsapp/wa-offer.rule';
+import type { WaOfferService } from '../../whatsapp/wa-offer.service';
 import { CouponPersonalService } from './coupon-personal.service';
 import { MakeQuickCouponDto } from './quick-coupon.dto';
 import { QuickCouponErrorCode } from './quick-coupon.types';
@@ -75,6 +77,9 @@ describe('CouponPersonalService', () => {
   let saveScheme: jest.Mock;
   let audit: jest.Mock;
   let service: CouponPersonalService;
+  let offerBlock: OfferBlock | null;
+  let missing: string | null;
+  const sendOne = jest.fn();
 
   beforeEach(() => {
     coupon = null;
@@ -89,6 +94,8 @@ describe('CouponPersonalService', () => {
     };
     branchId = BRANCH;
     offline = false;
+    offerBlock = null;
+    missing = null;
     deviceId = id(20);
     walkIn = id(30);
     locks = [];
@@ -151,6 +158,13 @@ describe('CouponPersonalService', () => {
         getDeviceId: () => deviceId,
       } as unknown as RequestContextService,
       { get: () => offline } as unknown as ConfigService,
+      {
+        site: async () => ({}),
+        blockFor: async () => offerBlock,
+        missingRight: async () => missing,
+        views: async () => new Map([[COUPON, { last: null, block: offerBlock }]]),
+        sendOne,
+      } as unknown as WaOfferService,
     );
   });
 
@@ -296,9 +310,13 @@ describe('CouponPersonalService', () => {
   });
 
   it('refuses the walk-in customer, and says so in the defaults', async () => {
-    expect((await service.defaults(CUST, true)).customer?.isWalkIn).toBe(false);
+    expect((await service.defaults(CUST, { create: true, print: true })).customer?.isWalkIn).toBe(
+      false,
+    );
     walkIn = CUST;
-    expect((await service.defaults(CUST, true)).customer?.isWalkIn).toBe(true);
+    expect((await service.defaults(CUST, { create: true, print: true })).customer?.isWalkIn).toBe(
+      true,
+    );
     expect(await refusal(service.makeQuick(body()))).toMatchObject({
       status: 400,
       codes: ['QCPN_WALKIN'],
@@ -392,7 +410,7 @@ describe('CouponPersonalService', () => {
   });
 
   it('defaults: settings, limit and who may give', async () => {
-    expect(await service.defaults(CUST, true)).toMatchObject({
+    expect(await service.defaults(CUST, { create: true, print: true })).toMatchObject({
       today: TODAY,
       minBill: 500,
       days: 20,
@@ -400,15 +418,48 @@ describe('CouponPersonalService', () => {
       maxAmount: 200,
       mayGive: true,
       customer: { custId: CUST, waOffers: true },
-      canSend: false,
+      canSend: true,
+      cannotSendReason: null,
     });
-    expect((await service.defaults(null, false)).mayGive).toBe(false);
+    expect((await service.defaults(null, { create: false, print: true })).mayGive).toBe(false);
     limit = null;
-    expect(await service.defaults(null, true)).toMatchObject({
+    expect(await service.defaults(null, { create: true, print: true })).toMatchObject({
       maxAmount: null,
       mayGive: false,
       customer: null,
     });
+  });
+
+  it('canSend goes by the offer rules, the Print right and the right of the coupon; send uses the wording on the screen', async () => {
+    coupon = couponRow();
+    missing = 'OCC_RIGHT_CREATE';
+    expect(await service.get(COUPON, 'GENERAL', true)).toMatchObject({
+      canSend: false,
+      cannotSendReason: 'OCC_RIGHT_CREATE',
+    });
+    missing = null;
+    expect(await service.get(COUPON, 'GENERAL', true)).toMatchObject({
+      wmlId: null,
+      waStatus: null,
+      waReason: null,
+      canSend: true,
+      cannotSendReason: null,
+    });
+    expect(await service.get(COUPON)).toMatchObject({
+      canSend: false,
+      cannotSendReason: 'WA_RIGHT_PRINT',
+    });
+    await service.send(COUPON, 'WEDDING');
+    expect(sendOne).toHaveBeenCalledWith(COMPANY, { couponId: COUPON, messageKey: 'WEDDING' });
+    offerBlock = { code: 'WA_OFFER_NOT_AGREED', text: 'not agreed' };
+    expect(await service.defaults(CUST, { create: true, print: true })).toMatchObject({
+      canSend: false,
+      cannotSendReason: 'not agreed',
+    });
+    walkIn = CUST;
+    expect((await service.defaults(CUST, { create: true, print: true })).cannotSendReason).toBe(
+      'QCPN_WALKIN',
+    );
   });
 
   it('birthday coupons: one number each in one go, where the caller says, one line of history', async () => {

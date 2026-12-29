@@ -39,6 +39,14 @@ describe('RequestLoggerMiddleware', () => {
     expect(log.mock.calls[0][0]).toMatch(/^POST \/api\/v1\/bills\/create\?x=1 201 - \d+\.\dms$/);
   });
 
+  it('leaves the phone number out of the STOP question', () => {
+    const response = Object.assign(new EventEmitter(), { statusCode: 200 });
+    const originalUrl = '/api/v1/whatsapp/parties/stopped?companyId=c&phone=919000012345';
+    new RequestLoggerMiddleware().use({ method: 'GET', originalUrl } as Request, response as unknown as Response, jest.fn());
+    response.emit('finish');
+    expect(log.mock.calls[0][0]).toMatch(/^GET \/api\/v1\/whatsapp\/parties\/stopped 200 - /);
+  });
+
   it('reads the status at finish, not at start', () => {
     const { response } = start();
 

@@ -12,7 +12,7 @@ describe('the message of a coupon', () => {
   it('reads as approved, with the shop and the place in it', () => {
     expect(couponMessage('BIRTHDAY', 'Amazon Retail', 'Coimbatore Branch', VALUES).en).toBe(
       'Happy Birthday LAKSHMI! You get ₹100 off on your next bill of ₹1,500 or more. Code: QC1031-4TWM7K. ' +
-        'Use on or before 29/01/2027 at our Coimbatore shop. - Amazon Retail. Reply STOP to get no more offers.',
+        'Use on or before 29/01/2027 at our Coimbatore shop. - Amazon Retail. Reply STOP to get no more messages from us.',
     );
   });
 

@@ -12,6 +12,7 @@ import {
   OccasionDueQueryDto,
   PrepareOccasionCouponsDto,
   SaveOccasionSettingsDto,
+  SendOccasionCouponsDto,
 } from './occasion-coupon.dto';
 import { OccasionCouponService } from './occasion-coupon.service';
 import {
@@ -19,6 +20,7 @@ import {
   type OccasionDue,
   type OccasionSettings,
   type PrepareResult,
+  type SendResult,
 } from './occasion-coupon.types';
 
 @ApiTags('Birthday and Wedding Coupons')
@@ -79,15 +81,28 @@ export class OccasionCouponController {
     return { success: true, message: 'Coupons made', data: await this.service.prepare(dto.token) };
   }
 
+  @Post('send')
+  @HttpCode(200)
+  @Version(API_VERSION)
+  @ApiOperation({
+    summary:
+      'Sends given coupons on WhatsApp, at most 200. Answers at once; the messages go out behind it.',
+  })
+  async send(@Body() dto: SendOccasionCouponsDto): Promise<SalesSuccessResponse<SendResult>> {
+    await this.right('create', 'send birthday coupons');
+    const data = await this.service.send(dto.requestId, dto.couponIds);
+    return { success: true, message: 'Messages started', data };
+  }
+
   @Get('due')
   @Version(API_VERSION)
   @ApiOperation({ summary: 'The tiles and the list of birthdays and wedding days around today' })
   async due(@Query() query: OccasionDueQueryDto): Promise<SalesSuccessResponse<OccasionDue>> {
-    await this.right('view', 'open birthday coupons');
+    const { create } = await this.right('view', 'open birthday coupons');
     return {
       success: true,
       message: 'List fetched',
-      data: await this.service.due(query.branchId ?? null),
+      data: await this.service.due(query.branchId ?? null, create),
     };
   }
 }

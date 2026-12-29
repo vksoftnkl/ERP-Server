@@ -8,10 +8,13 @@ import type { RequestContextService } from '../../../common/request-context/requ
 import type { PrismaService } from '../../../database/prisma/prisma.service';
 import type { AppSettingValueService } from '../../settings/appSettings/app-setting-value.service';
 import type { CouponPersonalService } from '../quick-coupon/coupon-personal.service';
+import type { OfferLog } from '../../whatsapp/wa-offer.rule';
+import type { WaOfferService } from '../../whatsapp/wa-offer.service';
 import { OccasionCouponController } from './occasion-coupon.controller';
 import {
   OccasionDueQueryDto,
   PrepareOccasionCouponsDto,
+  SendOccasionCouponsDto,
   SaveOccasionSettingsDto,
 } from './occasion-coupon.dto';
 import {
@@ -97,6 +100,38 @@ describe('the list', () => {
       statusText,
       canSend: false,
     });
+  });
+
+  it.each<[string, Partial<OfferLog> | null, string | null, string, boolean]>([
+    ['nothing in the way', null, null, 'Ready', true],
+    [
+      'not agreed',
+      null,
+      'WA_OFFER_NOT_AGREED',
+      'No permission: tell the code at the counter',
+      false,
+    ],
+    ['stopped', null, 'WA_OPTED_OUT', 'Stopped on WhatsApp', false],
+    ['no number', null, 'WA_NO_NUMBER', 'No mobile number', false],
+    ['WhatsApp not connected', null, 'WA_NOT_CONNECTED', 'Tell the code at the counter', false],
+    ['on its way', { status: 'SENDING' }, 'WA_RETRY_NOT_ALLOWED', 'Sending', false],
+    ['sent', { status: 'DELIVERED' }, 'WA_OFFER_ALREADY_SENT', 'Sent 14/01', false],
+    ['read', { status: 'READ' }, 'WA_OFFER_ALREADY_SENT', 'Sent 14/01, read', false],
+    ['failed', { status: 'FAILED', errorCode: 'WA_NO' }, null, 'Not sent: WA_NO', true],
+    [
+      'not sure',
+      { status: 'FAILED', errorCode: 'WA_OFFER_NOT_SURE' },
+      'WA_OFFER_NOT_SURE',
+      'Not sure if it was sent',
+      false,
+    ],
+  ])('the message of an open coupon: %s', (_, log, code, statusText, canSend) => {
+    const last = log && ({ sentOn: new Date('2027-01-13T19:00:00Z'), ...log } as OfferLog);
+    const c = coupon();
+    const offers = new Map([[c.couponId, { last, block: code ? { code, text: '' } : null }]]);
+    const row = { status: 'GIVEN', statusText, waStatus: log?.status ?? null };
+    expect(dueRows([c], [], TODAY, offers, true)[0]).toMatchObject({ ...row, canSend });
+    expect(dueRows([c], [], TODAY, offers, false)[0]).toMatchObject({ ...row, canSend: false });
   });
 
   it.each<[string, Partial<DuePerson>, string]>([
@@ -225,11 +260,16 @@ describe('what the user confirms', () => {
   });
 });
 
+const TOKEN_ID = '01a1e9ef-0000-4000-8000-0000000000aa';
+const COUPON_A = '01a1e9ef-0000-4000-8000-0000000000ab';
+const COUPON_B = '01a1e9ef-0000-4000-8000-0000000000ac';
+
 describe('settings', () => {
   let save: jest.Mock;
   let values: Record<string, string | null>;
   let offline: boolean;
   let company: string | null;
+  const sendMany = jest.fn();
   let service: OccasionCouponService;
   const body = (birthday: object = {}, over: object = {}) =>
     ({
@@ -259,6 +299,7 @@ describe('settings', () => {
     service = new OccasionCouponService(
       {
         $transaction: async (work: (tx: object) => unknown) => work({}),
+        $queryRaw: async () => [{ id: COUPON_A, occasion: 'WEDDING' }],
       } as unknown as PrismaService,
       { lockKey: jest.fn() } as unknown as CouponPersonalService,
       {
@@ -274,6 +315,7 @@ describe('settings', () => {
       } as unknown as AppSettingValueService,
       { getCompanyId: () => company } as unknown as RequestContextService,
       { get: () => offline } as unknown as ConfigService,
+      { sendMany } as unknown as WaOfferService,
     );
   });
 
@@ -329,6 +371,33 @@ describe('settings', () => {
     });
   });
 
+  it('send: each coupon once with the wording of its occasion; none, or over 200, is refused', async () => {
+    sendMany.mockResolvedValue({
+      repeated: false,
+      results: [
+        { couponId: COUPON_A, started: true },
+        { couponId: COUPON_B, started: false },
+      ],
+    });
+    const sent = await service.send(TOKEN_ID, [COUPON_A, COUPON_A.toUpperCase(), COUPON_B]);
+    expect(sent).toMatchObject({ requestId: TOKEN_ID, repeated: false, started: 1, notSent: 1 });
+    expect(sendMany).toHaveBeenCalledWith({
+      companyId: COMPANY,
+      batchId: TOKEN_ID,
+      items: [
+        { couponId: COUPON_A, messageKey: 'WEDDING' },
+        // no birthday or wedding coupon of this company
+        { couponId: COUPON_B, messageKey: null },
+      ],
+      trigger: 'BULK',
+    });
+    sendMany.mockClear();
+    const many = Array.from({ length: 201 }, (_, i) => `x${i}`);
+    expect((await errorsOf(service.send(TOKEN_ID, many))).errors[0].code).toBe('OCC_TOO_MANY');
+    expect((await errorsOf(service.send(TOKEN_ID, []))).errors[0].code).toBe('WA_BATCH_EMPTY');
+    expect(sendMany).not.toHaveBeenCalled();
+  });
+
   it("is refused at a shop's own server, and without a company", async () => {
     company = null;
     expect((await errorsOf(service.settings())).errors[0].code).toBe('COUPON_COMPANY_REQUIRED');
@@ -337,6 +406,7 @@ describe('settings', () => {
       service.settings(),
       service.saveSettings(body()),
       service.prepare(TOKEN),
+      service.send(COUPON_A, [COUPON_A]),
       service.due(null),
     ]) {
       expect(await errorsOf(call)).toMatchObject({
@@ -354,6 +424,7 @@ describe('OccasionCouponController', () => {
     saveSettings: jest.fn(async () => 'x'),
     prepare: jest.fn(async () => 'x'),
     due: jest.fn(async () => 'x'),
+    send: jest.fn(async () => 'x'),
   };
   const queryRaw = jest.fn(async (..._: unknown[]) => [
     Object.fromEntries(
@@ -370,6 +441,7 @@ describe('OccasionCouponController', () => {
     ['settings', 'view', () => controller.settings()],
     ['saveSettings', 'edit', () => controller.saveSettings({} as SaveOccasionSettingsDto)],
     ['prepare', 'create', () => controller.prepare({ give: true, token: TOKEN })],
+    ['send', 'create', () => controller.send({ requestId: TOKEN_ID, couponIds: [] })],
     ['due', 'view', () => controller.due({})],
   ])('%s needs only the %s right on menu 329', async (method, right, call) => {
     rights = (Object.keys(NO_RIGHTS) as MenuRight[]).filter((r) => r !== right);
@@ -421,6 +493,18 @@ describe('request bodies', () => {
       })),
     ]) {
       await expect(validate(SaveOccasionSettingsDto, bad)).rejects.toThrow(BadRequestException);
+    }
+  });
+
+  it('send needs a request id and a list of ids', async () => {
+    const good = { requestId: TOKEN_ID, couponIds: [COUPON_A] };
+    await expect(validate(SendOccasionCouponsDto, good)).resolves.toEqual(good);
+    for (const bad of [
+      { couponIds: [COUPON_A] },
+      { ...good, couponIds: COUPON_A },
+      { ...good, couponIds: ['x'] },
+    ]) {
+      await expect(validate(SendOccasionCouponsDto, bad)).rejects.toThrow(BadRequestException);
     }
   });
 

@@ -1,14 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { MESSAGE_KEYS } from '../sales/quick-coupon/coupon-message';
 import { WA_HOUSE_CODES, waRefuse } from './wa-errors';
+import { WaOfferService, type OfferReady } from './wa-offer.service';
 import { WaSendService, type PreparedSend, type WaSendOutcome } from './wa-send.service';
 import { WaStore } from './wa-store.service';
-import { WA_CODES, WA_MENU, WA_MENU_OF_DOC, WA_POPUP_PHONE_MARK, type WaDocType } from './wa.constants';
+import { WA_CODES, WA_MENU, WA_MENU_OF_DOC, WA_POPUP_PHONE_MARK, WA_TEMPLATE_OF_COUPON, type WaDocType } from './wa.constants';
 
 type Raw = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
-/** The kinds this build sends again (scope cut 17/11): the test and the Sales Order confirmation. */
-const RESENT_KINDS = ['TEST', 'ORDER'];
+/** The kinds this build sends again: the test, the Sales Order confirmation and a coupon. */
+const RESENT_KINDS = ['TEST', 'ORDER', 'COUPON'];
 /** A retry's one transaction: the root lock is held while steps 1–6 read and write the new try. */
 const RETRY_TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
 
@@ -72,6 +74,7 @@ export class WaMessagesService {
   constructor(
     private readonly store: WaStore,
     private readonly sends: WaSendService,
+    private readonly offers: WaOfferService,
   ) {}
 
   /** POST /messages/send — synchronous: the answer is the row as it ended. */
@@ -122,6 +125,7 @@ export class WaMessagesService {
     await this.store.right(WA_MENU.LOG, 'post', 'resend WhatsApp messages');
     this.store.assertMainServer();
     const actor = await this.store.actor();
+    const coupon = await this.couponReady(dto);
     const prepared = await this.store.prisma.$transaction(async (tx): Promise<PreparedSend> => {
       const row = await this.loadRow(dto.companyId, dto.wmlId, dto.accYear, tx);
       if (!RESENT_KINDS.includes(row.wml_kind)) {
@@ -146,6 +150,12 @@ export class WaMessagesService {
           latestWmlId: latest.wml_id,
           latestAccYear: latest.wml_acc_year,
         });
+      }
+      if (coupon) {
+        // By the rules of a first send; one that went is never sent again, confirmResend or not.
+        const messageKey = MESSAGE_KEYS.find((k) => WA_TEMPLATE_OF_COUPON[k] === row.wml_template_name) ?? 'GENERAL';
+        const couponId = row.wml_src_doc_id as string;
+        return this.offers.prepareCoupon(tx, { ready: coupon, couponId, messageKey, trigger: 'RETRY' });
       }
       if ((latest.wml_status === 'DELIVERED' || latest.wml_status === 'READ') && dto.confirmResend !== true) {
         waRefuse(
@@ -182,7 +192,20 @@ export class WaMessagesService {
       }
       return next;
     }, RETRY_TX_OPTIONS);
-    return this.sends.deliverForAnswer(prepared);
+    return prepared.kind === 'COUPON' ? this.offers.deliverForAnswer(prepared) : this.sends.deliverForAnswer(prepared);
+  }
+
+  /** A coupon: its own right too, only the login's company, and what the offer service reads before the transaction. */
+  private async couponReady(dto: { companyId: string; wmlId: string; accYear: string }): Promise<OfferReady | null> {
+    const row = await this.loadRow(dto.companyId, dto.wmlId, dto.accYear);
+    if (row.wml_kind !== 'COUPON') return null;
+    if (row.wml_company_id !== this.store.loginCompanyId()) {
+      waRefuse(WA_CODES.DOC_NOT_FOUND, 'This coupon is of another company than this login', 'wmlId');
+    }
+    const couponId = row.wml_src_doc_id as string;
+    await this.offers.assertRight(dto.companyId, couponId);
+    await this.offers.settle(dto.companyId, [couponId]);
+    return this.offers.ready(dto.companyId);
   }
 
   async loadRow(companyId: string, wmlId: string, accYear: string, client: Raw = this.store.prisma): Promise<LogRow> {

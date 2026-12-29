@@ -185,6 +185,7 @@ model Company {
   // ── WhatsApp (20261119100000) ───────────────────────────────────────────
   waConnections         WaConnection[]            @relation("WaConnectionCompany")
   waTemplates           WaTemplate[]              @relation("WaTemplateCompany")
+  waStoppedNumbers      WaStoppedNumber[]         @relation("WaStoppedNumberCompany")
 
   // ── Ask NexERP (20261213400000) ─────────────────────────────────────────
   aiAskLogs             AiAskLog[]                @relation("AiAskLogCompany")

@@ -11,6 +11,8 @@ export const WA_HOUSE_CODES = {
   COMPANY_NOT_FOUND: 'LOOKUP_COMPANY_NOT_FOUND',
   /** a retry of a kind this build does not send (as /messages/send refuses another docType). */
   KIND_NOT_SENT: 'VALIDATION_IS_IN',
+  /** a coupon that is not there, or of another company (as /quick-coupons/get). */
+  COUPON_NOT_FOUND: 'COUPON_NOT_FOUND',
 } as const;
 
 /** One refusal detail: the house shape plus whatever the screen needs to act on it. */
@@ -43,6 +45,7 @@ const STATUS_OF: Record<string, number> = {
   [C.BATCH_EMPTY]: 400,
   [C.BATCH_TOO_BIG]: 400,
   [C.ALLOW_AGAIN_CONFIRM]: 400,
+  [WA_HOUSE_CODES.COUPON_NOT_FOUND]: 404,
   [WA_HOUSE_CODES.COMPANY_NOT_FOUND]: 404,
   [WA_HOUSE_CODES.KIND_NOT_SENT]: 400,
 };
@@ -89,6 +92,8 @@ export class WaRelayError extends Error {
       metaTitle?: string | null;
       /** The relay's message id (504 RELAY_SEND_UNCONFIRMED carries it). */
       relayMsgId?: string | null;
+      /** The relay may have passed the message on: only a clear answer or a failed connect says it did not. */
+      maybeSent?: boolean;
     },
   ) {
     super(message);
@@ -101,5 +106,10 @@ export class WaRelayError extends Error {
    */
   get unconfirmed(): boolean {
     return this.relay.relayCode === RELAY_CODES.SEND_UNCONFIRMED;
+  }
+
+  /** Nobody can say whether it went (a coupon is then never sent a second time). */
+  get maybeSent(): boolean {
+    return this.unconfirmed || this.relay.maybeSent === true;
   }
 }

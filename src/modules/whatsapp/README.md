@@ -19,7 +19,11 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 | POST connection/activate · connect-start · disconnect · rotate-key | 307 Edit |
 | GET settings/get / POST settings/save (on-post tick: Sales Order only, per company: `whatsapp.on_post_types`) | 307 View / Edit |
 | POST messages/send (Sales Order) | Print on 11 |
-| POST messages/retry | 309 Post |
+| POST messages/retry (Sales Order, test, coupon) | 309 Post; a coupon also its own right |
+| POST `/quick-coupons/send` (module sales/quick-coupon) | Print on 328; a birthday or wedding coupon also Create on 329 |
+| POST `/occasion-coupons/send` (module sales/occasion-coupon) | Create on 329 |
+| GET parties/stopped `?companyId=&partyId=&phone=` | any login, any live company and any ledger of it (a report can show another company); of another than the login's only whether and since when, no numbers, no button |
+| POST parties/allow-again | the login's own company; Edit on 10 (customer) or 22 (supplier); one is enough for a party that is both |
 | The log: `/configured-grid-sql/run?grid_id=222` (registered grid, no `/list`) | grid rights |
 
 ## Files
@@ -35,6 +39,9 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 | `wa-events.service.ts` | pull + apply relay events (STATUS by rank, TAP, typed STOP), cursor in the same tx, lease |
 | `wa-poller.service.ts` | 10 s tick: pulls when due (60 s / 10 s fast window / 5 min back-off), SENDING sweeper, daily retention |
 | `wa-messages.service.ts` | hand send + retry (one transaction: chain root locked, latest try judged) |
+| `wa-offer.service.ts` + `wa-offer.rule.ts` | coupons: every check, the log row, the last look before the relay, the list in the background |
+| `wa-stop.service.ts` | typed STOP by number (`wa_stopped_number`): kept, shown, Allow again |
+| `wa-consent.ts` | the readers `isStopped` / `stoppedNumbers`, for other modules too; takes `cus_wa_offers` off (typed STOP, Meta 131050), only customers of the company or shared, with history |
 | `wa-settings.service.ts` | whatsapp.* company settings, the "WhatsApp on Post" list `whatsapp.on_post_types` among them |
 | `wa-phone.ts`, `wa-language.ts`, `wa-status.ts`, `wa-doc-facts.ts` | pure helpers (jest) |
 
@@ -53,6 +60,37 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 - **Statuses** apply by rank (SENDING < SENT < FAILED < DELIVERED < READ), each time set once: any order, idempotent.
 - **Poller** runs only on a main server (not `CLOUD_SYNC_ENABLED`), only with `WA_CRED_KEY` + `WA_RELAY_URL` set,
   off under `NODE_ENV=test` unless `WA_POLL_IN_TEST=1`; a DB lease on wa_connection keeps the two dev APIs apart.
+- **Coupons (27/12)**: kind COUPON, `wml_src_doc_type` COUPON + `lcp_id`, no PDF, no status step, rate `whatsapp.rate_per_offer`.
+  - One coupon goes once. `prepareCoupon` locks the coupon, looks at its log rows and writes SENDING; a refusal writes nothing.
+  - `wml_sending_on` of a coupon = given to the relay. Set by `claim()` right before the call, after consent and coupon are
+    read again. Never set: the sweeper gives `WA_SEND_INTERRUPTED` and it may go again. Set and no clear answer: the row stays
+    SENDING until an event settles it, or the relay is asked. An order fails at once, as before.
+  - **Asking the relay** (`settle`, `GET /v1/messages/by-ref/:wmlId`): rows given to it over 2 minutes ago, by the sweeper every
+    minute and by a press. Never started there: FAILED `WA_RELAY_ERROR`, may go again. ACCEPTED: SENT. REFUSED: Meta's reason.
+    UNCONFIRMED, no answer or an older relay: after 10 minutes `WA_OFFER_NOT_SURE`, not sent again unless the relay can still
+    tell (7 days; it forgets after 35). A row older than the install key is not asked: it may have been another shop.
+  - Meta 131049 / 131066: no offer to that customer for 24 hours. 131050 counts for the NUMBER (`offersOffNumbers`, from the
+    log): it takes the yes off every customer with it and blocks until a later yes (`cus_wa_offers_on`). It is about offers only.
+  - The same requestId again: a coupon whose row was left waiting by a stopped server (SENDING, `wml_sending_on` empty, in
+    nobody's line here) gets a new row; the old one is given up first, so `claim()` of whoever still has it finds nothing.
+  - Right: Create on 329 for a birthday / wedding coupon, else Print on 328, whatever screen or log it is sent from.
+  - `prepareCoupon` runs under a lock per company: it reads through `tx` only. What it needs besides comes from `ready()`.
+  - The words of 131049 / 131050 are for coupons (`waOfferMetaCode`); an order shows `WA_META_OTHER`, as before.
+  - Never a coupon number or a phone number in the server's log.
+  - The Copy code button gets the number without its hyphen; the text keeps it.
+  - Nothing is sent by itself: `coupon.occasion_send_mode` = AUTO is not built.
+- **STOP (28/12)**, plan `Shared/Prathap/sales/coupons/step7-whatsapp/allow-again/plan.md`. Stopped = the number has an open row in
+  `wa_stopped_number` (per company, whoever has the number, known to us or not) OR the party's ledger has `led_wa_all_off_on`.
+  - `WaSendService.deliver` looks it up as the last thing before `relay.send`, for every message; nothing else calls `relay.send`.
+    `prepareDocument` / `prepareTest` / the coupon checks look before that, for a clear refusal. A failed look-up = not sent.
+  - A stopped number is refused, never replaced by another phone of the customer. The walk-in's ledger date does not count.
+  - Other modules: `isStopped(client, companyId, phone, partyId)`, numbers by `normalisePhone`. The desktop's chat buttons ask
+    `parties/stopped` first.
+  - `wml_reply` STOP_ALL on the last message is for the WhatsApp Log only. Never decide by it.
+  - Allow again closes the rows of the party's numbers and clears his date, and the date of others with a number it closed unless
+    another number of theirs is still stopped. Only his date there: his numbers get a closed row. A STOP that arrives late is
+    ignored when it is not newer than one taken back, or typed 5 minutes (`WA_STOP_CLOCK_MS`) before `wsn_allowed_on`; else he
+    stays stopped, for the relay's clock is not ours. Not touched: the offers tick, Stop reminders, 131050, other companies' rows.
 - Relay states map onto `ck_wac_state`: NEW / ACTIVE → ACTIVATED, CLOSED → SUSPENDED; a revoked key → SUSPENDED.
 - **Review fixes (18/11):**
   - S3: `/v1/messages` waits 60 s. A relay 504 `RELAY_SEND_UNCONFIRMED` leaves the row **SENDING** (no "No internet",

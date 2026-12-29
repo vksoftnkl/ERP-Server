@@ -109,6 +109,9 @@ model UserMaster {
   itemBarcodeSeriesCreated   ItemBarcodeSeries[]       @relation("ItemBarcodeSeriesCreatedBy")
   itemBarcodeSeriesModified  ItemBarcodeSeries[]       @relation("ItemBarcodeSeriesModifiedBy")
 
+  // ── WhatsApp: "Allow again" (20261229120000) ───────────────────────────
+  waStoppedNumbersAllowed    WaStoppedNumber[]         @relation("WaStoppedNumberAllowedBy")
+
   // ── Indexes ────────────────────────────────────────────────────────────────
   //   CREATE UNIQUE INDEX uix_user_login_name
   //       ON public.user_master (usr_login_name)

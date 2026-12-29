@@ -14,7 +14,10 @@ import { isOfflineSite } from '../../../config/offline-site';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
 import { AppSettingValueService } from '../../settings/appSettings/app-setting-value.service';
-import { businessTodayFor, ddmmyyyy } from '../../txn-date/business-day';
+import { businessTodayFor } from '../../txn-date/business-day';
+import { isStopped } from '../../whatsapp/wa-consent';
+import { type OfferBlock, phoneOf, reasonText } from '../../whatsapp/wa-offer.rule';
+import { WaOfferService } from '../../whatsapp/wa-offer.service';
 import { rupees } from '../coupon/coupon-use.rule';
 import { CouponErrorCode } from '../coupon/types/coupon-error-codes';
 import {
@@ -28,23 +31,26 @@ import { accYearOf, addDays } from '../posting/sales-doc.utils';
 import { readSalesSettings } from '../posting/sales.settings';
 import { SavePromotionSchemeDto } from '../promotion-scheme/dto/save-promotion-scheme.dto';
 import { PromotionSchemeService } from '../promotion-scheme/promotion-scheme.service';
+import { type CouponRow, messageKeyOf, messageOf, readCoupon, reasonOf } from './coupon-facts';
 import { MESSAGE_KEYS, couponMessage, usedAtText, type MessageKey } from './coupon-message';
 import { MakeQuickCouponDto } from './quick-coupon.dto';
 import {
-  QUICK_REASONS,
   QuickCouponCustomer,
   QuickCouponDefaults,
   QuickCouponErrorCode,
   QuickCouponErrorDetail,
   QuickCouponErrorResponse,
   QuickCouponPayload,
-  QuickReason,
   REASON_WORDS,
 } from './quick-coupon.types';
 
 type Tx = Prisma.TransactionClient;
 type Decimal = Prisma.Decimal;
 export type PersonalKind = (typeof NEXERP_GIVE_BY)[number];
+type CouponPart = Omit<
+  QuickCouponPayload,
+  'wmlId' | 'waStatus' | 'waReason' | 'canSend' | 'cannotSendReason'
+>;
 type OccasionKind = Exclude<PersonalKind, 'QUICK'>;
 
 /** Letters after the number: a quick coupon is made offline in many shops that all start at 1001 (plan D10). */
@@ -55,8 +61,6 @@ const KINDS: Record<PersonalKind, { prefix: string; name: string; letters: numbe
 };
 const AMOUNTS = [50, 100, 200, 500];
 const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 };
-const NOT_YET = 'Sending comes later. Print the coupon or copy the message.';
-const MAIN_ONLY = 'WhatsApp is sent from the main server only.';
 /** 7 letters and digits that stand for one PC in a batch code, which has no room for its uuid. */
 function deviceMark(deviceId: string): string {
   const hash = createHash('sha256').update(deviceId.toLowerCase()).digest('hex').slice(0, 12);
@@ -93,24 +97,6 @@ interface Batch {
   validFrom: string;
   validUpto: string;
 }
-interface CouponRow {
-  coupon_id: string;
-  lcb_id: string;
-  serial_no: number;
-  code: string;
-  status: string;
-  valid_from: string;
-  valid_upto: string;
-  remarks: string | null;
-  give_by: PersonalKind;
-  amount: Decimal;
-  min_bill: Decimal;
-  cust_id: string;
-  cust_name: string;
-  mobile: string | null;
-  company_name: string;
-  branch_name: string | null;
-}
 
 /**
  * A coupon for one named customer: quick, birthday or wedding day. It is a normal coupon number under a batch that
@@ -126,11 +112,15 @@ export class CouponPersonalService {
     private readonly auditLog: AuditLogService,
     private readonly ctx: RequestContextService,
     private readonly config: ConfigService,
+    private readonly offers: WaOfferService,
   ) {}
 
   // ─── the Quick Coupon window ────────────────────────────────────────────────
 
-  async defaults(custId: string | null, hasCreate: boolean): Promise<QuickCouponDefaults> {
+  async defaults(
+    custId: string | null,
+    may: { create: boolean; print: boolean },
+  ): Promise<QuickCouponDefaults> {
     const companyId = this.companyId();
     const branchId = this.ctx.getWorkBranchId();
     const [today, limit, effective, shop] = await Promise.all([
@@ -141,6 +131,12 @@ export class CouponPersonalService {
     ]);
     const walkInId = readSalesSettings(effective).defaultCustomerId;
     const customer = custId ? await this.customer(this.prisma, companyId, custId, walkInId) : null;
+    const noSend = customer?.isWalkIn
+      ? reasonText(QuickCouponErrorCode.WALKIN)
+      : this.cannotSend(
+          await this.offers.blockFor(await this.offers.site(companyId), custId),
+          may.print,
+        );
     const setting = (key: string, fallback: number): number => {
       const value = Number.parseFloat(effective.find((s) => s.asdKey === key)?.value ?? '');
       return Number.isFinite(value) ? value : fallback;
@@ -151,21 +147,63 @@ export class CouponPersonalService {
       days: setting('coupon.quick_days', 15),
       amounts: AMOUNTS,
       maxAmount: limit?.toNumber() ?? null,
-      mayGive: hasCreate && limit !== null && limit.gt(0),
+      mayGive: may.create && limit !== null && limit.gt(0),
       branchId,
       branchName: shop.branchName,
       companyName: shop.companyName,
       customer,
-      canSend: false,
-      cannotSendReason: isOfflineSite(this.config) ? MAIN_ONLY : NOT_YET,
+      canSend: noSend === null,
+      cannotSendReason: noSend,
       messageTemplates: Object.fromEntries(
         MESSAGE_KEYS.map((key) => [key, couponMessage(key, shop.companyName, shop.branchName)]),
       ) as QuickCouponDefaults['messageTemplates'],
     };
   }
 
-  async get(couponId: string, messageKey?: MessageKey): Promise<QuickCouponPayload> {
-    const row = await this.read(this.prisma, this.companyId(), couponId);
+  async get(
+    couponId: string,
+    messageKey?: MessageKey,
+    mayPrint = false,
+  ): Promise<QuickCouponPayload> {
+    return this.withSending(await this.coupon(couponId, messageKey), mayPrint);
+  }
+
+  /** Sends the coupon to its customer on WhatsApp. It stays given whatever becomes of the message. */
+  async send(couponId: string, messageKey: MessageKey): Promise<QuickCouponPayload> {
+    await this.offers.sendOne(this.companyId(), { couponId, messageKey });
+    return this.get(couponId, messageKey, true);
+  }
+
+  private async withSending(part: CouponPart, mayPrint: boolean): Promise<QuickCouponPayload> {
+    const { couponId, messageKey } = part;
+    const site = await this.offers.site(this.companyId());
+    const view = (await this.offers.views(site, [{ couponId, messageKey }])).get(couponId);
+    const missing = await this.offers.missingRight(this.companyId(), couponId);
+    const noSend = this.cannotSend(view?.block ?? null, mayPrint, missing);
+    const last = view?.last ?? null;
+    return {
+      ...part,
+      wmlId: last?.wmlId ?? null,
+      waStatus: last?.status ?? null,
+      waReason: last?.errorCode ? reasonText(last.errorCode) : null,
+      canSend: noSend === null,
+      cannotSendReason: noSend,
+    };
+  }
+
+  /** `missing`: a right the coupon itself needs. */
+  private cannotSend(
+    block: OfferBlock | null,
+    mayPrint: boolean,
+    missing: string | null = null,
+  ): string | null {
+    if (block) return reasonText(block.code, block.text);
+    const right = mayPrint ? missing : 'WA_RIGHT_PRINT';
+    return right && reasonText(right);
+  }
+
+  private async coupon(couponId: string, messageKey?: MessageKey): Promise<CouponPart> {
+    const row = await readCoupon(this.prisma, this.companyId(), couponId);
     if (!row) {
       throwSalesNotFound<QuickCouponErrorDetail, QuickCouponErrorResponse>(
         'Coupon not found',
@@ -178,7 +216,11 @@ export class CouponPersonalService {
   }
 
   /** Makes and gives one quick coupon. The same couponId again answers the coupon it made the first time. */
-  async makeQuick(dto: MakeQuickCouponDto): Promise<QuickCouponPayload> {
+  async makeQuick(dto: MakeQuickCouponDto, mayPrint = false): Promise<QuickCouponPayload> {
+    return this.withSending(await this.makeOne(dto), mayPrint);
+  }
+
+  private async makeOne(dto: MakeQuickCouponDto): Promise<CouponPart> {
     const companyId = this.companyId();
     const terms: Terms = {
       kind: 'QUICK',
@@ -193,7 +235,7 @@ export class CouponPersonalService {
     return this.prisma.$transaction(async (tx) => {
       // The second press waits here for the first one.
       await this.lockKey(tx, `quick_coupon|${dto.couponId}`);
-      const old = await this.read(tx, companyId, dto.couponId);
+      const old = await readCoupon(tx, companyId, dto.couponId);
       if (old || (await this.isTaken(tx, dto.couponId))) {
         if (!old || !this.isSame(old, dto, terms, days)) {
           throwSalesConflict<QuickCouponErrorDetail, QuickCouponErrorResponse>(
@@ -234,7 +276,7 @@ export class CouponPersonalService {
         days,
         remarks: REASON_WORDS[dto.reason],
       });
-      const made = await this.read(tx, companyId, dto.couponId);
+      const made = await readCoupon(tx, companyId, dto.couponId);
       return this.payload(made as CouponRow, dto.messageKey);
     }, TX_OPTIONS);
   }
@@ -415,11 +457,18 @@ export class CouponPersonalService {
     custId: string,
     walkInId: string | null,
   ): Promise<QuickCouponCustomer> {
-    const [row] = await client.$queryRaw<Omit<QuickCouponCustomer, 'isWalkIn'>[]>`
+    const [row] = await client.$queryRaw<
+      (Omit<QuickCouponCustomer, 'isWalkIn'> & {
+        whatsapp: string | null;
+        phone1: string | null;
+        phone2: string | null;
+      })[]
+    >`
       SELECT c.cus_id AS "custId", COALESCE(c.cus_name, '') AS name,
              COALESCE(NULLIF(btrim(c.cus_whatsapp_no), ''), NULLIF(btrim(c.cus_phone1), ''),
                       NULLIF(btrim(c.cus_phone2), '')) AS mobile,
-             c.cus_wa_offers AS "waOffers", (l.led_wa_all_off_on IS NOT NULL) AS "waStopped"
+             c.cus_wa_offers AS "waOffers", (l.led_wa_all_off_on IS NOT NULL) AS "waStopped",
+             l.led_whatsapp_no AS whatsapp, l.led_phone1 AS phone1, l.led_phone2 AS phone2
         FROM sales.customers c
         JOIN accounts.acc_ledger_master l ON l.led_id = c.cus_id
        WHERE c.cus_id = ${custId}::uuid
@@ -433,7 +482,12 @@ export class CouponPersonalService {
         CouponErrorCode.CUSTOMER_NOT_FOUND,
       );
     }
-    return { ...row, isWalkIn: row.custId === walkInId };
+    // The number the coupon would go to may have typed STOP while another customer had it.
+    const { whatsapp, phone1, phone2, ...shown } = row;
+    const choice = phoneOf({ whatsapp, phone1, phone2 });
+    const waStopped =
+      row.waStopped || (choice.ok && (await isStopped(client, companyId, choice.phone, null)));
+    return { ...shown, waStopped, isWalkIn: row.custId === walkInId };
   }
 
   /** The settings a bill of this login goes by, so both mean the same walk-in customer. */
@@ -650,37 +704,6 @@ export class CouponPersonalService {
 
   // ─── reading ────────────────────────────────────────────────────────────────
 
-  private async read(
-    client: Tx | PrismaService,
-    companyId: string,
-    couponId: string,
-  ): Promise<CouponRow | null> {
-    const [row] = await client.$queryRaw<CouponRow[]>`
-      SELECT c.lcp_id AS coupon_id, b.lcb_id, c.lcp_serial_no AS serial_no, c.lcp_code AS code,
-             c.lcp_status AS status, c.lcp_remarks AS remarks, b.lcb_give_by AS give_by,
-             to_char(c.lcp_valid_from, 'YYYY-MM-DD') AS valid_from,
-             to_char(c.lcp_valid_upto, 'YYYY-MM-DD') AS valid_upto,
-             s.prs_disc_amt AS amount, s.prs_exceeds AS min_bill,
-             cu.cus_id AS cust_id, COALESCE(cu.cus_name, '') AS cust_name,
-             COALESCE(NULLIF(btrim(cu.cus_whatsapp_no), ''), NULLIF(btrim(cu.cus_phone1), ''),
-                      NULLIF(btrim(cu.cus_phone2), '')) AS mobile,
-             co.comp_name AS company_name, br.br_name AS branch_name
-        FROM sales.loyalty_coupon c
-        JOIN sales.loyalty_coupon_batch b ON b.lcb_id = c.lcp_lcb_id
-        JOIN sales.promotion_scheme p ON p.prm_coupon_batch_id = b.lcb_id AND p.prm_is_deleted = false
-        JOIN sales.promotion_scheme_slab s ON s.prs_prm_id = p.prm_id AND s.prs_is_deleted = false
-        JOIN sales.customers cu ON cu.cus_id = c.lcp_cust_id
-        JOIN public.companys co ON co.comp_id = c.lcp_comp_id
-        -- LEFT: a batch for every branch has none
-        LEFT JOIN public.branch_master br ON br.br_id = b.lcb_branch_id
-       WHERE c.lcp_id = ${couponId}::uuid
-         AND c.lcp_comp_id = ${companyId}::uuid
-         AND c.lcp_is_deleted = false
-         AND b.lcb_is_transferable = false
-         AND b.lcb_give_by = ANY(${[...NEXERP_GIVE_BY]}::text[])`;
-    return row ?? null;
-  }
-
   private async isTaken(tx: Tx, couponId: string): Promise<boolean> {
     return (await tx.loyaltyCoupon.count({ where: { lcpId: couponId } })) > 0;
   }
@@ -696,14 +719,8 @@ export class CouponPersonalService {
     );
   }
 
-  private payload(row: CouponRow, messageKey?: MessageKey): QuickCouponPayload {
-    const reason: QuickReason | null =
-      QUICK_REASONS.find((r) => REASON_WORDS[r] === row.remarks) ?? null;
-    const key =
-      messageKey ??
-      MESSAGE_KEYS.find((k) => k === reason) ??
-      MESSAGE_KEYS.find((k) => k === row.give_by) ??
-      'GENERAL';
+  private payload(row: CouponRow, messageKey?: MessageKey): CouponPart {
+    const key = messageKeyOf(row, messageKey);
     return {
       couponId: row.coupon_id,
       lcbId: row.lcb_id,
@@ -715,20 +732,13 @@ export class CouponPersonalService {
       amount: row.amount.toNumber(),
       minBill: row.min_bill.toNumber(),
       days: Math.round((Date.parse(row.valid_upto) - Date.parse(row.valid_from)) / 86_400_000),
-      reason,
+      reason: reasonOf(row),
       messageKey: key,
       validFrom: row.valid_from,
       validUpto: row.valid_upto,
       usedAt: usedAtText(row.branch_name).en,
       status: row.status,
-      message: couponMessage(key, row.company_name, row.branch_name, {
-        customer_name: row.cust_name,
-        amount: rupees(row.amount),
-        min_bill: rupees(row.min_bill),
-        code: row.code,
-        last_date: ddmmyyyy(row.valid_upto),
-      }),
-      waStatus: null,
+      message: messageOf(row, key),
     };
   }
 

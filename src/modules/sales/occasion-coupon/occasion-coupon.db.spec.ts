@@ -14,6 +14,8 @@ import { CouponService } from '../coupon/coupon.service';
 import { LoyaltyLedgerService } from '../posting/loyalty-ledger.service';
 import { PromotionSchemeService } from '../promotion-scheme/promotion-scheme.service';
 import { CouponPersonalService } from '../quick-coupon/coupon-personal.service';
+import type { WaOfferService } from '../../whatsapp/wa-offer.service';
+import { WA_SETTING_DEFAULTS } from '../../whatsapp/wa-settings.service';
 import { OccasionCouponController } from './occasion-coupon.controller';
 import type { SaveOccasionSettingsDto } from './occasion-coupon.dto';
 import { OccasionCouponService } from './occasion-coupon.service';
@@ -230,8 +232,17 @@ describeDb('Birthday and wedding coupons on the database (rolled back)', () => {
     const audit = new AuditLogService(db, ctx);
     const schemes = new PromotionSchemeService(db, audit, ctx);
     const values = new AppSettingValueService(db, audit, ctx);
-    personal = new CouponPersonalService(db, schemes, values, audit, ctx, config);
-    service = new OccasionCouponService(db, personal, values, ctx, config);
+    // Sending has its own live tests; here WhatsApp is not connected.
+    const offers = {
+      site: async () => ({
+        block: { code: 'WA_NOT_ACTIVATED', text: '' },
+        settings: WA_SETTING_DEFAULTS,
+      }),
+      views: async () => new Map(),
+      missingRight: async () => null,
+    } as unknown as WaOfferService;
+    personal = new CouponPersonalService(db, schemes, values, audit, ctx, config, offers);
+    service = new OccasionCouponService(db, personal, values, ctx, config, offers);
     controller = new OccasionCouponController(service, db, ctx);
     coupons = new CouponService(db, schemes, audit, ctx);
     uses = new CouponUseService(new CouponUseReader(), new LoyaltyLedgerService(db), config);
@@ -340,6 +351,7 @@ describeDb('Birthday and wedding coupons on the database (rolled back)', () => {
       status: 'GIVEN',
       statusText: 'Tell the code at the counter',
       canSend: false,
+      waStatus: null,
     });
     expect(due.tiles).toMatchObject({
       toSend: 0,

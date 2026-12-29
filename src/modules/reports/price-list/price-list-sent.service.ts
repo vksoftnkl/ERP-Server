@@ -3,7 +3,9 @@ import { Prisma } from '@prisma/client';
 import { ConfiguredGridSqlService } from 'src/common/configured-grid-sql/configured-grid-sql.service';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
-import { normalisePhone } from '../../whatsapp/wa-phone';
+import { istIso } from '../../txn-date/business-day';
+import { isStopped, stoppedNumbers } from '../../whatsapp/wa-consent';
+import { normalisePhone, normalisedOrNull } from '../../whatsapp/wa-phone';
 import type {
   PriceListSendCustomersQueryDto,
   PriceListSentGetDto,
@@ -48,7 +50,7 @@ export class PriceListSentService {
     assertPriceListRight(rights, 'post', 'send the price list on WhatsApp');
     const companyId = q.companyId.toLowerCase();
     await assertGridScope(this.prisma, companyId, q.branchId?.toLowerCase() ?? null);
-    return runPriceListGrid(
+    const page = await runPriceListGrid(
       this.grids,
       PRICE_LIST_GRID.SEND_CUSTOMERS,
       {
@@ -59,6 +61,14 @@ export class PriceListSentService {
       },
       { page: q.page, limit: q.limit, search: q.search, sortBy: 'name', sortDir: 'asc', defaultLimit: 200 },
     );
+    // The grid knows the date on the ledger only; the number itself may have typed STOP too.
+    const phoneOf = (item: Record<string, unknown>) => normalisedOrNull(item.number as string | null);
+    const stopped = await stoppedNumbers(this.prisma, companyId, page.items.map(phoneOf));
+    const items = page.items.map((item) => {
+      const since = stopped.get(phoneOf(item) ?? '');
+      return since && !item.stopped_on_text ? { ...item, stopped_on_text: istText(istIso(since)) } : item;
+    });
+    return { ...page, items };
   }
 
   /** Grid 238 — the Sent tab, newest first. */
@@ -118,19 +128,17 @@ export class PriceListSentService {
     }
     const customerId = dto.customerId ? dto.customerId.toLowerCase() : null;
     if (customerId) {
-      const [cus] = await this.prisma.$queryRaw<{ ok: boolean; stopped: boolean }[]>`
+      const [cus] = await this.prisma.$queryRaw<{ ok: boolean }[]>`
         SELECT (c.cus_is_deleted = false AND c.cus_is_active = true
-                AND (c.cus_company_id IS NULL OR c.cus_company_id = ${run.companyId}::uuid)) AS ok,
-               (l.led_wa_all_off_on IS NOT NULL) AS stopped
+                AND (c.cus_company_id IS NULL OR c.cus_company_id = ${run.companyId}::uuid)) AS ok
           FROM sales.customers c
-          JOIN accounts.acc_ledger_master l ON l.led_id = c.cus_id
          WHERE c.cus_id = ${customerId}::uuid`;
       if (!cus?.ok) {
         refuse422(PRICE_LIST_ERROR.CUSTOMER_NOT_FOUND, 'customerId', 'This customer is not in this company\'s list.');
       }
-      if (cus.stopped) {
-        refuse422(PRICE_LIST_ERROR.SENT_STOPPED, 'customerId', 'This customer asked for no WhatsApp messages.');
-      }
+    }
+    if (await isStopped(this.prisma, run.companyId, phone.phone, customerId)) {
+      refuse422(PRICE_LIST_ERROR.SENT_STOPPED, 'number', 'This customer or number asked for no WhatsApp messages.');
     }
     const runCustomer = run.head.customer;
     if (runCustomer && runCustomer.id.toLowerCase() !== customerId) {

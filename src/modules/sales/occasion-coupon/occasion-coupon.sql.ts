@@ -204,7 +204,7 @@ export async function monthCounts(
              WHERE m.wml_company_id = ${q.companyId}::uuid AND m.wml_acc_year = ${yearsUpTo(q.today)}
                AND m.wml_src_doc_type = 'COUPON' AND NOT m.wml_is_deleted
                AND m.wml_status IN ('SENT', 'DELIVERED', 'READ')
-               AND m.wml_sent_on >= (${first}::date)::timestamp AT TIME ZONE 'Asia/Kolkata'
+               AND COALESCE(m.wml_sent_on, m.wml_delivered_on, m.wml_read_on) >= (${first}::date)::timestamp AT TIME ZONE 'Asia/Kolkata'
                AND ${atBranch(q.companyId, q.branchId)}) AS sent,
            (SELECT count(*)::int
               FROM sales.loyalty_coupon n
@@ -235,4 +235,18 @@ export async function isBranchOf(
     SELECT 1 FROM public.branch_master
      WHERE br_id = ${branchId}::uuid AND br_comp_id = ${companyId}::uuid AND NOT br_is_deleted`;
   return rows.length > 0;
+}
+
+/** Which of these are birthday or wedding coupons of this company, and which of the two. */
+export async function occasionsOf(
+  db: OccasionClient,
+  companyId: string,
+  couponIds: string[],
+): Promise<Map<string, Occasion>> {
+  const rows = await db.$queryRaw<{ id: string; occasion: Occasion }[]>`
+    SELECT lcp_id AS id, lcp_occasion AS occasion
+      FROM sales.loyalty_coupon
+     WHERE lcp_id = ANY(${couponIds}::uuid[]) AND lcp_comp_id = ${companyId}::uuid
+       AND lcp_occasion IS NOT NULL AND NOT lcp_is_deleted`;
+  return new Map(rows.map((r) => [r.id, r.occasion]));
 }
