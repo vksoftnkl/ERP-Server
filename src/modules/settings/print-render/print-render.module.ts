@@ -34,6 +34,16 @@ import { MEAT_DAY_PRINT_PROVIDERS, MeatDayPrintSource } from './data/providers/m
 import { MeatDayModule } from '../../stocks/reports/meat-day/meat-day.module';
 import { TEST_AVERAGE_PRINT_PROVIDERS, TestAveragePrintSource } from './data/providers/test-average.providers';
 import { TestAverageModule } from '../../stocks/reports/test-average/test-average.module';
+import {
+  SALESMAN_COMMISSION_PRINT_PROVIDERS,
+  SalesmanCommissionPrintSource,
+} from './data/providers/salesman-commission.providers';
+import { SalesmanCommissionModule } from '../../reports/salesman-commission/salesman-commission.module';
+import {
+  SALESMAN_COMM_SCHEME_PRINT_PROVIDERS,
+  SalesmanCommSchemePrintSource,
+} from './data/providers/salesman-comm-scheme.providers';
+import { SalesmanCommSchemeModule } from '../../sales/salesman-commission-scheme/salesman-comm-scheme.module';
 import { StockSummaryModule } from '../../stocks/reports/stock-summary/stock-summary.module';
 import {
   PRICE_LIST_PRINT_PROVIDERS,
@@ -95,6 +105,8 @@ import { PrintShareService } from './print-share.service';
   // StockSummaryModule: reports.stock_summary.* read its runs (purpose STOCK_SUMMARY, menu 302).
   // MeatDayModule: reports.meat_day.* (purpose MEAT_DAY_REPORT, menu 327).
   // TestAverageModule: reports.test_average.* (purpose TEST_AVERAGE_REPORT, menu 334).
+  // SalesmanCommissionModule: reports.salesman_commission.* (purpose SALESMAN_COMMISSION, menu 333).
+  // SalesmanCommSchemeModule: sales.salesman_comm_scheme.* (purpose SALESMAN_COMM_SCHEME, menu 332).
   // PriceListModule: reports.price_list.* read its runs (purposes PRICE_LIST / PRICE_LIST_STAFF, menu 317).
   // Delivery tracking P5: DeliveryModule (the note's GET payload), DeliveryCoreModule
   // (pending lines), SalesPostingModule (the aging settings) for sales.delivery_note.*,
@@ -113,6 +125,8 @@ import { PrintShareService } from './print-share.service';
     StockSummaryModule,
     MeatDayModule,
     TestAverageModule,
+    SalesmanCommissionModule,
+    SalesmanCommSchemeModule,
     PriceListModule,
     DeliveryCoreModule,
     DeliveryModule,
@@ -161,6 +175,10 @@ import { PrintShareService } from './print-share.service';
     ...MEAT_DAY_PRINT_PROVIDERS,
     TestAveragePrintSource,
     ...TEST_AVERAGE_PRINT_PROVIDERS,
+    SalesmanCommissionPrintSource,
+    ...SALESMAN_COMMISSION_PRINT_PROVIDERS,
+    SalesmanCommSchemePrintSource,
+    ...SALESMAN_COMM_SCHEME_PRINT_PROVIDERS,
     PriceListPrintSource,
     ...PRICE_LIST_PRINT_PROVIDERS,
     DeliveryPrintSource,
@@ -188,6 +206,8 @@ import { PrintShareService } from './print-share.service';
         ...STOCK_SUMMARY_PRINT_PROVIDERS,
         ...MEAT_DAY_PRINT_PROVIDERS,
         ...TEST_AVERAGE_PRINT_PROVIDERS,
+        ...SALESMAN_COMMISSION_PRINT_PROVIDERS,
+        ...SALESMAN_COMM_SCHEME_PRINT_PROVIDERS,
         ...PRICE_LIST_PRINT_PROVIDERS,
         ...DELIVERY_PRINT_PROVIDERS,
         ...GODOWN_POSITION_PRINT_PROVIDERS,

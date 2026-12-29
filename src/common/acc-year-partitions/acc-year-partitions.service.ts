@@ -4,7 +4,7 @@ import { PrismaService } from '../../database/prisma/prisma.service';
 
 /**
  * Every year of public.fiscal_years that some acc_year-partitioned table has no partition for.
- * Only top-level LIST parents keyed on a `*_acc_year` column count (all 78 today); a DEFAULT
+ * Only top-level LIST parents keyed on a `*_acc_year` column count (all 82 today); a DEFAULT
  * partition counts as covered.
  */
 const MISSING_YEARS_SQL = Prisma.sql`

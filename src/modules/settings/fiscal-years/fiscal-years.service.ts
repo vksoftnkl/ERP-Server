@@ -50,7 +50,7 @@ class NextYearExists extends Error {
  *    would clash) is revived instead, in the same transaction: undeleted and reset exactly as
  *    the insert would write it (dates, OPEN, books begin, the chain, `fy_is_current` false, the
  *    close / carry-forward / lock stamps cleared), `updated_by` = the starter.
- * 4. AFTER the commit, `ensure_acc_year_partitions(name)` in its own statement (~78
+ * 4. AFTER the commit, `ensure_acc_year_partitions(name)` in its own statement (~82
  *    `CREATE TABLE … PARTITION OF` on busy parents must not run under the 5 s transaction
  *    timeout, holding the year lock). It is idempotent; a failure is a logged warning and the
  *    started year is still answered 201 — pressing Start New Year again (409 below) re-runs it.

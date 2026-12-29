@@ -7721,6 +7721,7 @@ model BranchMaster {
   loyaltyLedgerRows     LoyaltyLedger[]           @relation("LoyaltyLedgerBranch")
   loyaltyGiftRedeems    LoyaltyGiftRedeem[]       @relation("LoyaltyGiftRedeemBranch")
   loyaltyGiftItems      LoyaltyGiftRedeemItem[]   @relation("LoyaltyGiftItemBranch")
+  salesmanCommMonths    SalesmanCommMonth[]       @relation("SalesmanCommMonthBranch")
 
   // ── Coupons and gift vouchers (20260921160000) ──────────────────────────
   // A batch may be branch-less (every branch) and so may a coupon; a
@@ -8016,6 +8017,7 @@ model Company {
   promotionSchemes      PromotionScheme[] @relation("PromotionSchemeCompany")
   loyaltySchemes        LoyaltyScheme[]   @relation("LoyaltySchemeCompany")
   salesmanCommSchemes   SalesmanCommScheme[] @relation("SalesmanCommSchemeCompany")
+  salesmanCommMonths    SalesmanCommMonth[]  @relation("SalesmanCommMonthCompany")
   stockTrackPolicies    StockTrackPolicy[] @relation("StockTrackPolicyCompany")
   stockLedgerEntries    StockLedger[]      @relation("StockLedgerCompany")
   stockTrackPresets     StockTrackPreset[] @relation("StockTrackPresetCompany")
@@ -13006,6 +13008,7 @@ model EmployeeMaster {
   loyaltyGiftRedeems    LoyaltyGiftRedeem[]       @relation("LoyaltyGiftRedeemEmployee")
   // ── Salesman Commission (20261226180000) ───────────────────────────────
   salesmanCommSchemes   SalesmanCommSchemeEmp[]   @relation("SalesmanCommSchemeEmployee")
+  salesmanCommMonths    SalesmanCommMonthEmp[]    @relation("SalesmanCommMonthEmployee")
 
   // ── Sales documents (20260921200000) ────────────────────────────────────
   // The delivery crew. These sit on the DOCUMENT rather than in a shared
@@ -17839,6 +17842,199 @@ model SaleReturnItem {
   @@schema("sales")
 }
 
+// ----- prisma/sales/salesmanCommMonth.prisma -----
+/// sales.salesman_comm_month and its three child tables: an approved month of salesman commission, kept as it was approved
+/// (menu 333, plan-salesman-commission-2026-12-26.md sections 4.8 and 5.2). TRANSACTION, written once at head office, never edited.
+///
+/// All four are LIST-partitioned by their acc_year (the year of the month), key (id, acc_year); public.ensure_acc_year_partitions makes the years.
+/// DB-only, made by 20261227120000_salesman_comm_month and not expressible here: the CHECKs (ck_ccm_*, ck_cme_*, ck_cmr_*, ck_cmd_*),
+/// ix_cmr_scheme, the pending indexes and the sync triggers. Nothing is UNIQUE: one approval per company and month is a server check under a lock.
+/// Minus figures (returns, a changed or cancelled bill, a minus carried on) are stored with their minus.
+model SalesmanCommMonth {
+  ccmId              String    @default(dbgenerated("uuidv7()")) @db.Uuid @map("ccm_id")
+  ccmCompanyId       String    @db.Uuid                                   @map("ccm_company_id")
+  /// The branch that approved.
+  ccmBranchId        String    @db.Uuid                                   @map("ccm_branch_id")
+  /// THE PARTITION KEY: the accounting year of the month.
+  ccmAccYear         String    @db.Char(9)                                @map("ccm_acc_year")
+  ccmTenantId        String?   @db.Uuid                                   @map("ccm_tenant_id")
+  /// The 1st of the month.
+  ccmMonth           DateTime  @db.Date                                   @map("ccm_month")
+  /// APPROVED | CANCELLED (CANCELLED is not used yet)
+  ccmStatus          String    @default("APPROVED") @db.VarChar(10)       @map("ccm_status")
+  ccmApprovedOn      DateTime  @db.Timestamptz(6)                         @map("ccm_approved_on")
+  ccmApprovedBy      String    @db.VarChar(50)                            @map("ccm_approved_by")
+  /// The tick "I have checked that all shops have sent their bills".
+  ccmSyncChecked     Boolean   @default(false)                            @map("ccm_sync_checked")
+  /// What the approve window showed: an array, one object for each shop.
+  ccmShopState       Json      @default("[]")                             @map("ccm_shop_state")
+  /// Counts and amounts of what was left out, and the warnings of that day.
+  ccmLeftOut         Json      @default("{}")                             @map("ccm_left_out")
+  ccmTotalCommission Decimal   @default(0) @db.Decimal(18, 2)             @map("ccm_total_commission")
+  ccmTotalPayable    Decimal   @default(0) @db.Decimal(18, 2)             @map("ccm_total_payable")
+  ccmTotalCarry      Decimal   @default(0) @db.Decimal(18, 2)             @map("ccm_total_carry")
+  ccmIsActive        Boolean   @default(true)                             @map("ccm_is_active")
+  ccmIsDeleted       Boolean   @default(false)                            @map("ccm_is_deleted")
+  ccmSyncDate        DateTime? @db.Timestamptz(6)                         @map("ccm_sync_date")
+  ccmCreatedOn       DateTime  @default(now()) @db.Timestamptz(6)         @map("ccm_created_on")
+  ccmCreatedBy       String    @db.VarChar(50)                            @map("ccm_created_by")
+  ccmModifiedOn      DateTime? @db.Timestamptz(6)                         @map("ccm_modified_on")
+  ccmModifiedBy      String?   @db.VarChar(50)                            @map("ccm_modified_by")
+
+  company            Company      @relation("SalesmanCommMonthCompany", fields: [ccmCompanyId], references: [compId], onUpdate: Cascade, onDelete: Restrict, map: "fk_ccm_company")
+  branch             BranchMaster @relation("SalesmanCommMonthBranch",  fields: [ccmBranchId],  references: [brId],   onUpdate: Cascade, onDelete: Restrict, map: "fk_ccm_branch")
+  salesmen           SalesmanCommMonthEmp[] @relation("SalesmanCommMonthEmps")
+
+  @@id([ccmId, ccmAccYear], map: "pk_salesman_comm_month")
+  @@index([ccmCompanyId, ccmMonth], map: "ix_ccm_company_month")
+  @@index([ccmBranchId], map: "ix_ccm_branch")
+  @@map("salesman_comm_month")
+  @@schema("sales")
+}
+
+/// One salesman of the month. Payable = commission + brought forward, never below 0; carry = the minus that goes on (both CHECKed).
+model SalesmanCommMonthEmp {
+  cmeId          String    @default(dbgenerated("uuidv7()")) @db.Uuid @map("cme_id")
+  cmeMonthId     String    @db.Uuid                                   @map("cme_month_id")
+  cmeCompanyId   String    @db.Uuid                                   @map("cme_company_id")
+  /// The branch that approved, as on the month.
+  cmeBranchId    String    @db.Uuid                                   @map("cme_branch_id")
+  cmeAccYear     String    @db.Char(9)                                @map("cme_acc_year")
+  cmeTenantId    String?   @db.Uuid                                   @map("cme_tenant_id")
+  cmeEmpId       String    @db.Uuid                                   @map("cme_emp_id")
+  cmeEmpName     String    @db.VarChar(200)                           @map("cme_emp_name")
+  /// The branch on his card that day.
+  cmeEmpBranchId String?   @db.Uuid                                   @map("cme_emp_branch_id")
+  cmeBillCount   Int       @default(0)                                @map("cme_bill_count")
+  cmeSales       Decimal   @default(0) @db.Decimal(18, 2)             @map("cme_sales")
+  cmeReturns     Decimal   @default(0) @db.Decimal(18, 2)             @map("cme_returns")
+  cmeEarlier     Decimal   @default(0) @db.Decimal(18, 2)             @map("cme_earlier")
+  cmeCommission  Decimal   @default(0) @db.Decimal(18, 2)             @map("cme_commission")
+  cmeBroughtFwd  Decimal   @default(0) @db.Decimal(18, 2)             @map("cme_brought_fwd")
+  cmePayable     Decimal   @default(0) @db.Decimal(18, 2)             @map("cme_payable")
+  cmeCarry       Decimal   @default(0) @db.Decimal(18, 2)             @map("cme_carry")
+  cmeIsActive    Boolean   @default(true)                             @map("cme_is_active")
+  cmeIsDeleted   Boolean   @default(false)                            @map("cme_is_deleted")
+  cmeSyncDate    DateTime? @db.Timestamptz(6)                         @map("cme_sync_date")
+  cmeCreatedOn   DateTime  @default(now()) @db.Timestamptz(6)         @map("cme_created_on")
+  cmeCreatedBy   String    @db.VarChar(50)                            @map("cme_created_by")
+  cmeModifiedOn  DateTime? @db.Timestamptz(6)                         @map("cme_modified_on")
+  cmeModifiedBy  String?   @db.VarChar(50)                            @map("cme_modified_by")
+
+  month          SalesmanCommMonth       @relation("SalesmanCommMonthEmps",     fields: [cmeMonthId, cmeAccYear], references: [ccmId, ccmAccYear], onUpdate: Cascade, onDelete: Restrict, map: "fk_cme_month")
+  employee       EmployeeMaster          @relation("SalesmanCommMonthEmployee", fields: [cmeEmpId],               references: [empId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_cme_emp")
+  rules          SalesmanCommMonthRule[] @relation("SalesmanCommMonthRules")
+
+  @@id([cmeId, cmeAccYear], map: "pk_salesman_comm_month_emp")
+  @@index([cmeMonthId, cmeAccYear], map: "ix_cme_month")
+  @@index([cmeEmpId], map: "ix_cme_emp")
+  @@map("salesman_comm_month_emp")
+  @@schema("sales")
+}
+
+/// One rule of one salesman: what was counted, the slab it reached and what it paid.
+model SalesmanCommMonthRule {
+  cmrId         String    @default(dbgenerated("uuidv7()")) @db.Uuid @map("cmr_id")
+  cmrMonthEmpId String    @db.Uuid                                   @map("cmr_month_emp_id")
+  cmrCompanyId  String    @db.Uuid                                   @map("cmr_company_id")
+  cmrBranchId   String    @db.Uuid                                   @map("cmr_branch_id")
+  cmrAccYear    String    @db.Char(9)                                @map("cmr_acc_year")
+  cmrTenantId   String?   @db.Uuid                                   @map("cmr_tenant_id")
+  /// NULL only for CARD, the employee card (ck_cmr_card).
+  cmrSchemeId   String?   @db.Uuid                                   @map("cmr_scheme_id")
+  cmrSchemeName String    @db.VarChar(100)                           @map("cmr_scheme_name")
+  /// ITEM | BRAND | SECTION | GROUP | ALL | MANUAL | CARD
+  cmrRuleKind   String    @db.VarChar(10)                            @map("cmr_rule_kind")
+  /// The item, brand, section, item group or manual group (csg_id), by rule kind; no link. NULL for ALL and CARD.
+  cmrTargetId   String?   @db.Uuid                                   @map("cmr_target_id")
+  cmrTargetName String?   @db.VarChar(200)                           @map("cmr_target_name")
+  /// QTY | AMOUNT | PROFIT; NULL for CARD
+  cmrTargetType String?   @db.VarChar(10)                            @map("cmr_target_type")
+  /// The word after the counted number: the unit's name, or bills for a card of so much a bill.
+  cmrUnitName   String?   @db.VarChar(50)                            @map("cmr_unit_name")
+  /// Counted in cmrUnitName; for a card of so much a bill, the number of bills.
+  cmrQty        Decimal   @default(0) @db.Decimal(18, 4)             @map("cmr_qty")
+  cmrAmount     Decimal   @default(0) @db.Decimal(18, 4)             @map("cmr_amount")
+  cmrProfit     Decimal   @default(0) @db.Decimal(18, 4)             @map("cmr_profit")
+  /// The slab reached; NULL = below the first one, or CARD. A manual group: its target qty.
+  cmrSlabFrom   Decimal?  @db.Decimal(18, 3)                         @map("cmr_slab_from")
+  /// NULL = no limit
+  cmrSlabTo     Decimal?  @db.Decimal(18, 3)                         @map("cmr_slab_to")
+  /// PERCENT | AMOUNT; NULL = a card ticked without a type
+  cmrCommType   String?   @db.VarChar(10)                            @map("cmr_comm_type")
+  cmrRate       Decimal   @default(0) @db.Decimal(18, 4)             @map("cmr_rate")
+  /// Changed and cancelled papers of approved months, and returns of their bills, at the rate that was paid.
+  cmrIsCorrection Boolean  @default(false)                            @map("cmr_is_correction")
+  cmrCommission Decimal   @default(0) @db.Decimal(18, 2)             @map("cmr_commission")
+  cmrIsActive   Boolean   @default(true)                             @map("cmr_is_active")
+  cmrIsDeleted  Boolean   @default(false)                            @map("cmr_is_deleted")
+  cmrSyncDate   DateTime? @db.Timestamptz(6)                         @map("cmr_sync_date")
+  cmrCreatedOn  DateTime  @default(now()) @db.Timestamptz(6)         @map("cmr_created_on")
+  cmrCreatedBy  String    @db.VarChar(50)                            @map("cmr_created_by")
+  cmrModifiedOn DateTime? @db.Timestamptz(6)                         @map("cmr_modified_on")
+  cmrModifiedBy String?   @db.VarChar(50)                            @map("cmr_modified_by")
+
+  monthEmp      SalesmanCommMonthEmp   @relation("SalesmanCommMonthRules",  fields: [cmrMonthEmpId, cmrAccYear], references: [cmeId, cmeAccYear], onUpdate: Cascade, onDelete: Restrict, map: "fk_cmr_month_emp")
+  scheme        SalesmanCommScheme?    @relation("SalesmanCommMonthScheme", fields: [cmrSchemeId],               references: [cscId],             onUpdate: Cascade, onDelete: Restrict, map: "fk_cmr_scheme")
+  docs          SalesmanCommMonthDoc[] @relation("SalesmanCommMonthDocs")
+
+  @@id([cmrId, cmrAccYear], map: "pk_salesman_comm_month_rule")
+  @@index([cmrMonthEmpId, cmrAccYear], map: "ix_cmr_month_emp")
+  @@map("salesman_comm_month_rule")
+  @@schema("sales")
+}
+
+/// One bill or return under one rule, with the revision that was counted. ix_cmd_doc finds what was kept of a document.
+model SalesmanCommMonthDoc {
+  cmdId            String    @default(dbgenerated("uuidv7()")) @db.Uuid @map("cmd_id")
+  cmdMonthRuleId   String    @db.Uuid                                   @map("cmd_month_rule_id")
+  cmdCompanyId     String    @db.Uuid                                   @map("cmd_company_id")
+  cmdBranchId      String    @db.Uuid                                   @map("cmd_branch_id")
+  /// The year of the approved month, not of the bill.
+  cmdAccYear       String    @db.Char(9)                                @map("cmd_acc_year")
+  cmdTenantId      String?   @db.Uuid                                   @map("cmd_tenant_id")
+  cmdEmpId         String    @db.Uuid                                   @map("cmd_emp_id")
+  /// BILL | RETURN
+  cmdDocType       String    @db.VarChar(10)                            @map("cmd_doc_type")
+  /// sb_id or sr_id; no link.
+  cmdDocId         String    @db.Uuid                                   @map("cmd_doc_id")
+  cmdDocAccYear    String    @db.Char(9)                                @map("cmd_doc_acc_year")
+  cmdDocRefno      String?   @db.VarChar(100)                           @map("cmd_doc_refno")
+  cmdDocDate       DateTime  @db.Date                                   @map("cmd_doc_date")
+  cmdDocBranchId   String    @db.Uuid                                   @map("cmd_doc_branch_id")
+  /// sb_revision_no / sr_revision_no when it was counted.
+  cmdRevision      Int                                                  @map("cmd_revision")
+  /// SALE | RETURN | LATE | CHANGE | CANCEL
+  cmdKind          String    @db.VarChar(10)                            @map("cmd_kind")
+  cmdSalesmenCount Int       @default(1)                                @map("cmd_salesmen_count")
+  /// The goods of this rule on the whole document; qty, amount and profit are this salesman's share.
+  cmdValue         Decimal   @default(0) @db.Decimal(18, 2)             @map("cmd_value")
+  cmdQty           Decimal   @default(0) @db.Decimal(18, 4)             @map("cmd_qty")
+  cmdAmount        Decimal   @default(0) @db.Decimal(18, 4)             @map("cmd_amount")
+  cmdProfit        Decimal   @default(0) @db.Decimal(18, 4)             @map("cmd_profit")
+  /// The part of cmd_amount whose lines have no cost: neither cost nor profit.
+  cmdNoCost        Decimal   @default(0) @db.Decimal(18, 4)             @map("cmd_no_cost")
+  cmdCommission    Decimal   @default(0) @db.Decimal(18, 2)             @map("cmd_commission")
+  /// The items it was made of, as the approval found them: an array, see KeptItem in
+  /// salesman-commission.engine.ts and the migration. A later change or return goes by them.
+  cmdItems         Json      @default("[]")                             @map("cmd_items")
+  cmdIsActive      Boolean   @default(true)                             @map("cmd_is_active")
+  cmdIsDeleted     Boolean   @default(false)                            @map("cmd_is_deleted")
+  cmdSyncDate      DateTime? @db.Timestamptz(6)                         @map("cmd_sync_date")
+  cmdCreatedOn     DateTime  @default(now()) @db.Timestamptz(6)         @map("cmd_created_on")
+  cmdCreatedBy     String    @db.VarChar(50)                            @map("cmd_created_by")
+  cmdModifiedOn    DateTime? @db.Timestamptz(6)                         @map("cmd_modified_on")
+  cmdModifiedBy    String?   @db.VarChar(50)                            @map("cmd_modified_by")
+
+  monthRule        SalesmanCommMonthRule @relation("SalesmanCommMonthDocs", fields: [cmdMonthRuleId, cmdAccYear], references: [cmrId, cmrAccYear], onUpdate: Cascade, onDelete: Restrict, map: "fk_cmd_month_rule")
+
+  @@id([cmdId, cmdAccYear], map: "pk_salesman_comm_month_doc")
+  @@index([cmdMonthRuleId, cmdAccYear], map: "ix_cmd_month_rule")
+  @@index([cmdDocId, cmdDocAccYear], map: "ix_cmd_doc")
+  @@map("salesman_comm_month_doc")
+  @@schema("sales")
+}
+
 // ----- prisma/sales/salesmanCommScheme.prisma -----
 /// sales.salesman_comm_scheme and its three child tables: what a salesman earns in a month
 /// (menu 332, plan-salesman-commission-2026-12-26.md section 5.1). MASTER, written at head office.
@@ -17869,6 +18065,7 @@ model SalesmanCommScheme {
   salesmen         SalesmanCommSchemeEmp[]   @relation("SalesmanCommSchemeEmps")
   groups           SalesmanCommSchemeGroup[] @relation("SalesmanCommSchemeGroups")
   items            SalesmanCommSchemeItem[]  @relation("SalesmanCommSchemeItems")
+  monthRules       SalesmanCommMonthRule[]   @relation("SalesmanCommMonthScheme")
 
   @@map("salesman_comm_scheme")
   @@schema("sales")

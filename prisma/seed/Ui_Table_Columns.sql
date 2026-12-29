@@ -193,6 +193,7 @@
 -- 109 MEAT DAY REPORT (ids 3116-3136) as 20261226160000_meat_shop_step8 creates it: 2-10 are birds, 11-19 meat, so five headings come twice.
 --     21 To cutting (id 3161) after Sold alive, hidden until the desktop shows it, as 20261226190000_meat_shop_step8b leaves it.
 -- 110-113 SALESMAN COMMISSION SCHEME (ids 3137-3160) as 20261226180000_salesman_comm_scheme creates them: the Item title follows Based on.
+-- 114-118 SALESMAN COMMISSION (ids 3162-3215) as 20261227120000_salesman_comm_month creates them: Cost and Profit of 116 are hidden, the screen shows them with the Override right.
 -- 119 TEST AVERAGE REPORT (ids 3216-3223) as 20261228110000_test_average_report creates it.
 -- 2026-12-03: 51-55, 60, 61, 63, 64 are carried now, and the layouts later migrations and
 -- saved layouts changed are written as the reference database holds them.
@@ -3030,6 +3031,65 @@ SELECT v.* FROM (VALUES
     ,(3158, 113 , 2  , 'UOM'                   , 18.92            , true , true , 2  , false, NULL, NULL, true , false, 'system')
     ,(3159, 113 , 3  , 'TargetId'              , 0.00             , false, false, 3  , false, NULL, NULL, true , false, 'system')
     ,(3160, 113 , 4  , 'ItemUnitId'            , 0.00             , false, false, 4  , false, NULL, NULL, true , false, 'system')
+    -- ============ SALESMAN COMMISSION - SALESMEN (id 114) ============
+    ,(3162, 114 , 0  , '#'                     , 2.70             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3163, 114 , 1  , 'Salesman'              , 14.20            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3164, 114 , 2  , 'Branch'                , 8.78             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3165, 114 , 3  , 'Bills'                 , 4.73             , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3166, 114 , 4  , 'Sales, no GST'         , 9.46             , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3167, 114 , 5  , 'Returns'               , 8.78             , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3168, 114 , 6  , 'Earlier months'        , 8.78             , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3169, 114 , 7  , 'Net'                   , 9.46             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(3170, 114 , 8  , 'Commission'            , 8.78             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(3171, 114 , 9  , 'Brought fwd'           , 8.11             , true , false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(3172, 114 , 10 , 'To pay'                , 8.11             , true , false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(3173, 114 , 11 , 'Next month'            , 8.11             , true , false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(3174, 114 , 12 , 'EmpId'                 , 0.00             , false, false, 12 , false, NULL, NULL, true , false, 'system')
+    -- ============ SALESMAN COMMISSION - HOW IT IS WORKED OUT (id 115) ============
+    ,(3175, 115 , 0  , 'Scheme'                , 16.89            , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3176, 115 , 1  , 'Rule'                  , 20.27            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3177, 115 , 2  , 'Net sales'             , 10.14            , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3178, 115 , 3  , 'Counted'               , 11.49            , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3179, 115 , 4  , 'Slab reached'          , 20.93            , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3180, 115 , 5  , 'Rate'                  , 10.14            , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3181, 115 , 6  , 'Commission'            , 10.14            , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    -- ============ SALESMAN COMMISSION - BILLS OF ONE SALESMAN (id 116) ============
+    ,(3182, 116 , 0  , '#'                     , 2.70             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3183, 116 , 1  , 'Date'                  , 6.42             , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3184, 116 , 2  , 'Bill No'               , 6.42             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3185, 116 , 3  , 'Branch'                , 6.08             , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3186, 116 , 4  , 'Customer'              , 11.15            , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3187, 116 , 5  , 'What'                  , 13.18            , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3188, 116 , 6  , 'Scheme'                , 10.14            , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3189, 116 , 7  , 'Value, no GST'         , 8.78             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(3190, 116 , 8  , 'Salesmen'              , 6.08             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(3191, 116 , 9  , 'Share'                 , 8.78             , true , false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(3192, 116 , 10 , 'Qty share'             , 8.78             , true , false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(3193, 116 , 11 , 'Cost'                  , 8.11             , false, false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(3194, 116 , 12 , 'Profit'                , 8.11             , false, false, 12 , false, NULL, NULL, true , false, 'system')
+    ,(3195, 116 , 13 , 'Commission'            , 11.49            , true , false, 13 , false, NULL, NULL, true , false, 'system')
+    ,(3196, 116 , 14 , 'DocType'               , 0.00             , false, false, 14 , false, NULL, NULL, true , false, 'system')
+    ,(3197, 116 , 15 , 'DocId'                 , 0.00             , false, false, 15 , false, NULL, NULL, true , false, 'system')
+    ,(3198, 116 , 16 , 'AccYear'               , 0.00             , false, false, 16 , false, NULL, NULL, true , false, 'system')
+    -- ============ SALESMAN COMMISSION - LEFT OUT (id 117) ============
+    ,(3199, 117 , 0  , '#'                     , 2.70             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3200, 117 , 1  , 'Date'                  , 6.42             , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3201, 117 , 2  , 'Bill No'               , 8.78             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3202, 117 , 3  , 'Branch'                , 8.78             , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3203, 117 , 4  , 'Customer'              , 14.86            , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3204, 117 , 5  , 'Item'                  , 20.28            , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3205, 117 , 6  , 'Salesman'              , 12.50            , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3206, 117 , 7  , 'Why'                   , 15.54            , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(3207, 117 , 8  , 'Value, no GST'         , 10.14            , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(3208, 117 , 9  , 'DocType'               , 0.00             , false, false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(3209, 117 , 10 , 'DocId'                 , 0.00             , false, false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(3210, 117 , 11 , 'AccYear'               , 0.00             , false, false, 11 , false, NULL, NULL, true , false, 'system')
+    -- ============ SALESMAN COMMISSION - SHOPS (id 118) ============
+    ,(3211, 118 , 0  , 'Shop'                  , 28.80            , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3212, 118 , 1  , 'Last bill date'        , 19.59            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3213, 118 , 2  , 'Last received here'    , 27.65            , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3214, 118 , 3  , 'Bills in month'        , 23.96            , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3215, 118 , 4  , 'BranchId'              , 0.00             , false, false, 4  , false, NULL, NULL, true , false, 'system')
     -- ============ TEST AVERAGE REPORT (id 119) ============
     ,(3216, 119 , 0  , 'Date'                  , 8.71             , true , false, 0  , false, NULL, NULL, true , false, 'system')
     ,(3217, 119 , 1  , 'Bird'                  , 18.15            , true , false, 1  , false, NULL, NULL, true , false, 'system')

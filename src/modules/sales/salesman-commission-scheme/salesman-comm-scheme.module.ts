@@ -9,5 +9,7 @@ import { SalesmanCommSchemeService } from './salesman-comm-scheme.service';
   imports: [AuditLogModule],
   controllers: [SalesmanCommSchemeController],
   providers: [SalesmanCommSchemeService, SalesmanCommSchemeExceptionFilter],
+  // The print providers sales.salesman_comm_scheme.* read a scheme through it.
+  exports: [SalesmanCommSchemeService],
 })
 export class SalesmanCommSchemeModule {}

@@ -320,6 +320,8 @@ VALUES
     ,( 329,   66, 'Birthday and Wedding Coupons'         , NULL                  , true ,  40.00, NULL, NULL, NULL, true , false)
     ,( 330,    6, 'Sales Reports'                        , NULL                  , true ,  12.00, NULL, NULL, NULL, true , false)
     ,( 331,  330, 'Coupon Report'                        , NULL                  , true ,  10.00, NULL, NULL, NULL, true , false)
+    -- 333 Salesman Commission (20261227120000_salesman_comm_month), after Coupon Report. Verbs below.
+    ,( 333,  330, 'Salesman Commission'                  , NULL                  , true ,  20.00, NULL, NULL, NULL, true , false)
     ,( 296,    2, 'Reorder → PO'                         , NULL                  , true ,   2.50, NULL, NULL, NULL, true , false)
 ON CONFLICT (menu_id) DO NOTHING;
 
@@ -752,6 +754,12 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,PRINT,EXPORT}'
  WHERE menu_id = 331
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+-- Salesman Commission (333, 20261227120000_salesman_comm_month): POST approves a month, OVERRIDE shows cost and profit.
+-- No user_menus rows: the admin ticks them. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,PRINT,EXPORT,POST,OVERRIDE}'
+ WHERE menu_id = 333
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

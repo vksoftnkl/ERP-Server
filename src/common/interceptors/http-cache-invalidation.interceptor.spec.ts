@@ -81,6 +81,11 @@ describe('HttpCacheInvalidationInterceptor', () => {
     '/api/v1/till/sessions/slip-check',
     '/api/v1/reports/coupon-report/summary',
     '/api/v1/reports/coupon-report/detail',
+    '/api/v1/reports/salesman-commission/summary',
+    '/api/v1/reports/salesman-commission/detail',
+    '/api/v1/reports/salesman-commission/left-out',
+    '/api/v1/reports/salesman-commission/shops',
+    '/api/v1/reports/salesman-commission/export',
     '/api/v1/auth/login',
     '/api/v1/health',
   ])('leaves %s alone (reads, or not data)', async (url) => {

@@ -126,6 +126,7 @@ model Company {
   promotionSchemes      PromotionScheme[] @relation("PromotionSchemeCompany")
   loyaltySchemes        LoyaltyScheme[]   @relation("LoyaltySchemeCompany")
   salesmanCommSchemes   SalesmanCommScheme[] @relation("SalesmanCommSchemeCompany")
+  salesmanCommMonths    SalesmanCommMonth[]  @relation("SalesmanCommMonthCompany")
   stockTrackPolicies    StockTrackPolicy[] @relation("StockTrackPolicyCompany")
   stockLedgerEntries    StockLedger[]      @relation("StockLedgerCompany")
   stockTrackPresets     StockTrackPreset[] @relation("StockTrackPresetCompany")

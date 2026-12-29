@@ -20,7 +20,7 @@ Plan: `Shared/Prathap/admin/txn-date-rule/plan-txn-date-rule-2026-12-03.md` rev 
    the insert writes a year (dates, OPEN, books begin, `fy_prev_fy_id`, `fy_is_current` false, the
    lock / close / carry-forward stamps cleared), `updated_by` = the starter, remark
    "Start New Year (revived a deleted row)". `tally_*` and `created_*` are kept.
-4. AFTER the commit, `ensure_acc_year_partitions(name)` in its own statement (~78
+4. AFTER the commit, `ensure_acc_year_partitions(name)` in its own statement (~82
    `CREATE TABLE … PARTITION OF` on busy parents must not run under the 5 s transaction timeout
    while holding the year lock). Idempotent; a failure is a logged warning and the 201 still goes
    out. Pressing Start New Year again takes step 5, which runs it again.

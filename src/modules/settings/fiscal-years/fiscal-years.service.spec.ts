@@ -125,7 +125,7 @@ describe('FiscalYearsService.startNext', () => {
       previousYear: '2026-2027',
     });
     expect(rights).toHaveBeenCalledWith(expect.anything(), USER, START_NEW_YEAR_MENU_ID);
-    // ~78 CREATE TABLE … PARTITION OF never run under the transaction's 5 s timeout and its lock.
+    // ~82 CREATE TABLE … PARTITION OF never run under the transaction's 5 s timeout and its lock.
     expect(log).toEqual([
       'begin',
       'lock',

@@ -135,6 +135,7 @@ model BranchMaster {
   loyaltyLedgerRows     LoyaltyLedger[]           @relation("LoyaltyLedgerBranch")
   loyaltyGiftRedeems    LoyaltyGiftRedeem[]       @relation("LoyaltyGiftRedeemBranch")
   loyaltyGiftItems      LoyaltyGiftRedeemItem[]   @relation("LoyaltyGiftItemBranch")
+  salesmanCommMonths    SalesmanCommMonth[]       @relation("SalesmanCommMonthBranch")
 
   // ── Coupons and gift vouchers (20260921160000) ──────────────────────────
   // A batch may be branch-less (every branch) and so may a coupon; a

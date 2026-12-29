@@ -27,6 +27,7 @@ model SalesmanCommScheme {
   salesmen         SalesmanCommSchemeEmp[]   @relation("SalesmanCommSchemeEmps")
   groups           SalesmanCommSchemeGroup[] @relation("SalesmanCommSchemeGroups")
   items            SalesmanCommSchemeItem[]  @relation("SalesmanCommSchemeItems")
+  monthRules       SalesmanCommMonthRule[]   @relation("SalesmanCommMonthScheme")
 
   @@map("salesman_comm_scheme")
   @@schema("sales")

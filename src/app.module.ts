@@ -67,6 +67,7 @@ import { IssuedChequesModule } from './modules/accountsModule/issuedCheques/issu
 import { LedgerStatementModule } from './modules/reports/ledger-statement/ledger-statement.module';
 import { LoyaltyStatusModule } from './modules/reports/loyalty-status/loyalty-status.module';
 import { CouponReportModule } from './modules/reports/coupon-report/coupon-report.module';
+import { SalesmanCommissionModule } from './modules/reports/salesman-commission/salesman-commission.module';
 import { ReportsPartyOutstandingModule } from './modules/reports/party-outstanding/party-outstanding.module';
 import { DaySummaryModule } from './modules/reports/day-summary/day-summary.module';
 import { TenderDayBookModule } from './modules/reports/tender-day-book/tender-day-book.module';
@@ -291,6 +292,7 @@ const isRedisEnabled = parseBoolean(process.env.REDIS_ENABLED, Boolean(process.e
     LoyaltyStatusModule,
     // Coupon Report (menu 331), /reports/coupon-report/*.
     CouponReportModule,
+    SalesmanCommissionModule,
     LedgerMapModule,
     SupplierGroupModule,
     SuppliersModule,

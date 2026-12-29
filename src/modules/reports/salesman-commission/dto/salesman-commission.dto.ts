@@ -1,0 +1,78 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
+import {
+  IsBoolean,
+  IsIn,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  ValidateIf,
+} from 'class-validator';
+import { NullableUuid } from 'src/common/dto/dtoDecorators';
+import { CARD_SCHEME, LEFT_OUT_KINDS, type LeftOutKind } from '../types/salesman-commission.types';
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])-01$/;
+const UUID_OR_CARD = /^(CARD|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+
+/** GET filters: the company in the query. */
+export class SalesmanCommissionFilterDto {
+  @ApiPropertyOptional({ format: 'uuid', nullable: true, description: "The login's company." })
+  @NullableUuid()
+  companyId?: string | null;
+}
+
+export class SalesmanCommissionMonthDto extends SalesmanCommissionFilterDto {
+  @ApiProperty({ example: '2026-12-01', description: 'The 1st of the month, YYYY-MM-DD' })
+  @Matches(MONTH, { message: 'month must be the 1st of a month, YYYY-MM-DD' })
+  month!: string;
+}
+
+/** The filter row. The figures are always worked out for the whole company; this chooses the salesmen shown. */
+export class SalesmanCommissionSummaryDto extends SalesmanCommissionMonthDto {
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description: "The branch on the salesman's card. Empty = every branch the user may see.",
+  })
+  @NullableUuid()
+  branchId?: string | null;
+
+  @ApiPropertyOptional({ format: 'uuid', nullable: true, description: 'Empty = all salesmen.' })
+  @NullableUuid()
+  empId?: string | null;
+}
+
+export class SalesmanCommissionDetailDto extends SalesmanCommissionMonthDto {
+  @ApiProperty({ format: 'uuid' })
+  @Matches(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i, { message: 'empId must be a UUID' })
+  empId!: string;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: `A schemeId of the answer's schemes[], ${CARD_SCHEME} for the employee card. Empty = all.`,
+  })
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @Matches(UUID_OR_CARD, { message: `schemeId must be a UUID or ${CARD_SCHEME}` })
+  schemeId?: string | null;
+}
+
+export class SalesmanCommissionLeftOutDto extends SalesmanCommissionSummaryDto {
+  @ApiPropertyOptional({ enum: LEFT_OUT_KINDS, nullable: true, description: 'Empty = all.' })
+  @IsOptional()
+  @IsIn([...LEFT_OUT_KINDS])
+  kind?: LeftOutKind | null;
+}
+
+export class ApproveSalesmanCommissionDto extends SalesmanCommissionMonthDto {
+  @ApiProperty({ description: 'As the last summary answered it.' })
+  @IsString()
+  @Length(64, 64)
+  figuresKey!: string;
+
+  @ApiProperty({ description: 'The tick "I have checked that all shops have sent their bills".' })
+  // The raw value: the house pipe would turn the text "false" into true.
+  @Transform(({ obj }: { obj: Record<string, unknown> }) => obj.shopsChecked)
+  @IsBoolean()
+  shopsChecked!: boolean;
+}
