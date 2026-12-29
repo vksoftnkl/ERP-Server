@@ -11,6 +11,7 @@ import { loadPurchaseSettings } from '../common/purchase-settings';
 import { PurchaseInvoiceService } from '../invoice/purchase-invoice.service';
 import type { GrnLinesQueryDto } from '../invoice/dto/save-purchase-invoice.dto';
 import type { ParseBillDto } from './bill-read.dto';
+import { BR } from './bill-read.checks';
 import { parseBillAsync } from './bill-read.parser';
 import type { BrPageRows } from './bill-read.rows';
 import { breather, runStepsAsync } from './bill-read.yield';
@@ -242,7 +243,7 @@ export class PurchaseBillReadService {
       lines: items.lines.map((l, i) => ({ lineNo: l.lineNo, page: l.page,
         cells: Object.fromEntries(BR_LINE_KEYS.map((k) => [k, l.cells[k] ?? blank(l.page, k)])) as Record<BrLineKey, BrCell>, match: matches[i] })),
       charges, chargePicks: picks,
-      checks: [...parsed.checks.filter((c) => c.lineNo === null || !chargeNos.has(c.lineNo)), ...checks],
+      checks: [...parsed.checks.filter((c) => c.lineNo === null || !chargeNos.has(c.lineNo) || (c.code === BR.MINUS_SIGN && c.cells.includes('amount'))), ...checks],
       layoutUsed, detectedLayout: parsed.detectedLayout ? { ...parsed.detectedLayout, charges: picks } : null, einvoice: parsed.einvoice,
     };
   }

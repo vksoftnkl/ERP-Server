@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { BrLayout, BrMeaning } from './bill-read.types';
-import type { BrPageRows, BrRow, BrTok } from './bill-read.rows';
+import { dashBefore, dashOfLeft, unionBox, type BrPageRows, type BrRow, type BrTok } from './bill-read.rows';
 import { brKey, brMedian, nearWord, parseExpiry, parseNumber, parsePercent, readNumber } from './bill-read.text';
 
 /**
@@ -27,7 +27,7 @@ const HEADINGS: [BrMeaning, string[]][] = [
   ['free', ['free', 'freeqty', 'schqty', 'bonus', 'freeqnty', 'schemeqty', 'foc']],
   ['unit', ['unit', 'units', 'uom', 'per', 'um', 'pack']],
   ['mrp', ['mrp', 'maxretailprice']],
-  ['rate', ['rate', 'price', 'unitprice', 'unitrate', 'basicrate', 'prate', 'rateperunit', 'ratermrp', 'purrate', 'rateunit']],
+  ['rate', ['rate', 'price', 'unitprice', 'unitrate', 'basicrate', 'prate', 'rateperunit', 'ratermrp', 'purrate']],
   ['disc', ['disc', 'discount', 'dis', 'discper', 'discpct', 'discpercent', 'tradedisc', 'td', 'cd', 'dispct', 'discountpercent']],
   ['gst', ['gst', 'tax', 'gstrate', 'taxrate', 'gstper', 'taxper', 'taxpct', 'gstpct', 'igst', 'gstpercent', 'taxpercent', 'vat']],
   ['batch', ['batch', 'batchno', 'lot', 'lotno', 'batchnumber']],
@@ -47,9 +47,25 @@ function headingMeaning(key: string, fuzzy: boolean): BrMeaning | null {
   return null;
 }
 
-export interface BrHeadCol { meaning: BrMeaning | null; text: string; x0: number; x1: number; pct: boolean }
+export interface BrHeadCol { meaning: BrMeaning | null; text: string; x0: number; x1: number; pct: boolean;
+  /** "Unit Price" / "Unit Rate" of two words: the two of them, for splitUnitPrice */ pair?: [BrHeadCol, BrHeadCol] }
 
-/** The columns a row of words names, left to right; unknown words stay as columns with no meaning. */
+// ── "Price/ Unit": one heading or two columns ────────────────────────────
+const nearAny = (key: string, words: string[], fuzzy: boolean): boolean => words.some((w) => nearWord(key, w, fuzzy));
+const isUnitHead = (t: string, fuzzy: boolean): boolean => nearAny(brKey(t), ['unit', 'units'], fuzzy);
+const endsInPrice = (t: string, fuzzy: boolean): boolean => {
+  const words = t.split(/[^A-Za-z0-9]+/).filter((w) => w && !/^[li1]$/i.test(w));          // a slash read as a letter is no word
+  return words.length > 0 && nearAny(brKey(words[words.length - 1]), ['price', 'rate'], fuzzy);
+};
+/** "Price/Unit", "RateUnit", "PricelUnit" (the slash read as a letter) printed as one word: where its Unit part starts (0..1), else null. */
+function gluedPriceUnit(t: string, fuzzy: boolean): number | null {
+  const m = /^\W*(?:price|rate)([^a-z0-9]*|[li1])units?\W*$/i.exec(t);
+  if (m && (fuzzy || !/[li1]/i.test(m[1]))) return t.toLowerCase().lastIndexOf('unit') / t.length;
+  const slash = t.search(/[/\\]/);                                                          // "Prlce/Unlt": either side read with a slip
+  return slash > 0 && endsInPrice(t.slice(0, slash), fuzzy) && isUnitHead(t.slice(slash + 1), fuzzy) ? (slash + 1) / t.length : null;
+}
+
+/** The columns a row of words names, left to right; unknown words stay as columns with no meaning. "Price/ Unit" is named as two here: see joinPriceUnit. */
 export function readHeadRow(row: BrRow, fuzzy: boolean): BrHeadCol[] {
   const toks = row.toks, keys = toks.map((t) => brKey(t.t));
   const cols: BrHeadCol[] = [];
@@ -62,11 +78,23 @@ export function readHeadRow(row: BrRow, fuzzy: boolean): BrHeadCol[] {
       i++;
       continue;
     }
+    const cut = gluedPriceUnit(t.t, fuzzy);
+    if (cut !== null) {
+      const x = t.x0 + (t.x1 - t.x0) * cut, at = Math.round(t.t.length * cut);
+      cols.push({ meaning: 'rate', text: t.t.slice(0, at), x0: t.x0, x1: x, pct: false }, { meaning: 'unit', text: t.t.slice(at), x0: x, x1: t.x1, pct: false });
+      i++;
+      continue;
+    }
     let hit: { len: number; meaning: BrMeaning } | null = null;
     for (let len = Math.min(4, toks.length - i); len >= 1 && !hit; len--) {
       let close = true;
       for (let j = i + 1; j < i + len; j++) if (toks[j].x0 - toks[j - 1].x1 > row.h * 2) close = false;
       if (!close) continue;
+      // "Unit" beside "Price/ Unit": the first Unit is a column of its own, not the "Unit Price"
+      if (len >= 2 && isUnitHead(t.t, fuzzy) && endsInPrice(toks[i + len - 1].t, fuzzy)) {
+        const next = [i + len, i + len + 1].find((j) => toks[j] && isUnitHead(toks[j].t, fuzzy));
+        if (next !== undefined && toks.slice(i + len - 1, next + 1).some((x) => /[/\\]/.test(x.t))) continue;
+      }
       const phrase = keys.slice(i, i + len).join('');
       let m = headingMeaning(phrase, fuzzy && len === 1);
       if (!m && len === 1 && phrase === 'no' && !cols.length) m = 'sl';
@@ -74,7 +102,12 @@ export function readHeadRow(row: BrRow, fuzzy: boolean): BrHeadCol[] {
     }
     const len = hit?.len ?? 1;
     const part = toks.slice(i, i + len);
-    cols.push({ meaning: hit?.meaning ?? null, text: part.map((p) => p.t).join(' '), x0: part[0].x0, x1: part[part.length - 1].x1, pct: part.some((p) => p.t.includes('%')) });
+    const last = part[part.length - 1];
+    const col: BrHeadCol = { meaning: hit?.meaning ?? null, text: part.map((p) => p.t).join(' '), x0: part[0].x0, x1: last.x1, pct: part.some((p) => p.t.includes('%')) };
+    if (len >= 2 && col.meaning === 'rate' && isUnitHead(part[0].t, fuzzy) && endsInPrice(last.t, fuzzy)) {
+      col.pair = [{ meaning: 'unit', text: part[0].t, x0: part[0].x0, x1: part[0].x1, pct: false }, { meaning: 'rate', text: last.t, x0: last.x0, x1: last.x1, pct: false }];
+    }
+    cols.push(col);
     i += len;
   }
   // an unknown word right beside a known heading is part of it ("Item Details", "Rate Rs")
@@ -151,7 +184,7 @@ export function totalsRow(row: BrRow, fuzzy: boolean): boolean {
 }
 
 // ── columns ──────────────────────────────────────────────────────────────
-export interface BrCol { meaning: BrMeaning; x0: number; x1: number; head: string | null; pct: boolean; /** named by its heading (false = by what it holds) */ byHead: boolean }
+export interface BrCol { meaning: BrMeaning; x0: number; x1: number; head: string | null; pct: boolean; /** named by its heading (false = by what it holds) */ byHead: boolean; /** where its heading stands (x0, x1): a nil "-" may be under the heading only (markMinus) */ under?: [number, number]; /** its edges are the taught layout's, wider than what stands in it */ taught?: boolean }
 export interface BrBodyRow { row: BrRow; cells: BrTok[][] }
 
 const JUNK = /^[|_—–\-.:,'‘’"~=*°·•{}[\]()\\/!]+$/;   // a ruled line or a box edge read as a speck
@@ -234,7 +267,7 @@ export function buildColumns(heads: BrHeadCol[], body: BrRow[], pr: BrPageRows):
     .map((d) => {
       const x0 = d.toks.length ? Math.min(...d.toks.map((t) => t.x0)) : d.head!.x0;
       const x1 = d.toks.length ? Math.max(...d.toks.map((t) => t.x1)) : d.head!.x1;
-      return { meaning: (d.head?.meaning ?? null) as BrMeaning, x0, x1, head: d.head?.text ?? null, pct: d.head?.pct ?? false, byHead: !!d.head?.meaning };
+      return { meaning: (d.head?.meaning ?? null) as BrMeaning, x0, x1, head: d.head?.text ?? null, pct: d.head?.pct ?? false, byHead: !!d.head?.meaning, ...(d.head ? { under: [d.head.x0, d.head.x1] as [number, number] } : {}) };
     })
     .sort((a, b) => a.x0 - b.x0);
   // two paise-only columns can also sit under no heading at all: join a headless two-digit column to the figure column on its left
@@ -247,6 +280,189 @@ export function buildColumns(heads: BrHeadCol[], body: BrRow[], pr: BrPageRows):
   }
   return cols;
 }
+
+const GLUED_SIGN = /^[%£€¥®©<>@=&?¢§#*~]{1,2}(?=\d)/;     // printed against the figure
+/** A figure, also one with a misread rupee sign against it on a scan ("£230.00"). */
+const isFigure = (t: BrTok, ocr: boolean): boolean => isNumTok(ocr && GLUED_SIGN.test(t.t) ? { ...t, t: t.t.replace(GLUED_SIGN, '') } : t);
+
+/**
+ * "Price/ Unit" (also "Rate/Unit") is ONE heading, the rate, where Price | Unit side by side are two columns. The words of the
+ * head alone do not tell: a scan reads the slash as a letter or loses it, and some bills print "100.00 NOS" under "Price/ Unit".
+ * What stands under the pair tells:
+ *   a unit word, or a second figure, beside the price        → two columns (also under a printed slash: the unit is read)
+ *   figures only, and the slash was read                     → one column
+ *   figures only, no slash read, and they run under "Unit"   → one column; else the two stay as printed
+ */
+export function joinPriceUnit(heads: BrHeadCol[], body: BrRow[], pr: BrPageRows): BrHeadCol[] {
+  const fuzzy = pr.source === 'OCR';
+  const out = heads.map((h) => ({ ...h }));
+  for (let k = 0; k < out.length - 1; k++) {
+    const price = out[k];
+    if (price.meaning !== 'rate' || !endsInPrice(price.text, fuzzy)) continue;
+    const u = out[k + 1].meaning === null && /^\W*[li1|/\\]\W*$/i.test(out[k + 1].text) ? k + 2 : k + 1;      // the slash on its own, read as a letter
+    const unit = out[u];
+    if (!unit || (unit.meaning !== 'unit' && unit.meaning !== null) || !isUnitHead(unit.text, fuzzy) || unit.x0 - price.x1 > pr.medH * 2) continue;
+    const slash = /[/\\]/.test(out.slice(k, u + 1).map((h) => h.text).join(' '));
+    const mid = (price.x0 + price.x1) / 2;
+    let priced = 0, split = 0, under = 0;
+    for (const row of body) {
+      const toks = row.toks.filter((t) => overlap(t.x0, t.x1, price.x0, unit.x1) > 0 && !JUNK.test(t.t));
+      const figures = toks.filter((t) => isFigure(t, fuzzy));
+      const word = toks.some((t) => (t.x0 + t.x1) / 2 > mid && !/^(rs|inr)\W*$/i.test(t.t) && (/[A-Za-z]{2}/.test(t.t) || (!fuzzy && unitWord(t.t) !== null)));
+      if (!figures.length && !word) continue;
+      priced++;
+      if (word || figures.some((t, i) => i > 0 && t.x0 - figures[i - 1].x1 > pr.medH)) split++;
+      if (figures.some((t) => overlap(t.x0, t.x1, unit.x0, unit.x1) > 0)) under++;
+    }
+    // a scan may read a speck as a word: there 1 row in 5 must show it; PDF text is exact, one is enough
+    if (!priced || split >= Math.max(1, fuzzy ? priced * 0.2 : 1) || !(slash || under * 2 > priced)) continue;
+    out.splice(k, u - k + 1, { ...price, x1: unit.x1, text: out.slice(k, u + 1).map((h) => h.text).join(' ') });
+  }
+  return out;
+}
+
+/**
+ * "Unit Price" / "Unit Rate" is one heading, unless a unit word (or a second figure) stands under "Unit", left of the price:
+ * then it is the two columns Unit | Rate printed close together. As in joinPriceUnit the words below tell, not the head.
+ */
+export function splitUnitPrice(heads: BrHeadCol[], body: BrRow[], pr: BrPageRows): BrHeadCol[] {
+  return heads.flatMap((h) => {
+    if (!h.pair) return [h];
+    const [unit, price] = h.pair;
+    let priced = 0, split = 0;
+    for (const row of body) {
+      const figure = row.toks.filter((t) => isFigure(t, pr.source === 'OCR') && overlap(t.x0, t.x1, h.x0, h.x1) > 0).pop();
+      if (!figure) continue;
+      priced++;
+      // only a known unit word tells here: the letters a scan makes of the rupee sign stand in the same place
+      if (row.toks.some((t, at) => t.x1 <= figure.x0 && !runsOn(row.toks, at, pr.medH) && overlap(t.x0, t.x1, unit.x0, unit.x1) > 0 && (unitWord(t.t) !== null || (isNumTok(t) && figure.x0 - t.x1 > pr.medH)))) split++;
+    }
+    // "Unit Price" is the common heading: most rows must show a unit, one word of a long name under "Unit" is none
+    return split && split * 2 > priced ? [unit, { ...price, meaning: h.meaning }] : [h];
+  });
+}
+
+/** The columns whose figures are money, or may be (no heading read, a column we do not return). */
+const MAYBE_MONEY = new Set<BrMeaning | null>(['rate', 'mrp', 'amount', 'other', null]);
+const MONEY = new Set<BrMeaning | null>(['rate', 'mrp', 'amount']);
+const PAISE = /^\d[\d,]*[.,]\d{2}$/;
+/** What a scan makes of a rupee sign: one or two signs that are no digit, minus, plus, bracket, point, comma or ruled line ("%", "£", "®"). */
+const SIGN = /^(?=.*[^A-Za-z])[^\d\s()[\]{}+\-–—−.,:;'"`‘’₹|_\\/]{1,2}$/;
+const MINUS = /^[-–—−(]+$/;
+
+/** Does the word run on from text on its left ("Lace roll @ 12.50", "Soap 100 G")? A unit word or a figure alone is no text. */
+function runsOn(toks: BrTok[], at: number, reach: number): boolean {
+  for (let k = at; k > 0 && toks[k].x0 - toks[k - 1].x1 <= reach; k--) if (/[A-Za-z]{2}/.test(toks[k - 1].t) && unitWord(toks[k - 1].t) === null) return true;
+  return false;
+}
+
+/**
+ * The rupee sign a scan misread ("% 350.00", "£230.00", "X 70.00") put right in the money columns of the item rows: every figure
+ * there would else be lost. PDF text is left as it is. A lone letter counts only where the same column shows the sign on two more
+ * rows; a "%" that belongs to the figure on its left ("5 % 100.00") and a sign within text ("roll @ 12.50") stay.
+ * The word as read is kept (BrTok.was): whether the figure may be shown as sure is signsUnproven's to say.
+ */
+export function readRupeeSigns(rows: BrRow[], cols: { meaning: BrMeaning | null; x0: number; x1: number }[], pr: BrPageRows): BrRow[] {
+  if (pr.source !== 'OCR') return rows;
+  const colsOver = (t: BrTok) => cols.filter((c) => overlap(t.x0, t.x1, c.x0, c.x1) > 0);
+  const money = (t: BrTok): boolean => {
+    const over = colsOver(t);
+    return PAISE.test(t.t) ? over.every((c) => MAYBE_MONEY.has(c.meaning)) : isNumTok(t) && over.length > 0 && over.every((c) => MONEY.has(c.meaning));
+  };
+  const signs: { row: number; at: number; fig: BrTok; sure: boolean }[] = [];
+  const out = rows.map((r) => ({ ...r, toks: r.toks.map((t, at) => {
+    const g = GLUED_SIGN.exec(t.t), left = r.toks[at - 1];
+    if (!g || runsOn(r.toks, at, pr.medH)) return t;
+    if (left && t.x0 - left.x1 <= pr.medH * 1.5 && (MINUS.test(left.t) || SIGN.test(left.t) || left.t === '₹')) return t;      // "- £50.00", "₹ =50.00": may be a negative, left unread
+    const bare = { ...t, t: t.t.slice(g[0].length) };
+    return money(bare) ? { ...t, t: `₹${bare.t}`, was: [t] } : t;
+  }) }));
+  out.forEach((r, row) => r.toks.forEach((t, at) => {
+    const fig = r.toks[at + 1], left = r.toks[at - 1];
+    const sure = SIGN.test(t.t), letter = /^[A-Za-z]$/.test(t.t) && unitWord(t.t) === null;
+    if (!fig || (!sure && !letter) || !money(fig)) return;
+    const gap = fig.x0 - t.x1;
+    if (gap > pr.medH * 1.5 || colsOver(t).some((c) => !MAYBE_MONEY.has(c.meaning)) || runsOn(r.toks, at, pr.medH)) return;
+    if (left && /\d$/.test(left.t) && t.x0 - left.x1 <= Math.max(gap, pr.medH * 0.5)) return;       // it belongs to the figure on its left
+    // "- £ 50.00": may be a negative, left unread. A sign that counts as a speck elsewhere ("- = 50.00") is taken, to be marked unsure
+    if (left && MINUS.test(left.t) && t.x0 - left.x1 <= pr.medH * 1.5 && !JUNK.test(t.t)) return;
+    signs.push({ row, at, fig, sure });
+  }));
+  const gone = new Set<BrTok>();
+  for (const s of signs) {
+    if (!s.sure && signs.filter((o) => o.sure && o.row !== s.row && overlap(o.fig.x0, o.fig.x1, s.fig.x0, s.fig.x1) > 0).length < 2) continue;
+    const toks = out[s.row].toks, t = toks[s.at], left = toks[s.at - 1];
+    const signDoubt = !!left && t.x0 - left.x1 <= pr.medH * 1.5 && (MINUS.test(left.t) || SIGN.test(left.t) || left.t === '₹');
+    // sign and figure are one word from here on: the sign's doubt cannot fall into another column
+    toks[s.at + 1] = { ...s.fig, t: `₹${s.fig.t}`, box: unionBox([t, s.fig])!, was: [t, s.fig], ...(signDoubt ? { signDoubt } : {}) };
+    gone.add(t);
+  }
+  return out.map((row) => ({ ...row, toks: row.toks.filter((t) => !gone.has(t)) }));
+}
+
+/** Outside the money columns every word goes back to what was read: a name never changes. */
+export function keepWords(cols: BrCol[], rows: BrBodyRow[]): BrBodyRow[] {
+  return rows.map((r) => ({ ...r, cells: r.cells.map((cell, i) => (MONEY.has(cols[i].meaning) || !cell.some((t) => t.was) ? cell : cell.flatMap((t) => t.was ?? [t]).filter((t) => !JUNK.test(t.t)))) }));
+}
+
+const spanOf = (toks: BrTok[]): [number, number] | undefined => (toks.length ? [Math.min(...toks.map((t) => t.x0)), Math.max(...toks.map((t) => t.x1))] : undefined);
+/** The columns whose figures a minus can stand before. */
+const MINUS_COLS = new Set<BrMeaning | null>(['qty', 'free', 'mrp', 'rate', 'amount']);
+/**
+ * A minus printed apart before a figure ("- 50.00") is dropped as a speck by fillRows, and the figure reads as plus: it is noted on the
+ * figure (BrTok.minus), for checkMinus to judge. How far it stands does not matter (accounting print: "-          50.00"), only whose it is.
+ * Another column's: one under the heading of a column that is empty on this row, or in line with that column's figures, is a nil; one by
+ * the word on its left goes with that word (the end of a name), but after a figure of another column (a rate, a GST %) it is no part of that one.
+ */
+export function markMinus(cols: BrCol[], rows: BrBodyRow[], pr: BrPageRows): BrBodyRow[] {
+  // where a column's nils stand: under its heading, and in line with its figures; a taught column's own edges run on into the white beside it
+  const spans: [number, number][][] = [];
+  const nilSpans = (i: number): [number, number][] => (spans[i] ??= [cols[i].under, cols[i].taught ? spanOf(rows.flatMap((r) => r.cells[i])) : [cols[i].x0, cols[i].x1]].filter((s): s is [number, number] => !!s));
+  return rows.map((r) => ({ ...r, cells: r.cells.map((cell, c) => {
+    if (!MINUS_COLS.has(cols[c].meaning)) return cell;
+    const k = cell.findIndex((t) => /\d/.test(t.t));
+    const fig = cell[k];
+    if (!fig || cell.slice(0, k).some((t) => /[A-Za-z0-9]/.test(t.t) && !/^(rs\.?|inr)$/i.test(t.t))) return cell;
+    const own = fig.was ?? [fig], at = r.row.toks.findIndex((t) => t === own[own.length - 1] || (t.box === fig.box && t.x0 === fig.x0));
+    const d = at > 0 ? dashBefore(r.row.toks, at, pr.charW, own) : null;
+    if (!d) return cell;
+    if (!(overlap(d.dash.x0, d.dash.x1, cols[c].x0, cols[c].x1) > 0)) {
+      if (cols.some((_, i) => i !== c && r.cells[i].length === 0 && nilSpans(i).some(([x0, x1]) => overlap(d.dash.x0, d.dash.x1, x0, x1) > -pr.charW))) { if (d.gap > pr.charW * 1.5) return cell; }
+      else {
+        const before = cols.map((_, i) => i).filter((i) => i !== c && r.cells[i].some((t) => t.x0 < d.dash.x0)).pop();
+        const owner = before === undefined ? null : cols[before].meaning;
+        if ((owner === null || owner === 'name') && dashOfLeft(d, pr.charW)) return cell;
+      }
+    }
+    return cell.map((t) => (t === fig ? { ...t, minus: d.dash } : t));
+  }) }));
+}
+
+/** Signs that are a rupee sign and nothing else: no scan makes them of a minus or a digit. */
+const RUPEE_ONLY = /^[%£€¥®©@¢]{1,2}$/;
+/** Letters no digit is read as (Z = 2, S = 5, O = 0 … are not among them). */
+const NO_DIGIT = /^[ACEFHJKMNPRTUVWXY]$/i;
+
+/**
+ * The money figures whose misread sign may as well be a minus or a lost digit ("=50.00" for -50.00, "&50.00" for 850.00): not to
+ * be shown as sure, also where qty x rate = amount (a return line prints a positive qty and rate). Sure is only a sign that
+ * can be nothing but a rupee sign ("%", "£", "®", a lone "X"), and only where the whole bill shows that this column prints one:
+ * at least 3 figures, 2 in 3 of them with a sign, 1 in 5 (and 2) with one that can be nothing else. "=" is never sure here,
+ * however common: the one that was a minus looks the same.
+ */
+export function signsUnproven(cells: { key: BrMeaning; toks: BrTok[] }[]): boolean[] {
+  const signOf = (toks: BrTok[]) => toks.find((t) => t.was || t.t === '₹' || /^₹\d/.test(t.t));
+  const wordOf = (t: BrTok) => (!t.was ? '₹' : t.was[0].t.replace(/\d.*$/, ''));
+  const proven = new Set([...MONEY].filter((key) => {
+    const mine = cells.filter((c) => c.key === key && c.toks.some((t) => /\d/.test(t.t)));
+    const words = mine.map((c) => signOf(c.toks)).filter((t): t is BrTok => !!t).map(wordOf);
+    return mine.length >= 3 && words.length * 3 >= mine.length * 2 && words.filter((w) => w === '₹' || RUPEE_ONLY.test(w)).length >= Math.max(2, mine.length / 5);
+  }));
+  return cells.map(({ key, toks }) => toks.some((t) => !!t.was && (!!t.signDoubt || !proven.has(key) || !(RUPEE_ONLY.test(wordOf(t)) || NO_DIGIT.test(wordOf(t))))));
+}
+
+/** The item rows with their words in the columns, the rupee signs put right; each row stays the page's own row. */
+const fillBody = (cols: BrCol[], body: BrRow[], pr: BrPageRows): BrBodyRow[] => markMinus(cols, keepWords(cols, fillRows(cols, readRupeeSigns(body, cols, pr))).map((r, i) => ({ ...r, row: body[i] })), pr);
 
 /** Each word of each row into its column: the column it overlaps most, else the nearest. */
 export function fillRows(cols: BrCol[], body: BrRow[]): BrBodyRow[] {
@@ -543,7 +759,7 @@ function bodyOf(pr: BrPageRows, from: number): { body: BrRow[]; stop: BrStop | n
 const INCL_TAX = /incl|inclusive|tax/i;
 /** Words a head's second printed row is made of ("Sl / No.", "Rate / (Incl. of Tax)", "Description of / Goods and Services"). */
 const HEAD_MORE = new Set(['no', 'nos', 'of', 'incl', 'inclusive', 'including', 'excl', 'exclusive', 'tax', 'taxes', 'goods', 'and', 'services', 'service', 'value', 'rs', 'inr',
-  'rupees', 'per', 'unit', 'units', 'amount', 'amt', 'rate', 'qty', 'gst', 'percent', 'pct', 'code', 'paise', 'ps', 'mrp', 'price', 'details', 'name', 'description', 'hsn', 'sac', 'hsnsac', 'disc']);
+  'rupees', 'per', 'unit', 'units', 'amount', 'amt', 'rate', 'qty', 'gst', 'percent', 'pct', 'code', 'paise', 'ps', 'mrp', 'price', 'details', 'name', 'description', 'hsn', 'sac', 'hsnsac', 'disc', 'rateunit', 'priceunit']);
 
 /**
  * The head printed over two rows: the row(s) right under it that hold no figure and are made of head words join the head (their
@@ -584,19 +800,21 @@ export function* readPageTable(pr: BrPageRows, carry: BrCol[] | null): Generator
     const more = headMore(pr, found);
     const head = { index: found.index, cols: more.cols };
     const { body, stop, stopIndex } = bodyOf(pr, more.next);
-    const cols = buildColumns(head.cols, body, pr);
+    const heads = splitUnitPrice(joinPriceUnit(head.cols, body, pr), body, pr);
+    const seen = readRupeeSigns(body, heads, pr);
+    const cols = buildColumns(heads, seen, pr);
     if (!cols) return null;
-    const filled = fillRows(cols, body);
+    const filled = fillRows(cols, seen).map((r, i) => ({ ...r, row: body[i] }));             // the page's own rows
     yield;
     yield* nameColumns(cols, filled);
     // the "Rate (Incl. of Tax)" left to the arithmetic, which found no other rate: it is the rate after all
     if (!cols.some((c) => c.meaning === 'rate')) { const back = cols.find((c) => c.head !== null && /^\W*rate/i.test(c.head) && INCL_TAX.test(c.head) && c.meaning === 'other'); if (back) back.meaning = 'rate'; }
-    return { page: pr.page, headIndex: head.index, cols, lines: assembleLines(cols, filled, pr), stop, stopIndex, bodyRows: body, headRow: pr.rows[head.index] };
+    return { page: pr.page, headIndex: head.index, cols, lines: assembleLines(cols, markMinus(cols, keepWords(cols, filled), pr), pr), stop, stopIndex, bodyRows: body, headRow: pr.rows[head.index] };
   }
   if (!carry) return null;
   const { body, stop, stopIndex } = bodyOf(pr, 0);
   const cols = carry.map((c) => ({ ...c }));
-  const lines = assembleLines(cols, fillRows(cols, body), pr, { headless: true });
+  const lines = assembleLines(cols, fillBody(cols, body, pr), pr, { headless: true });
   return lines.length ? { page: pr.page, headIndex: -1, cols, lines, stop, stopIndex, bodyRows: body, headRow: null } : null;
 }
 
@@ -620,7 +838,7 @@ export function* readPageTableByLayout(pr: BrPageRows, layout: BrLayout): Genera
   const { body: toStop, stop, stopIndex } = bodyOf(pr, from);
   const bottom = layout.table.y1 * pr.height;
   const main = headIndex >= 0 || !(bottom > 0) ? toStop : toStop.filter((r) => r.y <= bottom);
-  const base: BrCol[] = layout.columns.map((c) => ({ meaning: c.meaning, x0: c.x0 * pr.width, x1: c.x1 * pr.width, head: null, pct: false, byHead: true })).sort((a, b) => a.x0 - b.x0);
+  const base: BrCol[] = layout.columns.map((c) => ({ meaning: c.meaning, x0: c.x0 * pr.width, x1: c.x1 * pr.width, head: null, pct: false, byHead: true, taught: true })).sort((a, b) => a.x0 - b.x0);
   if (!base.length) return null;
   // a scan never lies on the glass twice the same way: slide the taught columns sideways to where the words sit best
   let shift = 0;
@@ -635,7 +853,11 @@ export function* readPageTableByLayout(pr: BrPageRows, layout: BrLayout): Genera
     const step = pr.charW * 0.5 || 1;
     for (let k = -40; k <= 40; k++) { if (k % 10 === 0) yield; const n = inside(k * step); if (n > best || (n === best && Math.abs(k * step) < Math.abs(shift))) { best = n; shift = k * step; } }
   }
-  const cols = base.map((c) => ({ ...c, x0: c.x0 + shift, x1: c.x1 + shift }));
+  const headToks = headIndex >= 0 ? pr.rows[headIndex].toks.filter((t) => /[A-Za-z]/.test(t.t)) : [];
+  const cols = base.map((c) => {
+    const x0 = c.x0 + shift, x1 = c.x1 + shift;
+    return { ...c, x0, x1, under: spanOf(headToks.filter((t) => (t.x0 + t.x1) / 2 > x0 && (t.x0 + t.x1) / 2 < x1)) };
+  });
   // the layout's table runs on down to its y1, past the row that ends the general reading (owner 28-12, "grow the table": a line
   // printed under the totals, boxed on the Teach as an Item). There a row is a line only when it is no totals row (totalsRow),
   // has a word and a figure in the Amount column; stopIndex stays at the first stop row, so the totals are read as before.
@@ -643,6 +865,6 @@ export function* readPageTableByLayout(pr: BrPageRows, layout: BrLayout): Genera
   const inAmount = (t: BrTok) => !!amountCol && /\d/.test(t.t) && (t.x0 + t.x1) / 2 >= amountCol.x0 - pr.charW && (t.x0 + t.x1) / 2 <= amountCol.x1 + pr.charW;
   const past = bottom > 0 && amountCol ? pr.rows.slice(stopIndex).filter((r) => r.y <= bottom && !totalsRow(r, fuzzy) && r.toks.some((t) => /[A-Za-z]{2,}/.test(t.t)) && r.toks.some(inAmount)) : [];
   const body = past.length ? [...main, ...past] : main;
-  const lines = assembleLines(cols, fillRows(cols, body), pr);
+  const lines = assembleLines(cols, fillBody(cols, body, pr), pr);
   return { page: pr.page, headIndex, cols, lines, stop, stopIndex, bodyRows: body, headRow: headIndex >= 0 ? pr.rows[headIndex] : null };
 }

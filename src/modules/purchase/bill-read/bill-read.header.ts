@@ -1,5 +1,5 @@
 import type { BrCell, BrEInvoiceQr, BrGstin, BrLayoutSpot, BrState } from './bill-read.types';
-import { type BrPageRows, type BrRow, type BrTok, unionBox } from './bill-read.rows';
+import { type BrPageRows, type BrRow, type BrTok, dashBefore, dashOfLeft, unionBox } from './bill-read.rows';
 import { BR_GSTIN_SHAPE, brKey, editDistance, isValidGstin, nearWord, parseBillDate, parseNumber, readNumber, repairGstin, stripControlChars, type BrNumberRead } from './bill-read.text';
 
 /**
@@ -447,7 +447,13 @@ export function amountInWords(rows: BrRow[]): { value: number; toks: BrTok[] } |
   return null;
 }
 
-export interface BrTotalRead { toks: BrTok[]; read: BrNumberRead }
+/** `minus` = a minus stands apart before the figure, which is read as plus: checkMinus judges it. */
+export interface BrTotalRead { toks: BrTok[]; read: BrNumberRead; minus?: BrTok }
+/** The minus before a figure read as plus: any before a totals figure (its sums prove which it is). */
+export const minusOf = (toks: BrTok[], fig: BrTok, read: BrNumberRead, charW: number): { minus?: BrTok } => {
+  const d = read.value !== null && read.value > 0 ? dashBefore(toks, toks.indexOf(fig), charW) : null;
+  return d ? { minus: d.dash } : {};
+};
 export interface BrTotals { taxable: BrTotalRead | null; taxParts: { kind: TotalKind; r: BrTotalRead }[]; taxTotal: BrTotalRead | null; roundOff: BrTotalRead | null; total: BrTotalRead | null; /** the total comes from an "Amount Due" line, or a bare "Total" and an "Amount Due" differ: not sure unless the arithmetic proves it */ totalDoubt: boolean; igst: boolean; cgstSgst: boolean;
   /** Every word of a row the totals block names (Taxable, CGST, SGST, IGST, Round off, Total …, its figures with it) and a figure taken off the next row: a charge drawn on the Teach never takes one (bill-read.drawn.ts). */
   taken: Set<BrTok> }
@@ -475,7 +481,7 @@ function rowAmount(toks: BrTok[], charW: number): BrTotalRead | null {
   const sign = toks[toks.indexOf(take[0]) - 1];
   const read = readNumber(take.map((t) => t.t));
   if (sign && /^(\(-\)|-|—|–)$/.test(sign.t)) { if (read.value !== null) read.value = -Math.abs(read.value); read.alts = read.alts.map((a) => ({ ...a, value: -Math.abs(a.value) })); take = [sign, ...take]; }
-  return { toks: take, read };
+  return { toks: take, read, ...minusOf(toks, take[0], read, charW) };
 }
 
 /**
@@ -485,7 +491,7 @@ function rowAmount(toks: BrTok[], charW: number): BrTotalRead | null {
  * count are no amount (rowAmount). A dash standing alone ("-", "–", "—", "(-)") is a separator, never a minus sign
  * ("Transport - 75.00" is 75.00, api-tester 28-12): a charge is never below 0 (rowAmount's sign stays for the totals' round off).
  */
-export function chargeAmount(toks: BrTok[], charW: number): BrTotalRead | null {
+export function chargeAmount(toks: BrTok[], charW: number, label?: BrTok): BrTotalRead | null {
   const plain = toks.filter((t) => !LONE_DASH.test(t.t));
   let end = plain.length, fig = false;
   for (let i = 0; i < plain.length; i++) {
@@ -493,7 +499,11 @@ export function chargeAmount(toks: BrTok[], charW: number): BrTotalRead | null {
     if (/\d/.test(t.t) && !/%$/.test(t.t)) { fig = true; continue; }
     if (fig && /[A-Za-z]{2,}/.test(t.t) && !UNIT_AFTER.test(brKey(t.t))) { end = i; break; }
   }
-  return rowAmount(plain.slice(0, end), charW);
+  const a = rowAmount(plain.slice(0, end), charW);
+  if (!a || a.read.value === null) return a;
+  // the value stays plus; a dash that does not clearly go with the words before it is noted (checkMinus)
+  const all = label ? [label, ...toks] : toks, d = a.read.value > 0 ? dashBefore(all, all.indexOf(a.toks[0]), charW) : null;
+  return { toks: a.toks, read: a.read, ...(d && !dashOfLeft(d, charW) ? { minus: d.dash } : {}) };
 }
 const LONE_DASH = /^(\(-\)|-|—|–)$/;
 
@@ -528,9 +538,9 @@ export function readTotals(rows: BrRow[], ocr: boolean, charW: number): BrTotals
     const sumFigs = summary && hit.kind === 'totalWeak' ? row.toks.slice(hit.end).filter((t) => /\d/.test(t.t) && !/%/.test(t.t)) : [];
     if (sumFigs.length >= 3) {
       const first = readNumber([sumFigs[0].t]);
-      if (first.value !== null && first.decimals === 2) out.taxable ??= { toks: [sumFigs[0]], read: first };
+      if (first.value !== null && first.decimals === 2) out.taxable ??= { toks: [sumFigs[0]], read: first, ...minusOf(row.toks, sumFigs[0], first, charW) };
       const lastFig = readNumber([sumFigs[sumFigs.length - 1].t]);
-      if (lastFig.value !== null && lastFig.decimals === 2) out.taxTotal ??= { toks: [sumFigs[sumFigs.length - 1]], read: lastFig };
+      if (lastFig.value !== null && lastFig.decimals === 2) out.taxTotal ??= { toks: [sumFigs[sumFigs.length - 1]], read: lastFig, ...minusOf(row.toks, sumFigs[sumFigs.length - 1], lastFig, charW) };
       continue;
     }
     let amount = rowAmount(row.toks.slice(hit.end), charW);
@@ -540,7 +550,7 @@ export function readTotals(rows: BrRow[], ocr: boolean, charW: number): BrTotals
       const labelEnd = row.toks[hit.end - 1].x1;
       const fig = next && next.y - row.y < Math.max(row.h, next.h) * 1.8 ? next.toks[next.toks.length - 1] : undefined;
       const read = fig && fig.x0 > labelEnd + charW * 20 ? readNumber([fig.t]) : null;
-      if (fig && read && read.value !== null && read.decimals === 2) { amount = { toks: [fig], read }; out.taken.add(fig); }
+      if (fig && read && read.value !== null && read.decimals === 2) { amount = { toks: [fig], read, ...minusOf(next.toks, fig, read, charW) }; out.taken.add(fig); }
     }
     if (!amount) continue;
     if (hit.kind === 'taxable') out.taxable ??= amount;

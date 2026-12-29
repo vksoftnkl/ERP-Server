@@ -1,6 +1,7 @@
 import { HttpException } from '@nestjs/common';
 import { PurchaseBillReadController } from '../bill-read.controller';
 import type { ParseBillDto } from '../bill-read.dto';
+import type { BillExcelDto } from '../bill-read.excel.dto';
 
 // OCR Read bill — POST purchase/bill-read/parse: company, Create, Read bill, the switch — then the house envelope
 const assertMenuRight = jest.fn();
@@ -10,7 +11,7 @@ jest.mock('src/common/posting/rights', () => ({
   assertMenuFeatureRight: (...a: unknown[]) => assertMenuFeatureRight(...a),
 }));
 
-describe('PurchaseBillReadController.parse', () => {
+describe('PurchaseBillReadController', () => {
   const CO = '01a2aaaa-0000-7000-8000-0000000000c0';
   const dto = { companyId: CO, branchId: 'b', accYear: '2026-2027', pages: [] } as unknown as ParseBillDto;
   const prisma = { marker: 1 };
@@ -58,5 +59,29 @@ describe('PurchaseBillReadController.parse', () => {
     expect(await controller.parse(dto)).toEqual({ success: true, message: 'Bill read: 2 lines, 1 to correct, 2 to look at', data });
     expect(parse).toHaveBeenCalledWith(dto);
     expect((await build({ lines: [{}], checks: [] }).controller.parse(dto)).message).toBe('Bill read: 1 line');
+  });
+  describe('excel (Save as Excel)', () => {
+    const cell = { value: null, state: 'OK' as const };
+    const bill = { companyId: CO, pageSource: 'OCR', supplier: { name: 'ZT Sample', gstin: null }, header: { billNo: { value: 'A/1', state: 'OK' }, billDate: cell, total: cell, tax: cell, roundOff: cell },
+      lines: [{ cells: { name: { value: 'ZT Rice', state: 'OK' } } }], charges: [] } as BillExcelDto;
+    const answer = () => { const headers: Record<string, string> = {}; return { headers, setHeader: jest.fn((k: string, v: string) => { headers[k] = v; }), end: jest.fn() }; };
+    it('answers the bytes of the file, never cached', async () => {
+      const res = answer();
+      await build({}).controller.excel(bill, res as never);
+      const bytes = res.end.mock.calls[0][0] as Buffer;
+      expect(bytes.subarray(0, 2).toString()).toBe('PK');
+      expect(res.headers).toEqual({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Length': String(bytes.length),
+        'Content-Disposition': 'attachment; filename="ZT-Sample-A-1.xlsx"', 'Cache-Control': 'no-store' });
+    });
+    it('asks for all that parse asks for, and then sends nothing', async () => {
+      const res = answer(), excel = (o = {}) => build({}, o).controller.excel(bill, res as never);
+      expect(await refusalOf(excel({ work: '01a2aaaa-0000-7000-8000-0000000000c9' }))).toMatchObject({ status: 403, code: 'AUTH_COMPANY_NOT_ALLOWED' });
+      expect(await refusalOf(excel({ enabled: false }))).toMatchObject({ status: 422, code: 'PUR_READ_BILL_OFF' });
+      assertMenuFeatureRight.mockRejectedValue(new Error('PUR_RIGHT_READ_BILL'));
+      await expect(excel()).rejects.toThrow('PUR_RIGHT_READ_BILL');
+      assertMenuRight.mockRejectedValue(new Error('PUR_RIGHT_CREATE'));
+      await expect(excel()).rejects.toThrow('PUR_RIGHT_CREATE');
+      expect(res.end).not.toHaveBeenCalled();
+    });
   });
 });

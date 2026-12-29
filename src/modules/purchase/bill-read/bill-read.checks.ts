@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import type { BrTok } from './bill-read.rows';
 import type { BrCell, BrCheck, BrEInvoiceQr, BrGstin, BrHeader, BrLine, BrLineKey } from './bill-read.types';
 import { editDistance, type BrNumberRead } from './bill-read.text';
 import { isGstRate, lineAdds } from './bill-read.table';
@@ -56,6 +57,8 @@ export const BR = {
    * were put in, for a look (in place of the two CELL_UNREAD). The one place a value not printed is written into cells.
    */
   QTY_RATE_PUT_IN: 'BR_QTY_RATE_PUT_IN',
+  /** A minus printed apart before a figure ("- 50.00"): read as plus, for a look, unless the bill's sums prove the plus. */
+  MINUS_SIGN: 'BR_MINUS_SIGN',
 } as const;
 
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
@@ -318,6 +321,79 @@ export function closeTotals(header: BrHeader, checks: BrCheck[]): void {
     checks.push({ code: BR.CELL_UNREAD, level: 'ERROR', lineNo: null, cells: ['total'], message: 'The bill total could not be read. Type it from the bill.' });
   }
   if (checks.some((c) => c.code === BR.LINES_TOTAL)) for (const k of ['taxable', 'total'] as const) if (header[k].raw && header[k].state === 'OK') header[k].state = 'LOOK';
+}
+
+type TotalKey = 'taxable' | 'tax' | 'roundOff' | 'total';
+export interface BrMinusMark { w: BrWorkLine; key: BrLineKey; dash: BrTok; /** a charge: named by its name, not a line number */ charge?: boolean }
+const FIGURE_WORD: Record<string, string> = { qty: 'quantity', free: 'free quantity', mrp: 'MRP', rate: 'rate', amount: 'amount', taxable: 'taxable value', tax: 'tax', roundOff: 'round off', total: 'bill total' };
+
+/**
+ * A minus printed apart before a figure (owner 29-12-2026): the value stays the plus it was read as, for a look with the reason, unless
+ * the bill's own sums prove the plus (the dash was a mark of the column then). What proves what:
+ *   a total     taxable + tax + round off = total, and no other choice of signs of the marked figures fits as well
+ *   an amount   all the lines and charges add up, to the paisa, to a printed total that is not in doubt itself
+ *   qty, rate   that, and qty x rate = amount on its own line with the other of the two sure and without a minus
+ *   free, MRP   nothing on a bill does
+ * And not when the sums fit as well with a marked line as a minus (lines 1,055.00 = the total, but the taxable value is 955.00).
+ * `totalSure` = the amount in words or the e-invoice QR says the same total. Runs last: no arithmetic after it makes a cell OK.
+ */
+export function checkMinus(header: BrHeader, marks: BrMinusMark[], totals: Partial<Record<TotalKey, BrTok>>, work: BrWorkLine[], drawn: BrWorkLine[], taxParts: number, totalSure: boolean, checks: BrCheck[]): void {
+  const doubt = (cell: BrCell, dash: BrTok, lineNo: number | null, key: string, where: string): void => {
+    cell.raw = `${dash.t} ${cell.raw}`;
+    if (cell.state === 'OK') cell.state = 'LOOK';
+    checks.push({ code: BR.MINUS_SIGN, level: 'LOOK', lineNo, cells: [key],
+      message: `${where} ${/^\($/.test(dash.t) ? 'a bracket' : 'a minus sign'} stands before the ${FIGURE_WORD[key]} ("${cell.raw}"). It is read as ${key === 'qty' || key === 'free' ? cell.value : money(cell.value as number)}: check whether it is less than 0.` });
+  };
+  const all = [...work, ...drawn], amounts = all.map((w) => valueOf(w.line.cells.amount));
+  const sum = amounts.length && amounts.every((v) => v !== null) ? amounts.reduce((s, v) => s.plus(v as number), D(0)) : null;
+  const printed = (k: TotalKey) => header[k].raw !== '';
+  const has = (k: TotalKey) => valueOf(header[k]) !== null;
+
+  const odd = (['taxable', 'tax', 'roundOff', 'total'] as const).filter((k) => totals[k] && (valueOf(header[k]) ?? 0) > 0);
+  const inDoubt = new Set<TotalKey>(odd), tol = D('0.005').times(taxParts).plus('0.001');
+  if (totalSure) inDoubt.delete('total');
+  // the lines stand in for a taxable value that is not printed, when none of them is in doubt itself
+  const base = printed('taxable') ? valueOf(header.taxable) : marks.some((m) => m.key === 'amount') || !sum ? null : sum.toNumber();
+  if (inDoubt.size && base !== null && has('total') && (!printed('tax') || has('tax')) && (!printed('roundOff') || has('roundOff'))) {
+    const free = [...inDoubt], extras = printed('taxable') ? someOf(drawn.map((w) => valueOf(w.line.cells.amount)).filter((v): v is number => v !== null)) : [D(0)];
+    // a charge a minus stands before may be a minus in the other choices of signs
+    const extrasBelow = printed('taxable') ? someOf(drawn.map((w) => { const v = valueOf(w.line.cells.amount); return v !== null && marks.some((m) => m.w === w && m.key === 'amount') ? -v : v; }).filter((v): v is number => v !== null)) : [];
+    const fits = (minus: number): boolean => {
+      const v = (k: TotalKey) => D(k === 'taxable' ? base : valueOf(header[k]) ?? 0).times(minus & (1 << free.indexOf(k)) ? -1 : 1);     // not in `free`: 1 << -1 meets no bit used
+      return (minus ? [...extras, ...extrasBelow] : extras).some((e) => v('taxable').plus(v('tax')).plus(v('roundOff')).plus(e).minus(v('total')).abs().lessThanOrEqualTo(tol));
+    };
+    if (fits(0) && !Array.from({ length: (1 << free.length) - 1 }, (_, i) => i + 1).some(fits)) inDoubt.clear();
+  }
+  for (const k of odd) if (inDoubt.has(k)) doubt(header[k], totals[k] as BrTok, null, k, 'On this bill');
+
+  if (!marks.length) return;
+  const sure = (k: TotalKey): Prisma.Decimal | null => (has(k) && !inDoubt.has(k) && header[k].state !== 'ERROR' ? D(valueOf(header[k]) as number) : null);
+  const targetsOf = (read: typeof sure): Prisma.Decimal[] => {
+    const taxable = read('taxable'), tax = read('tax'), total = read('total'), round = printed('roundOff') ? read('roundOff') : D(0);
+    const net = total && round ? total.minus(round) : null;
+    return [taxable, taxable && tax ? taxable.plus(tax) : null, net, net && tax ? net.minus(tax) : null].filter((t): t is Prisma.Decimal => t !== null);
+  };
+  const addsUp = sum !== null && targetsOf(sure).some((t) => t.toFixed(2) === sum.toFixed(2));
+  // the marked lines that may as well be a minus: with some of them below 0 the sum is a printed total too (a doubtful one counts here)
+  const below = new Set<BrWorkLine>();
+  if (addsUp && sum) {
+    const lines = [...new Set(marks.filter((m) => m.key === 'amount' || m.key === 'qty' || m.key === 'rate').map((m) => m.w))].filter((w) => (valueOf(w.line.cells.amount) ?? 0) > 0);
+    const any = targetsOf((k) => (has(k) ? D(valueOf(header[k]) as number) : null)).map((t) => sum.minus(t).toNumber()), off = tol.toNumber() + 1e-6;
+    const hits = (ws: BrWorkLine[]) => { const cut = 2 * ws.reduce((s, w) => s + (valueOf(w.line.cells.amount) as number), 0); if (any.some((a) => Math.abs(a - cut) <= off)) ws.forEach((w) => below.add(w)); };
+    // every choice of up to 10 marked lines; of more, each alone, each pair and all together
+    if (lines.length <= 10) for (let s = 1; s < 1 << lines.length; s++) hits(lines.filter((_, i) => s & (1 << i)));
+    else { hits(lines); lines.forEach((w, i) => { hits([w]); lines.slice(i + 1).forEach((o) => hits([w, o])); }); }
+  }
+  const minusOn = (w: BrWorkLine, key: BrLineKey) => marks.some((m) => m.w === w && m.key === key);
+  // judged on the states as they stand, before any of them is changed
+  const open = marks.filter(({ w, key }) => {
+    if (!addsUp || below.has(w)) return true;
+    if (key === 'amount') return false;
+    const other = key === 'qty' ? 'rate' : key === 'rate' ? 'qty' : null, { cells } = w.line;
+    const q = valueOf(cells.qty), r = valueOf(cells.rate), a = valueOf(cells.amount);
+    return !(other && cells[other]?.state === 'OK' && !minusOn(w, other) && q !== null && r !== null && a !== null && lineAdds(q, r, a, valueOf(cells.disc), valueOf(cells.gst)));
+  });
+  for (const { w, key, dash, charge } of open) doubt(w.line.cells[key] as BrCell, dash, w.line.lineNo, key, charge ? `Charge "${w.line.cells.name?.value ?? ''}":` : `Line ${w.line.lineNo}:`);
 }
 
 /** The serial numbers printed on the lines run 1, 2, 3 …: a jump means a line was not read. */

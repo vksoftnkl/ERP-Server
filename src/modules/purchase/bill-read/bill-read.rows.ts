@@ -16,6 +16,12 @@ export interface BrTok {
   box: BrBox;
   /** Straightened: left, right, centre line. */
   x0: number; x1: number; cy: number; h: number;
+  /** A money figure whose misread rupee sign was put right (bill-read.table.ts readRupeeSigns): the word(s) as the scan gave them, the sign first. */
+  was?: BrTok[];
+  /** … and something else stands before that sign (a minus, a second sign): never sure. */
+  signDoubt?: boolean;
+  /** A money or quantity figure read as plus although this minus stands apart before it (dashBefore): see checkMinus. */
+  minus?: BrTok;
 }
 export interface BrRow { page: number; y: number; h: number; toks: BrTok[] }
 export interface BrStraighten { slope: number; slopeChange: number; lean: number; fan: number }
@@ -217,6 +223,24 @@ export function pageRows(page: BrPage, pageNo: number): BrPageRows {
   const poor = page.source === 'OCR' && words.length > 0 && words.filter((w) => w.c < 60).length / words.length > BR_POOR_SHARE;
   return { page: pageNo, source: page.source, width, height, medH, charW, rows, straighten: st, poor };
 }
+
+/** A minus standing as a word of its own: "-", "–", "—", "−", "(-)", an opening bracket, and "_" (a scan reads a minus so); also doubled or with a speck ("--", "-."). "|" is a table rule. */
+const DASH = /^(?:[.,'’]?\(?[-–—−_]{1,3}\)?[.,'’]?|\()$/;
+const CURRENCY_WORD = /^(?:₹|rs\.?|inr)$/i;
+/**
+ * The minus printed apart before the figure toks[at] ("- 50.00", "- ₹ 50.00"), with the gap to what follows it and to the word on its
+ * left (Infinity = none, or a table rule). `skip` = words that belong to the figure (a rupee sign put right). A dash longer than 3 letters is a ruled line.
+ */
+export function dashBefore(toks: BrTok[], at: number, charW: number, skip: BrTok[] = []): { dash: BrTok; gap: number; leftGap: number } | null {
+  let i = at - 1;
+  while (i >= 0 && (CURRENCY_WORD.test(toks[i].t) || skip.includes(toks[i]))) i--;
+  const dash = toks[i];
+  if (!dash || !DASH.test(dash.t) || dash.x1 - dash.x0 > charW * 3) return null;
+  const left = toks[i - 1];
+  return { dash, gap: toks[i + 1].x0 - dash.x1, leftGap: !left || left.t === '|' ? Infinity : dash.x0 - left.x1 };
+}
+/** Does the dash belong to the word on its left ("Transport -      75.00", "Lace -     6")? It stands by it (3 letters at most) and further from the figure. */
+export const dashOfLeft = (d: { gap: number; leftGap: number }, charW: number): boolean => d.leftGap <= charW * 3 && d.gap > Math.max(d.leftGap, 0) * 1.5;
 
 /** The box that holds all the words (page units), or null for none. */
 export function unionBox(toks: BrTok[]): BrBox | null {

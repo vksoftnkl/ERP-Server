@@ -2,11 +2,11 @@ import type { BrCell, BrCheck, BrDrawnCharge, BrHeader, BrLayout, BrLayoutSpot, 
 import { BR_LINE_KEYS } from './bill-read.types';
 import { pageRows, unionBox, type BrPageRows, type BrRow, type BrTok } from './bill-read.rows';
 import { brKey, parseBillDate, parseExpiry, parsePercent, readNumber, type BrNumberRead } from './bill-read.text';
-import { readPageTable, readPageTableByLayout, splitQtyUnit, UNIT_WORDS, type BrCol, type BrPageTable, type BrRawLine } from './bill-read.table';
+import { lineAdds, readPageTable, readPageTableByLayout, signsUnproven, splitQtyUnit, UNIT_WORDS, type BrCol, type BrPageTable, type BrRawLine } from './bill-read.table';
 import { drawnPicksFree, fillItemQtyRate, isChargeLine, isItemPicked, itemPickNames } from './bill-read.charges';
 import { findDrawnCharges } from './bill-read.drawn';
-import { amountInWords, BR_CONF_OK, cellOf, decodeEInvoiceQr, emptyCell, findAckNo, findBillNoAndDate, findGstins, findIrn, findSupplierName, readSpot, readTotals, srcOf, type BrSrc, type BrTotalRead } from './bill-read.header';
-import { applyQr, BR, checkGstin, checkLineArithmetic, checkSerials, checkTotals, closeTotals, type BrTotalsWork, type BrWorkLine } from './bill-read.checks';
+import { amountInWords, BR_CONF_OK, cellOf, decodeEInvoiceQr, emptyCell, findAckNo, findBillNoAndDate, findGstins, findIrn, findSupplierName, minusOf, readSpot, readTotals, srcOf, type BrSrc, type BrTotalRead } from './bill-read.header';
+import { applyQr, BR, checkGstin, checkLineArithmetic, checkMinus, checkSerials, checkTotals, closeTotals, type BrMinusMark, type BrTotalsWork, type BrWorkLine } from './bill-read.checks';
 import { runSteps, runStepsAsync } from './bill-read.yield';
 
 /**
@@ -41,6 +41,7 @@ function lineCell(key: BrLineKey, toks: BrTok[], page: number, src: BrSrc, nums:
   // The service raises a name to OK only when the line is tied to one of our items by barcode or the supplier's code.
   else { value = raw.replace(/\s+/g, ' ').trim() || null; if (ocr) doubt = true; }
   const cell = cellOf(toks, value, page, src);
+  if (toks.some((t) => t.was)) cell.raw = toks.flatMap((t) => t.was ?? [t]).map((t) => t.t).join(' ');      // as the scan gave it, not the rupee sign put right
   // a unit is one of a short list of words: a fair read of one is enough
   if (key === 'unit' && value !== null && !doubt && src.ocr && !src.poor && cell.conf >= 60) cell.state = 'OK';
   if (value === null) cell.state = NEEDED.includes(key) ? 'ERROR' : 'LOOK';
@@ -131,12 +132,19 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
   if (!tables.length) tables = yield* readAll(null);
 
   const work: BrWorkLine[] = [];
+  const minus: BrMinusMark[] = [];                                                         // figures a minus stands apart before: see checkMinus
+  const signed: { cells: BrLineCells; cell: BrCell; key: BrLineKey; toks: BrTok[] }[] = [];                   // the money cells: see signsUnproven
   const pushLine = (raw: BrRawLine, has: Set<string>, discPct: boolean) => {
     const src = srcOf(prs[raw.page - 1]);
     const nums: Partial<Record<BrLineKey, BrNumberRead>> = {};
     const cells = Object.fromEntries(BR_LINE_KEYS.map((k) => [k, has.has(k) ? lineCell(k, raw.toks[k] ?? [], raw.page, src, nums) : null])) as BrLineCells;
     const sl = (raw.toks.sl ?? []).map((t) => t.t.replace(/\D/g, '')).join('');
+    if (src.ocr) for (const key of ['rate', 'mrp', 'amount'] as const) { const toks = raw.toks[key], cell = cells[key]; if (toks?.length && cell) signed.push({ cells, cell, key, toks }); }
     work.push({ line: { lineNo: work.length + 1, page: raw.page, slPrinted: /^\d{1,4}$/.test(sl) ? parseInt(sl, 10) : null, cells }, nums, ocr: src.ocr, discPct: discPct || (raw.toks.disc ?? []).some((t) => t.t.includes('%')) });
+    noteMinus(raw, work[work.length - 1]);
+  };
+  const noteMinus = (raw: BrRawLine, w: BrWorkLine) => {
+    for (const key of NUMBER_KEYS) { const dash = raw.toks[key]?.find((t) => t.minus)?.minus, v = w.line.cells[key]?.value; if (dash && typeof v === 'number' && v > 0) minus.push({ w, key, dash }); }
   };
   for (const t of tables) for (const raw of t.lines) splitQtyUnit(raw);   // "25NOS" in the Qty column
   const has = new Set<string>([...tables.flatMap((t) => t.cols.map((c) => c.meaning as string)), ...tables.flatMap((t) => t.lines.flatMap((l) => Object.keys(l.toks)))]);
@@ -205,11 +213,13 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
     const alt = all ? null : sum((r) => r.value ?? r.alts[0]?.value ?? null);
     tw.reads.tax = { value: header.tax.value as number | null, decimals: 2, alts: alt !== null ? [{ value: alt, why: totals.taxParts.some((p) => p.r.read.alts[0]?.why === 'FIX') ? 'FIX' : 'JOIN' }] : [] };
   } else if (totals.taxTotal) { header.tax = totalCell(totals.taxTotal, page, totalsOcr); tw.reads.tax = totals.taxTotal.read; }
+  const oddTotals: Parameters<typeof checkMinus>[2] = { taxable: totals.taxable?.minus, roundOff: totals.roundOff?.minus, total: totals.total?.minus,
+    tax: totals.taxParts.length ? totals.taxParts.find((p) => p.r.minus)?.r.minus : totals.taxTotal?.minus };
   if (spots?.total && lastPr) {
     const spot = readSpot(spots.total, lastPr);
     const tok = spot ? spot.toks[spot.toks.length - 1] : null;
     const read = tok ? readNumber([tok.t]) : null;
-    if (tok && read && read.value !== null && (spot?.byLabel || header.total.value === null)) { header.total = cellOf([tok], read.value, page, totalsOcr); tw.reads.total = read; }
+    if (tok && read && read.value !== null && (spot?.byLabel || header.total.value === null)) { header.total = cellOf([tok], read.value, page, totalsOcr); tw.reads.total = read; oddTotals.total = minusOf(lastPr.rows.find((r) => r.toks.includes(tok))?.toks ?? [], tok, read, lastPr.charW).minus; }
   }
 
   // the amount in words (Tally: "Amount Chargeable (in words)") is a second reading of the total: printed figure and words that
@@ -221,6 +231,7 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
     else {
       const was = header.total.value;
       header.total = cellOf(words.toks, words.value, page, totalsOcr, 'LOOK');
+      oddTotals.total = undefined;
       header.total.raw = words.toks.map((t) => t.t).join(' ');
       tw.reads.total = { value: words.value, decimals: 2, alts: [] };
       checks.push({ code: BR.TOTAL_FROM_WORDS, level: 'LOOK', lineNo: null, cells: ['total'],
@@ -232,9 +243,10 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
   // ── charges drawn on the Teach (owner 28-12): printed outside the table; they count in the arithmetic below like charge lines ──
   const free = drawnPicksFree(lines, opts.picks ?? []);
   let drawn: BrDrawnCharge[] = [];
+  const drawnMinus: { charge: BrDrawnCharge; dash: BrTok }[] = [];
   if (free.length) {
     const tableRows = new Set<BrRow>(tables.flatMap((t) => [...(t.headRow ? [t.headRow] : []), ...t.lines.flatMap((l) => l.rows)]));
-    drawn = findDrawnCharges(free, { prs, tableRows, below: totalRows, lastPage: page, taken: totals.taken, firstLineNo: lines.length + 1,
+    drawn = findDrawnCharges(free, { prs, tableRows, below: totalRows, lastPage: page, taken: totals.taken, minus: drawnMinus, firstLineNo: lines.length + 1,
       total: typeof header.total.value === 'number' ? header.total.value : null });
   }
   const drawnWork: BrWorkLine[] = drawn.map((d) => ({
@@ -271,9 +283,29 @@ function* parseSteps(pages: BrPage[], opts: BrParseOptions): Generator<void, BrP
     if (days < 0 || days > 400) { header.billDate.state = worse(header.billDate.state, 'LOOK'); checks.push({ code: BR.DATE_DOUBT, level: 'LOOK', lineNo: null, cells: ['billDate'], message: days < 0 ? `The bill date ${header.billDate.value} is after today.` : `The bill date ${header.billDate.value} is more than 400 days old.` }); }
   }
 
+  // a misread rupee sign that may be a minus or a digit is not sure because qty x rate fits; it is when every line's amount is
+  // read and they add up to the taxable value or the total printed: one hidden minus or lost digit would show there
+  const cents = lines.map((l) => (typeof l.cells.amount?.value === 'number' ? Math.round(l.cells.amount.value * 100) : NaN)).reduce((a, b) => a + b, 0);
+  const addsUp = [oddTotals.taxable ? null : header.taxable, oddTotals.total ? null : header.total].some((c) => c && c.raw !== '' && typeof c.value === 'number' && Math.round(c.value * 100) === cents);
+  // the sum proves the amounts only: a rate goes by its own line then, qty (read sure) x rate = that amount; an MRP by nothing
+  const num = (c: BrCell | null) => (typeof c?.value === 'number' ? c.value : null);
+  const proved = ({ key, cells }: (typeof signed)[number]): boolean => {
+    if (!addsUp || key === 'mrp') return false;
+    if (key === 'amount') return true;
+    const q = num(cells.qty), rate = num(cells.rate), a = num(cells.amount);
+    return cells.qty?.state === 'OK' && q !== null && rate !== null && a !== null && lineAdds(q, rate, a, num(cells.disc), num(cells.gst));
+  };
+  signsUnproven(signed).forEach((unproven, i) => { if (unproven && !proved(signed[i])) signed[i].cell.state = worse(signed[i].cell.state, 'LOOK'); });
+
   // charges printed as lines (owner 26-12): marked for the bill's Charges; they still count in the arithmetic above.
   // A line an item pick names exactly (Teach "Item", owner 28-12) stays an item line.
   for (const l of lines) if (isChargeLine(l) && !isItemPicked(l, itemNames)) l.charge = true;
+
+  // the last word on a minus printed apart: nothing after it makes a cell OK
+  if (minus.length || drawnMinus.length || Object.values(oddTotals).some((t) => t)) {
+    const marks = [...minus.map((m) => ({ ...m, charge: !!m.w.line.charge })), ...drawnMinus.map(({ charge, dash }): BrMinusMark => ({ w: drawnWork[drawn.indexOf(charge)], key: 'amount', dash, charge: true }))];
+    checkMinus(header, marks, oddTotals, work, drawnWork, tw.taxParts, wordsAgree || (einvoice?.totalValue != null && einvoice.totalValue === header.total.value), checks);
+  }
 
   const general = layoutUsed === 'GENERAL' ? tables[0] : undefined;
   const supplierName = findSupplierName(headRows, ocr1.ocr);

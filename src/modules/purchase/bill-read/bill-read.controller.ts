@@ -1,5 +1,6 @@
-import { Body, Controller, HttpCode, Post, Version } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, HttpCode, Post, Res, Version } from '@nestjs/common';
+import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiProduces, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { API_VERSION } from 'src/common/constants/api-version';
 import { assertMenuFeatureRight, assertMenuRight } from 'src/common/posting/rights';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
@@ -8,11 +9,13 @@ import { PURCHASE_INVOICE_MENU_ID } from '../invoice/purchase-invoice.controller
 import { purRefuse } from '../common/purchase.errors';
 import { assertWorkCompany } from './bill-read.company';
 import { ParseBillDto } from './bill-read.dto';
+import { writeBillExcel, XLSX_CONTENT_TYPE } from './bill-read.excel';
+import { BillExcelDto } from './bill-read.excel.dto';
 import { BillReadLearnRepository } from './bill-read.repository';
 import { PurchaseBillReadService } from './bill-read.service';
 
 /**
- * OCR "Read bill" — the parse route of Purchase Entry (menu 24). It reads and answers; it writes nothing.
+ * OCR "Read bill" of Purchase Entry (menu 24): parse reads a bill, excel makes a file of what was read. Both write nothing.
  * Asked in this order: the company is the one the login works in (403 AUTH_COMPANY_NOT_ALLOWED); Create on menu 24
  * (a read bill becomes a new entry); the "Read bill" right on menu 24 (um_can_read_bill, menu_verbs READ_BILL: ticked by
  * the admin, never implied); the company switch purchase.read_bill is ON (422 PUR_READ_BILL_OFF).
@@ -40,15 +43,36 @@ export class PurchaseBillReadController {
       + 'einvoice is the e-invoice QR as decoded (signatureVerified is always false: the signature is not checked). '
       + 'Refusals: 400 VALIDATION_* (VALIDATION_BILL_READ_PAGES / _LAYOUT name what is out of bounds), 403 AUTH_COMPANY_NOT_ALLOWED / PUR_RIGHT_CREATE / PUR_RIGHT_READ_BILL, 422 PUR_READ_BILL_OFF, 404 PUR_NOT_FOUND (branchId is not of companyId), 404 PUR_SUPPLIER_NOT_FOUND, 422 PUR_SUPPLIER_OTHER_COMPANY, 422 PUR_UNKNOWN_SUPPLIER_NOT_HERE.' })
   async parse(@Body() dto: ParseBillDto) {
-    assertWorkCompany(this.ctx, dto.companyId);
+    await this.assertMayReadBill(dto.companyId);
+    const data = await this.service.parse(dto);
+    const look = data.checks.filter((c) => c.level === 'LOOK').length, errors = data.checks.filter((c) => c.level === 'ERROR').length;
+    return { success: true, message: `Bill read: ${data.lines.length} line${data.lines.length === 1 ? '' : 's'}${errors ? `, ${errors} to correct` : ''}${look ? `, ${look} to look at` : ''}`, data };
+  }
+
+  @Post('excel') @Version(API_VERSION) @HttpCode(200)
+  @ApiOperation({ summary: 'Save as Excel: a read bill as the screen shows it → an .xlsx of the bill (top part, lines, charges, sums as formulas, a check against the bill total). Writes nothing. Needs what parse needs.',
+    description: 'A cell is coloured by its state: LOOK amber, ERROR red. Texts are cut at 300 characters, notes at 500. '
+      + 'Refusals: 400 VALIDATION_* (VALIDATION_BILL_EXCEL names what is wrong with supplier, header, lines or charges, also no lines or more than 1,000), 403 AUTH_COMPANY_NOT_ALLOWED / PUR_RIGHT_CREATE / PUR_RIGHT_READ_BILL, 422 PUR_READ_BILL_OFF.' })
+  @ApiProduces(XLSX_CONTENT_TYPE)
+  @ApiOkResponse({ description: 'The workbook bytes (attachment <supplier>-<bill no>.xlsx).' })
+  async excel(@Body() dto: BillExcelDto, @Res({ passthrough: true }) response: Response): Promise<void> {
+    await this.assertMayReadBill(dto.companyId);
+    const file = await writeBillExcel(dto);
+    response.setHeader('Content-Type', XLSX_CONTENT_TYPE);
+    response.setHeader('Content-Length', String(file.bytes.length));
+    response.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+    response.setHeader('Cache-Control', 'no-store');
+    response.end(file.bytes);
+  }
+
+  /** The four checks of the class comment, in that order. */
+  private async assertMayReadBill(companyId: string): Promise<void> {
+    assertWorkCompany(this.ctx, companyId);
     const userId = this.ctx.getUserId();
     await assertMenuRight(this.prisma, { userId, menuId: PURCHASE_INVOICE_MENU_ID, right: 'create', codePrefix: 'PUR', action: "read a supplier's bill into Purchase Entry" });
     await assertMenuFeatureRight(this.prisma, { userId, menuId: PURCHASE_INVOICE_MENU_ID, right: 'readBill', codePrefix: 'PUR', action: 'use Read bill' });
     // not defined (a database without the Read bill migration) = off, as the catalog default is
-    if ((await this.learned.readBillEnabled(dto.companyId)) !== true)
+    if ((await this.learned.readBillEnabled(companyId)) !== true)
       purRefuse('Read bill is switched off for this company (Settings: Purchase, Entry, Read bill).', PUR_READ_BILL_OFF, 'companyId');
-    const data = await this.service.parse(dto);
-    const look = data.checks.filter((c) => c.level === 'LOOK').length, errors = data.checks.filter((c) => c.level === 'ERROR').length;
-    return { success: true, message: `Bill read: ${data.lines.length} line${data.lines.length === 1 ? '' : 's'}${errors ? `, ${errors} to correct` : ''}${look ? `, ${look} to look at` : ''}`, data };
   }
 }

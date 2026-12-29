@@ -275,6 +275,12 @@ describe('charges printed as lines (owner 26-12)', () => {
     expect(sql).toContain("chg_type = 'ADD'");
     expect(sql).toContain('COALESCE(c.chg_on_bill, true)');
   });
+  it('a minus printed apart before a charge: the amount is for a look and its reason goes out with it (owner 29-12)', async () => {
+    const p = withCharges(); const fig = p.words.find((w) => w.t === '50.00')!; p.words.push({ ...fig, t: '-', x: fig.x - 10, w: 5 });
+    const r = await build({ suppliers: [ours] }).service.parse(dto({ pages: [p] }));
+    expect(r.charges.map((c) => [c.amount.value, c.amount.state])[1]).toEqual([50, 'LOOK']);
+    expect(r.checks.filter((c) => c.lineNo === 3).map((c) => [c.code, c.cells])).toEqual([['BR_MINUS_SIGN', ['amount']]]);
+  });
   it('a bill without charge lines does not ask the master', async () => {
     const { service, seen } = build({ suppliers: [ours] });
     await service.parse(dto());

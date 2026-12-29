@@ -36,6 +36,8 @@ export interface BrDrawnArea {
   taken: Set<BrTok>;
   /** lineNo of the first charge found: after the table's last line, so it is unique. */
   firstLineNo: number;
+  /** Filled with the charges whose amount a minus stands before (checkMinus). */
+  minus?: { charge: BrDrawnCharge; dash: BrTok }[];
   /** The bill's total as read (header.total), null = not read: a figure found in a box must be below it. */
   total: number | null;
 }
@@ -66,7 +68,7 @@ function byName(pick: BrChargePick, order: BrRow[], area: BrDrawnArea, belowSet:
       seen = true;
       const after: BrTok[] = [];
       for (const t of row.toks.slice(hit.to)) { if (!free(t)) break; after.push(t); }
-      const amount = chargeAmount(after, pr?.charW ?? 1);
+      const amount = chargeAmount(after, pr?.charW ?? 1, label[label.length - 1]);
       if (!amount || amount.read.value === null) continue;                       // the words again further on may carry it
       if (!((amount.read.value as number) > 0)) continue;                        // 0.00 (or below): no charge here, the next row may carry it
       if (!belowTotal(amount, area)) continue;
@@ -145,6 +147,7 @@ export function findDrawnCharges(picks: BrChargePick[], area: BrDrawnArea): BrDr
     if (src.ocr && amount.state === 'OK') amount.state = 'LOOK';                    // as a charge line's: the bill's arithmetic may prove it
     for (const t of [...f.nameToks, ...f.amount.toks]) used.add(t);
     out.push({ lineNo: area.firstLineNo + out.length, page: f.page, pick, name, amount, by: f.by });
+    if (f.amount.minus) area.minus?.push({ charge: out[out.length - 1], dash: f.amount.minus });
   }
   return out;
 }
