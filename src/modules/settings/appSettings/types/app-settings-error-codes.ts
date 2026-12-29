@@ -39,8 +39,9 @@ export enum AppSettingsErrorCode {
   /** The value is above the setting's maximum. */
   VALUE_ABOVE_MAX = 'APP_SETTING_VALUE_ABOVE_MAX',
   /**
-   * Sticker printing S-P1: inventory.label_cost_code must be exactly 10
-   * letters A-Z, none twice (the first stands for 0). A 422.
+   * Sticker printing S-P1: inventory.label_cost_code (and, the same rule,
+   * inventory.label_cost_code_decimal) must be exactly 10 letters A-Z, none
+   * twice (the first stands for 0). A 422.
    */
   COST_CODE_INVALID = 'APP_SETTING_COST_CODE_INVALID',
   /**

@@ -171,6 +171,11 @@ export function isScopeWithinMax(scope: AppSettingScope, maxScope: AppSettingSco
 
 /** The cost-code cipher letters of label designs (company setting). */
 export const LABEL_COST_CODE_KEY = 'inventory.label_cost_code';
+/** The letters of the cost code's two paise digits (company setting); blank = whole rupees only. */
+export const LABEL_COST_CODE_DECIMAL_KEY = 'inventory.label_cost_code_decimal';
+
+const isCostCodeKey = (key: string): boolean =>
+  key === LABEL_COST_CODE_KEY || key === LABEL_COST_CODE_DECIMAL_KEY;
 
 /** Kit phase 1 A — the branch's bulk godown (UUID, max scope BRANCH; checked by the service). */
 export const BULK_GODOWN_SETTING_KEY = 'inventory.bulk_godown';
@@ -204,7 +209,7 @@ export function normalizeKeyedValue(key: string, value: string | null): string |
   if (isShiftStartKey(key) || key === AUTO_BARCODE_DIGITS_KEY) {
     return value.trim();
   }
-  return key === LABEL_COST_CODE_KEY ? value.trim().toUpperCase() : value;
+  return isCostCodeKey(key) ? value.trim().toUpperCase() : value;
 }
 
 /**
@@ -248,16 +253,17 @@ export function shiftOrderOk(
 
 /**
  * Rules a key carries beyond type / allowed list / range (app_setting_def has
- * no per-key rule hook, plan §3). `inventory.label_cost_code`: exactly ten
- * letters A-Z, none twice — the first stands for 0, so a repeat would make two
- * digits print the same letter. Null (the deliberate blank) is always legal.
+ * no per-key rule hook, plan §3). `inventory.label_cost_code` and
+ * `inventory.label_cost_code_decimal`, each on its own (the two are not compared):
+ * exactly ten letters A-Z, none twice — the first stands for 0, so a repeat would
+ * make two digits print the same letter. Null (the deliberate blank) is always legal.
  */
 export function keyRuleErrors(
   key: string,
   value: string | null | undefined,
   field: string,
 ): AppSettingsErrorDetail[] {
-  if (value === null || value === undefined || key !== LABEL_COST_CODE_KEY) {
+  if (value === null || value === undefined || !isCostCodeKey(key)) {
     return [];
   }
   const letters = value.trim().toUpperCase();

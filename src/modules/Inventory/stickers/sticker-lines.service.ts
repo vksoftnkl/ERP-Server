@@ -15,6 +15,7 @@ import { StickerRefusal, refuseSticker } from './sticker.errors';
 import {
   BarcodeSource,
   DesignSource,
+  LABEL_COST_CODE_DECIMAL_SETTING,
   LABEL_COST_CODE_SETTING,
   LabelPurposeCode,
   STICKER_BARCODE_MAX,
@@ -63,12 +64,19 @@ import {
  *   - Our price: resolveEffectivePrice for the unit and the lot's bucket at
  *     this company / branch today, column A-D by the price level;
  *   - cost / price code (S14, PQ1): the lot's cost (per base unit × the unit's
- *     factor) else the price line's cost, ciphered with the company's letters;
+ *     factor) else the price line's cost, ciphered with the company's letters
+ *     (and its decimal letters, when set);
  *   - Last printed: the newest job line of this item + unit at this branch.
  *
  * A line that cannot print comes back with a `problem` (code + words) rather
  * than failing the call; the job service turns a problem into its refusal.
  */
+
+/** The company's cipher letters; `decimals` null = the codes print whole rupees. */
+export interface CostLetters {
+  rupees: string | null;
+  decimals: string | null;
+}
 
 export interface StickerPurpose {
   ppoId: string;
@@ -614,7 +622,7 @@ export class StickerLinesService {
       >;
       levelNames: Map<number, string>;
       lastPrinted: Map<string, { printedOn: Date; labels: number }>;
-      letters: string | null;
+      letters: CostLetters;
       today: string;
       ownUnitsOnly: boolean;
     },
@@ -843,8 +851,8 @@ export class StickerLinesService {
     built.facts.cost = cost;
     line.mrp = money(mrp);
     line.price = money(price);
-    line.costCode = cipherCode(cost, ctx.letters);
-    line.priceCode = cipherCode(price, ctx.letters);
+    line.costCode = cipherCode(cost, ctx.letters.rupees, ctx.letters.decimals);
+    line.priceCode = cipherCode(price, ctx.letters.rupees, ctx.letters.decimals);
 
     // ── What a job line cannot hold (varchar(50) / (60)): a problem, never a truncation.
     if (barcode && barcode.length > STICKER_BARCODE_MAX) {
@@ -953,14 +961,24 @@ export class StickerLinesService {
     return row.d;
   }
 
-  /** The company's cost-code letters (inventory.label_cost_code), through the resolver. */
-  async costLetters(companyId: string, branchId: string): Promise<string | null> {
-    const [row] = await this.prisma.$queryRaw<{ value: string | null }[]>`
-      SELECT out_effective_value AS value
+  /**
+   * The company's cost-code letters (inventory.label_cost_code, …_decimal), through the
+   * resolver. A setting with no row reads as empty.
+   */
+  async costLetters(companyId: string, branchId: string): Promise<CostLetters> {
+    const rows = await this.prisma.$queryRaw<{ key: string; value: string | null }[]>`
+      SELECT out_asd_key AS key, out_effective_value AS value
         FROM public.fn_app_settings_effective(${companyId}::uuid, ${branchId}::uuid, NULL::uuid, NULL::uuid)
-       WHERE out_asd_key = ${LABEL_COST_CODE_SETTING}`;
-    const letters = row?.value?.trim().toUpperCase() ?? '';
-    return letters || null;
+       WHERE out_asd_key IN (${LABEL_COST_CODE_SETTING}, ${LABEL_COST_CODE_DECIMAL_SETTING})`;
+    const lettersOf = (key: string): string | null =>
+      rows
+        .find((row) => row.key === key)
+        ?.value?.trim()
+        .toUpperCase() || null;
+    return {
+      rupees: lettersOf(LABEL_COST_CODE_SETTING),
+      decimals: lettersOf(LABEL_COST_CODE_DECIMAL_SETTING),
+    };
   }
 
   /**

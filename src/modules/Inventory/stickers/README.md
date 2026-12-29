@@ -50,6 +50,11 @@ Base route `/api/v1/stickers`. Rights: View on menu 32 for the reads, Print for 
 - MRP = the lot's, else the price line's `ipm_max_price`. Our price = `resolveEffectivePrice` for
   the unit and the lot's bucket, column A-D by the level. Cost (PQ1) = the lot's cost rate × the
   unit's factor, else the price line's cost. Codes use `inventory.label_cost_code` (company).
+- `inventory.label_cost_code_decimal` (company) adds the paise to the cost code and the price code:
+  empty (or not 10 different letters) → whole rupees, rounded half up, as before; set → rounded half
+  up to 2 decimals, then always two paise letters straight after the rupees, no point between them
+  (BLACKHORSE + ZYXWVUTSRQ: 96.20 → `EOXZ`, 104.00 → `LBKZZ`). `label_cost_code` empty, or a code
+  longer than 12 letters → blank. A reprint keeps the code on the old job line.
 - The job line keeps barcode ≤ 50 and batch ≤ 60 characters: a longer one is the line's problem
   (`STICKER_BARCODE_TOO_LONG` / `STICKER_BATCH_TOO_LONG`), never a truncation.
 - A reprint uses the ORIGINAL job's frozen figures and design revision; a reprint of a reprint

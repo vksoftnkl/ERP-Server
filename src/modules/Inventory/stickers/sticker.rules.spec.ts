@@ -36,6 +36,27 @@ describe('sticker.rules — the cost-code cipher (S14 / SM4)', () => {
     expect(cipherCode(-5, 'BLACKHORSE')).toBeNull();
     expect(cipherCode(D('1234567890123'), 'BLACKHORSE')).toBeNull();
   });
+  it('decimal letters: always two paise letters after the rupees, rounded half up to 2 decimals', () => {
+    const code = (amount: string) => cipherCode(D(amount), 'BLACKHORSE', 'ZYXWVUTSRQ');
+    expect(code('96.20')).toBe('EOXZ');
+    expect(code('104.00')).toBe('LBKZZ');
+    expect(code('0.50')).toBe('BUZ');
+    expect(code('96.996')).toBe('ERZZ'); // 97.00
+    expect(code('96.125')).toBe('EOYW'); // 96.13
+    expect(cipherCode(D('96.20'), 'BLACKHORSE', 'zyxwvutsrq')).toBe('EOXZ');
+    expect(cipherCode(D('96.20'), 'BLACKHORSE', 'BLACKHORSE')).toBe('EOAB'); // the same letters in both
+  });
+  it('decimal letters empty or not valid → whole rupees, as without them', () => {
+    for (const none of [undefined, null, '', ' ', 'ZYXWVUTSR', 'ZYXWVUTSRZ']) {
+      expect(cipherCode(D('96.50'), 'BLACKHORSE', none)).toBe('ER');
+    }
+  });
+  it('decimal letters: no first letters → blank; the 12 letters count the paise too', () => {
+    expect(cipherCode(D('96.20'), null, 'ZYXWVUTSRQ')).toBeNull();
+    expect(cipherCode(-5, 'BLACKHORSE', 'ZYXWVUTSRQ')).toBeNull();
+    expect(cipherCode(D('1234567890'), 'BLACKHORSE', 'ZYXWVUTSRQ')).toBe('LACKHORSEBZZ');
+    expect(cipherCode(D('12345678901'), 'BLACKHORSE', 'ZYXWVUTSRQ')).toBeNull();
+  });
 });
 
 describe('sticker.rules — labels from stock (decision 37, PQ6)', () => {

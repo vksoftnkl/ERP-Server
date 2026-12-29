@@ -27,6 +27,8 @@ export const STICKER_DEFAULT_PRICE_LEVEL = 2;
 
 /** app_setting_def key of the cost-code letters (company scope, S14 / SM4). */
 export const LABEL_COST_CODE_SETTING = 'inventory.label_cost_code';
+/** The letters of the two paise digits (company scope); empty = whole rupees only. */
+export const LABEL_COST_CODE_DECIMAL_SETTING = 'inventory.label_cost_code_decimal';
 
 export const LABEL_PURPOSES = ['ITEM_LABEL', 'PACK_LABEL', 'SHELF_LABEL'] as const;
 export type LabelPurposeCode = (typeof LABEL_PURPOSES)[number];
@@ -75,37 +77,54 @@ export function reasonText(
 
 // ─── The cost-code cipher (S14 / SM4, PQ1) ──────────────────────────────────
 
+/** The ten letters as the cipher reads them (upper case), or null when they are not ten different A-Z. */
+function cipherLetters(letters: string | null | undefined): string | null {
+  const cipher = (letters ?? '').trim().toUpperCase();
+  return /^[A-Z]{10}$/.test(cipher) && new Set(cipher).size === 10 ? cipher : null;
+}
+
+const spell = (digits: string, cipher: string): string =>
+  digits
+    .split('')
+    .map((digit) => cipher[digit.charCodeAt(0) - 48])
+    .join('');
+
 /**
- * Whole rupees, rounded half up, each digit spelt with the letter at that
- * digit's place: with BLACKHORSE (B = 0 … E = 9) 96.20 → 96 → "EO",
- * 104 → "LBK". No letters (setting not set or not 10 letters), no amount, a
- * negative amount or a code longer than the column → null (prints blank).
+ * Each digit spelt with the letter at that digit's place.
+ *   - No decimal letters (not set, or not 10 different letters): whole rupees,
+ *     rounded half up. With BLACKHORSE (B = 0 … E = 9) 96.20 → 96 → "EO",
+ *     104 → "LBK".
+ *   - Decimal letters set: rounded half up to 2 decimals, the rupees from
+ *     `letters`, then always two paise digits from `decimalLetters`, nothing
+ *     between them. With ZYXWVUTSRQ (Z = 0) 96.20 → "EOXZ", 104 → "LBKZZ".
+ * No `letters` (setting not set or not 10 letters), no amount, a negative
+ * amount or a code longer than the column → null (prints blank).
  */
 export function cipherCode(
   amount: Prisma.Decimal | number | string | null | undefined,
   letters: string | null | undefined,
+  decimalLetters?: string | null,
 ): string | null {
-  const cipher = (letters ?? '').trim().toUpperCase();
-  if (!/^[A-Z]{10}$/.test(cipher) || new Set(cipher).size !== 10) {
+  const cipher = cipherLetters(letters);
+  if (!cipher) {
     return null;
   }
+  const decimalCipher = cipherLetters(decimalLetters);
+  const places = decimalCipher ? 2 : 0;
   if (amount === null || amount === undefined || amount === '') {
     return null;
   }
-  let whole: Prisma.Decimal;
+  let rounded: Prisma.Decimal;
   try {
-    whole = new Prisma.Decimal(amount).toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP);
+    rounded = new Prisma.Decimal(amount).toDecimalPlaces(places, Prisma.Decimal.ROUND_HALF_UP);
   } catch {
     return null;
   }
-  if (whole.isNegative()) {
+  if (rounded.isNegative()) {
     return null;
   }
-  const code = whole
-    .toFixed(0)
-    .split('')
-    .map((digit) => cipher[digit.charCodeAt(0) - 48])
-    .join('');
+  const [rupees, paise] = rounded.toFixed(places).split('.');
+  const code = spell(rupees, cipher) + (decimalCipher ? spell(paise, decimalCipher) : '');
   return code.length > 0 && code.length <= STICKER_CODE_MAX ? code : null;
 }
 

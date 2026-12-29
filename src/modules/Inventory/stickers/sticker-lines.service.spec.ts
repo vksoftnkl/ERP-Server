@@ -70,6 +70,8 @@ const lot = (id: string, item: string, over: Record<string, unknown> = {}) => ({
 interface FakeDb {
   branchOk?: boolean;
   letters?: string | null;
+  /** undefined = the setting has no row (its migration not applied). */
+  decimalLetters?: string | null;
   codes?: Array<{
     code: string;
     item_id: string;
@@ -191,7 +193,15 @@ function fakePrisma(db: FakeDb): PrismaService {
   const answer = (sql: string): unknown => {
     if (sql.includes('FROM public.branch_master')) return db.branchOk === false ? [] : [{ ok: 1 }];
     if (sql.includes('fn_app_settings_effective'))
-      return db.letters === undefined ? [{ value: 'BLACKHORSE' }] : [{ value: db.letters }];
+      return [
+        ...(db.decimalLetters === undefined
+          ? []
+          : [{ key: 'inventory.label_cost_code_decimal', value: db.decimalLetters }]),
+        {
+          key: 'inventory.label_cost_code',
+          value: db.letters === undefined ? 'BLACKHORSE' : db.letters,
+        },
+      ];
     if (sql.includes('::date::text AS d')) return [{ d: '2026-11-25' }];
     if (sql.includes('WITH q AS')) return db.codes ?? [];
     if (sql.includes('LEFT JOIN inventory.item_brand_master')) return items;
@@ -423,6 +433,19 @@ describe('StickerLinesService.buildLines — lots, prices, codes, last printed (
       expiryDate: '2027-04-30',
     });
     expect(line.facts.priceLevelShort).toBe('RET');
+  });
+
+  it('decimal letters set → both codes get two paise letters; the row empty → whole rupees', async () => {
+    const codes = async (decimalLetters: string | null) => {
+      const [line] = await service({
+        decimalLetters,
+        stocked: [lot('l1', ITEM_RICE, { cost_rate: D('10.4') })],
+        prices: [priceRow(ITEM_RICE, UNIT(ITEM_RICE, 'BOX'))],
+      }).buildLines(scope(), [{ key: 'a', itemId: ITEM_RICE, unitId: UNIT(ITEM_RICE, 'BOX') }]);
+      return [line.line.costCode, line.line.priceCode];
+    };
+    expect(await codes('ZYXWVUTSRQ')).toEqual(['LBKZZ', 'EOXZ']);
+    expect(await codes(null)).toEqual(['LBK', 'EO']);
   });
 
   it('no lot: MRP is the price line’s ipm_max_price and the cost its ipm_cost_price; no letters → no codes', async () => {
