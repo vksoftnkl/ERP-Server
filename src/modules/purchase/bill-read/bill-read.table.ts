@@ -204,6 +204,13 @@ function stripUnit(toks: BrTok[]): BrTok[] {
 const hasNumber = (toks: BrTok[]): boolean => { if (!toks.length) return false; const r = readNumber(stripUnit(toks).map((t) => t.t)); return r.value !== null || r.alts.length > 0; };
 const overlap = (a0: number, a1: number, b0: number, b1: number): number => Math.min(a1, b1) - Math.max(a0, b0);
 
+/** The dash printed between two words of a name ("10 - 50", owner 29-12-2026), a space or so on either side; `next` = the word behind it. On a scan a speck reads as a dash too: only a sure one, at half height. */
+function dashInName(row: BrRow, next: BrTok, charW: number): { left: BrTok; dash: BrTok } | null {
+  const at = row.toks.indexOf(next), left = row.toks[at - 2], dash = row.toks[at - 1];
+  if (at < 2 || !/^[-–—]$/.test(dash.t) || JUNK.test(left.t) || dash.x0 - left.x1 > charW * 2 || next.x0 - dash.x1 > charW * 2) return null;
+  return dash.c >= 85 && Math.abs(dash.cy - (left.cy + next.cy) / 2) <= row.h * 0.25 ? { left, dash } : null;
+}
+
 interface Seg { x0: number; x1: number; toks: BrTok[] }
 
 /** The runs of words separated by white gaps that go down the whole table. */
@@ -256,6 +263,14 @@ export function buildColumns(heads: BrHeadCol[], body: BrRow[], pr: BrPageRows):
     // a narrow heading over a wide column: the nearest heading that has no words of its own yet
     const near = [left, right].filter((x): x is { h: BrHeadCol; i: number } => !!x && drafts[x.i].toks.length === 0)
       .map((x) => ({ i: x.i, d: Math.max(seg.x0 - x.h.x1, x.h.x0 - seg.x1) })).sort((a, b) => a.d - b.d)[0];
+    // words parted from the name by its own dash only ("Soap 10 - 50"), on every row that has any here: a column of its own has other rows.
+    // A heading close by keeps its figures ("Soap", nil "-", 12 beside Qty): only Unit, or HSN when these are no HSN codes, has no claim to
+    // them. And while Qty, Rate or Amount has no words at all, further off too, they may be its: not put in the name
+    const nearBy = near && near.d < charW * 6 ? heads[near.i].meaning : undefined;
+    const open = (nearBy === undefined || nearBy === 'unit' || (nearBy === 'hsn' && !seg.toks.every((t) => /^(\d{4}|\d{6}|\d{8})$/.test(t.t))))
+      && !heads.some((h, i) => (h.meaning === 'qty' || h.meaning === 'rate' || h.meaning === 'amount') && !drafts[i].toks.length);
+    const here = new Set(seg.toks), named = new Set(open && nameIdx >= 0 ? drafts[nameIdx].toks : []);
+    if (named.size && body.every((r) => { const t = r.toks.find((x) => here.has(x)), d = t && dashInName(r, t, charW); return !t || (!!d && named.has(d.left)); })) { drafts[nameIdx].toks.push(...seg.toks); continue; }
     if (near && near.d < charW * 6) { drafts[near.i].toks.push(...seg.toks); continue; }
     // two digits standing just right of a figure column = its paise, parted by a lost decimal point
     const paise = share(seg.toks, (t) => /^\d{2}$/.test(t.t) || t.t.length === 2) >= 0.7;
@@ -709,7 +724,7 @@ export function assembleLines(cols: BrCol[], rows: BrBodyRow[], pr: BrPageRows, 
       if (c.meaning === 'other' || !rows[i].cells[k].length) return;
       if (c.meaning !== 'name') { (toks[c.meaning] ??= []).push(...rows[i].cells[k]); return; }
       const { name, tagged } = splitTagged(rows[i].cells[k]);
-      if (name.length) (toks.name ??= []).push(...name);
+      if (name.length) (toks.name ??= []).push(...name.flatMap((t, n) => { const d = n > 0 ? dashInName(rows[i].row, t, pr.charW) : null; return d && d.left === name[n - 1] ? [d.dash, t] : [t]; }));
       for (const [m, v] of tagged) if (!toks[m]?.length && at(m) < 0) toks[m] = v; else (toks.name ??= []).push(...v);
     });
     return { page: pr.page, rows: mine.map((i) => rows[i].row), toks };
