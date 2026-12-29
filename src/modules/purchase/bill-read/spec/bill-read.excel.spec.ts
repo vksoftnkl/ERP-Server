@@ -80,7 +80,7 @@ describe('Save as Excel: the file', () => {
     expect(fillOf(pdf.at(12, 'Item name'))).toBeUndefined();
     expect(pdf.at(12, 'Please check').value).toBeNull();
   });
-  it('puts the reasons of the top part and of the sums in cell notes, not in cells', async () => {
+  it('puts the reasons of the top part and of the sums in cell notes', async () => {
     const b = bill();
     b.header.billNo = { value: null, state: 'ERROR' };
     b.header.billDate = { value: '2026-12-26', state: 'LOOK', note: 'The bill date is in the future.' };
@@ -90,8 +90,59 @@ describe('Save as Excel: the file', () => {
     const note = (c: ExcelJS.Cell) => (typeof c.note === 'string' ? c.note : (c.note?.texts ?? []).map((t) => t.text).join(''));
     expect(['C2', 'C3', 'C4', 'C5', 'C6'].map((a) => fillOf(s.getCell(a)))).toEqual([RED, AMBER, RED, AMBER, undefined]);
     expect(['C2', 'C3', 'C4', 'C5'].map((a) => note(s.getCell(a)))).toEqual([BR_EXCEL_SAYS.unread, 'Its check digit is wrong.', BR_EXCEL_SAYS.unread, 'The bill date is in the future.']);
-    expect([s.getCell('C2').value, s.getCell('C4').value, s.getCell('D5').value]).toEqual([null, null, null]);
+    expect([s.getCell('C2').value, s.getCell('C4').value]).toEqual([null, null]);
     expect([fillOf(sum('Total GST')), note(sum('Total GST'))]).toEqual([AMBER, BR_EXCEL_SAYS.lookThis]);
+  });
+  describe('the reason in D, beside a doubtful value of the top part', () => {
+    const topCells = (s: ExcelJS.Worksheet, col: string) => [2, 3, 4, 5, 6].map((r) => s.getCell(`${col}${r}`).value);
+    const none = [null, null, null, null, null];
+    const noteOf = (c: ExcelJS.Cell) => (typeof c.note === 'string' ? c.note : (c.note?.texts ?? []).map((t) => t.text).join(''));
+    it.each<[string, number, (b: BillExcelDto, state: 'LOOK' | 'ERROR', note: string | null) => void]>([
+      ['GSTIN', 3, (b, gstinState, gstinNote) => { Object.assign(b.supplier, { gstinState, gstinNote }); }],
+      ['bill no', 4, (b, state, note) => { Object.assign(b.header.billNo, { state, note }); }],
+      ['bill date', 5, (b, state, note) => { Object.assign(b.header.billDate, { state, note }); }],
+      ['bill total', 6, (b, state, note) => { Object.assign(b.header.total, { state, note }); }],
+    ])('%s: D%i only, for LOOK and for ERROR, the words of the cell note', async (_name, row, change) => {
+      for (const [state, note, want] of [['LOOK', 'ZT look here.', 'ZT look here.'], ['ERROR', 'ZT wrong.', 'ZT wrong.'], ['LOOK', null, BR_EXCEL_SAYS.lookThis]] as const) {
+        const b = bill();
+        change(b, state, note);
+        const { s, saved } = await open(b);
+        expect(topCells(s, 'D')).toEqual(none.map((_, i) => (i + 2 === row ? want : null)));
+        expect([noteOf(s.getCell(row, 3)), fillOf(s.getCell(row, 3)), s.getCell(row, 4).numFmt, fillOf(s.getCell(row, 4))]).toEqual([want, state === 'LOOK' ? AMBER : RED, '@', undefined]);
+        expect(['E', 'F', 'G', 'H', 'I'].map((c) => topCells(s, c))).toEqual(Array(5).fill(none));
+        expect([s.getColumn(4).width, s.getCell('C6').value, saved('H21').v]).toEqual([10, 18810, '0']);
+      }
+    });
+    it('is empty when all is sure, also with a note, and when only the supplier was not read', async () => {
+      const b = bill();
+      expect(topCells((await open(b)).s, 'D')).toEqual(none);
+      b.supplier.name = null;
+      b.header.billNo.note = 'Confirmed.';
+      expect(topCells((await open(b)).s, 'D')).toEqual(none);
+    });
+    it('says that a value was not read', async () => {
+      const b = bill();
+      b.header.total = ok<number>(null, 'ERROR');
+      expect(topCells((await open(b)).s, 'D')).toEqual([null, null, null, null, BR_EXCEL_SAYS.unread]);
+    });
+    it('is one line of at most 100 letters; the note keeps the whole reason', async () => {
+      const b = bill(), long = `${'The bill number may be wrong. '.repeat(5)}End.`;
+      Object.assign(b.header.billNo, { state: 'LOOK', note: long.replace('may', '\n may') });
+      Object.assign(b.header.billDate, { state: 'LOOK', note: 'x'.repeat(200) });
+      Object.assign(b.header.total, { state: 'LOOK', note: 'y'.repeat(100) });
+      const { s } = await open(b);
+      expect(s.getCell('D4').value).toBe('The bill number may be wrong. The bill number may be wrong. The bill number may be wrong. The...');
+      expect(noteOf(s.getCell('C4'))).toBe(long);
+      expect([s.getCell('D5').value, s.getCell('D6').value]).toEqual([`${'x'.repeat(97)}...`, 'y'.repeat(100)]);
+      expect(s.getCell('D4').alignment?.wrapText).toBeFalsy();
+    });
+    it('keeps a reason like a formula a text', async () => {
+      const b = bill();
+      Object.assign(b.header.total, { state: 'LOOK', note: '=1+1' });
+      const { s, saved } = await open(b);
+      expect(s.getCell('D6').value).toBe("'=1+1");
+      expect(saved('H21')).toEqual({ formula: 'ROUND(H19-N(H20),2)', v: '0' });
+    });
   });
   it('gives a column to what the bill has, in its place, and keeps every type', async () => {
     const b = bill();

@@ -11,8 +11,8 @@ import type { BrLineKey, BrState } from './bill-read.types';
  */
 export const BR_EXCEL_TITLE = 'Purchase bill read by NexERP 1';
 export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-/** Letters kept of a cell and of a reason. */
-export const BR_EXCEL_TEXT = { cell: 300, note: 500 } as const;
+/** Letters kept of a cell, of a reason, and of a reason that stands beside a value of the top part. */
+export const BR_EXCEL_TEXT = { cell: 300, note: 500, beside: 100 } as const;
 
 export const BR_EXCEL_SAYS = {
   ok: 'OK, the lines add up to the bill total.',
@@ -65,6 +65,12 @@ function plain(text: string | null | undefined, most: number): string {
   // U+FFFE / U+FFFF: no XML file may hold them, Excel would call the file broken
   const s = stripControlChars((text ?? '').replace(/\s+/g, ' ')).replace(/[\ufffe\uffff]/g, '').trim();
   return s.length > most ? stripControlChars(s.slice(0, most)) : s;                                // the cut may leave half a character
+}
+/** Cut after a whole word, with "..." behind it. */
+function shortened(text: string, most: number): string {
+  if (text.length <= most) return text;
+  const cut = text.slice(0, most - 3), space = cut.lastIndexOf(' ');
+  return `${stripControlChars(space > most / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, '')}...`;
 }
 /** Text a spreadsheet could take for a formula gets an apostrophe in front; the import of the template takes it off again. */
 const safe = (s: string): string => (/^[=+\-@]/.test(s) ? `'${s}` : s);
@@ -138,11 +144,12 @@ export async function writeBillExcel(bill: BillExcelDto): Promise<{ fileName: st
     cell.numFmt = format;
     cell.border = BORDER;
   };
-  /** Outside the lines the reason is a cell note: no text there that an import could take for a line. */
-  const doubt = (cell: ExcelJS.Cell, state: BrState, unread: boolean, note?: string | null) => {
+  /** Outside the lines the reason is a cell note: no text there that an import could take for a line. Returns the note, '' = none. */
+  const doubt = (cell: ExcelJS.Cell, state: BrState, unread: boolean, note?: string | null): string => {
     tint(cell, state);
     const why = plain(note, BR_EXCEL_TEXT.note) || (state === 'OK' ? '' : unread ? BR_EXCEL_SAYS.unread : BR_EXCEL_SAYS.lookThis);
     if (why) cell.note = why;
+    return why;
   };
 
   // rows 1 to 6: the bill itself
@@ -163,7 +170,9 @@ export async function writeBillExcel(bill: BillExcelDto): Promise<{ fileName: st
     row.getCell(1).fill = row.getCell(2).fill = solid(FILL.head);
     put(cell, value, format);
     cell.alignment = { horizontal: 'left' };
-    doubt(cell, state, value === null || value === '', note);
+    const why = doubt(cell, state, value === null || value === '', note);
+    // GSTIN, bill no, date, total (rows 3 to 6): the reason in D as text too, over the empty cells on its right. The import reads it there.
+    if (i > 0 && state !== 'OK') { row.getCell(4).value = safe(shortened(why, BR_EXCEL_TEXT.beside)); row.getCell(4).numFmt = TEXT; }
   });
 
   columns.forEach((c, i) => {
