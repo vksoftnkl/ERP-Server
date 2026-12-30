@@ -16,6 +16,9 @@ export const EMPLOYMENT_TYPES = ['Permanent', 'Contract', 'Daily Wage', 'Apprent
 /** emp_commission_type (user 20/11). Blank = not stated (null). */
 export const COMMISSION_TYPES = ['Percent', 'Amount'] as const;
 
+/** emp_commission_tds: no TDS in the commission entry. Null = not decided; anything else is a section of TDS Rates. */
+export const COMMISSION_NO_TDS = 'NONE';
+
 /** Letters and digits only, upper case: "daily wage", "Daily-Wage" and "DAILY  WAGE" are one. */
 const matchKey = (text: string): string => text.toUpperCase().replace(/[^A-Z0-9]/g, '');
 

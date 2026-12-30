@@ -133,4 +133,6 @@ export interface LedgerOwner {
   name: string;
   /** The master's screen name: Customer · Supplier · Sale Agent · Employee · Purchase Agent · Transporter */
   master: string;
+  /** The ledger is only the commission ledger on this employee's card: it may be changed, not deleted. */
+  use?: 'COMMISSION';
 }

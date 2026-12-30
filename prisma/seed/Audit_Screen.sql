@@ -422,6 +422,8 @@ FROM public.employee_designations;$seed$)
     emp_has_commission AS "Has Commission",
     emp_commission_type AS "Commission Type",
     emp_commission_value AS "Commission Value",
+    emp_commission_ledger_id AS "Commission Ledger",
+    emp_commission_tds AS "TDS on Commission",
     emp_salary_type AS "Salary Type",
     emp_salary_amount AS "Salary Amount",
     emp_bata_amount AS "Bata Amount",

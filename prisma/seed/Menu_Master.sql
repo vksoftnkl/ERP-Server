@@ -756,9 +756,10 @@ UPDATE fixed.menu_master
  WHERE menu_id = 331
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 -- Salesman Commission (333, 20261227120000_salesman_comm_month): POST approves a month, OVERRIDE shows cost and profit.
+-- CREATE posts the month to accounts, CANCEL cancels such an entry (20261229200000_salesman_comm_accounts).
 -- No user_menus rows: the admin ticks them. Same guard as above.
 UPDATE fixed.menu_master
-   SET menu_verbs = '{VIEW,PRINT,EXPORT,POST,OVERRIDE}'
+   SET menu_verbs = '{VIEW,PRINT,EXPORT,POST,OVERRIDE,CREATE,CANCEL}'
  WHERE menu_id = 333
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 

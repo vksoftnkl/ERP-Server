@@ -15,6 +15,7 @@ import {
   NullableDate,
   NullableEmail,
   NullableString,
+  NullableUpperMaxString,
   NullableUuid,
   OptionalBoolean,
 } from 'src/common/dto/dtoDecorators';
@@ -270,6 +271,26 @@ export class SaveEmployeeMasterDto {
   @IsString()
   @Matches(EMPLOYEE_COMMISSION_VALUE_PATTERN)
   empCommissionValue?: string | null;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description:
+      'Commission ledger: an active ledger, shared or of this company, else 422 ' +
+      'EMPLOYEE_COMM_LEDGER_NOT_USABLE. Several employees may have the same one. Kept when Has Commission is unticked.',
+  })
+  @NullableUuid()
+  empCommissionLedgerId?: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    maxLength: 16,
+    example: 'NONE',
+    description:
+      'TDS on commission: null = not decided, NONE, or a section of TDS Rates, else 422 EMPLOYEE_COMM_TDS_UNKNOWN.',
+  })
+  @NullableUpperMaxString(16)
+  empCommissionTds?: string | null;
 
   @ApiProperty({ maxLength: 10 })
   @Transform(({ value }) => toRequiredTrimmedString(value))

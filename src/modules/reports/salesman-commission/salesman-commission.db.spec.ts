@@ -205,7 +205,17 @@ describeDb('Salesman Commission on a throwaway database', () => {
       figuresKey: null,
       approve: { allowed: false, code: 'SMC_ALREADY_APPROVED' },
     });
-    for (const key of ['totals', 'salesmen', 'rules', 'leftOut'] as const)
+    // An approved month has the columns of its entries as well; every figure of before is unchanged.
+    expect(after.data.totals).toMatchObject(before.data.totals);
+    expect(after.data.totals).toMatchObject({
+      entries: 0,
+      owed: '0.00',
+      paid: '0.00',
+      balance: '0.00',
+    });
+    expect(after.data.salesmen).toHaveLength(before.data.salesmen.length);
+    expect(after.data.salesmen).toMatchObject(before.data.salesmen);
+    for (const key of ['rules', 'leftOut'] as const)
       expect(after.data[key]).toEqual(before.data[key]);
     expect((await head.detail({ ...month(SEP), empId: arun })).rows).toEqual(detail.rows);
   });

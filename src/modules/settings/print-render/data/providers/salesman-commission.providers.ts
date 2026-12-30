@@ -78,6 +78,12 @@ export class SalesmanCommissionHeadProvider implements PrintDataProvider {
       brought_forward: numOf(t.broughtForward),
       to_pay: numOf(t.payable),
       next_month: numOf(t.carry),
+      // Null while the month is not approved; `entries` 0 = nothing of it is in accounts.
+      entries: t.entries ?? null,
+      tds: numOf(t.tds),
+      owed: numOf(t.owed),
+      paid: numOf(t.paid),
+      balance: numOf(t.balance),
       cost_total: numOf(d.billTotals?.cost),
       profit_total: numOf(d.billTotals?.profit),
       left_out_text: d.leftOut.map((l) => l.text).join('\n') || null,
@@ -194,6 +200,33 @@ export class SalesmanCommissionLeftOutProvider implements PrintDataProvider {
   }
 }
 
+/** The second small table. No row for a salesman who is not in accounts, so the band is empty until the month is posted. */
+@Injectable()
+export class SalesmanCommissionAccountsProvider implements PrintDataProvider {
+  readonly code = 'reports.salesman_commission.accounts';
+  readonly label = 'Salesman Commission — in accounts, one row per entry';
+  readonly cardinality = 'many' as const;
+  constructor(private readonly source: SalesmanCommissionPrintSource) {}
+
+  async resolve(request: ProviderRequest): Promise<PrintRow[]> {
+    const { salesmen } = await this.source.data(request);
+    return salesmen
+      .filter((s) => s.voucherNo)
+      .slice(0, request.rowLimit)
+      .map((s, i) => ({
+        sl_no: i + 1,
+        salesman: s.name,
+        branch: s.branchName,
+        entry: s.voucherNo ?? null,
+        ledger: s.partyLedgerName ?? null,
+        owed: numOf(s.owed),
+        tds: numOf(s.tds),
+        paid: numOf(s.paid),
+        balance: numOf(s.balance),
+      }));
+  }
+}
+
 /** For print-render.module.ts's explicit registry (the source is a helper, not a provider). */
 export const SALESMAN_COMMISSION_PRINT_PROVIDERS = [
   SalesmanCommissionHeadProvider,
@@ -201,4 +234,5 @@ export const SALESMAN_COMMISSION_PRINT_PROVIDERS = [
   SalesmanCommissionRulesProvider,
   SalesmanCommissionBillsProvider,
   SalesmanCommissionLeftOutProvider,
+  SalesmanCommissionAccountsProvider,
 ] as const;

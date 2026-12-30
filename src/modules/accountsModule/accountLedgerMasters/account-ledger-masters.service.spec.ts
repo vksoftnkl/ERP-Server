@@ -75,6 +75,8 @@ describe('AccountLedgerMastersService — masters batch 12-01', () => {
   let holders: unknown[];
   let stored: ReturnType<typeof ledgerRow> | null;
   let owners: Owners;
+  /** Employees with this ledger as their commission ledger. */
+  let salesmen: { empName: string }[];
   let prisma: Record<string, unknown> & {
     $queryRaw: jest.Mock;
     accLedgerMaster: { findFirst: jest.Mock; create: jest.Mock; update: jest.Mock; updateMany: jest.Mock };
@@ -89,6 +91,7 @@ describe('AccountLedgerMastersService — masters batch 12-01', () => {
     holders = [];
     stored = ledgerRow();
     owners = {};
+    salesmen = [];
     const ownerMock = (key: keyof Owners) => ({ findFirst: jest.fn(() => Promise.resolve(owners[key] ?? null)) });
     prisma = {
       $queryRaw: jest.fn((strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -117,7 +120,7 @@ describe('AccountLedgerMastersService — masters batch 12-01', () => {
       customer: ownerMock('customer'),
       supplier: ownerMock('supplier'),
       saleAgent: ownerMock('saleAgent'),
-      employeeMaster: ownerMock('employeeMaster'),
+      employeeMaster: { ...ownerMock('employeeMaster'), findMany: jest.fn(() => Promise.resolve(salesmen)) },
       purAgent: ownerMock('purAgent'),
       transporterMaster: ownerMock('transporterMaster'),
     };
@@ -254,6 +257,31 @@ describe('AccountLedgerMastersService — masters batch 12-01', () => {
       });
       expect(refusal.body.errors[0].message).toContain('5 vouchers, 1 ledger mapping');
       expect(prisma.accLedgerMaster.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses the commission ledger of an employee card, in the words for it', async () => {
+      salesmen = [{ empName: 'ZT-ARUN' }, { empName: 'ZT-BALA' }];
+
+      const refusal = await refusalOf(service.softDelete(LED_ID));
+
+      expect(refusal.status).toBe(400);
+      expect(refusal.body.errors).toEqual([
+        expect.objectContaining({
+          field: 'ledId',
+          code: 'LEDGER_OWNED_BY_MASTER',
+          use: 'COMMISSION',
+          params: { name: 'ZT-ARUN and ZT-BALA' },
+        }),
+      ]);
+      expect(prisma.accLedgerMaster.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('but it stays open for changes on the ledger screen, unlike a ledger a master owns', async () => {
+      salesmen = [{ empName: 'ZT-ARUN' }];
+
+      await expect(service.get({ ledId: LED_ID } as never)).resolves.toMatchObject({ ledOwners: [] });
+      await service.save(await viaPipe(body({ ledId: LED_ID, ledIsBillByBill: true })));
+      expect(prisma.accLedgerMaster.update).toHaveBeenCalled();
     });
 
     it('deletes an unused ledger', async () => {

@@ -28,14 +28,18 @@ export type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
 type Dec = Prisma.Decimal;
 
 /** bpchar[], not text[]: with text the partitions are not pruned. */
-const yearsOf = (years: readonly string[]): Prisma.Sql => Prisma.sql`ANY(${[...years]}::bpchar[])`;
+export const yearsOf = (years: readonly string[]): Prisma.Sql =>
+  Prisma.sql`ANY(${[...years]}::bpchar[])`;
 const between = (from: string, to: string): Prisma.Sql => yearsOf(accYearsBetween(from, to));
-const idsOf = (ids: Iterable<string>): Prisma.Sql => Prisma.sql`ANY(${[...new Set(ids)]}::uuid[])`;
+export const idsOf = (ids: Iterable<string>): Prisma.Sql =>
+  Prisma.sql`ANY(${[...new Set(ids)]}::uuid[])`;
 
 // ─── months ───────────────────────────────────────────────────────────────────
 
 export interface ApprovalRow {
   monthId: string;
+  /** The branch that approved it. */
+  branchId: string;
   accYear: string;
   /** YYYY-MM-01 */
   month: string;
@@ -48,7 +52,7 @@ export interface ApprovalRow {
 /** Every approval of the company, the first one of a month first. */
 export function approvals(db: Reader, companyId: string): Promise<ApprovalRow[]> {
   return db.$queryRaw<ApprovalRow[]>`
-    SELECT m.ccm_id AS "monthId", m.ccm_acc_year AS "accYear", m.ccm_month::text AS month, m.ccm_status AS status,
+    SELECT m.ccm_id AS "monthId", m.ccm_branch_id AS "branchId", m.ccm_acc_year AS "accYear", m.ccm_month::text AS month, m.ccm_status AS status,
            m.ccm_approved_on AS "approvedOn", m.ccm_left_out AS "leftOut",
            COALESCE((SELECT COALESCE(NULLIF(btrim(u.usr_display_name), ''), u.usr_login_name)
                        FROM public.user_master u WHERE u.usr_id::text = m.ccm_approved_by), m.ccm_approved_by) AS "approvedBy"

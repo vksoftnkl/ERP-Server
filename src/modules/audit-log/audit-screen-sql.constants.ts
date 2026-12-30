@@ -600,6 +600,8 @@ export const AUDIT_SCREEN_SQL_BY_NAME = new Map<string, string>([
       ['emp_has_commission', 'Has Commission'],
       ['emp_commission_type', 'Commission Type'],
       ['emp_commission_value', 'Commission Value'],
+      ['emp_commission_ledger_id', 'Commission Ledger'],
+      ['emp_commission_tds', 'TDS on Commission'],
       ['emp_salary_type', 'Salary Type'],
       ['emp_salary_amount', 'Salary Amount'],
       ['emp_bata_amount', 'Bata Amount'],

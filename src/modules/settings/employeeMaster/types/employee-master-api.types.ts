@@ -58,6 +58,11 @@ export interface EmployeeMasterPayload {
   empCommissionType: string | null;
   /** numeric(12,3) as a decimal string, 3 decimals ('2.500'). */
   empCommissionValue: string | null;
+  /** Who is owed the commission in accounts; null = the common ledger of Ledger Mapping. */
+  empCommissionLedgerId: string | null;
+  empCommissionLedgerName?: string | null;
+  /** null = not decided, NONE, or a section of TDS Rates. */
+  empCommissionTds: string | null;
   empSalaryType: string;
   empSalaryAmount: number;
   empBataAmount: number;

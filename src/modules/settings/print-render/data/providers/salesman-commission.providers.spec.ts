@@ -3,6 +3,7 @@ import type { ExportPayload } from '../../../../reports/salesman-commission/type
 import type { ProviderRequest } from '../print-data-provider.types';
 import {
   SALESMAN_COMMISSION_PRINT_PROVIDERS,
+  SalesmanCommissionAccountsProvider,
   SalesmanCommissionBillsProvider,
   SalesmanCommissionHeadProvider,
   SalesmanCommissionLeftOutProvider,
@@ -126,6 +127,46 @@ describe('reports.salesman_commission.*', () => {
     await expect(
       new SalesmanCommissionLeftOutProvider(source).resolve(request(month)),
     ).resolves.toMatchObject([{ bill_no: 'D1/2', item: null, value: 9 }]);
+  });
+
+  it('In accounts: only salesmen with an entry, and nothing before the month is posted', async () => {
+    const inAccounts = new SalesmanCommissionAccountsProvider(source);
+    await expect(inAccounts.resolve(request(month))).resolves.toEqual([]);
+    const entry = { voucherNo: 'com00001', partyLedgerName: 'ZT-ARUN - Commission', tds: '0.00' };
+    const [arun] = data.salesmen;
+    const posted = {
+      ...data,
+      totals: {
+        ...data.totals,
+        entries: 1,
+        tds: '0.00',
+        owed: '1.00',
+        paid: '0.40',
+        balance: '0.60',
+      },
+      salesmen: [
+        { ...arun, ...entry, owed: '1.00', paid: '0.40', balance: '0.60' },
+        { ...arun, name: 'ZT-DEVI', voucherNo: null, owed: null, paid: null, balance: null },
+      ],
+    };
+    printData.mockResolvedValue(posted);
+    await expect(inAccounts.resolve(request(month))).resolves.toEqual([
+      {
+        sl_no: 1,
+        salesman: 'ZT-ARUN',
+        branch: 'ZT-MAIN',
+        entry: 'com00001',
+        ledger: 'ZT-ARUN - Commission',
+        owed: 1,
+        tds: 0,
+        paid: 0.4,
+        balance: 0.6,
+      },
+    ]);
+    await expect(
+      new SalesmanCommissionHeadProvider(source).resolve(request(month)),
+    ).resolves.toMatchObject({ entries: 1, owed: 1, paid: 0.4, balance: 0.6 });
+    printData.mockResolvedValue(data);
   });
 
   it('the exact totals of the bills, when the report sends them', async () => {

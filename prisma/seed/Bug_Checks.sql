@@ -1,4 +1,4 @@
--- Seed: audit.bug_check -- the bug capture rules (Rules v1, 33 rules: T3 added 2026-12-16, M16 2026-12-23, T4 and T5 2026-12-25, T6 and T7 2026-12-26, M17 2026-12-27).
+-- Seed: audit.bug_check -- the bug capture rules (Rules v1, 34 rules: T3 added 2026-12-16, M16 2026-12-23, T4 and T5 2026-12-25, T6 and T7 2026-12-26, M17 2026-12-27, T8 2026-12-29).
 --
 -- Plan of record: Shared/Prathap/admin/bug-capture/plan-bug-capture-2026-12-03.md (P1, Rules v1
 -- with D4 / D5 handed over by the date rule P2-1 on 04-12). The table is migration
@@ -1352,6 +1352,42 @@ $rule$SELECT h.scv_company_id AS company_id, h.scv_branch_id AS branch_id, 'STOC
    AND h.scv_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
    AND k.scv_status IS DISTINCT FROM 'POSTED'
    AND NOT ($2::boolean AND COALESCE(h.scv_remarks, '') ~* '(^|[^a-z0-9])(zt|e2e)')$rule$)
+    -- T8 (Salesman Commission step 4, 29-12-2026): a live entry of a salesman's commission stands on the approval that counts (of two
+    -- approvals of a month the earlier one, as approvedMonths() in salesman-commission.months.ts), has the amount of that month, and is the only one of that salesman and month.
+    -- LEFT salesman row, month: an entry that has lost one of them must be reported too, not dropped.
+    -- ux_avh_src holds the accounting year, so it does not stop a second entry in another year: every year is looked at for that.
+    ,('T8', 'Salesman commission in accounts does not match the approved month', 'TXN', 'BUG', 'VOUCHER', 134,
+$rule$SELECT h.avh_company_id AS company_id, h.avh_branch_id AS branch_id, 'VOUCHER'::text AS doc_type, h.avh_voucher_id::text AS doc_id,
+       h.avh_acc_year::text AS doc_acc_year, h.avh_voucher_refno::text AS doc_no, h.avh_user_id AS user_id,
+       CASE WHEN e.cme_id IS NULL THEN 'The entry ' || h.avh_voucher_refno || ' belongs to no salesman of an approved month.'
+            WHEN NOT c.counts THEN 'The entry ' || h.avh_voucher_refno || ' of ' || e.cme_emp_name || ' stands on an approval of ' || to_char(m.ccm_month, 'FMMonth YYYY') || ' that does not count.'
+            WHEN x.others IS NOT NULL THEN 'The commission of ' || e.cme_emp_name || ' for ' || to_char(m.ccm_month, 'FMMonth YYYY') || ' is in accounts more than once: ' || h.avh_voucher_refno || ' and ' || x.others || '.'
+            ELSE 'The entry ' || h.avh_voucher_refno || ' of ' || e.cme_emp_name || ' for ' || to_char(m.ccm_month, 'FMMonth YYYY') || ' is ' || h.avh_total_debit || ', but the month says ' || e.cme_payable || '.'
+       END AS message,
+       jsonb_build_object('salesman', e.cme_emp_name, 'month', m.ccm_month, 'approval_id', m.ccm_id, 'approval_status', m.ccm_status,
+                          'counts', c.counts, 'entry_amount', h.avh_total_debit, 'month_amount', e.cme_payable, 'other_entries', x.others) AS detail
+  FROM accounts.acc_voucher_header h
+  JOIN accounts.acc_voucher_types t ON t.vchr_type_id = h.avh_voucher_type_id AND t.vchr_type_code = 'SCom'
+  LEFT JOIN sales.salesman_comm_month_emp e ON e.cme_id = h.avh_src_doc_id AND h.avh_src_module = 'SALES' AND h.avh_src_doc_type = 'SALESMAN_COMM'
+        AND e.cme_company_id = h.avh_company_id AND NOT e.cme_is_deleted
+  LEFT JOIN sales.salesman_comm_month m ON m.ccm_id = e.cme_month_id AND m.ccm_acc_year = e.cme_acc_year
+ CROSS JOIN LATERAL (
+        SELECT COALESCE(m.ccm_status = 'APPROVED' AND NOT m.ccm_is_deleted
+                        AND NOT EXISTS (SELECT 1 FROM sales.salesman_comm_month o
+                                         WHERE o.ccm_company_id = m.ccm_company_id AND o.ccm_month = m.ccm_month
+                                           AND o.ccm_status = 'APPROVED' AND NOT o.ccm_is_deleted
+                                           AND (o.ccm_approved_on, o.ccm_id) < (m.ccm_approved_on, m.ccm_id)), false) AS counts) c
+ CROSS JOIN LATERAL (
+        SELECT string_agg(o.avh_voucher_refno || ' (' || o.avh_acc_year || ')', ', ' ORDER BY o.avh_acc_year, o.avh_voucher_refno) AS others
+          FROM accounts.acc_voucher_header o
+         WHERE o.avh_company_id = h.avh_company_id AND o.avh_src_module = 'SALES' AND o.avh_src_doc_type = 'SALESMAN_COMM' AND o.avh_src_doc_id = e.cme_id
+           AND o.avh_voucher_type_id = h.avh_voucher_type_id AND o.avh_voucher_status = 'POSTED' AND NOT o.avh_is_deleted
+           AND o.avh_voucher_id <> h.avh_voucher_id) x
+ WHERE h.avh_voucher_status = 'POSTED' AND NOT h.avh_is_deleted
+   AND COALESCE(h.avh_modified_on, h.avh_created_on) >= $1::timestamptz
+   AND h.avh_acc_year >= to_char(($1::timestamptz AT TIME ZONE 'Asia/Kolkata') - interval '3 months', 'YYYY')::bpchar
+   AND (e.cme_id IS NULL OR NOT c.counts OR x.others IS NOT NULL OR h.avh_total_debit <> e.cme_payable)
+   AND NOT ($2::boolean AND (COALESCE(e.cme_emp_name, '') ~* '^\s*(zt|e2e|zz)' OR COALESCE(h.avh_remarks, '') ~* '(^|[^a-z0-9])(zt|e2e)'))$rule$)
     ,('M1', 'Goods item with no HSN code', 'MASTER', 'BUG', 'ITEM', 210,
 $rule$WITH p AS (SELECT $1::timestamptz AS since, $2::boolean AS skip_test)
 SELECT i.item_company_id AS company_id,
@@ -1677,6 +1713,7 @@ SELECT l.led_company_id AS company_id,
  WHERE l.led_is_deleted = false
    AND (l.led_group_id IS NULL OR g.acc_group_id IS NULL OR g.acc_group_is_deleted)
    AND NOT (p.skip_test AND COALESCE(l.led_name, '') ~* '^\s*(zt|e2e|zz)')$rule$)
+    -- M13: the two roles of salesman commission may stay empty (step 4); posting itself refuses and says which one is missing.
     ,('M13', 'Posting role with no ledger mapped', 'MASTER', 'BUG', 'LEDGER_ROLE', 330,
 $rule$WITH p AS (SELECT $1::timestamptz AS since, $2::boolean AS skip_test)
 SELECT co.comp_id AS company_id,
@@ -1693,6 +1730,7 @@ SELECT co.comp_id AS company_id,
   CROSS JOIN public.companys co
   CROSS JOIN p
  WHERE r.alr_is_active = true
+   AND r.alr_role NOT IN ('SALESMAN_COMMISSION', 'SALESMAN_COMM_PAYABLE')
    AND co.comp_is_deleted = false
    AND co.comp_is_active = true
    AND NOT EXISTS (SELECT 1
@@ -1887,6 +1925,6 @@ ON CONFLICT (bc_code) DO UPDATE SET
         EXCLUDED.bc_sort, EXCLUDED.bc_sql);
 
 DELETE FROM audit.bug_check
- WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15', 'M16', 'M17');
+ WHERE bc_code NOT IN ('G1', 'G2', 'G3', 'G4', 'D1', 'D2', 'D3', 'D4', 'D5', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15', 'M16', 'M17');
 
 COMMIT;

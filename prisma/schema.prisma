@@ -657,6 +657,7 @@ model AccLedgerMaster {
   pdcParties               AccPdcRegister[]       @relation("PdcParty")
   pdcBankLedgers           AccPdcRegister[]       @relation("PdcBankLedger")
   chequeBooks              AccChequeBook[]        @relation("ChequeBookBank")
+  employeeCommissions      EmployeeMaster[]       @relation("EmployeeCommissionLedger")
   // §2.14 — the quarterly return registers. Back-relations only; nothing reads
   // a ledger's register rows through the ledger, but Prisma requires the
   // opposite side of every relation to be declared.
@@ -12987,10 +12988,16 @@ model EmployeeMaster {
   empUanNo             String?   @db.VarChar(20)                                  @map("emp_uan_no")
   empEmergencyContactName  String? @db.VarChar(200)                               @map("emp_emergency_contact_name")
   empEmergencyContactPhone String? @db.VarChar(20)                                @map("emp_emergency_contact_phone")
+  // Salesman Commission step 4 (20261229200000). Physically the last columns.
+  /// Ledger his commission is owed to; NULL = the ledger mapped to SALESMAN_COMM_PAYABLE, if any.
+  empCommissionLedgerId String?  @db.Uuid                                         @map("emp_commission_ledger_id")
+  /// NULL = not decided (posting refuses), NONE = no TDS in this entry, else a tds_rates section (194H).
+  empCommissionTds     String?   @db.VarChar(16)                                  @map("emp_commission_tds")
   // Relations
   company              Company?              @relation(fields: [empCompanyId], references: [compId], onUpdate: Cascade, onDelete: Restrict)
   designation          EmployeeDesignation? @relation(fields: [empDesignationId], references: [edId])
   department           EmployeeDepartment? @relation(fields: [empDepartmentId], references: [edptId])
+  commissionLedger     AccLedgerMaster?     @relation("EmployeeCommissionLedger", fields: [empCommissionLedgerId], references: [ledId], onUpdate: Cascade, onDelete: Restrict, map: "fk_emp_commission_ledger")
   // saleQuotations is gone: sq_salesman_id became uuid[] (20260921220000)
   // and an array cannot carry a foreign key.
   saleBillsDriven      SaleBill[]                @relation("SaleBillDriver")
@@ -13003,7 +13010,8 @@ model EmployeeMaster {
   @@index([empDepartmentId], name: "idx_emp_department")
   @@index([empDesignationId],name: "idx_emp_designation")
   // DB-only (partial, so not declared here): ux_emp_code UNIQUE (lower(emp_code))
-  // WHERE emp_code IS NOT NULL AND emp_code <> '' AND emp_is_deleted = false (20261120100000).
+  // WHERE emp_code IS NOT NULL AND emp_code <> '' AND emp_is_deleted = false (20261120100000);
+  // ix_emp_commission_ledger (emp_commission_ledger_id) WHERE NOT NULL (20261229200000).
   // ── Loyalty points engine (20260921140000) ─────────────────────────────
   loyaltyGiftRedeems    LoyaltyGiftRedeem[]       @relation("LoyaltyGiftRedeemEmployee")
   // ── Salesman Commission (20261226180000) ───────────────────────────────

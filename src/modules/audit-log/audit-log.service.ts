@@ -246,7 +246,13 @@ const SCREEN_AUDIT_FIELD_REFERENCE_TYPES = new Map<
       ['Tax Rate', 'itemTax'],
     ]),
   ],
-  ['Employee Master', createAuditReferenceTypeMap([['Staff Advance Ledger', 'ledger']])],
+  [
+    'Employee Master',
+    createAuditReferenceTypeMap([
+      ['Staff Advance Ledger', 'ledger'],
+      ['Commission Ledger', 'ledger'],
+    ]),
+  ],
   ['Posting Ledger Map', createAuditReferenceTypeMap([['Ledger', 'ledger']])],
   [
     'Print Template',

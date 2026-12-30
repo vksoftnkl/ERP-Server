@@ -61,6 +61,8 @@ const employeeRow = (overrides: Partial<EmployeeMaster> = {}): EmployeeMaster =>
   empHasCommission: false,
   empCommissionType: null,
   empCommissionValue: null,
+  empCommissionLedgerId: null,
+  empCommissionTds: null,
   empSalaryType: 'MONTHLY',
   empSalaryAmount: new Prisma.Decimal('15000.50'),
   empBataAmount: new Prisma.Decimal(0),
@@ -116,6 +118,7 @@ type PrismaMock = {
   employeeDepartment: { findFirst: jest.Mock };
   employeeDesignation: { findFirst: jest.Mock };
   accLedgerMaster: { findFirst: jest.Mock; findUniqueOrThrow: jest.Mock };
+  tdsRate: { findFirst: jest.Mock };
   $queryRaw: jest.Mock;
   $transaction: jest.Mock;
 };
@@ -170,6 +173,7 @@ describe('EmployeeMasterService', () => {
           .fn()
           .mockResolvedValue({ ledId: LEDGER_ID, ledName: 'Ravi Kumar - Staff Advance' }),
       },
+      tdsRate: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ locked: 1 }]),
       $transaction: jest.fn(async (callback: (tx: PrismaMock) => unknown) => callback(prisma)),
     };
@@ -904,6 +908,81 @@ describe('EmployeeMasterService', () => {
       await expect(service.backfillStaffAdvanceLedgers()).resolves.toMatchObject({
         failed: [{ empId: EMP_ID, message: 'connection reset' }],
       });
+    });
+  });
+
+  describe('commission ledger and TDS on commission (Salesman Commission step 4)', () => {
+    const COMM_ID = '019c6f6c-be87-7a11-8905-36092c46e410';
+    const usable = { ledName: 'Ravi - Commission', ledIsActive: true, ledCompanyId: COMPANY_ID };
+    const codeOf = async (promise: Promise<unknown>) => {
+      const { status, body } = await refusalOf(promise);
+      return [status, (body as { errors: { code: string }[] }).errors.map((e) => e.code)];
+    };
+
+    it.each([
+      ['its own company', usable],
+      ['all companies', { ...usable, ledCompanyId: null }],
+    ])('saves both, with a ledger of %s', async (_, ledger) => {
+      prisma.accLedgerMaster.findFirst.mockResolvedValue(ledger);
+
+      const saved = await service.save(
+        baseDto({ empCommissionLedgerId: COMM_ID, empCommissionTds: 'NONE' }),
+      );
+
+      expect(createdData()).toMatchObject({
+        empCommissionLedgerId: COMM_ID,
+        empCommissionTds: 'NONE',
+      });
+      expect(saved).toMatchObject({ empCommissionLedgerId: COMM_ID, empCommissionTds: 'NONE' });
+      expect(prisma.tdsRate.findFirst).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['deleted', null],
+      ['not active', { ...usable, ledIsActive: false }],
+      ['of another company', { ...usable, ledCompanyId: TOKEN_COMPANY_ID }],
+    ])('refuses a ledger that is %s', async (_, ledger) => {
+      prisma.accLedgerMaster.findFirst.mockResolvedValue(ledger);
+      const save = service.save(baseDto({ empCommissionLedgerId: COMM_ID }));
+      expect(await codeOf(save)).toEqual([422, [EmployeeMasterErrorCode.COMM_LEDGER_NOT_USABLE]]);
+      expect(prisma.employeeMaster.create).not.toHaveBeenCalled();
+    });
+
+    it('takes a section of TDS Rates and refuses any other', async () => {
+      expect(await codeOf(service.save(baseDto({ empCommissionTds: '194X' })))).toEqual([
+        422,
+        [EmployeeMasterErrorCode.COMM_TDS_UNKNOWN],
+      ]);
+      prisma.tdsRate.findFirst.mockResolvedValue({ tdrSection: '194H' });
+      await service.save(baseDto({ empCommissionTds: '194H' }));
+      expect(createdData()).toMatchObject({ empCommissionTds: '194H' });
+    });
+
+    it('does not judge again what the card already had', async () => {
+      const had = { empCommissionLedgerId: COMM_ID, empCommissionTds: '194H' };
+      prisma.employeeMaster.findFirst.mockResolvedValueOnce(employeeRow(had));
+      prisma.accLedgerMaster.findFirst.mockResolvedValue({ ...usable, ledIsActive: false });
+
+      await service.save(baseDto({ empId: EMP_ID, ...had }));
+
+      expect(prisma.tdsRate.findFirst).not.toHaveBeenCalled();
+      expect(prisma.employeeMaster.update).toHaveBeenCalled();
+    });
+
+    it('empties both on null, and leaves them alone when not sent', async () => {
+      const had = employeeRow({ empCommissionLedgerId: COMM_ID, empCommissionTds: 'NONE' });
+      const sent = () =>
+        (prisma.employeeMaster.update.mock.lastCall as [{ data: Record<string, unknown> }])[0].data;
+      prisma.employeeMaster.findFirst.mockResolvedValueOnce(had);
+      await service.save(
+        baseDto({ empId: EMP_ID, empCommissionLedgerId: null, empCommissionTds: null }),
+      );
+      expect(sent()).toMatchObject({ empCommissionLedgerId: null, empCommissionTds: null });
+
+      prisma.employeeMaster.findFirst.mockResolvedValueOnce(had);
+      await service.save(baseDto({ empId: EMP_ID, empHasCommission: false }));
+      expect(sent().empCommissionLedgerId).toBeUndefined();
+      expect(sent().empCommissionTds).toBeUndefined();
     });
   });
 });

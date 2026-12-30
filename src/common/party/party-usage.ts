@@ -162,7 +162,7 @@ export const PARTY_USE_KINDS: readonly UseKind[] = [
   { kind: 'SALE_AGENT', one: 'sale agent', many: 'sale agents', group: 'OWNER',
     sql: live('sales.sale_agents', 'sa_id = p.id', 'sa_is_deleted') },
   { kind: 'EMPLOYEE', one: 'employee', many: 'employees', group: 'OWNER',
-    sql: live('public.employee_master', 'emp_loan_ledger_id = p.id', 'emp_is_deleted') },
+    sql: live('public.employee_master', 'emp_loan_ledger_id = p.id OR emp_commission_ledger_id = p.id', 'emp_is_deleted') },
   { kind: 'PURCHASE_AGENT', one: 'purchase agent', many: 'purchase agents', group: 'OWNER',
     sql: live('purchase.pur_agent', 'pag_id = p.id', 'pag_is_deleted') },
   { kind: 'TRANSPORTER', one: 'transporter', many: 'transporters', group: 'OWNER',

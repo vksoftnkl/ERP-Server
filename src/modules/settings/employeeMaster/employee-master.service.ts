@@ -12,6 +12,7 @@ import {
 import { StaffAdvanceLedgerService } from './staff-advance-ledger.service';
 import { EmployeeMasterErrorCode } from './types/employee-master-error-codes';
 import {
+  COMMISSION_NO_TDS,
   EMPLOYEE_STATUSES,
   EMPLOYEE_STATUS_WORKING,
   canonicalListValue,
@@ -82,6 +83,8 @@ const EMPLOYEE_MASTER_OPTIONAL_FIELDS = [
   'empHasCommission',
   'empCommissionType',
   'empCommissionValue',
+  'empCommissionLedgerId',
+  'empCommissionTds',
   'empSalaryAmount',
   'empBataAmount',
   'empKmBataAmount',
@@ -159,7 +162,12 @@ export class EmployeeMasterService {
     client: EmployeeMasterWriteClient,
     record: Pick<
       EmployeeMaster,
-      'empCompanyId' | 'empBranchId' | 'empDepartmentId' | 'empDesignationId' | 'empLoanLedgerId'
+      | 'empCompanyId'
+      | 'empBranchId'
+      | 'empDepartmentId'
+      | 'empDesignationId'
+      | 'empLoanLedgerId'
+      | 'empCommissionLedgerId'
     >,
   ): Promise<{
     empCompanyName: string | null;
@@ -167,45 +175,54 @@ export class EmployeeMasterService {
     empDepartmentName: string | null;
     empDesignationName: string | null;
     empLoanLedgerName: string | null;
+    empCommissionLedgerName: string | null;
   }> {
-    const [company, branch, department, designation, loanLedger] = await Promise.all([
-      record.empCompanyId
-        ? client.company.findFirst({
-            where: { compId: record.empCompanyId },
-            select: { compName: true },
-          })
-        : null,
-      record.empBranchId
-        ? client.branchMaster.findFirst({
-            where: { brId: record.empBranchId },
-            select: { brName: true },
-          })
-        : null,
-      record.empDepartmentId
-        ? client.employeeDepartment.findFirst({
-            where: { edptId: record.empDepartmentId },
-            select: { edptName: true },
-          })
-        : null,
-      record.empDesignationId
-        ? client.employeeDesignation.findFirst({
-            where: { edId: record.empDesignationId },
-            select: { edName: true },
-          })
-        : null,
-      record.empLoanLedgerId
-        ? client.accLedgerMaster.findFirst({
-            where: { ledId: record.empLoanLedgerId },
-            select: { ledName: true },
-          })
-        : null,
-    ]);
+    const [company, branch, department, designation, loanLedger, commissionLedger] =
+      await Promise.all([
+        record.empCompanyId
+          ? client.company.findFirst({
+              where: { compId: record.empCompanyId },
+              select: { compName: true },
+            })
+          : null,
+        record.empBranchId
+          ? client.branchMaster.findFirst({
+              where: { brId: record.empBranchId },
+              select: { brName: true },
+            })
+          : null,
+        record.empDepartmentId
+          ? client.employeeDepartment.findFirst({
+              where: { edptId: record.empDepartmentId },
+              select: { edptName: true },
+            })
+          : null,
+        record.empDesignationId
+          ? client.employeeDesignation.findFirst({
+              where: { edId: record.empDesignationId },
+              select: { edName: true },
+            })
+          : null,
+        record.empLoanLedgerId
+          ? client.accLedgerMaster.findFirst({
+              where: { ledId: record.empLoanLedgerId },
+              select: { ledName: true },
+            })
+          : null,
+        record.empCommissionLedgerId
+          ? client.accLedgerMaster.findFirst({
+              where: { ledId: record.empCommissionLedgerId },
+              select: { ledName: true },
+            })
+          : null,
+      ]);
     return {
       empCompanyName: company?.compName ?? null,
       empBranchName: branch?.brName ?? null,
       empDepartmentName: department?.edptName ?? null,
       empDesignationName: designation?.edName ?? null,
       empLoanLedgerName: loanLedger?.ledName ?? null,
+      empCommissionLedgerName: commissionLedger?.ledName ?? null,
     };
   }
   /** Owner decision 15-12 (EMP-G05 / G06) — no delete while a live vehicle or a live user holds the employee. */
@@ -410,6 +427,7 @@ export class EmployeeMasterService {
         await this.ensureCompanyExists(empCompanyId, tx);
         await this.ensureDepartmentExists(saveEmployeeMasterDto.empDepartmentId, tx);
         await this.ensureDesignationExists(saveEmployeeMasterDto.empDesignationId, tx);
+        await this.ensureCommissionChoices(tx, saveEmployeeMasterDto, empCompanyId, null);
         // HR review step 5: one save at a time reads and takes an employee code; a
         // blank one is made from the name (Suresh Krishna → SKU, a second RAM → RAM2).
         await lockCodeSeries(tx, EMPLOYEE_CODE_SERIES);
@@ -485,6 +503,11 @@ export class EmployeeMasterService {
         await this.ensureCompanyExists(saveEmployeeMasterDto?.empCompanyId, tx);
         await this.ensureDepartmentExists(saveEmployeeMasterDto.empDepartmentId, tx);
         await this.ensureDesignationExists(saveEmployeeMasterDto.empDesignationId, tx);
+        const nextCompanyId =
+          saveEmployeeMasterDto.empCompanyId === undefined
+            ? existing.empCompanyId
+            : saveEmployeeMasterDto.empCompanyId;
+        await this.ensureCommissionChoices(tx, saveEmployeeMasterDto, nextCompanyId, existing);
         // HR review step 5: an edit never makes a code; a typed one is checked under
         // the series lock, against every live employee but this one.
         const typedCode = normalizeNullableString(saveEmployeeMasterDto.empCode);
@@ -677,6 +700,64 @@ export class EmployeeMasterService {
       ]);
     }
   }
+  /**
+   * Salesman Commission step 4: a commission ledger or TDS choice that is new on the card must be usable. What the card already
+   * had is left alone, so a ledger made inactive later does not stop the other changes of a save. Whether the ledger fits
+   * (group, bill by bill) is judged when a month is posted.
+   */
+  private async ensureCommissionChoices(
+    tx: EmployeeMasterWriteClient,
+    dto: SaveEmployeeMasterDto,
+    companyId: string | null,
+    existing: Pick<
+      EmployeeMaster,
+      'empCommissionLedgerId' | 'empCommissionTds' | 'empCompanyId'
+    > | null,
+  ): Promise<void> {
+    const ledId = dto.empCommissionLedgerId;
+    const isSameCompany = existing?.empCompanyId === companyId;
+    if (ledId && !(ledId === existing?.empCommissionLedgerId && isSameCompany)) {
+      const ledger = await tx.accLedgerMaster.findFirst({
+        where: { ledId, ledIsDeleted: false },
+        select: { ledName: true, ledIsActive: true, ledCompanyId: true },
+      });
+      const isUsable =
+        ledger?.ledIsActive && (ledger.ledCompanyId === null || ledger.ledCompanyId === companyId);
+      if (!isUsable) {
+        const name = ledger?.ledName ?? '';
+        throwUnprocessable<EmployeeMasterErrorDetail>('Commission ledger cannot be used', [
+          {
+            field: 'empCommissionLedgerId',
+            code: EmployeeMasterErrorCode.COMM_LEDGER_NOT_USABLE,
+            message: `Ledger ${name || ledId} is deleted, not active, or of another company`,
+            params: { ledger: name },
+          },
+        ]);
+      }
+    }
+    const section = dto.empCommissionTds;
+    if (section && section !== COMMISSION_NO_TDS && section !== existing?.empCommissionTds) {
+      const rate = await tx.tdsRate.findFirst({
+        where: {
+          tdrSection: section,
+          tdrIsDeleted: false,
+          tdrIsActive: true,
+          OR: [{ tdrCompanyId: null }, { tdrCompanyId: companyId }],
+        },
+        select: { tdrSection: true },
+      });
+      if (!rate) {
+        throwUnprocessable<EmployeeMasterErrorDetail>('TDS choice not known', [
+          {
+            field: 'empCommissionTds',
+            code: EmployeeMasterErrorCode.COMM_TDS_UNKNOWN,
+            message: `${section} is neither ${COMMISSION_NO_TDS} nor a section of TDS Rates`,
+            params: { section },
+          },
+        ]);
+      }
+    }
+  }
   private applyOptionalFields(
     data: Prisma.EmployeeMasterUncheckedCreateInput | Prisma.EmployeeMasterUncheckedUpdateInput,
     saveEmployeeMasterDto: SaveEmployeeMasterDto,
@@ -777,6 +858,8 @@ export class EmployeeMasterService {
       empHasCommission: record.empHasCommission,
       empCommissionType: record.empCommissionType,
       empCommissionValue: record.empCommissionValue ? record.empCommissionValue.toFixed(3) : null,
+      empCommissionLedgerId: record.empCommissionLedgerId,
+      empCommissionTds: record.empCommissionTds,
       empSalaryType: record.empSalaryType,
       empSalaryAmount: toNumber(record.empSalaryAmount),
       empBataAmount: toNumber(record.empBataAmount),

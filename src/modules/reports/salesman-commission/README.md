@@ -29,3 +29,22 @@ The monthly statement and its approval by head office. The schemes are kept by `
 - No history screen: an approved month is never edited, and it holds who approved it, when, and the shops at that moment.
 
 `salesman-commission.db.spec.ts` commits approvals, so it runs only on a throwaway database whose name ends in `_test` (see its head).
+
+## In accounts (step 4)
+
+| File | What |
+|---|---|
+| `salesman-commission.accounts.service.ts` | Post, cancel and the window: rights, dates, the order of the refusals. |
+| `salesman-commission.accounts.ts` | What a salesman still needs, the bill number, the figures. No database. |
+| `salesman-commission.accounts.sql.ts` | Reads the entries, their bills and what is paid. |
+
+- One voucher (type `SCom`) and one open bill (`JOURNAL`, credit) for each salesman of the approved month with something to pay. The link is `avh_src_doc_id` = `cme_id`; nothing is kept on the month. Owed is the bill's amount; paid is added up from what was settled on it (`acc_bill_adjustment`), so a payment made or cancelled anywhere shows at once and a post-dated cheque counts from its date.
+- The expense is on the shop kept in the month, not the shop of the card now; without one, on the branch that approved the month. A minus is never posted: it is taken off in the next month.
+- Post is all or none, and says everything that is missing in one answer. It and Cancel hold `salesman_comm_month` as Approve does; the entry is looked for in all years, since `ux_avh_src` holds the year. They do not run on one snapshot as the statement does, because voucher numbers are drawn from the highest one there is.
+- Opening Balance > Carry forward makes a new bill for the new year (`abl_parent_bill_id`, no voucher) and payments go there. Paid follows the bill through all years; Cancel is refused then (`SMC_CARRIED_FORWARD`), since the opening balance would stay. It is corrected with a Journal of the new year.
+- Approved on two servers: a salesman whose entry is under the approval that does not count is left out of Post until that entry is cancelled; the others are posted. The statement says so in `warnings`.
+- A voucher is refused while the ledger's balance of the year differs from its open bills. The window and Post run that check before (`SMC_BOOKS_DIFFER`), so it says which salesman and year.
+- Cancel holds the bill before it looks for payments, so a payment that is being saved is seen.
+- The ledger is the card's (`emp_commission_ledger_id`), else the role `SALESMAN_COMM_PAYABLE`. It must be a liability, bill by bill, and no capital, loan, tax, bank or cash ledger. A ledger on a card can be changed on the ledger screen but not deleted.
+- TDS: `NULL` on the card is refused, `NONE` posts without it, a section is refused with `SMC_TDS_NOT_READY`.
+- An unpaid entry dated in the old year can be paid in the new one only after Opening Balance > Carry forward, like every other bill (`ACC_PARTY_OUT_OF_BALANCE`).

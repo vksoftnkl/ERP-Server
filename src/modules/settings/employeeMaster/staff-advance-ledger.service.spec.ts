@@ -53,6 +53,8 @@ const employeeRow = (overrides: Partial<EmployeeMaster> = {}): EmployeeMaster =>
   empHasCommission: false,
   empCommissionType: null,
   empCommissionValue: null,
+  empCommissionLedgerId: null,
+  empCommissionTds: null,
   empSalaryType: 'MONTHLY',
   empSalaryAmount: new Prisma.Decimal(0),
   empBataAmount: new Prisma.Decimal(0),

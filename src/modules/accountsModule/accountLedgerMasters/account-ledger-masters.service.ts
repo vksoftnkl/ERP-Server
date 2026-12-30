@@ -150,7 +150,7 @@ export class AccountLedgerMastersService {
         );
       }
       // Masters batch 12-01: who owns it, so the card opens read-only for any owner.
-      const owners = await this.findLedgerOwners(this.prisma, ledId, record.ledName);
+      const owners = await this.findMastersOf(this.prisma, ledId, record.ledName);
       return { ...this.toPayload(record), ledOwners: owners };
     }
     // --- list branch ---
@@ -261,6 +261,22 @@ export class AccountLedgerMastersService {
     if (owners.length === 0) {
       return;
     }
+    const salesmen = owners.filter((owner) => owner.use === 'COMMISSION');
+    if (salesmen.length === owners.length) {
+      const names = joinWords(salesmen.map((owner) => owner.name));
+      throwAccountsBadRequest<AccountLedgerMasterErrorDetail>(
+        'Cannot delete a ledger that is on an employee card',
+        [
+          {
+            field: 'ledId',
+            message: `This is the commission ledger of ${names}. Choose another one on the employee card first.`,
+            code: AccountLedgerErrorCode.OWNED_BY_MASTER,
+            use: 'COMMISSION',
+            params: { name: names },
+          } as AccountLedgerMasterErrorDetail,
+        ],
+      );
+    }
     const roles = joinWords(owners.map((owner) => `${owner.role} "${owner.name}"`));
     const masters = joinWords(owners.map((owner) => owner.master));
     throwAccountsBadRequest<AccountLedgerMasterErrorDetail>(
@@ -280,6 +296,31 @@ export class AccountLedgerMastersService {
   // delete, notes 95) can tell whether anything else still stands on it. Masters batch 12-01
   // (LED-I07) adds the purchase agent (pag_id = led_id) and the transporter (trn_ledger_id).
   async findLedgerOwners(
+    tx: AccountLedgerWriteClient,
+    ledId: string,
+    ledName: string,
+  ): Promise<LedgerOwner[]> {
+    const masters = await this.findMastersOf(tx, ledId, ledName);
+    // Salesman Commission step 4: `emp_commission_ledger_id` only points at a ledger of the chart. It must not be deleted
+    // under the card, but it is still changed on the ledger screen, so it is not one of `findMastersOf`.
+    const salesmen = await tx.employeeMaster.findMany({
+      where: { empCommissionLedgerId: ledId, empIsDeleted: false },
+      select: { empName: true },
+      orderBy: { empName: 'asc' },
+      take: 5,
+    });
+    return [
+      ...masters,
+      ...salesmen.map((e): LedgerOwner => ({
+        role: 'employee',
+        name: e.empName,
+        master: 'Employee',
+        use: 'COMMISSION',
+      })),
+    ];
+  }
+  /** The masters this ledger IS: it is changed and deleted only through them. */
+  private async findMastersOf(
     tx: AccountLedgerWriteClient,
     ledId: string,
     ledName: string,
@@ -370,7 +411,7 @@ export class AccountLedgerMastersService {
     if (!existing) {
       return;
     }
-    const owners = await this.findLedgerOwners(tx, dto.ledId, existing.ledName);
+    const owners = await this.findMastersOf(tx, dto.ledId, existing.ledName);
     if (owners.length > 0) {
       const roles = joinWords(owners.map((owner) => `${owner.role} "${owner.name}"`));
       const masters = joinWords(owners.map((owner) => owner.master));

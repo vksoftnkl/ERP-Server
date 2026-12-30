@@ -73,6 +73,8 @@ import {
   readMonth,
   shopStates,
 } from './salesman-commission.sql';
+import { entryYears, type MonthEntry, monthEntries } from './salesman-commission.accounts.sql';
+import { entryColumns, entryTotals, otherEntryNote } from './salesman-commission.accounts';
 import { insertApproval } from './salesman-commission.write';
 import {
   type ApprovePayload,
@@ -102,7 +104,7 @@ const TX = {
 const LEFT_OUT_ON_SCREEN = 500;
 const DAY_MS = 86_400_000;
 
-interface Refusal {
+export interface Refusal {
   code: Code | 'SMC_RIGHT_POST';
   reason: string;
   params?: { month: string };
@@ -119,6 +121,10 @@ interface Statement {
   leftOutList: LeftOut[];
   withoutItems: WithoutItems[];
   notes: StatementNote[];
+  /** What is in accounts, by salesman; null for a month that is not approved. */
+  accounts: Map<string, MonthEntry> | null;
+  /** Entries of an approval of this month that does not count: their money is in no column. */
+  otherEntries: MonthEntry[];
   /** The month to approve next: months without a paper are passed over. Null before the first approval. */
   next: string | null;
 }
@@ -325,7 +331,7 @@ export class SalesmanCommissionService {
    * One snapshot for all tables of an answer. A plan for any dates is far slower than one for these, compiling it (jit) takes
    * longer than running it, and the search for late bills needs the memory.
    */
-  private read<T>(work: (db: Db) => Promise<T>, lock = false): Promise<T> {
+  read<T>(work: (db: Db) => Promise<T>, lock = false): Promise<T> {
     return this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SET LOCAL jit = off`;
       await tx.$executeRaw`SET LOCAL plan_cache_mode = force_custom_plan`;
@@ -345,7 +351,8 @@ export class SalesmanCommissionService {
     bills: false | { empId: string | null },
     forApproval = false,
   ): Promise<Statement> {
-    const approved = approvedMonths(await approvals(db, companyId));
+    const all = await approvals(db, companyId);
+    const approved = approvedMonths(all);
     const today = await businessTodayFor(db, { companyId });
     const status = statusOf(month, approved, today);
     const notes: StatementNote[] = approved.twice.map((m) => ({
@@ -355,11 +362,21 @@ export class SalesmanCommissionService {
     const approval = approved.byMonth.get(month) ?? null;
     if (approval) {
       const wanted = bills || null;
+      const inAccounts = await this.inAccounts(
+        db,
+        companyId,
+        all.filter((a) => a.month === month),
+        today,
+      );
       return {
         month,
         status,
         approval,
         next: approved.next,
+        accounts: new Map(
+          inAccounts.filter((e) => e.monthId === approval.monthId).map((e) => [e.empId, e]),
+        ),
+        otherEntries: inAccounts.filter((e) => e.monthId !== approval.monthId && e.voucherId),
         salesmen: await readApproved(db, approval, wanted),
         leftOut: Array.isArray(approval.leftOut) ? (approval.leftOut as LeftOutSum[]) : [],
         leftOutList: [],
@@ -397,6 +414,8 @@ export class SalesmanCommissionService {
       month,
       status,
       approval: null,
+      accounts: null,
+      otherEntries: [],
       next: toApprove,
       salesmen: result.salesmen,
       leftOut: sumLeftOut(leftOut),
@@ -404,6 +423,16 @@ export class SalesmanCommissionService {
       withoutItems: result.withoutItems,
       notes,
     };
+  }
+
+  private async inAccounts(
+    db: Db,
+    companyId: string,
+    ofMonth: readonly ApprovalRow[],
+    today: string,
+  ): Promise<MonthEntry[]> {
+    const years = await entryYears(db, companyId, ofMonth[0].month);
+    return monthEntries(db, companyId, ofMonth, years, today);
   }
 
   /** What the last approved month left as a minus. */
@@ -463,6 +492,7 @@ export class SalesmanCommissionService {
   ): SummaryPayload {
     const shown = this.visible(s.salesmen, scope, empId);
     const seen = this.seen(s.salesmen, scope, empId);
+    const entries = s.accounts && shown.flatMap((e) => s.accounts?.get(e.empId) ?? []);
     const refusal = rights.post
       ? (scope.approverRefusal ?? orderRefusal(s))
       : { code: 'SMC_RIGHT_POST' as const, reason: 'You have no right to approve.' };
@@ -476,13 +506,26 @@ export class SalesmanCommissionService {
       figuresKey: s.approval ? null : figuresKey(s.month, s.salesmen, s.leftOut),
       approve: { allowed: !refusal, code: refusal?.code ?? null, reason: refusal?.reason ?? null },
       canSeeCost: rights.override,
-      totals: totalsOf(shown),
-      salesmen: shown.map((e) => salesmanRow(e, scope.branchNames)),
+      totals: { ...totalsOf(shown), ...(entries ? entryTotals(entries) : {}) },
+      salesmen: shown.map((e) => ({
+        ...salesmanRow(e, scope.branchNames),
+        ...(s.accounts ? entryColumns(s.accounts.get(e.empId)) : {}),
+      })),
       rules: shown.flatMap((e) =>
         e.rules.filter((r) => !isQuietRule(r)).map((r) => ruleRow(r, rights.override)),
       ),
       leftOut: leftOutTotals(s.leftOut, seen),
-      warnings: [...s.notes, ...withoutItemsNote(s.withoutItems, seen, scope.branchNames)],
+      warnings: [
+        ...s.notes,
+        ...s.otherEntries
+          .filter(
+            (e) =>
+              (!scope.branchId || e.branchId === scope.branchId) &&
+              (!empId || e.empId === empId.toLowerCase()),
+          )
+          .map(otherEntryNote),
+        ...withoutItemsNote(s.withoutItems, seen, scope.branchNames),
+      ],
     };
   }
 
@@ -580,7 +623,7 @@ export class SalesmanCommissionService {
   // ─── may it be approved ─────────────────────────────────────────────────────
 
   /** Head office, on the main server. A company with one active branch may have its own server (plan 5.3). */
-  private async approverRefusal(companyId: string): Promise<Refusal | null> {
+  async approverRefusal(companyId: string): Promise<Refusal | null> {
     if (isOfflineSite(this.config)) {
       const branches = await this.prisma.branchMaster.count({
         where: { brCompId: companyId, brIsActive: true, brIsDeleted: false },
@@ -599,7 +642,7 @@ export class SalesmanCommissionService {
     if (refusal) this.refuse(refusal, 'request');
   }
 
-  private async approvingBranch(db: Db, companyId: string): Promise<string> {
+  async approvingBranch(db: Db, companyId: string): Promise<string> {
     const userId = this.ctx.getUserId();
     const own = this.ctx.getBranchId() ?? (userId ? await userBranch(db, userId) : null);
     const branches = await db.branchMaster.findMany({
@@ -612,7 +655,7 @@ export class SalesmanCommissionService {
 
   // ─── who may see what ───────────────────────────────────────────────────────
 
-  private async assertRight(right: MenuRight): Promise<MenuRights> {
+  async assertRight(right: MenuRight): Promise<MenuRights> {
     const userId = this.ctx.getUserId();
     if (right !== 'view') {
       return assertMenuRight(this.prisma, {
@@ -636,7 +679,7 @@ export class SalesmanCommissionService {
     return rights;
   }
 
-  private companyId(q: SalesmanCommissionFilterDto): string {
+  companyId(q: SalesmanCommissionFilterDto): string {
     const own = this.ctx.getCompanyId();
     if (!own || q.companyId?.toLowerCase() !== own.toLowerCase()) {
       const message = "companyId must be the login's company";
@@ -654,9 +697,7 @@ export class SalesmanCommissionService {
     return this.ctx.getBranchId() ?? (userId ? await userBranch(this.prisma, userId) : null);
   }
 
-  private async scope(
-    q: SalesmanCommissionFilterDto & { branchId?: string | null },
-  ): Promise<Scope> {
+  async scope(q: SalesmanCommissionFilterDto & { branchId?: string | null }): Promise<Scope> {
     const companyId = this.companyId(q);
     const own = await this.ownBranch();
     const branches = await companyBranches(this.prisma, companyId);
@@ -689,7 +730,7 @@ export class SalesmanCommissionService {
   }
 }
 
-interface Scope {
+export interface Scope {
   companyId: string;
   /** The branch of the salesmen shown; null = all. */
   branchId: string | null;

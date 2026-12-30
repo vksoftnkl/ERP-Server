@@ -1,5 +1,6 @@
 import { ChequeLedgerRole } from '../cheques/types/cheque-enum';
 import { OpeningLedgerRole } from '../openingBalance/types/opening-balance-enum';
+import { CommissionLedgerRole } from '../../reports/salesman-commission/types/salesman-commission.types';
 import { ReceiptLedgerRole } from '../receipt/types/receipt-enum';
 
 /**
@@ -25,12 +26,15 @@ export enum PostingDocument {
   CHEQUE = 'CHEQUE',
   /** Opening balances and the year-end carry-forward — openingBalance/ledger-roles.ts. */
   OPENING_BALANCE = 'OPENING_BALANCE',
+  /** `/reports/salesman-commission/post-accounts` — salesman-commission.accounts.service.ts. */
+  SALESMAN_COMMISSION = 'SALESMAN_COMMISSION',
 }
 
 const ROLES_BY_DOCUMENT: Readonly<Record<PostingDocument, readonly string[]>> = {
   [PostingDocument.RECEIPT]: Object.values(ReceiptLedgerRole),
   [PostingDocument.CHEQUE]: Object.values(ChequeLedgerRole),
   [PostingDocument.OPENING_BALANCE]: Object.values(OpeningLedgerRole),
+  [PostingDocument.SALESMAN_COMMISSION]: Object.values(CommissionLedgerRole),
 };
 
 const DOCUMENTS_BY_ROLE: ReadonlyMap<string, readonly PostingDocument[]> = buildIndex();

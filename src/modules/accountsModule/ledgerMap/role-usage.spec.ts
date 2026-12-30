@@ -1,5 +1,6 @@
 import { ChequeLedgerRole } from '../cheques/types/cheque-enum';
 import { OpeningLedgerRole } from '../openingBalance/types/opening-balance-enum';
+import { CommissionLedgerRole } from '../../reports/salesman-commission/types/salesman-commission.types';
 import { ReceiptLedgerRole } from '../receipt/types/receipt-enum';
 import { PostingDocument, describeDocuments, documentsUsingRole } from './role-usage';
 
@@ -11,6 +12,9 @@ describe('role-usage', () => {
       ...Object.values(ChequeLedgerRole).map((role) => [role, PostingDocument.CHEQUE] as const),
       ...Object.values(OpeningLedgerRole).map(
         (role) => [role, PostingDocument.OPENING_BALANCE] as const,
+      ),
+      ...Object.values(CommissionLedgerRole).map(
+        (role) => [role, PostingDocument.SALESMAN_COMMISSION] as const,
       ),
     ])('names %s as posted by %s', (role, document) => {
       expect(documentsUsingRole(role)).toContain(document);

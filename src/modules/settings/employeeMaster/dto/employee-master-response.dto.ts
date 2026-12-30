@@ -167,6 +167,26 @@ export class EmployeeMasterPayloadDto {
   })
   empCommissionValue!: string | null;
 
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description: 'Commission ledger. Null = the common one of Ledger Mapping.',
+  })
+  empCommissionLedgerId!: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Name of the commission ledger (resolved on the get endpoint)',
+  })
+  empCommissionLedgerName?: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    example: 'NONE',
+    description: 'TDS on commission: null = not decided, NONE, or a section of TDS Rates.',
+  })
+  empCommissionTds!: string | null;
+
   @ApiProperty()
   empSalaryType!: string;
 

@@ -1,6 +1,7 @@
 import type { SalesErrorDetail } from 'src/common/types/module-api.types';
 
-/** fixed.menu_master 333 "Salesman Commission" (Sales Reports): VIEW, PRINT, EXPORT, POST = approve, OVERRIDE = cost and profit. */
+/** fixed.menu_master 333 "Salesman Commission" (Sales Reports): VIEW, PRINT, EXPORT, POST = approve, OVERRIDE = cost and profit,
+ *  CREATE = post to accounts, CANCEL = cancel an entry in accounts. */
 export const SALESMAN_COMMISSION_MENU_ID = 333;
 
 /**
@@ -22,13 +23,56 @@ export enum SalesmanCommissionErrorCode {
   FIGURES_CHANGED = 'SMC_FIGURES_CHANGED',
   HEAD_OFFICE_ONLY = 'SMC_HEAD_OFFICE_ONLY',
   OFFLINE = 'SMC_OFFLINE',
+  // Step 4, accounts. `name` is a salesman, `voucher` a voucher number, `month` "December 2026".
+  /** params month */
+  NOT_APPROVED = 'SMC_NOT_APPROVED',
+  /** params month */
+  NOTHING_TO_PAY = 'SMC_NOTHING_TO_PAY',
+  /** params month */
+  ALREADY_POSTED = 'SMC_ALREADY_POSTED',
+  /** params month, voucher: approved on two servers, and the approval that does not count is in accounts. */
+  OTHER_APPROVAL_POSTED = 'SMC_OTHER_APPROVAL_POSTED',
+  EXPENSE_LEDGER = 'SMC_EXPENSE_LEDGER',
+  /** params name */
+  SALESMAN_LEDGER = 'SMC_SALESMAN_LEDGER',
+  /** params ledger, name */
+  LEDGER_NOT_FIT = 'SMC_LEDGER_NOT_FIT',
+  /** params ledger */
+  LEDGER_NOT_BILLWISE = 'SMC_LEDGER_NOT_BILLWISE',
+  /** params name */
+  TDS_NOT_DECIDED = 'SMC_TDS_NOT_DECIDED',
+  /** params name: the TDS part (4b) is not built. */
+  TDS_NOT_READY = 'SMC_TDS_NOT_READY',
+  /** params date */
+  DATE_BEFORE_MONTH_END = 'SMC_DATE_BEFORE_MONTH_END',
+  /** params name, month */
+  NOT_POSTED = 'SMC_NOT_POSTED',
+  /** params name, voucher, amount */
+  /** {name}: the open bills of {ledger} come to {bills}, but its balance in {year} is {balance}. */
+  BOOKS_DIFFER = 'SMC_BOOKS_DIFFER',
+  PAID_ALREADY = 'SMC_PAID_ALREADY',
+  /** {name}: this is carried forward to {year} as an opening balance. */
+  CARRIED_FORWARD = 'SMC_CARRIED_FORWARD',
+  REASON_REQUIRED = 'SMC_REASON_REQUIRED',
+}
+
+/** The posting roles of the entry (accounts.acc_ledger_role). Both start unmapped. */
+export enum CommissionLedgerRole {
+  /** DR: the expense. */
+  EXPENSE = 'SALESMAN_COMMISSION',
+  /** CR, only for a salesman without a ledger on his card. */
+  PAYABLE = 'SALESMAN_COMM_PAYABLE',
 }
 
 export interface SalesmanCommissionErrorDetail extends SalesErrorDetail {
   /** Fills the {name} places of the message (common/error-wording). */
   params?: Record<string, string | number>;
-  /** Picks the statement's words for a code the scheme screen has too. */
-  screen?: 'STATEMENT';
+  /** Picks the words for a code that another screen, or another button of this one, has too. */
+  screen?: 'STATEMENT' | 'ACCOUNTS';
+  /** Picks the words for a code with several causes. */
+  rule?: string;
+  /** The salesman it is about, where one answer names several. */
+  empId?: string;
 }
 
 export type RuleKind = 'ITEM' | 'BRAND' | 'SECTION' | 'GROUP' | 'ALL' | 'MANUAL' | 'CARD';
@@ -81,6 +125,12 @@ export interface Totals {
   broughtForward: string;
   payable: string;
   carry: string;
+  // Only of an approved month: of the salesmen shown that are in accounts.
+  tds?: string;
+  owed?: string;
+  paid?: string;
+  balance?: string;
+  entries?: number;
 }
 
 export interface SalesmanRow {
@@ -97,6 +147,14 @@ export interface SalesmanRow {
   broughtForward: string;
   payable: string;
   carry: string;
+  // Only of an approved month; null = he has no entry in accounts.
+  tds?: string | null;
+  owed?: string | null;
+  paid?: string | null;
+  balance?: string | null;
+  voucherNo?: string | null;
+  partyLedgerId?: string | null;
+  partyLedgerName?: string | null;
 }
 
 export interface RuleRow {
@@ -263,4 +321,64 @@ export interface ExportPayload extends SummaryPayload {
   bills: (BillRow & { salesman: string })[];
   leftOutRows: LeftOutRow[];
   leftOutNote: string | null;
+}
+
+// ─── accounts (step 4) ────────────────────────────────────────────────────────
+
+/** READY = can be posted, NOTHING = nothing to pay, MISSING = something of `problems` stops it, POSTED = in accounts. */
+export type AccountsState = 'READY' | 'NOTHING' | 'MISSING' | 'POSTED';
+
+export interface AccountsRow {
+  cmeId: string;
+  empId: string;
+  name: string;
+  /** The shop that bears the expense. */
+  branchName: string | null;
+  toPay: string;
+  tds: string;
+  /** Why no TDS, or what is missing for it. */
+  tdsReason: string | null;
+  /** To pay less TDS: what the entry is, or will be. */
+  owed: string;
+  ledgerId: string | null;
+  ledgerName: string | null;
+  state: AccountsState;
+  // Null when he has no entry.
+  voucherId: string | null;
+  accYear: string | null;
+  voucherNo: string | null;
+  voucherDate: string | null;
+  paid: string | null;
+  balance: string | null;
+  postedOn: string | null;
+  postedBy: string | null;
+}
+
+export interface Allowed {
+  allowed: boolean;
+  code: string | null;
+  reason: string | null;
+}
+
+export interface AccountsPayload {
+  month: string;
+  /** The date asked for, else the end of the month or the first day after it that is open. */
+  entryDate: string;
+  /** Null when no day is open to this user. */
+  minDate: string | null;
+  maxDate: string | null;
+  expenseLedger: { ledgerId: string; name: string } | null;
+  post: Allowed;
+  cancel: Allowed;
+  /** `todo` is the next step, in the words of `errors[].user` for the same code; '' when there are none. */
+  problems: { code: string; empId: string | null; message: string; todo: string }[];
+  rows: AccountsRow[];
+  totals: {
+    toPay: string;
+    tds: string;
+    owed: string;
+    paid: string;
+    balance: string;
+    entries: number;
+  };
 }
