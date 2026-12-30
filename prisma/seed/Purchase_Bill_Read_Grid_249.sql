@@ -13,7 +13,7 @@
 --   that already has a column (precedent: Sale_Bill_Grids_247_248.sql). It runs after both
 --   (manifest order).
 --
--- The grid_sql text is byte-identical to the migration's and holds no comment marker (the runner
+-- The grid_sql text is the migration's with the Excel kind of purchase_bill_excel_kind, and holds no comment marker (the runner
 -- refuses one). grid_column ids are pinned (the migration's), so every database ends up with the
 -- same rows.
 --
@@ -36,7 +36,7 @@ $g249$SELECT l.pbl_id::text AS pbl_id,
        s.sup_name AS supplier_name,
        COALESCE(s.sup_gst_no, '') AS gstin,
        l.pbl_kind AS kind,
-       CASE l.pbl_kind WHEN 'PDF' THEN 'PDF' ELSE 'Scan / photo' END AS kind_text,
+       CASE l.pbl_kind WHEN 'PDF' THEN 'PDF' WHEN 'XLSX' THEN 'Excel' ELSE 'Scan / photo' END AS kind_text,
        l.pbl_version AS version,
        CASE WHEN jsonb_typeof(l.pbl_layout -> 'columns') = 'array'
             THEN jsonb_array_length(l.pbl_layout -> 'columns') ELSE 0 END AS column_count,

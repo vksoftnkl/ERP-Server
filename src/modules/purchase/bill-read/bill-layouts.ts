@@ -10,12 +10,14 @@ import { PUR, purNotFound, purRefuse } from '../common/purchase.errors';
 import { jsonSafe, supplierCompanyProblem, supplierRow, type Tx } from '../common/purchase-doc.helpers';
 import { assertNotUnknownSupplier } from '../common/purchase-unknown-supplier';
 import { assertWorkCompany } from './bill-read.company';
-import { BillReadLayoutRule } from './bill-read.dto';
 import { billLayoutId } from './bill-read.learn';
+import { isDbCheck, PUR_BILL_EXCEL_NOT_READY } from './bill-read.excel-ready';
+import type { BrSheetLayout } from './bill-read.sheet';
+import { PageLayoutOfTwoRule, plainSheetLayout, SheetLayoutOfTwoRule } from './bill-read.sheet.dto';
 import type { BrLayout } from './bill-read.types';
 
 /**
- * Supplier Bill Layouts (menu 318) — the layout taught once for a supplier's bill, per kind (PDF / SCAN).
+ * Supplier Bill Layouts (menu 318) — the layout taught once for a supplier's bill, per kind (PDF / SCAN / XLSX: an Excel or CSV file).
  * purchase.pur_bill_layout: ONE row per company + supplier + kind; pbl_id = uuid v5 of the three (billLayoutId), so the
  * primary key is the rule and two branches that teach the same supplier offline meet in one row. A save is an upsert that
  * adds 1 to the version; a layout is switched off, never deleted. The LIST is grid 249 (configured grid; tokens
@@ -29,10 +31,11 @@ export const PBL = { NOT_FOUND: 'PBL_NOT_FOUND', KIND_MISMATCH: 'PBL_KIND_MISMAT
 export class SaveBillLayoutDto {
   @ApiProperty() @IsUUID() companyId!: string;
   @ApiProperty() @IsUUID() supplierId!: string;
-  @ApiProperty({ enum: ['PDF', 'SCAN'], description: 'PDF = bills that carry their text; SCAN = scans and photos.' }) @IsIn(['PDF', 'SCAN']) kind!: 'PDF' | 'SCAN';
-  @ApiProperty({ description: 'The Layout of purchase/bill-read/parse (its detectedLayout, as the Teach screen corrected it): { kind, table { x0, y0, x1, y1 }, headWords [], columns [ { meaning, x0, x1 } ], spots { billNo, billDate, total }, charges? [ { name, chargeId, spot? { x, y, w, h } | null, item? true } ] }. layout.kind must be `kind`. charges = the charges taught for the supplier\'s printed rows: the newest saved layout of either kind gives them to every bill of the supplier; spot = the box drawn round a charge printed outside the table (fractions of the page, w and h above 0, on the page): its next bills find that charge by its name, the box when the name is not there; item true (chargeId null, no spot) = the printed row of exactly that name is an item, not a charge.',
+  @ApiProperty({ enum: ['PDF', 'SCAN', 'XLSX'], description: 'PDF = bills that carry their text; SCAN = scans and photos; XLSX = Excel and CSV files.' }) @IsIn(['PDF', 'SCAN', 'XLSX']) kind!: 'PDF' | 'SCAN' | 'XLSX';
+  @ApiProperty({ description: 'The Layout of purchase/bill-read/parse (its detectedLayout, as the Teach screen corrected it): { kind, table { x0, y0, x1, y1 }, headWords [], columns [ { meaning, x0, x1 } ], spots { billNo, billDate, total }, charges? [ { name, chargeId, spot? { x, y, w, h } | null, item? true } ] }. layout.kind must be `kind`. charges = the charges taught for the supplier\'s printed rows: the newest saved layout of either kind gives them to every bill of the supplier; spot = the box drawn round a charge printed outside the table (fractions of the page, w and h above 0, on the page): its next bills find that charge by its name, the box when the name is not there; item true (chargeId null, no spot) = the printed row of exactly that name is an item, not a charge. '
+    + 'Kind XLSX: the detectedLayout of purchase/bill-read/parse-sheet: { kind, sheet, columns [ { heading, col, meaning } ], header { billNo, billDate, total: { label, cell } } }; headings and labels may be sent as printed.',
     type: 'object', additionalProperties: true })
-  @Type(() => Object) @Validate(BillReadLayoutRule) layout!: BrLayout;
+  @Type(() => Object) @Validate(PageLayoutOfTwoRule) @Validate(SheetLayoutOfTwoRule) layout!: BrLayout | BrSheetLayout;
   @ApiPropertyOptional({ description: 'Omitted = a new layout is on, one that exists stays as it is.' }) @IsOptional() @IsBoolean() isActive?: boolean;
 }
 export class BillLayoutRefDto {
@@ -55,7 +58,7 @@ export class PurchaseBillLayoutService {
   private workCompany(): string { return (this.ctx.getCompanyId() ?? '').toLowerCase(); }
 
   /** Whether the supplier already has a layout of this kind (decides Create or Edit for a save). */
-  async exists(companyId: string, supplierId: string, kind: 'PDF' | 'SCAN'): Promise<boolean> {
+  async exists(companyId: string, supplierId: string, kind: 'PDF' | 'SCAN' | 'XLSX'): Promise<boolean> {
     const [r] = await this.prisma.$queryRaw<{ n: bigint }[]>`
       SELECT count(*) AS n FROM purchase.pur_bill_layout WHERE pbl_id = ${billLayoutId(companyId, supplierId, kind)}::uuid AND NOT pbl_is_deleted`;
     return Number(r.n) > 0;
@@ -71,9 +74,9 @@ export class PurchaseBillLayoutService {
     const problem = supplierCompanyProblem(sup, dto.companyId, 'supplierId');
     if (problem) purRefuse(problem.message, problem.code, problem.field);
     const id = billLayoutId(dto.companyId, dto.supplierId, dto.kind);
-    const layout = JSON.stringify(dto.layout);
+    const layout = JSON.stringify(dto.layout.kind === 'XLSX' ? plainSheetLayout(dto.layout) : dto.layout);
     // one statement: the row is made at version 1, or saved again at its version + 1 (a deleted row comes back, numbered on)
-    await this.prisma.$executeRaw`
+    const written = this.prisma.$executeRaw`
       INSERT INTO purchase.pur_bill_layout (pbl_id, pbl_company_id, pbl_supplier_id, pbl_kind, pbl_version, pbl_layout, pbl_is_active, pbl_created_by)
       VALUES (${id}::uuid, ${dto.companyId}::uuid, ${dto.supplierId}::uuid, ${dto.kind}, 1, ${layout}::jsonb, ${dto.isActive ?? true}, ${actor})
       ON CONFLICT (pbl_id) DO UPDATE SET
@@ -81,6 +84,10 @@ export class PurchaseBillLayoutService {
         pbl_is_active = CASE WHEN ${dto.isActive ?? null}::boolean IS NULL AND NOT pur_bill_layout.pbl_is_deleted THEN pur_bill_layout.pbl_is_active
                              ELSE COALESCE(${dto.isActive ?? null}::boolean, true) END,
         pbl_is_deleted = false, pbl_modified_on = now(), pbl_modified_by = ${actor}`;
+    await written.catch((error: unknown) => {
+      if (dto.kind === 'XLSX' && isDbCheck(error, 'ck_pbl_kind')) purRefuse('This database does not take Excel layouts yet (ck_pbl_kind).', PUR_BILL_EXCEL_NOT_READY, 'kind');
+      throw error;
+    });
     return this.get(id);
   }
 
@@ -119,7 +126,7 @@ export class PurchaseBillLayoutController {
 
   @Get('get') @Version(API_VERSION)
   @ApiOperation({ summary: 'One supplier bill layout. View on menu 318. The list is grid 249.',
-    description: 'data: { pblId, companyId, supplierId, supplierName, kind PDF | SCAN, version, layout (the Layout of bill-read/parse), isActive, createdOn, createdBy, modifiedOn, modifiedBy, billsRead }. '
+    description: 'data: { pblId, companyId, supplierId, supplierName, kind PDF | SCAN | XLSX, version, layout (the Layout of bill-read/parse, for XLSX of bill-read/parse-sheet), isActive, createdOn, createdBy, modifiedOn, modifiedBy, billsRead }. '
       + '403 PBL_RIGHT_VIEW; 404 PBL_NOT_FOUND (also a layout of a company the login does not work in).' })
   async get(@Query() q: BillLayoutRefDto) {
     await this.right('view', 'see a supplier bill layout');
@@ -128,8 +135,8 @@ export class PurchaseBillLayoutController {
 
   @Post('save') @Version(API_VERSION)
   @ApiOperation({ summary: 'Save the layout of a supplier + kind: made at version 1, or saved again at version + 1 (one row per company + supplier + kind; the id is derived from the three). Create on menu 318 for a new one, Edit for one that exists.',
-    description: 'data: as /get. 400 VALIDATION_BILL_READ_LAYOUT (the layout is not a Layout); 403 PBL_RIGHT_CREATE / PBL_RIGHT_EDIT / AUTH_COMPANY_NOT_ALLOWED; 404 PUR_SUPPLIER_NOT_FOUND; '
-      + '422 PBL_KIND_MISMATCH (layout.kind is not kind), PUR_SUPPLIER_OTHER_COMPANY, PUR_UNKNOWN_SUPPLIER_NOT_HERE.' })
+    description: 'data: as /get. 400 VALIDATION_BILL_READ_LAYOUT (the layout is not a Layout), VALIDATION_BILL_SHEET_LAYOUT (that of a sheet); 403 PBL_RIGHT_CREATE / PBL_RIGHT_EDIT / AUTH_COMPANY_NOT_ALLOWED; 404 PUR_SUPPLIER_NOT_FOUND; '
+      + '422 PBL_KIND_MISMATCH (layout.kind is not kind), PUR_SUPPLIER_OTHER_COMPANY, PUR_UNKNOWN_SUPPLIER_NOT_HERE, PUR_BILL_EXCEL_NOT_READY.' })
   async save(@Body() dto: SaveBillLayoutDto) {
     assertWorkCompany(this.ctx, dto.companyId);
     const exists = await this.service.exists(dto.companyId, dto.supplierId, dto.kind);

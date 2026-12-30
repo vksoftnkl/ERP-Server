@@ -14,7 +14,7 @@ const dto = (over: Partial<SaveBillLayoutDto> = {}): SaveBillLayoutDto => ({ com
 const ID = billLayoutId(CO, SUP, 'PDF');
 const stored = { pblId: ID, companyId: CO, supplierId: SUP, supplierName: 'Demo Agencies', kind: 'PDF', version: 2, layout, isActive: true, billsRead: 0 };
 
-function build(o: { work?: string | null; supplierCompany?: string | null; noSupplier?: boolean; exists?: boolean; row?: object | null; updated?: number } = {}) {
+function build(o: { work?: string | null; supplierCompany?: string | null; noSupplier?: boolean; exists?: boolean; row?: object | null; updated?: number; refuse?: Error } = {}) {
   const writes: { sql: string; values: unknown[] }[] = [];
   const reads: { sql: string; values: unknown[] }[] = [];
   const $queryRaw = jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -24,7 +24,7 @@ function build(o: { work?: string | null; supplierCompany?: string | null; noSup
     if (sql.includes('FROM purchase.pur_bill_layout l JOIN purchase.suppliers')) return o.row === null ? [] : [o.row ?? stored];
     throw new Error(`unexpected read ${sql.slice(0, 80)}`);
   });
-  const $executeRaw = jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => { writes.push({ sql: strings.join('?'), values }); return o.updated ?? 1; });
+  const $executeRaw = jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => { if (o.refuse) throw o.refuse; writes.push({ sql: strings.join('?'), values }); return o.updated ?? 1; });
   const prisma = { $queryRaw, $executeRaw };
   const ctx = { getUserId: () => USER, getCompanyId: () => (o.work === undefined ? CO.toUpperCase() : o.work) };
   const service = new PurchaseBillLayoutService(prisma as never, ctx as never);
@@ -53,6 +53,26 @@ describe('save', () => {
       { name: 'PACKING & FORWARDING', chargeId: null, item: true }];                                               // a row taught as an item (28-12)
     await t.service.save(dto({ layout: { ...layout, charges } }));
     expect(JSON.parse(t.writes[0].values[4] as string).charges).toEqual(charges);
+  });
+  describe('kind XLSX (a supplier\'s Excel file)', () => {
+    const sheet = { kind: 'XLSX' as const, sheet: 'Bill', columns: [{ heading: 'Item Name', col: 'B', meaning: 'name' as const }, { heading: 'Qty.', col: 'D', meaning: 'qty' as const }], header: { billNo: { label: 'Bill No', cell: 'C3' }, total: null } };
+    it('is kept under its own id, headings and labels as the reader compares them', async () => {
+      const t = build();
+      await t.service.save(dto({ kind: 'XLSX', layout: sheet as never }));
+      expect(t.writes[0].values.slice(0, 4)).toEqual([billLayoutId(CO, SUP, 'XLSX'), CO, SUP, 'XLSX']);
+      expect(JSON.parse(t.writes[0].values[4] as string)).toEqual({ kind: 'XLSX', sheet: 'Bill', columns: [{ heading: 'itemname', col: 'B', meaning: 'name' }, { heading: 'qty', col: 'D', meaning: 'qty' }], header: { billNo: { label: 'billno', cell: 'C3' } } });
+    });
+    it('kind and layout of different sorts are refused, both ways', async () => {
+      expect(await refusalOf(build().service.save(dto({ kind: 'PDF', layout: sheet as never })))).toMatchObject({ status: 422, code: PBL.KIND_MISMATCH });
+      expect(await refusalOf(build().service.save(dto({ kind: 'XLSX' })))).toMatchObject({ status: 422, code: PBL.KIND_MISMATCH });
+    });
+    it('a database without the change says so; any other error stays what it is', async () => {
+      const check = Object.assign(new Error('Raw query failed. Code: `23514`. Message: `new row for relation "pur_bill_layout" violates check constraint "ck_pbl_kind"`'), { code: 'P2010' });
+      expect(await refusalOf(build({ refuse: check }).service.save(dto({ kind: 'XLSX', layout: sheet as never })))).toMatchObject({ status: 422, code: 'PUR_BILL_EXCEL_NOT_READY' });
+      await expect(build({ refuse: check }).service.save(dto())).rejects.toBe(check);
+      const other = new Error('Code: `23514` ck_pbl_other');
+      await expect(build({ refuse: other }).service.save(dto({ kind: 'XLSX', layout: sheet as never }))).rejects.toBe(other);
+    });
   });
   it('isActive sent is what is stored, new or old', async () => {
     const t = build();

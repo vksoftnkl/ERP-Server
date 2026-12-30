@@ -1,5 +1,6 @@
-import { Body, Controller, HttpCode, Post, Res, Version } from '@nestjs/common';
-import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiProduces, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Get, HttpCode, Post, Query, Res, UploadedFile, UseFilters, UseInterceptors, Version } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOkResponse, ApiOperation, ApiProduces, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { API_VERSION } from 'src/common/constants/api-version';
 import { assertMenuFeatureRight, assertMenuRight } from 'src/common/posting/rights';
@@ -13,9 +14,13 @@ import { writeBillExcel, XLSX_CONTENT_TYPE } from './bill-read.excel';
 import { BillExcelDto } from './bill-read.excel.dto';
 import { BillReadLearnRepository } from './bill-read.repository';
 import { PurchaseBillReadService } from './bill-read.service';
+import { BillTemplateQueryDto, ParseBillSheetDto } from './bill-read.sheet.dto';
+import { PurchaseBillSheetService, type BillSheetUpload } from './bill-read.sheet.service';
+import { BILL_SHEET_UPLOAD, BillSheetUploadFilter } from './bill-read.upload';
 
 /**
- * OCR "Read bill" of Purchase Entry (menu 24): parse reads a bill, excel makes a file of what was read. Both write nothing.
+ * OCR "Read bill" of Purchase Entry (menu 24): parse reads a bill, parse-sheet an Excel or CSV file, template makes our empty
+ * sheet for a supplier, excel makes a file of what was read. All write nothing.
  * Asked in this order: the company is the one the login works in (403 AUTH_COMPANY_NOT_ALLOWED); Create on menu 24
  * (a read bill becomes a new entry); the "Read bill" right on menu 24 (um_can_read_bill, menu_verbs READ_BILL: ticked by
  * the admin, never implied); the company switch purchase.read_bill is ON (422 PUR_READ_BILL_OFF).
@@ -26,7 +31,7 @@ export const PUR_READ_BILL_OFF = 'PUR_READ_BILL_OFF';
 @Controller('purchase/bill-read')
 export class PurchaseBillReadController {
   constructor(private readonly service: PurchaseBillReadService, private readonly prisma: PrismaService, private readonly ctx: RequestContextService,
-              private readonly learned: BillReadLearnRepository) {}
+              private readonly learned: BillReadLearnRepository, private readonly sheets: PurchaseBillSheetService) {}
 
   @Post('parse') @Version(API_VERSION) @HttpCode(200)
   @ApiOperation({ summary: 'Read bill: the words of a supplier bill (PDF text or OCR, with their boxes) → supplier, header, item lines with our items, and checks. Writes nothing. Needs Create and Read bill on menu 24 and the setting purchase.read_bill ON.',
@@ -45,8 +50,34 @@ export class PurchaseBillReadController {
   async parse(@Body() dto: ParseBillDto) {
     await this.assertMayReadBill(dto.companyId);
     const data = await this.service.parse(dto);
-    const look = data.checks.filter((c) => c.level === 'LOOK').length, errors = data.checks.filter((c) => c.level === 'ERROR').length;
-    return { success: true, message: `Bill read: ${data.lines.length} line${data.lines.length === 1 ? '' : 's'}${errors ? `, ${errors} to correct` : ''}${look ? `, ${look} to look at` : ''}`, data };
+    return { success: true, message: this.said(data), data };
+  }
+
+  @Post('parse-sheet') @Version(API_VERSION) @HttpCode(200)
+  @UseFilters(BillSheetUploadFilter) @UseInterceptors(FileInterceptor('file', BILL_SHEET_UPLOAD))
+  @ApiConsumes('multipart/form-data') @ApiBody({ type: ParseBillSheetDto })
+  @ApiOperation({ summary: 'Read bill from Excel: a supplier\'s .xlsx or .csv (or our template) → what parse answers, and the sheet itself. Writes nothing. Needs what parse needs.',
+    description: 'data: as parse, with source XLSX, needSheet (two or more sheets with data, none asked for or taught: no header, no lines; send it again with sheet), template, savedBill (made by Save as Excel), '
+      + 'sheet { name, names [ { name, rows } ], headRow, firstLine, lastLine (rows from 1), columns [ { col, heading, meaning } ], cells [ [ text ] ], leftOut { noQty, totals }, notes [ { code, message } ] }. '
+      + 'Cell also has at ("D11"), never a box; a line also has row, and note / rateWithGst / cess when there are. match.how also ITEM_CODE (our own code, only in our template) and NAME (exactly the name of one of our items). '
+      + 'layoutUsed also TEMPLATE, or { id, kind XLSX, version }; detectedLayout and layout: { kind XLSX, sheet, columns [ { heading, col, meaning } ], header { billNo, billDate, total: { label, cell } } }. '
+      + 'Refusals: 400 VALIDATION_* (VALIDATION_BILL_SHEET_LAYOUT), PUR_BILL_SHEET_FILE_MISSING; 413 PUR_BILL_SHEET_FILE_TOO_BIG; 422 PUR_BILL_SHEET_OLD_XLS / _PASSWORD / _UNREADABLE / _EMPTY / _NOT_FOUND / _TOO_MANY_LINES / _TEMPLATE_CHANGED / _PASTE_EMPTY; '
+      + '429 PUR_BILL_SHEET_BUSY (only a few files are read at a time); and the refusals of parse for company, rights, setting, branch and supplier.' })
+  async parseSheet(@Body() dto: ParseBillSheetDto, @UploadedFile() file?: BillSheetUpload) {
+    await this.assertMayReadBill(dto.companyId);
+    const data = await this.sheets.parse(dto, file);
+    return { success: true, message: data.needSheet ? 'Pick the sheet that holds the bill' : this.said(data), data };
+  }
+
+  @Get('template') @Version(API_VERSION)
+  @ApiOperation({ summary: 'Our Excel template of a purchase bill, for a supplier who sends no Excel. With supplierId: his name, GSTIN and usual items with last rate and date. Needs what parse needs.',
+    description: 'Usual items: on his posted bills of this and the last year, or mapped to him; switched on only; the most often bought first, at most 500. '
+      + 'Refusals: 403 AUTH_COMPANY_NOT_ALLOWED / PUR_RIGHT_CREATE / PUR_RIGHT_READ_BILL, 422 PUR_READ_BILL_OFF, 404 PUR_SUPPLIER_NOT_FOUND, 422 PUR_SUPPLIER_OTHER_COMPANY, PUR_UNKNOWN_SUPPLIER_NOT_HERE.' })
+  @ApiProduces(XLSX_CONTENT_TYPE)
+  @ApiOkResponse({ description: 'The workbook bytes (attachment purchase-bill-template-<supplier>.xlsx).' })
+  async template(@Query() q: BillTemplateQueryDto, @Res({ passthrough: true }) response: Response): Promise<void> {
+    await this.assertMayReadBill(q.companyId);
+    this.send(response, await this.sheets.template(q.companyId, q.supplierId));
   }
 
   @Post('excel') @Version(API_VERSION) @HttpCode(200)
@@ -57,7 +88,14 @@ export class PurchaseBillReadController {
   @ApiOkResponse({ description: 'The workbook bytes (attachment <supplier>-<bill no>.xlsx).' })
   async excel(@Body() dto: BillExcelDto, @Res({ passthrough: true }) response: Response): Promise<void> {
     await this.assertMayReadBill(dto.companyId);
-    const file = await writeBillExcel(dto);
+    this.send(response, await writeBillExcel(dto));
+  }
+
+  private said(data: { lines: unknown[]; checks: { level: string }[] }): string {
+    const look = data.checks.filter((c) => c.level === 'LOOK').length, errors = data.checks.filter((c) => c.level === 'ERROR').length;
+    return `Bill read: ${data.lines.length} line${data.lines.length === 1 ? '' : 's'}${errors ? `, ${errors} to correct` : ''}${look ? `, ${look} to look at` : ''}`;
+  }
+  private send(response: Response, file: { bytes: Buffer; fileName: string }): void {
     response.setHeader('Content-Type', XLSX_CONTENT_TYPE);
     response.setHeader('Content-Length', String(file.bytes.length));
     response.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);

@@ -31,7 +31,7 @@ function uuidV5(namespace: string, name: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 /** pbl_id = uuid v5 over `company|supplier|kind` (built like supplierItemId, own namespace): two branches teaching the same supplier offline meet in one row. */
-export const billLayoutId = (companyId: string, supplierId: string, kind: 'PDF' | 'SCAN'): string =>
+export const billLayoutId = (companyId: string, supplierId: string, kind: 'PDF' | 'SCAN' | 'XLSX'): string =>
   uuidV5(PBL_NAMESPACE, `${companyId.toLowerCase()}|${supplierId.toLowerCase()}|${kind}`);
 /** psn_id = uuid v5 over `company|supplier|name_norm` (name_norm as normaliseBillItemName gives it). */
 export const supplierItemNameId = (companyId: string, supplierId: string, nameNorm: string): string =>
@@ -75,8 +75,8 @@ export class BillReadNameDto {
 export class BillReadPostDto {
   @ApiPropertyOptional({ type: String, nullable: true, description: 'SHA-256 of the bill file: 64 lower-case hex digits, or null.' })
   @IsOptional() @IsString() @Matches(/^[0-9a-f]{64}$/, { message: 'fileSha256 must be 64 lower-case hex digits' }) fileSha256?: string | null;
-  @ApiProperty({ enum: ['PDF_TEXT', 'OCR', 'MIXED'], description: 'How the pages were read; MIXED = pages of both kinds.' })
-  @IsIn(['PDF_TEXT', 'OCR', 'MIXED']) source!: 'PDF_TEXT' | 'OCR' | 'MIXED';
+  @ApiProperty({ enum: ['PDF_TEXT', 'OCR', 'MIXED', 'XLSX'], description: 'How the pages were read; MIXED = pages of both kinds; XLSX = an Excel or CSV file (pages 1).' })
+  @IsIn(['PDF_TEXT', 'OCR', 'MIXED', 'XLSX']) source!: 'PDF_TEXT' | 'OCR' | 'MIXED' | 'XLSX';
   @ApiProperty() @IsInt() @Min(0) @Max(1000) pages!: number;
   @ApiPropertyOptional({ type: String, nullable: true, description: 'The saved layout the parse used (layoutUsed.id), else null. One that is not a layout of the bill\'s company is logged as none.' })
   @IsOptional() @IsUUID() layoutId?: string | null;

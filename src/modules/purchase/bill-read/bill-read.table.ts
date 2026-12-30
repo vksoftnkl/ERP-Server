@@ -16,7 +16,7 @@ import { brKey, brMedian, nearWord, parseExpiry, parseNumber, parsePercent, read
  */
 
 // ── headings ─────────────────────────────────────────────────────────────
-const HEADINGS: [BrMeaning, string[]][] = [
+export const HEADINGS: [BrMeaning, string[]][] = [
   ['sl', ['sl', 'slno', 'sno', 'srno', 'sr', 'sn', 'sino', 'serial', 'serialno', 'lineno']],
   ['name', ['description', 'descriptionofgoods', 'descriptionofgoodsservices', 'descriptionofgoodsandservices', 'particulars', 'item', 'items', 'itemname', 'itemdescription', 'itemdetails',
             'product', 'products', 'productname', 'productdescription', 'goods', 'name', 'commodity', 'material', 'nameofitem', 'nameofproduct', 'nameofgoods', 'details', 'articles', 'article']],

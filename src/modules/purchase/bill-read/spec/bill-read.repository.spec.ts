@@ -39,6 +39,21 @@ describe('activeLayout', () => {
   });
 });
 
+describe('activeSheetLayout (Excel, kind XLSX)', () => {
+  const sheet = { kind: 'XLSX', sheet: 'Bill', columns: [{ heading: 'item', col: 'B', meaning: 'name' }, { heading: 'qty', col: 'D', meaning: 'qty' }], header: {} };
+  it('is his active layout of that kind; a stored one that is not a sheet layout: null', async () => {
+    const t = build([{ id: 'l9', kind: 'XLSX', version: 2, layout: sheet }]);
+    expect(await t.repo.activeSheetLayout(CO, SUP)).toEqual({ id: 'l9', kind: 'XLSX', version: 2, layout: sheet });
+    expect(t.values()).toEqual([CO, SUP, 'XLSX']);
+    expect(await build([{ id: 'l9', kind: 'XLSX', version: 2, layout }]).repo.activeSheetLayout(CO, SUP)).toBeNull();
+    expect(await build([]).repo.activeSheetLayout(CO, SUP)).toBeNull();
+  });
+  it('holds no charges: layoutCharges passes it over, also when it is the newest', async () => {
+    const charges = [{ name: 'LABOUR', chargeId: null }];
+    expect(await build([{ layout: sheet }, { layout: { ...layout, charges } }]).repo.layoutCharges(CO, SUP)).toEqual(charges);
+  });
+});
+
 describe('layoutCharges: the charges taught, from the newest layout of either kind (owner 26-12: PDF and photo alike)', () => {
   const picks = [{ name: 'PACKING & FORWARDING CHARGES (GST)', chargeId: '385cc2f6-7517-47d1-8008-03e06315882b' }, { name: 'LABOUR', chargeId: null }];
   it('reads the active live layouts of that company + supplier, of both kinds, the last saved first', async () => {

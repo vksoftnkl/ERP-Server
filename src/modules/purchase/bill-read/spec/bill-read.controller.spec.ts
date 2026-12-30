@@ -17,9 +17,10 @@ describe('PurchaseBillReadController', () => {
   const prisma = { marker: 1 };
   const build = (data: unknown, o: { work?: string | null; enabled?: boolean | null } = {}) => {
     const parse = jest.fn(async () => data);
+    const sheets = { parse: jest.fn(async () => data), template: jest.fn(async () => ({ fileName: 'purchase-bill-template.xlsx', bytes: Buffer.from('PK') })) };
     const readBillEnabled = jest.fn(async () => (o.enabled === undefined ? true : o.enabled));
     const ctx = { getUserId: () => 'user-1', getCompanyId: () => (o.work === undefined ? CO.toUpperCase() : o.work) };
-    return { parse, readBillEnabled, controller: new PurchaseBillReadController({ parse } as never, prisma as never, ctx as never, { readBillEnabled } as never) };
+    return { parse, sheets, readBillEnabled, controller: new PurchaseBillReadController({ parse } as never, prisma as never, ctx as never, { readBillEnabled } as never, sheets as never) };
   };
   const refusalOf = async (p: Promise<unknown>) => { try { await p; return null; } catch (e) { const h = e as HttpException; return { status: h.getStatus(), ...(h.getResponse() as { errors: { code: string; field: string }[] }).errors[0] }; } };
   beforeEach(() => { assertMenuRight.mockReset(); assertMenuFeatureRight.mockReset(); });
@@ -59,6 +60,35 @@ describe('PurchaseBillReadController', () => {
     expect(await controller.parse(dto)).toEqual({ success: true, message: 'Bill read: 2 lines, 1 to correct, 2 to look at', data });
     expect(parse).toHaveBeenCalledWith(dto);
     expect((await build({ lines: [{}], checks: [] }).controller.parse(dto)).message).toBe('Bill read: 1 line');
+  });
+  describe('parse-sheet and template (bill from Excel)', () => {
+    const ask = { companyId: CO, branchId: 'b', accYear: '2026-2027' } as never;
+    it.each([['parse-sheet'], ['template']])('%s asks what parse asks, before anything is read', async (route) => {
+      const call = (b: ReturnType<typeof build>) => (route === 'template' ? b.controller.template({ companyId: CO }, {} as never) : b.controller.parseSheet(ask, undefined));
+      const other = build({}, { work: '01a2aaaa-0000-7000-8000-0000000000c9' });
+      expect(await refusalOf(call(other))).toMatchObject({ status: 403, code: 'AUTH_COMPANY_NOT_ALLOWED' });
+      const off = build({}, { enabled: false });
+      expect(await refusalOf(call(off))).toMatchObject({ status: 422, code: 'PUR_READ_BILL_OFF' });
+      assertMenuFeatureRight.mockRejectedValue(new Error('PUR_RIGHT_READ_BILL'));
+      const noRight = build({});
+      await expect(call(noRight)).rejects.toThrow('PUR_RIGHT_READ_BILL');
+      assertMenuRight.mockRejectedValue(new Error('PUR_RIGHT_CREATE'));
+      await expect(call(noRight)).rejects.toThrow('PUR_RIGHT_CREATE');
+      for (const b of [other, off, noRight]) { expect(b.sheets.parse).not.toHaveBeenCalled(); expect(b.sheets.template).not.toHaveBeenCalled(); }
+    });
+    it('parse-sheet passes the file on and says what came, or that a sheet must be picked', async () => {
+      const b = build({ needSheet: false, lines: [{}, {}], checks: [{ level: 'LOOK' }] }), file = { buffer: Buffer.from('x'), originalname: 'a.csv' };
+      expect((await b.controller.parseSheet(ask, file)).message).toBe('Bill read: 2 lines, 1 to look at');
+      expect(b.sheets.parse).toHaveBeenCalledWith(ask, file);
+      expect((await build({ needSheet: true, lines: [], checks: [] }).controller.parseSheet(ask)).message).toBe('Pick the sheet that holds the bill');
+    });
+    it('template sends the workbook, never cached', async () => {
+      const headers: Record<string, string> = {}, res = { setHeader: (k: string, v: string) => { headers[k] = v; }, end: jest.fn() }, b = build({});
+      await b.controller.template({ companyId: CO, supplierId: 's' }, res as never);
+      expect(b.sheets.template).toHaveBeenCalledWith(CO, 's');
+      expect(headers).toMatchObject({ 'Cache-Control': 'no-store', 'Content-Disposition': 'attachment; filename="purchase-bill-template.xlsx"', 'Content-Length': '2' });
+      expect(res.end).toHaveBeenCalled();
+    });
   });
   describe('excel (Save as Excel)', () => {
     const cell = { value: null, state: 'OK' as const };

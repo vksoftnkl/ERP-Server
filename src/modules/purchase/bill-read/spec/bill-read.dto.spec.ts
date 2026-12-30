@@ -2,6 +2,7 @@ import { HttpException, ValidationPipe } from '@nestjs/common';
 import { createHouseValidationPipe, HOUSE_VALIDATION_OPTIONS } from 'src/common/validation/house-validation';
 import { BR_LIMITS, layoutProblem, pagesProblem, ParseBillDto } from '../bill-read.dto';
 import { SaveBillLayoutDto } from '../bill-layouts';
+import type { BrLayout } from '../bill-read.types';
 
 // OCR Read bill — the request is bounded before anything is parsed
 const word = { t: 'A', x: 1, y: 1, w: 5, h: 5, c: 90 };
@@ -108,7 +109,7 @@ describe('layoutProblem: the charges taught (Teach bill layout, owner 26-12)', (
     expect(parse.layout?.charges).toEqual(charges);
     const save = await pipe.transform({ companyId: '01a2aaaa-0000-7000-8000-0000000000c0', supplierId: '01a2aaaa-0000-7000-8000-00000000005a', kind: 'PDF', layout: { ...layout, charges } },
       { type: 'body', metatype: SaveBillLayoutDto }) as SaveBillLayoutDto;
-    expect(save.layout.charges).toEqual(charges);
+    expect((save.layout as BrLayout).charges).toEqual(charges);
     let said = '';
     try { await pipe.transform({ companyId: '01a2aaaa-0000-7000-8000-0000000000c0', supplierId: '01a2aaaa-0000-7000-8000-00000000005a', kind: 'PDF', layout: { ...layout, charges: [pick({ chargeId: 'x' })] } }, { type: 'body', metatype: SaveBillLayoutDto }); }
     catch (e) { said = JSON.stringify((e as HttpException).getResponse()); }
@@ -161,7 +162,7 @@ describe('layoutProblem: a box drawn round a charge (Teach bill layout, owner 28
     expect(parse.layout?.charges).toEqual(charges);
     const save = await pipe.transform({ companyId: '01a2aaaa-0000-7000-8000-0000000000c0', supplierId: '01a2aaaa-0000-7000-8000-00000000005a', kind: 'PDF', layout: { ...layout, charges } },
       { type: 'body', metatype: SaveBillLayoutDto }) as SaveBillLayoutDto;
-    expect(save.layout.charges).toEqual(charges);
+    expect((save.layout as BrLayout).charges).toEqual(charges);
     let said: { errors?: { code: string; message: string }[] } = {};
     try { await createHouseValidationPipe().transform({ companyId: '01a2aaaa-0000-7000-8000-0000000000c0', supplierId: '01a2aaaa-0000-7000-8000-00000000005a', kind: 'PDF', layout: { ...layout, charges: [pick({ spot: { ...spot, w: 0 } })] } }, { type: 'body', metatype: SaveBillLayoutDto }); }
     catch (e) { said = (e as HttpException).getResponse() as typeof said; }
@@ -205,7 +206,7 @@ describe('layoutProblem: a row taught as an item (Teach "Item", owner 28-12)', (
     expect(parse.layout?.charges).toEqual(charges);
     const save = await pipe.transform({ companyId: '01a2aaaa-0000-7000-8000-0000000000c0', supplierId: '01a2aaaa-0000-7000-8000-00000000005a', kind: 'PDF', layout: { ...layout, charges } },
       { type: 'body', metatype: SaveBillLayoutDto }) as SaveBillLayoutDto;
-    expect(save.layout.charges).toEqual(charges);
+    expect((save.layout as BrLayout).charges).toEqual(charges);
     let said: { errors?: { code: string; message: string }[] } = {};
     try { await createHouseValidationPipe().transform({ companyId: '01a2aaaa-0000-7000-8000-0000000000c0', supplierId: '01a2aaaa-0000-7000-8000-00000000005a', kind: 'PDF', layout: { ...layout, charges: [item({ chargeId: CHG })] } }, { type: 'body', metatype: SaveBillLayoutDto }); }
     catch (e) { said = (e as HttpException).getResponse() as typeof said; }
