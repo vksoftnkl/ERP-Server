@@ -16,6 +16,7 @@ export {
   hasOwnProperty,
   isExclusionConstraintError,
   isForeignKeyConstraintError,
+  isLockTimeoutError,
   violatedConstraintOf,
   violatedCheckOf,
   isPrismaErrorCode,

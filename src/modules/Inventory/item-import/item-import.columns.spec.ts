@@ -1,5 +1,6 @@
 import { matchHeaders } from 'src/common/master-import/import-columns';
 import { gridLead, itemColumnBlocks, itemColumns, mrpOffKeys, oldTemplateMarker, PRICE_KEYS } from './item-import.columns';
+import { defaultsList, type ItemImportDefaults } from './item-import.defaults';
 
 const levels = [
   { slot: 'a', id: 1, name: 'Whole Sale', short: 'WS', on: true },
@@ -47,7 +48,7 @@ describe('itemColumns rev 3 (R3-9: blocks, biggest unit first, MORE behind [+])'
   const headersOf = (block: string) => specs.filter((spec) => !spec.hidden && blocks.get(spec.key) === block).map((spec) => spec.header);
 
   it('27 columns in view at 2 price levels: 6 item + 7 per unit, in the mockup order', () => {
-    expect(headersOf('ITEM')).toEqual(['Item name *', 'Item group *', 'Brand *', 'Tax *', 'HSN code *', 'Prices with tax?']);
+    expect(headersOf('ITEM')).toEqual(['Item name *', 'Item group *', 'Brand', 'Tax *', 'HSN code *', 'Prices with tax?']);
     expect(headersOf('U1')).toEqual(['Unit 1 *', 'Unit 1 kg', 'Unit 1 barcode', 'Unit 1 cost', 'Unit 1 Whole Sale', 'Unit 1 Retail', 'Unit 1 MRP']);
     expect(headersOf('U2')).toEqual(['Unit 2', 'Unit 2 in one Unit 1', 'Unit 2 barcode', 'Unit 2 cost', 'Unit 2 Whole Sale', 'Unit 2 Retail', 'Unit 2 MRP']);
     expect(headersOf('U3')).toEqual(['Unit 3', 'Unit 3 in one Unit 2', 'Unit 3 barcode', 'Unit 3 cost', 'Unit 3 Whole Sale', 'Unit 3 Retail', 'Unit 3 MRP']);
@@ -59,6 +60,26 @@ describe('itemColumns rev 3 (R3-9: blocks, biggest unit first, MORE behind [+])'
     // The blocks run in file order: ITEM, U1, U2, U3, then MORE.
     const order = specs.filter((spec) => !spec.hidden).map((spec) => blocks.get(spec.key));
     expect([...new Set(order)]).toEqual(['ITEM', 'U1', 'U2', 'U3', 'MORE']);
+  });
+
+  it('Design sits straight after Sticker, hidden with the card\'s own field (30-12)', () => {
+    const at = specs.findIndex((spec) => spec.key === 'item_barcode_sticker');
+    expect(specs[at + 1]).toMatchObject({ key: 'item_barcode_sticker_id', header: 'Design', kind: 'LOOKUP', hidden: false });
+    const field = { fieldName: 'item_barcode_sticker_id', guiName: 'Sticker design', secondaryText: null, sectionVisible: true, fieldVisible: false };
+    const hidden = itemColumns({ formFields: [field], levels, skipMrp: false }).find((spec) => spec.key === field.fieldName);
+    expect(hidden).toMatchObject({ hidden: true });
+  });
+
+  it('defaults[] leaves the template\'s Design out for a file without that column only (30-12)', () => {
+    const own = { value: 'd-1', display: 'Item 50 x 25', source: 'BRANCH' };
+    const defaults = { source: 'BRANCH', byKey: new Map([['item_barcode_sticker_id', own]]), units: null, gone: [], policyNotNormal: null } as unknown as ItemImportDefaults;
+    const list = (inFile?: Set<string>) => defaultsList(defaults, specs, inFile);
+    const without = list(new Set(['item_name_en']));
+    expect(without.some((entry) => entry.key === 'item_barcode_sticker_id')).toBe(false);
+    for (const all of [list(new Set(['item_barcode_sticker_id'])), list()]) {
+      expect(all.find((entry) => entry.key === 'item_barcode_sticker_id')).toMatchObject({ header: 'Design', display: 'Item 50 x 25' });
+      expect(all.length).toBe(without.length + 1);
+    }
   });
 
   it('old and short headers are still read (aliases): Barcode, Cost, MRP, Min price, Unit, Unit 2 count', () => {

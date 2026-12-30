@@ -35,6 +35,8 @@ export class ItemImportCheckDto extends ItemImportTemplateDto {
 }
 
 const FILE_HASH = /^[0-9a-fA-F]{64}$/;
+/** 5,000 row numbers of up to 7 digits, with commas and spaces. */
+const ROW_LIST_MAX = 50_000;
 const ROW_LIST = /^\s*(\d+\s*(,\s*\d+\s*)*)?$/;
 
 export class ItemImportRunDto extends ItemImportCheckDto {
@@ -43,19 +45,35 @@ export class ItemImportRunDto extends ItemImportCheckDto {
   @Matches(FILE_HASH, { message: 'fileHash must be 64 hex characters' })
   fileHash!: string;
 
-  @ApiPropertyOptional({ example: '2,3,4', description: 'The sheet rows to import, 1–200, comma separated (the screen sends 50).' })
+  @ApiPropertyOptional({ example: '2,3,4', description: 'The sheet rows to import, 1–5,000, comma separated: the whole file in one call.' })
   @IsOptional()
   @IsString()
-  @MaxLength(4000)
+  @MaxLength(ROW_LIST_MAX)
   @Matches(ROW_LIST, { message: 'rows must be row numbers separated by commas' })
   rows?: string;
 
-  @ApiPropertyOptional({ example: '4,9', description: 'The WARNING rows the user said Yes to ("" = none).' })
+  @ApiPropertyOptional({ example: '4,9', description: 'The needsYes rows the user said Yes to ("" = none).' })
   @IsOptional()
   @IsString()
-  @MaxLength(4000)
+  @MaxLength(ROW_LIST_MAX)
   @Matches(ROW_LIST, { message: 'yesRows must be row numbers separated by commas' })
   yesRows?: string;
+
+  @ApiPropertyOptional({
+    example: '["masala items"]',
+    description: "JSON list: the `key`s of the check's newMasters of kind GROUP the user approved. Absent = none.",
+  })
+  @IsOptional()
+  @IsString()
+  approvedGroups?: string;
+
+  @ApiPropertyOptional({
+    example: '["aachi"]',
+    description: "JSON list: the `key`s of the check's newMasters of kind BRAND the user approved. Absent = none.",
+  })
+  @IsOptional()
+  @IsString()
+  approvedBrands?: string;
 }
 
 export class ItemImportProblemFileDto extends ItemImportTemplateDto {

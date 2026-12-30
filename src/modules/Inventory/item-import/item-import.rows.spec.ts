@@ -5,7 +5,9 @@ import { setErrorWording } from 'src/common/error-wording/error-wording';
 import { itemColumns } from './item-import.columns';
 import { resolveItemDefaults } from './item-import.defaults';
 import type { ItemImportHolders, ItemImportMasters } from './item-import.lookups';
+import { numberLimit } from './item-import.limits';
 import { matchMaster, matchTax } from './item-import.lookups';
+import { NEW_MASTER_ID } from './item-import.new-masters';
 import { checkItemRow, newRowMemory, tipText, type ItemRowContext } from './item-import.rows';
 
 const D = (v: number) => new Prisma.Decimal(v);
@@ -37,6 +39,11 @@ const masters: ItemImportMasters = {
     { id: 'gd-main', name: 'Main Godown', others: [] },
     { id: 'gd-wh', name: 'Warehouse', others: [] },
   ],
+  designs: [
+    { id: 'd-1', name: 'Item 50 x 25', others: [] },
+    { id: 'd-2', name: 'Twin', others: [] },
+    { id: 'd-3', name: 'Twin', others: [] },
+  ],
 };
 
 const levels = [
@@ -46,6 +53,16 @@ const levels = [
   { slot: 'd', id: 4, name: 'Hotel', short: 'HOT', on: false },
 ];
 const specs = itemColumns({ formFields: [], levels, skipMrp: false });
+
+/** The live columns on 29-12. */
+const limits = new Map([
+  ...['iuc_unit_factor', 'iuc_to_base_factor', 'iuc_uom_weight', 'ipm_max_price', 'ipm_cost_price', 'ipm_cost_wot'].map(
+    (name) => [name, numberLimit(18, 6)] as const,
+  ),
+  ...['a', 'b'].map((slot) => [`ipm_price_${slot}_markup_perc`, numberLimit(9, 3)] as const),
+  ...['ir_min_level', 'ir_max_level', 'ir_reorder_level', 'ir_reorder_qty'].map((name) => [name, numberLimit(15, 4)] as const),
+  ['item_packing_charge', numberLimit(18, 4)] as const,
+]);
 
 const noHolders = (): ItemImportHolders => ({ names: new Map(), codes: new Map(), skus: new Map(), barcodes: new Map() });
 
@@ -60,6 +77,8 @@ function context(headers: string[], over: Partial<ItemRowContext> = {}, template
     cellIndex,
     masters,
     defaults: resolveItemDefaults({ json: template, source: 'BRANCH', masters }),
+    limits,
+    switchedOff: { GROUP: new Set(['old group']), BRAND: new Set(['old brand']) },
     holders: noHolders(),
     levels: levels.filter((l) => l.on),
     skipMrp: false,
@@ -79,7 +98,7 @@ const HEADERS = [
   'Unit 1', 'Unit 1 kg', 'Unit 1 barcode', 'Unit 1 cost', 'Unit 1 Whole Sale', 'Unit 1 Retail', 'Unit 1 MRP',
   'Unit 2', 'Unit 2 in one Unit 1', 'Unit 2 barcode', 'Unit 2 cost', 'Unit 2 Retail',
   'Unit 3', 'Unit 3 in one Unit 2', 'Unit 3 cost',
-  'Cost with tax?', 'Default unit', 'Min qty', 'Reorder godown',
+  'Cost with tax?', 'Default unit', 'Min qty', 'Reorder godown', 'Max qty',
 ];
 /** One row's cells by header (the rest blank). */
 const cellsOf = (values: Record<string, RawCell>): RawCell[] => {
@@ -208,7 +227,9 @@ describe('Item Import row check rev 3 (addendum 1: units biggest first, one pric
     };
     const out = checkItemRow(rowOf(3, ['ZT-II Blank']), context(['Item name'], {}, template), newRowMemory());
     expect(out.status).toBe('READY');
-    expect(out.filled).toMatchObject({ item_group_id: 'DEFAULT', item_brand_id: 'DEFAULT', item_default_tax_id: 'GROUP', item_hsn_code: 'GROUP', u1_unit: 'DEFAULT' });
+    expect(out.filled).toMatchObject({ item_group_id: 'DEFAULT', item_default_tax_id: 'GROUP', item_hsn_code: 'GROUP', u1_unit: 'DEFAULT' });
+    // Owner 29-12: a blank Brand is no brand, never the template's.
+    expect([out.filled.item_brand_id, out.values.item_brand_id, out.dto!.item_brand_id]).toEqual([undefined, undefined, null]);
     // R3-8: no Stock policy column; always Normal.
     expect(out.filled.item_stock_policy).toBeUndefined();
     expect(out.dto).toMatchObject({ item_default_tax_id: 't-5', item_hsn_code: '0910', item_stock_policy: 'NORMAL' });
@@ -236,12 +257,122 @@ describe('Item Import row check rev 3 (addendum 1: units biggest first, one pric
     expect(bare.status).toBe('ERROR');
     expect(bare.problems.map((p) => `${p.code}:${p.field}`)).toEqual([
       'ITEM_IMPORT_NO_DEFAULT:item_group_id',
-      'ITEM_IMPORT_NO_DEFAULT:item_brand_id',
       'ITEM_IMPORT_NO_DEFAULT:item_default_tax_id',
       'ITEM_IMPORT_NO_DEFAULT:item_hsn_code',
       'ITEM_IMPORT_NO_DEFAULT:u1_unit',
     ]);
     expect(bare.dto).toBeNull();
+  });
+
+  describe('a number its DB column cannot hold is the row\'s own ERROR (29-12: one bad row undoes the file)', () => {
+    const item0 = (name: string, over: Record<string, RawCell>) => ({ 'Item name': name, 'Item group': 'Masala Items', Tax: 'GST 5%', 'HSN code': '0910', 'Unit 1': 'PCS', ...over });
+    const wide = (cells: Record<string, RawCell>) => checkItemRow(rowOf(7, Object.values(cells)), context(Object.keys(cells)), newRowMemory());
+    const errorsOf = (over: Record<string, RawCell>) =>
+      wide(item0('ZT-II Big', over)).problems
+        .filter((p) => p.severity === 'ERROR')
+        .map((p) => [p.code.replace('ITEM_IMPORT_', ''), p.field, p.params?.max, p.params?.value]);
+    const units = { 'Unit 1': 'BOX', 'Unit 2': 'DZ', 'Unit 2 in one Unit 1': 10 };
+
+    it.each<[string, Record<string, RawCell>, string, string, string]>([
+      ['packing charge', { 'Packing charge': '1' + '0'.repeat(25) }, 'item_packing_charge', '99999999999999.9', '1' + '0'.repeat(25)],
+      ['a whole number', { 'Display order': 3e9 }, 'item_sort_order', '2147483647', '3000000000'],
+      ['cost', { 'Unit 1 cost': 1e12 }, 'u1_cost', '999999999999.99', '1000000000000'],
+      ['level price', { 'Unit 1 Retail': 1e12 }, 'u1_price_b', '999999999999.99', '1000000000000'],
+      ['MRP', { 'Unit 1 MRP': 1e12 }, 'u1_mrp', '999999999999.99', '1000000000000'],
+      ['Min price', { 'Unit 1 min price': 1e12 }, 'u1_min', '999999999999.99', '1000000000000'],
+      ['weight', { 'Unit 1 kg': 1e12 }, 'u1_weight', '999999999999.999', '1000000000000'],
+      ['count', { ...units, 'Unit 2 in one Unit 1': 1e12 }, 'u2_count', '999999999999.999', '1000000000000'],
+      ['counts multiplied', { ...units, 'Unit 2 in one Unit 1': 1e6, 'Unit 3': 'PCS', 'Unit 3 in one Unit 2': 1e6 }, 'u3_count', '999999', '1000000'],
+      ['weight worked up', { ...units, 'Unit 2 kg': 2e11 }, 'u1_weight', '999999999999.999', '2000000000000'],
+      ['cost worked up', { ...units, 'Unit 2 cost': 2e11 }, 'u1_cost', '999999999999.99', '2000000000000.00'],
+      ['cost without tax: its with-tax figure', { 'Prices with tax?': 'No', 'Unit 1 cost': 98e10 }, 'u1_cost', '952380952380.94', '980000000000'],
+    ])('%s', (_what, over, field, max, value) => {
+      expect(errorsOf(over)).toEqual([['NUMBER_RANGE', field, max, value]]);
+    });
+
+    it('the reorder figures, and a Min with no Max (saved as 0, which the save refuses)', () => {
+      const ro = { 'Reorder godown': 'Main Godown' };
+      expect(errorsOf({ ...ro, 'Min qty': 1, 'Max qty': 1e11 })).toEqual([['NUMBER_RANGE', 'ro_max', '99999999999.999', '100000000000']]);
+      expect(errorsOf({ ...ro, 'Reorder qty': 1e11 })).toEqual([['NUMBER_RANGE', 'ro_qty', '99999999999.999', '100000000000']]);
+      expect(errorsOf({ ...ro, 'Min qty': 5 })).toEqual([['REORDER_MIN_MAX', 'ro_min', '0', undefined]]);
+    });
+
+    it('a price over 999999 % above its cost: the markup does not fit', () => {
+      const out = wide(item0('ZT-II Markup', { 'Unit 1 cost': 0.01, 'Unit 1 Retail': 150 }));
+      expect(out.problems.map((p) => `${p.severity} ${p.field} ${p.line}`)).toEqual([
+        'ERROR u1_price_b Unit 1 Retail 150 is more than 999999 % above the cost 0.01.',
+      ]);
+    });
+
+    it('the biggest figures that fit are READY and saved as typed', () => {
+      const out = wide(item0('ZT-II Fits', { 'Unit 1 cost': 999999999999.99, 'Packing charge': 99999999999999.9 }));
+      expect([out.status, out.problems]).toEqual(['READY', []]);
+      expect(out.dto).toMatchObject({ item_packing_charge: 99999999999999.9, prices: [{ ipm_cost_price: 999999999999.99 }] });
+    });
+  });
+
+  describe('a new group or brand (owner 29-12)', () => {
+    const problemsOf = (over: Record<string, RawCell>) => {
+      const out = check(7, item('ZT-II New', over));
+      return { out, lines: out.problems.map((p) => `${p.severity} ${p.code} ${p.line}`) };
+    };
+
+    it('is a warning in the owner\'s words, and the row keeps a placeholder id', () => {
+      const { out, lines } = problemsOf({ Brand: '  Aachi   Foods ' });
+      expect(lines).toEqual([
+        "WARNING ITEM_IMPORT_NEW_BRAND Brand 'Aachi Foods' does not exist. It will be created after approval.",
+      ]);
+      expect([out.status, out.ticked, out.marks.item_brand_id]).toEqual(['WARNING', true, 'WARNING']);
+      expect(out.newMasters).toEqual([{ kind: 'BRAND', key: 'aachi foods', name: 'Aachi Foods' }]);
+      expect(out.dto).toMatchObject({ item_brand_id: NEW_MASTER_ID, item_group_id: 'g-masala' });
+    });
+
+    it('a new group gives no tax or HSN: a blank one is the usual error', () => {
+      expect(problemsOf({ 'Item group': 'Snacks' }).lines).toEqual([
+        "WARNING ITEM_IMPORT_NEW_GROUP Group 'Snacks' does not exist. It will be created after approval.",
+      ]);
+      const { out } = problemsOf({ 'Item group': 'Snacks', Tax: null, 'HSN code': null });
+      expect(out.problems.map((p) => p.code)).toEqual(['ITEM_IMPORT_NEW_GROUP', 'ITEM_IMPORT_NO_DEFAULT', 'ITEM_IMPORT_NO_DEFAULT']);
+      expect(out.status).toBe('ERROR');
+    });
+
+    it('other case, extra spaces or the short name is the master itself, with no warning', () => {
+      for (const group of ['MASALA  items', ' masala items ', 'mas']) {
+        const { out } = problemsOf({ 'Item group': group });
+        expect([out.status, out.newMasters, out.dto!.item_group_id]).toEqual(['READY', [], 'g-masala']);
+      }
+    });
+
+    it('a switched-off name and a name over 150 letters are errors, never offered', () => {
+      const off = problemsOf({ Brand: 'OLD  Brand' });
+      expect(off.lines).toEqual(["ERROR ITEM_IMPORT_SWITCHED_OFF Brand 'OLD Brand' is switched off."]);
+      expect([off.out.newMasters, off.out.dto]).toEqual([[], null]);
+      const long = problemsOf({ 'Item group': 'x'.repeat(151) });
+      expect(long.out.problems.map((p) => p.code)).toEqual(['ITEM_IMPORT_TOO_LONG']);
+      expect(long.out.newMasters).toEqual([]);
+    });
+  });
+
+  describe('Design (owner 30-12)', () => {
+    const run = (cell: RawCell, template: Record<string, unknown> | null = null, withColumn = true) => {
+      const headers = withColumn ? [...HEADERS, 'Design'] : HEADERS;
+      const cells = withColumn ? [...item('ZT-II Design'), cell] : item('ZT-II Design');
+      return checkItemRow(rowOf(7, cells), context(headers, {}, template), newRowMemory());
+    };
+    it('by name in any case; unknown and two of one name are errors; Sticker is not touched', () => {
+      const ok = run(' item  50 X 25 ');
+      expect([ok.status, ok.dto!.item_barcode_sticker_id, ok.dto!.item_barcode_sticker]).toEqual(['READY', 'd-1', false]);
+      const bad = (cell: string) => run(cell).problems.map((p) => `${p.severity} ${p.code} ${p.field}`);
+      expect(bad('Nope')).toEqual(['ERROR ITEM_IMPORT_NOT_FOUND item_barcode_sticker_id']);
+      expect(bad('twin')).toEqual(['ERROR ITEM_IMPORT_NAME_AMBIGUOUS item_barcode_sticker_id']);
+    });
+    it('blank = the default template\'s live design, else none; a file without the column as before', () => {
+      const own = run(null, { item_barcode_sticker_id: 'd-1' });
+      expect([own.dto!.item_barcode_sticker_id, own.values.item_barcode_sticker_id, own.filled.item_barcode_sticker_id]).toEqual(['d-1', 'Item 50 x 25', 'DEFAULT']);
+      const gone = run(null, { item_barcode_sticker_id: 'd-gone' });
+      expect([gone.status, gone.dto!.item_barcode_sticker_id]).toEqual(['READY', undefined]);
+      expect(run(null, { item_barcode_sticker_id: 'd-1' }, false).dto).not.toHaveProperty('item_barcode_sticker_id');
+    });
   });
 
   it('R3-12: on the template\'s units, Unit 1 kg and the Unit 1 prices / barcode go on its first (biggest) row', () => {
@@ -279,8 +410,8 @@ describe('Item Import row check rev 3 (addendum 1: units biggest first, one pric
     expect((plain.dto!.unit_conversions as { iuc_uom_weight: number }[]).map((r) => r.iuc_uom_weight)).toEqual([5, 0.4]);
     expect([plain.status, plain.problems]).toEqual(['READY', []]);
     // A reorder figure alone warns too (it is read in Unit 1 = BOX); the reorder row is on BOX.
-    const roCtx = context(['Item name', 'Min qty', 'Reorder godown'], {}, template);
-    const reorder = checkItemRow(rowOf(14, ['ZT-II Reorder', 5, 'Main Godown']), roCtx, newRowMemory());
+    const roCtx = context(['Item name', 'Min qty', 'Reorder godown', 'Max qty'], {}, template);
+    const reorder = checkItemRow(rowOf(14, ['ZT-II Reorder', 5, 'Main Godown', 50]), roCtx, newRowMemory());
     expect(reorder.problems.map((p) => p.code)).toEqual(['ITEM_IMPORT_UNIT1_FROM_TEMPLATE']);
     expect(reorder.dto!.reorders).toEqual([expect.objectContaining({ ir_unit_id: 'u-box2', ir_min_level: 5 })]);
     // A one-row template: Unit 1 IS that unit — no warning.
@@ -538,18 +669,18 @@ describe('Item Import row check rev 3 (addendum 1: units biggest first, one pric
   });
 
   it('fix batch C (owner 17-12): reorder figures are in Unit 1 — the row is saved on Unit 1\'s unit', () => {
-    const out = check(26, test17({ 'Min qty': 5, 'Reorder godown': 'Main Godown' }));
+    const out = check(26, test17({ 'Min qty': 5, 'Max qty': 50, 'Reorder godown': 'Main Godown' }));
     expect(out.status).toBe('READY');
     expect(out.dto!.reorders).toEqual([
       expect.objectContaining({ ir_unit_id: 'u-box2', ir_godown_id: 'gd-main', ir_min_level: 5, ir_reorder_type: 'Purchase' }),
     ]);
     // A one-unit item: Unit 1 is the base.
-    const one = check(27, item('ZT-II One unit', { 'Min qty': 2, 'Reorder godown': 'Main Godown' }));
+    const one = check(27, item('ZT-II One unit', { 'Min qty': 2, 'Max qty': 20, 'Reorder godown': 'Main Godown' }));
     expect(one.dto!.reorders).toEqual([expect.objectContaining({ ir_unit_id: 'u-pcs', ir_min_level: 2 })]);
   });
 
   it('review fix 7: reorder figures on a branch with no godown = REORDER_NO_GODOWN (no "0 godowns")', () => {
-    const cells = item('ZT-II No godown', { 'Min qty': 5 });
+    const cells = item('ZT-II No godown', { 'Min qty': 5, 'Max qty': 50 });
     const none = check(16, cells, { masters: { ...masters, godowns: [] } });
     expect(none.problems.map((p) => `${p.code}:${p.field}`)).toEqual(['ITEM_IMPORT_REORDER_NO_GODOWN:ro_godown']);
     expect(none.status).toBe('ERROR');

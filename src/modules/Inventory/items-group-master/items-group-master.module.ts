@@ -9,5 +9,7 @@ import { StockTrackPolicyModule } from 'src/modules/stocks/stock-track-policy/st
   imports: [AuditLogModule, StockTrackPolicyModule],
   controllers: [ItemsGroupMasterController],
   providers: [ItemsGroupMasterService, ItemGroupExceptionFilter],
+  // Item Import creates the approved new groups through it.
+  exports: [ItemsGroupMasterService],
 })
 export class ItemsGroupMasterModule {}

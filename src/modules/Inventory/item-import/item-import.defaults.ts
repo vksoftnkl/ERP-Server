@@ -2,6 +2,7 @@ import type { ImportColumnSpec } from 'src/common/master-import/import-columns';
 import { isBlankDefault, readPlainDefault, type ImportResolvedDefault } from 'src/common/master-import/import-defaults';
 import type { ImportDefaultEntry, ImportDefaultSource } from 'src/common/master-import/import-types';
 import {
+  DESIGN_KEY,
   FOOD_TYPE_WORDS,
   ITC_WORDS,
   STOCK_POLICY_ALL_WORDS,
@@ -22,15 +23,15 @@ import type { ItemImportMasters, MasterEntry, UnitEntry } from './item-import.lo
  */
 export const ITEM_TEMPLATE_SETTING_KEY = 'masters.item_form_defaults';
 
-/** The template's lookup keys and the master each one names. */
+/** The template's lookup keys and the master each one names. Not its brand: a blank Brand = no brand (29-12). */
 const LOOKUP_KEYS: readonly { key: string; master: keyof ItemImportMasters }[] = [
   { key: 'item_default_tax_id', master: 'taxes' },
   { key: 'item_group_id', master: 'groups' },
-  { key: 'item_brand_id', master: 'brands' },
   { key: 'item_category_id', master: 'categories' },
   { key: 'item_section_id', master: 'sections' },
   { key: 'item_supplier_id', master: 'suppliers' },
   { key: 'item_track_preset_id', master: 'presets' },
+  { key: DESIGN_KEY, master: 'designs' },
 ];
 
 /** The ticks a template may carry: the Attributes block, Sticker, Has expiry, Inclusive of tax. */
@@ -225,8 +226,14 @@ export function templateHeaderOf(specs: readonly ImportColumnSpec[]) {
  * The check answer's `defaults[]`: every visible column but the name, in file order, with what a
  * blank cell takes (the template's, else the card's start, else nothing), then the two template
  * values with no column (Inclusive of tax; Stock policy, which has no column since rev 3).
+ * `inFile` (the file's own columns; the template has none) leaves Design out of a file without it:
+ * its rows take no design.
  */
-export function defaultsList(defaults: ItemImportDefaults, specs: readonly ImportColumnSpec[]): ImportDefaultEntry[] {
+export function defaultsList(
+  defaults: ItemImportDefaults,
+  specs: readonly ImportColumnSpec[],
+  inFile?: ReadonlySet<string>,
+): ImportDefaultEntry[] {
   const out: ImportDefaultEntry[] = [];
   const entry = (key: string, header: string): ImportDefaultEntry => {
     if (key === 'item_stock_policy' && defaults.policyNotNormal) {
@@ -266,6 +273,9 @@ export function defaultsList(defaults: ItemImportDefaults, specs: readonly Impor
   };
   for (const spec of specs) {
     if (spec.hidden || spec.key === 'item_name_en') {
+      continue;
+    }
+    if (spec.key === DESIGN_KEY && inFile && !inFile.has(DESIGN_KEY)) {
       continue;
     }
     out.push(entry(spec.key, spec.header.replace(/\s*\*$/, '')));

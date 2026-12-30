@@ -182,6 +182,53 @@ describe('ItemsGroupMasterService', () => {
       }),
     ).rejects.toThrow('audit failed');
   });
+  describe('beside a running Item Import', () => {
+    const ormTimeout = () =>
+      new Prisma.PrismaClientUnknownRequestError('PostgresError { code: "55P03", message: "x" }', {
+        clientVersion: 'x',
+      });
+    const refused = { status: 409, response: { errors: [{ code: 'ITEM_WAITS_FOR_IMPORT' }] } };
+    beforeEach(() => {
+      prisma.$queryRaw.mockImplementation((strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        if (sql.includes('pg_advisory_xact_lock')) {
+          return Promise.reject(Object.assign(new Error('x'), { code: 'P2010', meta: { code: '55P03' } }));
+        }
+        return Promise.resolve(sql.includes('set_config') ? [{ set: '2000' }] : [{ hit: false, n: 0n, live: true, ord: 0 }]);
+      });
+      prisma.itemGroupMaster.findFirst.mockResolvedValue(makeRecord());
+    });
+
+    it('a blank Short Name waits for the series, then is refused in words', async () => {
+      await expect(service.save({ itg_name: 'Raw' })).rejects.toMatchObject(refused);
+      await expect(
+        service.save({ itg_id: '018f0a2b-7c4d-7e8f-9a0b-c1d2e3f4a5b6', itg_name: 'Raw', itg_short: '' }),
+      ).rejects.toMatchObject(refused);
+    });
+
+    it('a typed Short Name with a name the import is creating: the same words', async () => {
+      prisma.itemGroupMaster.create.mockRejectedValue(ormTimeout());
+      await expect(service.save({ itg_name: 'Raw', itg_short: 'ZT' })).rejects.toMatchObject(refused);
+    });
+
+    it('a restore of such a name: the same words', async () => {
+      prisma.itemGroupMaster.findFirst.mockResolvedValue(makeRecord({ itgIsDeleted: true }));
+      prisma.itemGroupMaster.updateMany.mockRejectedValue(ormTimeout());
+      await expect(service.restore('018f0a2b-7c4d-7e8f-9a0b-c1d2e3f4a5b6')).rejects.toMatchObject(refused);
+    });
+  });
+
+  it('Item Import: creates in the caller\'s transaction, with its own History note', async () => {
+    prisma.itemGroupMaster.create.mockResolvedValue(makeRecord());
+    prisma.itemGroupMaster.findFirst.mockResolvedValue(makeRecord());
+    const tx = { ...prisma } as unknown as Prisma.TransactionClient;
+    await service.save({ itg_name: 'Raw' }, { tx, auditNote: 'Created by item import from a.xlsx' });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(auditLogService.logEntityChange).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'New', notes: 'Created by item import from a.xlsx' }),
+      tx,
+    );
+  });
   it('updates an item group when itg_id is provided', async () => {
     const existingRecord = makeRecord({ itgPathIdsCache: [ITEM_GROUP_ID] });
     const updatedRecord = makeRecord({

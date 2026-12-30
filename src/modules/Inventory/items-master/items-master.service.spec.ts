@@ -9,7 +9,7 @@ import { ItemsEanCodeMasterService } from '../items-ean-code-master/items-ean-co
 import { ItemsReorderMasterService } from '../items-reorder-master/items-reorder-master.service';
 import { SaveItemCompositeDto } from './dto/save-item-composite.dto';
 import { createHouseValidationPipe } from '../../../common/validation/house-validation';
-import { ITEM_DELETE_REFERENCES, ItemsMasterService } from './items-master.service';
+import { ITEM_DELETE_REFERENCES, ItemsMasterService, MAX_IMPORT_VALUE_LOCKS } from './items-master.service';
 import type { ItemRecipeService } from '../item-recipe/item-recipe.service';
 import { ItemMasterUpdateService } from './item-master-update.service';
 import { PriceBucketService } from '../items-price-master/price-bucket.service';
@@ -416,6 +416,63 @@ describe('ItemsMasterService composite endpoints', () => {
       ([entry]: [{ action?: string }]) => entry.action === 'New',
     ) as [{ notes?: string }] | undefined;
     expect(plainCreated?.[0].notes).toBe('Item created');
+  });
+
+  describe('Item Import: one transaction for the file, and the gate in front of the value locks', () => {
+    const lockCalls = () =>
+      prisma.$queryRaw.mock.calls
+        .map(([strings, ...values]) => ({
+          sql: (strings as TemplateStringsArray).join('?'),
+          values: values as unknown[],
+        }))
+        .filter(({ sql }) => sql.includes('pg_advisory_xact_lock('));
+
+    it('importTx: saved in that transaction, no lock taken again', async () => {
+      prisma.itemMaster.create.mockResolvedValue(makeItemRecord());
+      const tx = { ...prisma } as unknown as Prisma.TransactionClient;
+      await service.saveComposite(fullCompositeDto(), { importTx: tx });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(lockCalls()).toEqual([]);
+      expect((auditLogService.logDocumentRevision as jest.Mock).mock.calls[0]).toContain(tx);
+    });
+
+    it('lockForImport: a lock per value, sorted and once each; above the limit the gate alone', async () => {
+      const tx = prisma as unknown as Prisma.TransactionClient;
+      await service.lockForImport(tx, ['name:b', 'barcode:1', 'name:b', 'name:a']);
+      expect(lockCalls()).toHaveLength(1);
+      expect(lockCalls()[0].values).toContainEqual(['barcode:1', 'name:a', 'name:b']);
+      prisma.$queryRaw.mockClear();
+      await service.lockForImport(tx, Array.from({ length: MAX_IMPORT_VALUE_LOCKS + 1 }, (_, n) => `name:${n}`));
+      expect(lockCalls()).toHaveLength(1);
+      expect(lockCalls()[0].values).toEqual(['inventory.item_master.unique.gate']);
+    });
+
+    /** set_config answers as a transaction without a lock_timeout of its own; the lock itself times out. */
+    const importHoldsTheLock = (ownTimeout = false) =>
+      prisma.$queryRaw.mockImplementation((strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        if (sql.includes('pg_advisory_xact_lock')) {
+          return Promise.reject(Object.assign(new Error('x'), { code: 'P2010', meta: { code: '55P03' } }));
+        }
+        return Promise.resolve(sql.includes('set_config') ? [{ set: ownTimeout ? null : '2000' }] : []);
+      });
+
+    it('a save that meets a running import waits a little, then is refused in words', async () => {
+      importHoldsTheLock();
+      await expect(service.saveComposite(fullCompositeDto())).rejects.toMatchObject({
+        status: 409,
+        response: { errors: [{ code: 'ITEM_WAITS_FOR_IMPORT' }] },
+      });
+      expect(prisma.itemMaster.create).not.toHaveBeenCalled();
+    });
+
+    it('a caller with its own lock_timeout gets the raw error', async () => {
+      importHoldsTheLock(true);
+      const tx = prisma as unknown as Prisma.TransactionClient;
+      await expect(service.lockForBarcodes(tx, [ITEM_ID], ['barcode:1'])).rejects.toMatchObject({
+        code: 'P2010',
+      });
+    });
   });
 
   it('saves children in dependency order: unit conversions, then prices, then EAN codes', async () => {

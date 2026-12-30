@@ -8,10 +8,12 @@ import type { SaveItemCompositeDto } from '../items-master/dto/save-item-composi
 import { ItemErrorCode } from '../items-master/types/item-error-codes';
 import { ItemEanErrorCode } from '../items-ean-code-master/types/item-ean-error-codes';
 import { ItemPriceErrorCode } from '../items-price-master/types/item-price-error-codes';
-import { PRICE_KEYS, UNIT_KEYS } from './item-import.columns';
+import { ItemReorderErrorCode } from '../items-reorder-master/types/item-reorder-error-codes';
+import { DESIGN_KEY, PRICE_KEYS, REORDER_KEYS, UNIT_KEYS } from './item-import.columns';
 import type { ItemImportHolders, TaxEntry } from './item-import.lookups';
 import { money } from './item-import.prices';
-import { barcodesOf } from './item-import.rows';
+import { itemProblem } from './item-import.new-masters';
+import { barcodesOf, MASTER_WORDS } from './item-import.rows';
 import { ItemImportErrorCode as Code } from './types/item-import-error-codes';
 
 /**
@@ -20,7 +22,8 @@ import { ItemImportErrorCode as Code } from './types/item-import-error-codes';
  * check in the import's own words (with who holds it), any unit's barcode taken (ITEM_EAN_CODE_TAKEN,
  * fix 2; rev 3: on the Unit n barcode column it was typed in), a price below the cess
  * (ITEM_PRICE_NEGATIVE_FIGURE, the backstop of
- * fix 1), the card's HSN codes as they are, anything else ITEM_IMPORT_ROW_FAILED with the server's
+ * fix 1), a master deleted or switched off since the check on its column with its name, the card's
+ * HSN codes as they are, anything else ITEM_IMPORT_ROW_FAILED with the server's
  * message. `refusalProblems` never throws (fix 5): a failure while reading the refusal is
  * ROW_FAILED, so one row cannot lose the whole batch answer.
  */
@@ -31,15 +34,19 @@ export interface RefusedRow {
   values: Readonly<Record<string, string>>;
 }
 
+export type RefusalMasters = Readonly<Record<keyof typeof MASTER_WORDS, readonly { id: string; name: string }[]>>;
+
 /** What the mapping reads besides the row. */
 export interface RefusalContext {
   specs: readonly ImportColumnSpec[];
   taxes: readonly TaxEntry[];
+  /** The masters as the check read them: the name of one that is gone now. */
+  masters: RefusalMasters;
   /** Who holds these names / codes / SKUs / barcodes now (loadItemHolders of this company). */
   loadHolders: (input: { names: string[]; codes: string[]; skus: string[]; barcodes: string[] }) => Promise<ItemImportHolders>;
 }
 
-type RefusalDetail = { code?: unknown; field?: unknown; message?: unknown };
+type RefusalDetail = { code?: unknown; field?: unknown; message?: unknown; params?: { state?: unknown } };
 
 const SLOTS = ['a', 'b', 'c', 'd'] as const;
 
@@ -56,6 +63,60 @@ function detailsOf(error: HttpException): RefusalDetail[] {
   return typeof body === 'object' && body !== null && Array.isArray((body as { errors?: unknown }).errors)
     ? (body as { errors: RefusalDetail[] }).errors
     : [];
+}
+
+/** The item save's reference checks and foreign keys: a master the row names is not live any more. */
+const MASTER_GONE_CODES = new Set<string>([
+  ItemErrorCode.REFERENCE_RETIRED,
+  ItemErrorCode.UNKNOWN_GROUP,
+  ItemErrorCode.UNKNOWN_BRAND,
+  ItemErrorCode.UNKNOWN_CATEGORY,
+  ItemErrorCode.UNKNOWN_SECTION,
+  ItemErrorCode.UNKNOWN_SUPPLIER,
+  ItemErrorCode.UNKNOWN_TAX_RATE,
+  ItemErrorCode.UNKNOWN_TRACK_PRESET,
+  ItemErrorCode.UNKNOWN_UNIT,
+  ItemErrorCode.STICKER_DESIGN_INVALID,
+  ItemReorderErrorCode.GODOWN_OUT_OF_SCOPE,
+]);
+
+/** The refusal's field → its master. The column has the same key, but for the unit and the godown. */
+const MASTER_OF_FIELD: Readonly<Record<string, keyof typeof MASTER_WORDS>> = {
+  item_group_id: 'groups',
+  item_brand_id: 'brands',
+  item_category_id: 'categories',
+  item_section_id: 'sections',
+  item_supplier_id: 'suppliers',
+  item_default_tax_id: 'taxes',
+  item_track_preset_id: 'presets',
+  [DESIGN_KEY]: 'designs',
+  item_base_unit_id: 'units',
+  ir_godown_id: 'godowns',
+};
+
+/** The column and the name of the master that is gone; null when the refusal does not say which. */
+function masterGone(detail: RefusalDetail, row: RefusedRow, ctx: RefusalContext, column: (key: string) => string): ImportProblem | null {
+  const field = typeof detail.field === 'string' ? detail.field : '';
+  const list = MASTER_OF_FIELD[field];
+  if (!list) return null;
+  const { dto } = row;
+  const id = field === 'ir_godown_id' ? dto.reorders?.[0]?.ir_godown_id : (dto as unknown as Record<string, unknown>)[field];
+  const key =
+    field === 'ir_godown_id'
+      ? REORDER_KEYS.godown
+      : field === 'item_base_unit_id'
+        ? UNIT_KEYS.unit(unitNumbers(dto).get(String(id)) ?? 1)
+        : field;
+  const value = ctx.masters[list].find((entry) => entry.id === id)?.name ?? row.values[key];
+  if (!value) return null;
+  const off = detail.params?.state === 'inactive';
+  return itemProblem({
+    severity: 'ERROR',
+    code: off ? Code.SWITCHED_OFF : Code.NOT_FOUND,
+    field: key,
+    column: column(key),
+    params: { ...(off ? { kind: column(key) } : {}), value, master: MASTER_WORDS[list] },
+  });
 }
 
 /** ROW_FAILED with the refusal's own words ("CODE: message"). */
@@ -166,6 +227,9 @@ export async function problemsOfRefusal(error: HttpException, row: RefusedRow, c
   return errors.flatMap((detail): ImportProblem[] => {
     const code = typeof detail.code === 'string' ? detail.code : '';
     const message = typeof detail.message === 'string' ? detail.message : error.message;
+    if (MASTER_GONE_CODES.has(code)) {
+      return [masterGone(detail, row, ctx, column) ?? rowFailed(code, message)];
+    }
     switch (code) {
       case ItemErrorCode.NAME_TAKEN: {
         const holder = holders?.names.get(nameKey(dto.item_name_en)) ?? holders?.names.values().next().value;

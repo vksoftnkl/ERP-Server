@@ -14,6 +14,7 @@ import {
 import { ItemsReorderMasterService } from '../items-reorder-master/items-reorder-master.service';
 import { ItemMasterUpdateService } from './item-master-update.service';
 import { StockTrackPolicyService } from 'src/modules/stocks/stock-track-policy/stock-track-policy.service';
+import { withImportLockWait } from '../utils/import-lock-wait';
 import { countLiveReferences, type LiveReference } from '../utils/master-tree.helper';
 import { baseRowRePick, refuseBaseUnitChange } from '../utils/item-base-unit.helper';
 import {
@@ -222,6 +223,13 @@ const RESTORE_CLASH_CODES: Readonly<Record<ItemUniqueField, ItemErrorCode>> = {
 };
 /** Namespace of the advisory locks the unique-key check takes (see assertUniqueKeys). */
 const UNIQUE_LOCK_NAMESPACE = 'inventory.item_master.unique';
+/**
+ * The gate in front of those locks: every save shares it, an import with more values than
+ * MAX_IMPORT_VALUE_LOCKS takes it alone in place of a lock per value.
+ */
+const UNIQUE_GATE_NAMESPACE = 'inventory.item_master.unique.gate';
+/** The server's whole lock table holds about 6,400 (max_locks_per_transaction 64 x 100 connections). */
+export const MAX_IMPORT_VALUE_LOCKS = 2000;
 /** The advisory lock keys of an item's unique values, sorted (one lock order for every save). */
 export function uniqueLockKeys(
   keys: Partial<Record<'name' | 'code' | 'sku' | 'barcode', string | null>>,
@@ -240,6 +248,11 @@ export interface ItemCompositeSaveOptions {
    * on its audit row (Item Import: "Imported from <file>, row N"). An update ignores it.
    */
   auditNote?: string;
+  /**
+   * The save runs inside this transaction instead of its own (Item Import: one for the whole
+   * file), after lockForImport in it.
+   */
+  importTx?: Prisma.TransactionClient;
 }
 @Injectable()
 export class ItemsMasterService {
@@ -290,11 +303,16 @@ export class ItemsMasterService {
   ): Promise<ItemCompositePayload> {
     // Item master review point 1 (2026-11-23): the HSN against the GST list and the
     // company's digits, by inventory.hsn_check — before anything is written.
-    await this.itemHsnCheck?.assertHsn(dto);
+    // An import judged its whole file by the same rule before its transaction began.
+    if (!options.importTx) {
+      await this.itemHsnCheck?.assertHsn(dto);
+    }
     // History step 2 (2026-11-21): the whole item BEFORE this save, read before
     // anything is touched — the revision row's "before" (null on a create).
-    let before = dto.item_id ? await this.getComposite(dto.item_id).catch(() => null) : null;
-    return this.prisma.$transaction(async (tx) => {
+    let before = dto.item_id
+      ? await this.getComposite(dto.item_id, options.importTx).catch(() => null)
+      : null;
+    const save = async (tx: Prisma.TransactionClient): Promise<ItemCompositePayload> => {
       if (before && dto.item_id && dto.ean_ids_loaded) {
         // Barcode at print: nothing can be made on this item from here to the end of the save.
         // The keys the update checks are locked first, so two saves of one item never cross.
@@ -316,9 +334,15 @@ export class ItemsMasterService {
             childrenFollow: true,
             unitConversions: dto.unit_conversions,
           })
-        : { payload: await this.createItem(dto, tx, options.auditNote ?? null), before: null };
+        : {
+            payload: await this.createItem(dto, tx, options.auditNote ?? null, !!options.importTx),
+            before: null,
+          };
       const itemId = saved.payload.item_id;
-      const children = await this.itemMasterUpdateService.syncChildren(itemId, dto, tx);
+      // A second barcode of the card may be one a running import is saving.
+      const children = await withImportLockWait(tx, () =>
+        this.itemMasterUpdateService.syncChildren(itemId, dto, tx),
+      );
       // Kit phase 1 A (plan §6.1 / §6.3): the Made from rows and bulk godown rows, judged on the
       // item as saved — a refusal rolls the whole card back.
       const recipe = this.itemRecipe
@@ -358,7 +382,27 @@ export class ItemsMasterService {
       const result = { item, ...children, scheduled_prices, ...recipe };
       await this.writeItemRevision(tx, before, result, dto.item_id ? null : (options.auditNote ?? null));
       return result;
-    }, COMPOSITE_TRANSACTION_OPTIONS);
+    };
+    return options.importTx
+      ? save(options.importTx)
+      : this.prisma.$transaction(save, COMPOSITE_TRANSACTION_OPTIONS);
+  }
+
+  /**
+   * Item Import: every unique value of the file's items, locked before the first is saved and in
+   * the order every save uses, so an import and a card save never cross. Up to
+   * MAX_IMPORT_VALUE_LOCKS a lock per value (only a save of the same value waits); above it the
+   * gate alone (every save of a name, code, SKU or barcode waits), since the server has no room
+   * for a lock per value. The caller sets its own lock_timeout.
+   */
+  async lockForImport(tx: Prisma.TransactionClient, lockKeys: readonly string[]): Promise<void> {
+    const keys = [...new Set(lockKeys)].sort();
+    if (keys.length <= MAX_IMPORT_VALUE_LOCKS) {
+      await this.lockUniqueKeys(tx, keys);
+      return;
+    }
+    await tx.$queryRaw`
+      SELECT count(pg_advisory_xact_lock(hashtext(${UNIQUE_GATE_NAMESPACE}), 0))::int AS locked`;
   }
 
   /**
@@ -1320,6 +1364,8 @@ export class ItemsMasterService {
     tx?: Prisma.TransactionClient,
     /** The import's row note in place of "Item created" (Item Import P1-S). */
     auditNote: string | null = null,
+    /** Item Import: lockForImport already holds this item's unique values. */
+    locksHeld = false,
   ): Promise<ItemPayload> {
     const itemNameEn = saveItemDto.item_name_en?.trim();
     if (!itemNameEn) {
@@ -1373,6 +1419,7 @@ export class ItemsMasterService {
           barcode: saveItemDto.item_default_barcode ?? null,
         },
         SAVE_CLASH_CODES,
+        locksHeld,
       );
       const created = await client.itemMaster.create({ data, include: TRACK_PRESET_INCLUDE });
       // Same transaction as the item: an item never exists without the policy
@@ -1744,6 +1791,7 @@ export class ItemsMasterService {
     selfId: string | null,
     keys: ItemUniqueKeys,
     codes: Readonly<Record<ItemUniqueField, ItemErrorCode>>,
+    locksHeld = false,
   ): Promise<void> {
     const norm = (value: string | null) => value?.trim().toLowerCase() || null;
     const name = norm(keys.name);
@@ -1754,7 +1802,9 @@ export class ItemsMasterService {
     if (!lockKeys.length) {
       return;
     }
-    await this.lockUniqueKeys(client, lockKeys);
+    if (!locksHeld) {
+      await this.lockUniqueKeys(client, lockKeys);
+    }
     const clashes = await client.$queryRaw<Array<{ field: ItemUniqueField; holder: string }>>`
       WITH peer AS (
         SELECT item_id, item_name_en, item_code, item_sku, item_default_barcode
@@ -1805,11 +1855,17 @@ export class ItemsMasterService {
       })),
     );
   }
+  /** The gate, then the values. An import holds them until its commit (withImportLockWait). */
   private async lockUniqueKeys(client: Prisma.TransactionClient, keys: string[]): Promise<void> {
-    await client.$queryRaw<Array<{ locked: number }>>`
-      SELECT count(pg_advisory_xact_lock(hashtext(${UNIQUE_LOCK_NAMESPACE}), hashtext(k)))::int AS locked
-        FROM unnest(${keys}::text[]) AS k
-    `;
+    // CASE: the values are locked only once the gate is passed.
+    await withImportLockWait(
+      client,
+      () => client.$queryRaw`
+        SELECT CASE WHEN (SELECT count(pg_advisory_xact_lock_shared(hashtext(${UNIQUE_GATE_NAMESPACE}), 0))) = 1
+                    THEN (SELECT count(pg_advisory_xact_lock(hashtext(${UNIQUE_LOCK_NAMESPACE}), hashtext(k)))::int
+                            FROM unnest(${keys}::text[]) AS k)
+                    END AS locked`,
+    );
   }
   /**
    * Notes 137 B9 — every master the item names must be live and active when
@@ -1994,11 +2050,13 @@ export class ItemsMasterService {
         ]);
       }
       if (state.deleted || !state.active) {
-        throwInventoryBadRequest<ItemErrorDetail>('Invalid relation reference', [
+        const why = state.deleted ? 'deleted' : 'inactive';
+        throwInventoryBadRequest<ItemErrorDetail & { params: { state: string } }>('Invalid relation reference', [
           {
             field: check.field,
             code: ItemErrorCode.REFERENCE_RETIRED,
-            message: `The ${check.what} ${id} is ${state.deleted ? 'deleted' : 'inactive'}. Choose a live one.`,
+            message: `The ${check.what} ${id} is ${why}. Choose a live one.`,
+            params: { state: why },
           },
         ]);
       }

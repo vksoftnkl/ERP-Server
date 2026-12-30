@@ -15,8 +15,8 @@ import type { ItemImportPriceLevel } from './types/item-import-api.types';
  * tabs), has no column; Item name, Tax, HSN, Tracked as, Item group, Brand and Unit 1 are always in
  * the file (" (optional)" when hidden). Gone in rev 3: the "w/o tax" twins (one switch instead),
  * Base unit / holds / Base weight, More barcodes, Stock policy (always Normal). Left out (decision
- * 22): kit Made from / A pack of its input, scrap, photo, sticker design, purchase unit, branch /
- * godown / qty-wise prices, Disc / Loading / Freight / PV, Inclusive of tax.
+ * 22): kit Made from / A pack of its input, scrap, photo, purchase unit, branch / godown / qty-wise
+ * prices, Disc / Loading / Freight / PV, Inclusive of tax. The sticker's Design is in since 30-12.
  */
 
 /** The block a column sits in (the band row of the template, R3-9). */
@@ -46,6 +46,8 @@ export const UNIT_KEYS = {
 } as const;
 export const DEFAULT_UNIT_KEY = 'default_unit';
 export const BIG_UNIT_KEY = 'big_unit';
+/** The Item card's Design: the label design its stickers print in. */
+export const DESIGN_KEY = 'item_barcode_sticker_id';
 
 /** R3-5: one switch for the row's cost and prices; MORE's own one for the cost (blank = the first). */
 export const SWITCH_KEYS = {
@@ -79,7 +81,7 @@ const NOTES_BLOCK_FIELD = 'notes';
 const ITEM_BLOCK: readonly BaseColumn[] = [
   { key: 'item_name_en', header: 'Item name *', kind: 'TEXT', block: 'ITEM', maxLength: 200, always: true, required: true, aliases: ['Item name', 'Name'] },
   { key: 'item_group_id', header: 'Item group *', kind: 'LOOKUP', block: 'ITEM', always: true, required: true, aliases: ['Item group', 'Group'] },
-  { key: 'item_brand_id', header: 'Brand *', kind: 'LOOKUP', block: 'ITEM', always: true, required: true, aliases: ['Brand'] },
+  { key: 'item_brand_id', header: 'Brand', kind: 'LOOKUP', block: 'ITEM', always: true },
   { key: 'item_default_tax_id', header: 'Tax *', kind: 'LOOKUP', block: 'ITEM', always: true, required: true, aliases: ['Tax', 'Tax rate'] },
   { key: 'item_hsn_code', header: 'HSN code *', kind: 'DIGITS', block: 'ITEM', maxLength: 8, always: true, required: true, aliases: ['HSN', 'HSN code', 'HSN / SAC'] },
   { key: SWITCH_KEYS.prices, header: 'Prices with tax?', kind: 'YESNO', block: 'ITEM', formField: PRICE_BLOCK_FIELD, aliases: ['Prices with tax', 'Price with tax'] },
@@ -181,6 +183,7 @@ const MORE_ITEM: readonly BaseColumn[] = [
 ];
 const MORE_EXPIRY_LABEL: readonly BaseColumn[] = [
   { key: 'item_barcode_sticker', header: 'Sticker', kind: 'YESNO', block: 'MORE' },
+  { key: DESIGN_KEY, header: 'Design', kind: 'LOOKUP', block: 'MORE' },
   { key: 'item_is_expiry_item', header: 'Has expiry', kind: 'YESNO', block: 'MORE' },
   { key: 'item_expiry_days', header: 'Shelf life days', kind: 'INT', block: 'MORE' },
   { key: 'item_intimate_before_days', header: 'Alert before days', kind: 'INT', block: 'MORE' },

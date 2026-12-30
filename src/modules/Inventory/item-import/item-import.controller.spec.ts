@@ -28,17 +28,18 @@ describe('ItemImportController (plan rev 2 §4.1)', () => {
     });
   });
 
-  it('import publishes { resource: "items" } only after a batch that added a row', async () => {
+  it('import publishes the items, and the groups / brands it created; nothing when no row was added', async () => {
     const { controller, service, dataChanges } = build();
-    service.run.mockResolvedValueOnce({ fileName: 'f', counts: { sent: 2, added: 1, notAdded: 1 }, results: [] });
+    service.run.mockResolvedValueOnce({ fileName: 'f', counts: { sent: 2, added: 1, notAdded: 1 }, created: { groups: ['G'], brands: ['B'] }, results: [] });
     const answer = await controller.run({ ...SCOPE, fileHash: 'a'.repeat(64), rows: '2,3' }, { user: { sid: 's1' } }, FILE);
     expect(answer.message).toBe('1 of 2 row(s) added');
     expect(dataChanges.publish).toHaveBeenCalledWith(
       expect.objectContaining({ resource: 'items', method: 'POST', originSessionId: 's1' }),
     );
-    service.run.mockResolvedValueOnce({ fileName: 'f', counts: { sent: 1, added: 0, notAdded: 1 }, results: [] });
+    expect(dataChanges.publish.mock.calls.map(([event]) => event.resource)).toEqual(['items', 'item-groups', 'item-brands']);
+    service.run.mockResolvedValueOnce({ fileName: 'f', counts: { sent: 1, added: 0, notAdded: 1 }, created: { groups: [], brands: [] }, results: [] });
     await controller.run({ ...SCOPE, fileHash: 'a'.repeat(64), rows: '3' }, {}, FILE);
-    expect(dataChanges.publish).toHaveBeenCalledTimes(1);
+    expect(dataChanges.publish).toHaveBeenCalledTimes(3);
   });
 
   it('the template and the problem file go out as an attachment, never cached', async () => {

@@ -12,7 +12,7 @@ export class ItemImportExceptionFilter extends MasterImportExceptionFilter {
   constructor() {
     super(
       ITEM_IMPORT_RIGHT_PREFIX,
-      /\b(item_[a-z_]+|u[123]_[a-z_]+|ro_[a-z]+|default_unit|big_unit|companyId|branchId|accYear|fileHash|rows|yesRows|sheet|problems)\b/,
+      /\b(item_[a-z_]+|u[123]_[a-z_]+|ro_[a-z]+|default_unit|big_unit|companyId|branchId|accYear|fileHash|rows|yesRows|approvedGroups|approvedBrands|sheet|problems)\b/,
     );
   }
 }

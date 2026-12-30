@@ -14,7 +14,6 @@ import {
   addedOnText,
   applyDtoRefusal as engineApplyDtoRefusal,
   rowStatusOf,
-  wordedProblem,
 } from 'src/common/master-import/import-problems';
 import type {
   ImportCheckRow,
@@ -29,6 +28,7 @@ import { hsnProblem, type HsnCheckMode } from '../items-master/item-hsn-check.se
 import {
   BIG_UNIT_KEY,
   DEFAULT_UNIT_KEY,
+  DESIGN_KEY,
   FOOD_TYPE_WORDS,
   ITC_WORDS,
   PRICE_KEYS,
@@ -62,8 +62,10 @@ import {
   type BelowCostAction,
   type PriceTax,
 } from './item-import.prices';
+import { fitsColumn, mostOf, type NumberLimits } from './item-import.limits';
 import { chainOf, isWhole, ratioText, templateWeights, unitChain, unitWeights, type ChainUnit } from './item-import.units';
-import type { ItemImportPriceLevel } from './types/item-import-api.types';
+import { itemProblem, KIND_WORD, MASTER_NAME_MAX, NEW_MASTER_ID, type NewMasterRef } from './item-import.new-masters';
+import type { ItemImportPriceLevel, NewMasterKind } from './types/item-import-api.types';
 import { ItemImportErrorCode as Code } from './types/item-import-error-codes';
 
 /**
@@ -84,11 +86,15 @@ export interface ItemRowContext {
   cellIndex: ReadonlyMap<string, number>;
   masters: ItemImportMasters;
   defaults: ItemImportDefaults;
+  /** Names of the groups / brands switched off (nameKey): never offered as new. */
+  switchedOff: Readonly<Record<NewMasterKind, ReadonlySet<string>>>;
   holders: ItemImportHolders;
   /** The switched-on levels, in column order. */
   levels: readonly ItemImportPriceLevel[];
   skipMrp: boolean;
   belowCost: BelowCostAction;
+  /** The most each numeric column of the save holds. */
+  limits: NumberLimits;
   hsn: { mode: HsnCheckMode; minDigits: number; inList: ReadonlySet<string> };
 }
 
@@ -113,9 +119,11 @@ export interface ItemRowOutcome extends ImportCheckRow {
   looksSame: boolean;
   /** The HSN check warned: the save carries item_hsn_confirmed after the user's Yes. */
   hsnWarning: boolean;
+  /** The groups / brands it names that do not exist; the dto has NEW_MASTER_ID in their place. */
+  newMasters: NewMasterRef[];
 }
 
-const MASTER_WORDS = {
+export const MASTER_WORDS = {
   units: 'Units',
   groups: 'Item Groups',
   brands: 'Brands',
@@ -125,9 +133,11 @@ const MASTER_WORDS = {
   presets: 'Stock Track Presets',
   suppliers: 'Suppliers',
   godowns: "this branch's godowns",
+  designs: 'the label designs',
 } as const;
 
 const BARCODE_MAX = 64;
+const INTEGER_MAX = new Prisma.Decimal(2_147_483_647);
 const MAX_MATCHES_SHOWN = 3;
 
 /** A number of 0 or more at `places` (weights, holds, quantities). */
@@ -282,19 +292,23 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   let duplicate: ImportProblem | null = null;
   let looksSame = false;
   let hsnWarning = false;
+  const newMasters: NewMasterRef[] = [];
 
   for (const key of ctx.cellIndex.keys()) {
     const shown = cellShown(raw(key));
     if (shown) values[key] = shown;
   }
   const add = (severity: ImportSeverity, code: string, key: string | null, params: Record<string, string> = {}) => {
-    const problem = wordedProblem({ severity, code, field: key, column: key ? columnOf(key) : null, params });
+    const problem = itemProblem({ severity, code, field: key, column: key ? columnOf(key) : null, params });
     problems.push(problem);
     if (key && (severity === 'ERROR' || severity === 'WARNING') && marks[key] !== 'ERROR') {
       marks[key] = severity;
     }
     return problem;
   };
+  /** The figure does not fit its DB column: the row's own ERROR (29-12), with the most to type. */
+  const tooBig = (key: string, value: string, max: Prisma.Decimal, min = '0') =>
+    add('ERROR', Code.NUMBER_RANGE, key, { min, max: max.toFixed(), value });
   const fill = (key: string, display: string, kind: ImportFilled) => {
     if (visible(key)) {
       values[key] = display;
@@ -331,6 +345,7 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
       dto: status === 'READY' || status === 'WARNING' ? dto : null,
       looksSame,
       hsnWarning,
+      newMasters,
     };
   };
 
@@ -357,13 +372,38 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   }
 
   // ── 2. lookups, 3. defaults ───────────────────────────────────────────────────────────────
-  const lookup = <T extends MasterEntry>(key: string, entries: readonly T[], master: keyof typeof MASTER_WORDS) => {
+  /** A group / brand no master has: a WARNING, and an entry with no tax, HSN, unit or tracking (29-12). */
+  const newMaster = (key: string, value: string, kind: NewMasterKind, master: keyof typeof MASTER_WORDS) => {
+    const typed = value.replace(/\s+/g, ' ').trim();
+    const ref: NewMasterRef = { kind, key: nameKey(typed), name: typed };
+    if (ctx.switchedOff[kind].has(ref.key)) {
+      add('ERROR', Code.SWITCHED_OFF, key, { kind: KIND_WORD[kind], value: typed, master: MASTER_WORDS[master] });
+      return null;
+    }
+    if (typed.length > MASTER_NAME_MAX) {
+      add('ERROR', Code.TOO_LONG, key, { max: String(MASTER_NAME_MAX) });
+      return null;
+    }
+    add('WARNING', kind === 'GROUP' ? Code.NEW_GROUP : Code.NEW_BRAND, key, { value: typed });
+    newMasters.push(ref);
+    return { id: NEW_MASTER_ID, name: typed, others: [], taxId: null, hsn: null, unitId: null, presetId: null };
+  };
+  const lookup = <T extends MasterEntry>(
+    key: string,
+    entries: readonly T[],
+    master: keyof typeof MASTER_WORDS,
+    /** Groups and brands: a name that is not found. */
+    notFound?: (value: string) => T | null,
+  ) => {
     const read = readText(raw(key));
     if (read.kind !== 'OK') return { kind: 'BLANK' as const };
     const match = matchMaster(read.value, entries);
     if (match.kind === 'OK') return { kind: 'OK' as const, entry: match.entry };
     if (match.kind === 'MANY') {
       add('ERROR', Code.NAME_AMBIGUOUS, key, { value: read.value, matches: match.names.slice(0, MAX_MATCHES_SHOWN).join(', ') });
+    } else if (notFound) {
+      const entry = notFound(read.value);
+      if (entry) return { kind: 'OK' as const, entry };
     } else {
       add('ERROR', Code.NOT_FOUND, key, { value: read.value, master: MASTER_WORDS[master] });
     }
@@ -379,8 +419,9 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     entries: readonly T[],
     master: keyof typeof MASTER_WORDS,
     required: boolean,
+    notFound?: (value: string) => T | null,
   ): T | null => {
-    const typed = lookup(key, entries, master);
+    const typed = lookup(key, entries, master, notFound);
     if (typed.kind === 'OK') return typed.entry;
     if (typed.kind === 'BAD') return null;
     const fromTemplate = templateEntry(key, entries);
@@ -392,11 +433,18 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     return null;
   };
 
-  const group = resolve<GroupEntry>('item_group_id', ctx.masters.groups, 'groups', true);
-  const brand = resolve('item_brand_id', ctx.masters.brands, 'brands', true);
+  const group = resolve<GroupEntry>('item_group_id', ctx.masters.groups, 'groups', true, (value) =>
+    newMaster('item_group_id', value, 'GROUP', 'groups'),
+  );
+  // A blank Brand = no brand, never the template's (owner 29-12).
+  const brand = resolve<MasterEntry>('item_brand_id', ctx.masters.brands, 'brands', false, (value) =>
+    newMaster('item_brand_id', value, 'BRAND', 'brands'),
+  );
   const category = resolve<CategoryEntry>('item_category_id', ctx.masters.categories, 'categories', false);
   const section = resolve('item_section_id', ctx.masters.sections, 'sections', false);
   const supplier = resolve('item_supplier_id', ctx.masters.suppliers, 'suppliers', false);
+  // A file without the column (made before 30-12) imports as before: no design, not even the template's.
+  const design = ctx.cellIndex.has(DESIGN_KEY) ? resolve(DESIGN_KEY, ctx.masters.designs, 'designs', false) : null;
   const groupTyped = readText(raw('item_group_id')).kind !== 'BLANK';
   const groupBad = groupTyped && !group;
 
@@ -508,10 +556,14 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   const u2 = unitRead(2);
   const u3 = unitRead(3);
   const unitReads = { 1: u1, 2: u2, 3: u3 } as const;
-  const numberCell = (key: string, places: number): Prisma.Decimal | null => {
+  const numberCell = (key: string, places: number, column: string, min?: string): Prisma.Decimal | null => {
     const read = readNumber(raw(key), places);
     if (read.kind === 'INVALID') {
       add('ERROR', Code.NUMBER_INVALID, key, { value: read.shown });
+      return null;
+    }
+    if (read.kind === 'OK' && !fitsColumn(ctx.limits, column, read.value)) {
+      tooBig(key, cellShown(raw(key)), mostOf(ctx.limits, column, places), min);
       return null;
     }
     return read.kind === 'OK' ? read.value : null;
@@ -543,9 +595,9 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   }
   const typedExtra = u2.kind !== 'BLANK' || u3.kind !== 'BLANK';
   const weightOf = {
-    1: numberCell(UNIT_KEYS.weight(1), 6),
-    2: numberCell(UNIT_KEYS.weight(2), 6),
-    3: numberCell(UNIT_KEYS.weight(3), 6),
+    1: numberCell(UNIT_KEYS.weight(1), 6, 'iuc_uom_weight'),
+    2: numberCell(UNIT_KEYS.weight(2), 6, 'iuc_uom_weight'),
+    3: numberCell(UNIT_KEYS.weight(3), 6, 'iuc_uom_weight'),
   } as const;
   /** A unit's name as the check words it: the unit, else what was typed, else its column. */
   const unitWord = (n: 1 | 2 | 3) => {
@@ -585,7 +637,7 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     }
     const countKey = UNIT_KEYS.count(n);
     const above = unitWord((n - 1) as 1 | 2);
-    const count = numberCell(countKey, 6);
+    const count = numberCell(countKey, 6, 'iuc_unit_factor', '1');
     if (count === null) {
       if (!filledCell(countKey)) {
         add('ERROR', Code.HOLDS_MISSING, countKey, { unitColumn: columnOf(UNIT_KEYS.unit(n)), unit: read.entry.name, above });
@@ -600,6 +652,14 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     }
     if (!isWhole(count)) {
       add('WARNING', Code.UNIT_NOT_WHOLE, countKey, { u3name: above, ratio: ratioText(count), u2name: read.entry.name });
+    }
+    // Unit 1 holds the counts multiplied: each may fit where the product does not.
+    const before = entries.reduce((holds, entry) => holds.times(entry.count ?? 1), new Prisma.Decimal(1));
+    if (!fitsColumn(ctx.limits, 'iuc_to_base_factor', before.times(count))) {
+      const max = mostOf(ctx.limits, 'iuc_to_base_factor', 0).div(before).toDecimalPlaces(0, Prisma.Decimal.ROUND_DOWN);
+      tooBig(countKey, cellShown(raw(countKey)), max, '1');
+      unitsOk = false;
+      continue;
     }
     entries.push({ n, entry: read.entry, count });
   }
@@ -649,7 +709,12 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   if (chain.length > 0) {
     const { weights: worked, worked: isWorked } = unitWeights(chain);
     chain.forEach((_unit, index) => {
-      if (isWorked[index]) fill(UNIT_KEYS.weight(numbers[index]), worked[index].toString(), 'RULE');
+      if (!isWorked[index]) return;
+      const key = UNIT_KEYS.weight(numbers[index]);
+      fill(key, worked[index].toString(), 'RULE');
+      if (!fitsColumn(ctx.limits, 'iuc_uom_weight', worked[index])) {
+        tooBig(key, worked[index].toFixed(), mostOf(ctx.limits, 'iuc_uom_weight', 6));
+      }
     });
   }
 
@@ -799,13 +864,19 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
 
   // ── 8. prices (rev 3: R3-3 owner 17-12, R3-5, R3-7) ──────────────────────────────────────
   const priceTax = tax ? priceTaxOf(tax) : null;
+  /** A cost, price, MRP or Min price cell (every such column is as wide as ipm_max_price). */
   const moneyCell = (key: string): Prisma.Decimal | null => {
     const read = readDecimal(raw(key));
     if (read.kind === 'INVALID') {
       add('ERROR', Code.NUMBER_INVALID, key, { value: read.shown });
       return null;
     }
-    return read.kind === 'OK' ? new Prisma.Decimal(read.value) : null;
+    const value = read.kind === 'OK' ? new Prisma.Decimal(read.value) : null;
+    if (value && !fitsColumn(ctx.limits, 'ipm_max_price', value)) {
+      tooBig(key, cellShown(raw(key)), mostOf(ctx.limits, 'ipm_max_price', 2));
+      return null;
+    }
+    return value;
   };
   /** A switch (R3-5): Yes / No as typed; blank = `blank` (filled RULE); not Yes / No = YES_NO. */
   const switchOf = (key: string, blank: boolean): boolean => {
@@ -828,6 +899,8 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     );
   };
   const zero = new Prisma.Decimal(0);
+  /** Cost cells whose figure is worked out (blank, or a typed 0). */
+  const workedKeys = new Set<string>();
   /**
    * A figure through its switch: the twin worked out (and its tip unless `tip` is false), or
    * PRICE_BELOW_CESS. A 0 is "not set" (decision 7): never judged, no twin, no tip.
@@ -843,6 +916,16 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
       return 'BAD';
     }
     const result = { price: out.price, wot: out.wot };
+    if (!fitsColumn(ctx.limits, 'ipm_cost_price', out.price) || !fitsColumn(ctx.limits, 'ipm_cost_wot', out.wot)) {
+      // Said in the cell's own terms: a worked-out cost is shown as "Cost with tax?" says.
+      const typed = filledCell(key) && !value.isZero() && !workedKeys.has(key);
+      const cellWithTax = typed ? typedWithTax : costWithTax;
+      const most = mostOf(ctx.limits, 'ipm_cost_price', 2);
+      const max =
+        cellWithTax || !priceTax ? most : withoutTax(most, priceTax).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+      tooBig(key, typed ? cellShown(raw(key)) : (cellWithTax ? out.price : out.wot).toFixed(2), max);
+      return 'BAD';
+    }
     if (tip && out.twinWorked) twinTip(key, result, typedWithTax);
     return result;
   };
@@ -903,6 +986,7 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     const from = splitWithoutTax ? withoutTax(typedValue.get(source.n)!, priceTax!) : typedValue.get(source.n)!;
     const share = shareOf(from, source.holds!, unit.holds);
     const key = PRICE_KEYS.cost(unit.n);
+    workedKeys.add(key);
     const worked = splitWithoutTax ? figureAt(key, share.value, false, false) : figureAt(key, share.value, costWithTax, false);
     // Fix batch 1: the cell shows the worked figure and says where it came from even when it is
     // refused (BELOW_CESS), so the error never sits on an empty cell. The cell is in the switch's
@@ -1000,24 +1084,28 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
       ipm_is_active: true,
     };
     for (const level of levels) {
+      const markup = markupOf(level.figure?.price ?? zero, level.figure?.wot ?? zero, cost?.wot ?? zero);
+      const markupColumn = `ipm_price_${level.slot}_markup_perc`;
+      if (!fitsColumn(ctx.limits, markupColumn, markup)) {
+        add('ERROR', Code.MARKUP_TOO_BIG, PRICE_KEYS.price(n, level.slot), {
+          value: cellShown(raw(PRICE_KEYS.price(n, level.slot))),
+          max: mostOf(ctx.limits, markupColumn, 0).toFixed(),
+          cost: money(cost!.price),
+        });
+      }
       line[`ipm_sales_price_${level.slot}`] = (level.figure?.price ?? zero).toNumber();
       line[`ipm_price_${level.slot}_wot`] = (level.figure?.wot ?? zero).toNumber();
-      line[`ipm_price_${level.slot}_markup_perc`] = markupOf(
-        level.figure?.price ?? zero,
-        level.figure?.wot ?? zero,
-        cost?.wot ?? zero,
-      ).toNumber();
+      line[markupColumn] = markup.toNumber();
     }
     prices.push(line);
   }
 
   // ── 9. reorder ───────────────────────────────────────────────────────────────────────────
   const reorders: Record<string, unknown>[] = [];
-  const figure = (key: string) => numberCell(key, 3);
-  const roMin = figure(REORDER_KEYS.min);
-  const roMax = figure(REORDER_KEYS.max);
-  const roLevel = figure(REORDER_KEYS.level);
-  const roQty = figure(REORDER_KEYS.qty);
+  const roMin = numberCell(REORDER_KEYS.min, 3, 'ir_min_level');
+  const roMax = numberCell(REORDER_KEYS.max, 3, 'ir_max_level');
+  const roLevel = numberCell(REORDER_KEYS.level, 3, 'ir_reorder_level');
+  const roQty = numberCell(REORDER_KEYS.qty, 3, 'ir_reorder_qty');
   const anyFigure = [REORDER_KEYS.min, REORDER_KEYS.max, REORDER_KEYS.level, REORDER_KEYS.qty].some(filledCell);
   if (anyFigure) {
     let godownId: string | null = null;
@@ -1049,7 +1137,9 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     const min = roMin ?? new Prisma.Decimal(0);
     const max = roMax ?? new Prisma.Decimal(0);
     const level = roLevel ?? new Prisma.Decimal(0);
-    if (max.greaterThan(0) && min.greaterThan(max)) {
+    const maxRefused = roMax === null && filledCell(REORDER_KEYS.max);
+    // A blank Max is saved as 0, and the reorder save refuses a Min above it.
+    if (min.greaterThan(max) && !maxRefused) {
       add('ERROR', Code.REORDER_MIN_MAX, REORDER_KEYS.min, { min: min.toString(), max: max.toString() });
     } else if (level.greaterThan(0) && (level.lessThan(min) || (max.greaterThan(0) && level.greaterThan(max)))) {
       add('ERROR', Code.REORDER_LEVEL, REORDER_KEYS.level, { level: level.toString() });
@@ -1097,6 +1187,8 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   for (const key of ['item_sort_order', 'item_expiry_days', 'item_intimate_before_days']) {
     const read = readInt(raw(key));
     if (read.kind === 'OK') plain[key] = read.value;
+    // Digits only, and still not taken: more than an integer column holds.
+    else if (read.kind === 'INVALID' && /^\d+$/.test(read.shown)) tooBig(key, read.shown, INTEGER_MAX);
     else if (read.kind === 'INVALID') add('ERROR', Code.NUMBER_INVALID, key, { value: read.shown });
     else plain[key] = templateOr(key);
   }
@@ -1113,7 +1205,14 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   }
   const packing = readDecimal(raw('item_packing_charge'));
   if (packing.kind === 'INVALID') add('ERROR', Code.NUMBER_INVALID, 'item_packing_charge', { value: packing.shown });
-  else if (packing.kind === 'OK') plain.item_packing_charge = new Prisma.Decimal(packing.value).toNumber();
+  else if (packing.kind === 'OK') {
+    const charge = new Prisma.Decimal(packing.value);
+    if (fitsColumn(ctx.limits, 'item_packing_charge', charge)) {
+      plain.item_packing_charge = charge.toNumber();
+    } else {
+      tooBig('item_packing_charge', cellShown(raw('item_packing_charge')), mostOf(ctx.limits, 'item_packing_charge', 2));
+    }
+  }
 
   const word = <T extends { word: string; value: string | null }>(key: string, list: readonly T[], extra: (text: string) => T | undefined) => {
     const read = readText(raw(key));
@@ -1154,7 +1253,7 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
   text('item_label_note', 500);
 
   // ── 11. the save's object ────────────────────────────────────────────────────────────────
-  if (!group || !brand || !tax || !hsn || !baseUnit) {
+  if (!group || !tax || !hsn || !baseUnit) {
     return outcome(null);
   }
   const dto: Record<string, unknown> = {
@@ -1164,10 +1263,11 @@ export function checkItemRow(row: ImportSheetRow, ctx: ItemRowContext, memory: I
     ...(itemCode ? { item_code: itemCode } : {}),
     ...(itemSku ? { item_sku: itemSku } : {}),
     item_group_id: group.id,
-    item_brand_id: brand.id,
+    item_brand_id: brand?.id ?? null,
     item_category_id: category?.id ?? null,
     item_section_id: section?.id ?? null,
     item_supplier_id: supplier?.id ?? null,
+    ...(design ? { [DESIGN_KEY]: design.id } : {}),
     item_default_tax_id: tax.id,
     item_hsn_code: hsn,
     item_track_preset_id: presetId,

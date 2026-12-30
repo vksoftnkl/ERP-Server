@@ -1,6 +1,7 @@
 import { CallHandler, ExecutionContext, RequestTimeoutException } from '@nestjs/common';
 import { SSE_METADATA } from '@nestjs/common/constants';
 import { NEVER, Observable, firstValueFrom, of, throwError } from 'rxjs';
+import { RequestTimeout } from '../decorators/request-timeout.decorator';
 import { TimeoutInterceptor } from './timeout.interceptor';
 
 const plainHandler = () => undefined;
@@ -43,6 +44,21 @@ describe('TimeoutInterceptor', () => {
     expect(errors).toEqual([]);
 
     subscription.unsubscribe();
+  });
+
+  it('gives a @RequestTimeout route its own limit', () => {
+    jest.useFakeTimers();
+    const longHandler = () => undefined;
+    RequestTimeout(60_000)(longHandler);
+    const errors: unknown[] = [];
+    interceptor
+      .intercept(contextFor(longHandler), handling(NEVER))
+      .subscribe({ error: (e: unknown) => errors.push(e) });
+
+    jest.advanceTimersByTime(59_999);
+    expect(errors).toEqual([]);
+    jest.advanceTimersByTime(1);
+    expect(errors[0]).toBeInstanceOf(RequestTimeoutException);
   });
 
   it("rethrows the handler's own error untouched", async () => {

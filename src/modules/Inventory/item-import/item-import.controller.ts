@@ -28,11 +28,13 @@ import {
 } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { API_VERSION } from 'src/common/constants/api-version';
+import { RequestTimeout } from 'src/common/decorators/request-timeout.decorator';
 import { DataChangeService } from 'src/common/data-changes/data-change.service';
 import { HttpErrorResponseDto } from 'src/common/dto/http-error-response.dto';
 import { IMPORT_MULTER_MAX_BYTES } from 'src/common/master-import/import-file.reader';
 import type { ImportUpload } from 'src/common/master-import/import-types';
 import { ItemImportExceptionFilter } from './item-import-exception.filter';
+import { IMPORT_TX_MS } from './item-import.saver';
 import { ItemImportService, XLSX_CONTENT_TYPE, type ImportFileBytes } from './item-import.service';
 import {
   ItemImportCheckDto,
@@ -47,8 +49,8 @@ const IMPORT_UPLOAD: MulterModuleOptions = {
   limits: { fileSize: IMPORT_MULTER_MAX_BYTES, files: 1 },
   defParamCharset: 'utf8',
 };
-/** The problems JSON of 5,000 rows can pass multer's 1 MiB text-field default. */
-const PROBLEM_FILE_UPLOAD: MulterModuleOptions = {
+/** The problems (or approvals) JSON of 5,000 rows can pass multer's 1 MiB text-field default. */
+const LONG_TEXT_UPLOAD: MulterModuleOptions = {
   ...IMPORT_UPLOAD,
   limits: { ...IMPORT_UPLOAD.limits, fieldSize: 8 * 1024 * 1024 },
 };
@@ -68,7 +70,8 @@ const FILE_REFUSALS =
 /**
  * Item Import (menu 316), plan rev 2 Phase A. Stateless: every call sends the file again.
  * Template / check / problem-file need View on menu 316; import needs Create (menu 29's rights are
- * not read). Each imported row is the Item card's own composite save.
+ * not read). Each imported row is the Item card's own composite save,
+ * all of them (and the approved new groups / brands) in one transaction.
  */
 @ApiTags('Item Import')
 @ApiBearerAuth('access-token')
@@ -90,7 +93,7 @@ export class ItemImportController {
       'row 2 the column names; rows 1-2 and Item name frozen; units biggest first, the last filled = the base; ' +
       'MORE grouped and collapsed behind Excel\'s [+]; no data rows), "How to fill" (8 steps, then one line per ' +
       'column) and "Lists" (units, groups, brands, categories, sections, taxes, Tracked as, suppliers, this ' +
-      'branch\'s godowns, Yes / No, reorder types, food types, ITC). ' +
+      'branch\'s godowns, label designs, Yes / No, reorder types, food types, ITC). ' +
       '403 ITEM_IMPORT_RIGHT_VIEW / AUTH_COMPANY_NOT_ALLOWED / AUTH_BRANCH_NOT_ALLOWED.',
   })
   @ApiProduces(XLSX_CONTENT_TYPE)
@@ -113,7 +116,10 @@ export class ItemImportController {
       'data: { fileName, fileHash, sheet, sheets[], columns[{key, header, required, inFile, frozen, kind}], ' +
       'notes[problem], defaults[{key, header, value, display, source}], priceLevels[{slot, id, name, short}], ' +
       'counts{all, ready, warning, duplicate, error, renamed, looksSame}, rows[{rowNo, status, ticked, values{}, ' +
-      'filled{}, marks{}, tips{}, problems[]}] }. Keys (rev 3): the item save\'s own (item_name_en …) and ' +
+      'filled{}, marks{}, tips{}, problems[], needsYes}], newMasters[{kind GROUP|BRAND, key, name, itemCount, ' +
+      'rowNos[], canApprove}] }. newMasters = the groups / brands of the importable rows that do not exist: a ' +
+      'WARNING (ITEM_IMPORT_NEW_GROUP / _NEW_BRAND) on each row, created by the import when approved. needsYes = ' +
+      'the row has another warning, to be sent in yesRows. Keys (rev 3): the item save\'s own (item_name_en …) and ' +
       'price_with_tax, cost_with_tax, u1_unit, u1_weight, u1_barcode, u2_unit, u2_count, u2_barcode, u2_weight, ' +
       'u3_unit, u3_count, u3_barcode, u3_weight, default_unit, big_unit, uN_cost, uN_price_<slot>, uN_mrp, uN_min, ' +
       'ro_godown, ro_min, ro_max, ro_level, ro_qty, ro_type (uN_barcode = a comma list). tips = column key → ' +
@@ -139,17 +145,24 @@ export class ItemImportController {
 
   @Post('import')
   @Version(API_VERSION)
-  @UseInterceptors(FileInterceptor('file', IMPORT_UPLOAD))
+  // The whole transaction, and the time to read the file and start it: a 408 would not stop the save.
+  @RequestTimeout(IMPORT_TX_MS + 2 * 60_000)
+  @UseInterceptors(FileInterceptor('file', LONG_TEXT_UPLOAD))
   @ApiConsumes('multipart/form-data')
   @ApiBody({ type: ItemImportRunDto })
   @ApiOperation({
-    summary: 'Import one batch of checked rows, each through the Item card\'s composite save. Menu 316 CREATE',
+    summary: 'Import the checked rows and the approved new groups / brands, all or nothing. Menu 316 CREATE',
     description:
-      'data: { fileName, counts{sent, added, notAdded}, results[{rowNo, status ADDED|NOT_ADDED, itemId?, itemName?, ' +
-      'problems?[]}] }. Each row is checked again, then saved as the card saves (one transaction per item); ' +
-      'History reads "Imported from <file>, row N". A WARNING row not in yesRows is ITEM_IMPORT_NOT_CONFIRMED. ' +
-      `${FILE_REFUSALS} 400 ITEM_IMPORT_ROWS_MISSING / _BATCH_TOO_BIG (200); 409 ITEM_IMPORT_FILE_CHANGED; ` +
-      '403 ITEM_IMPORT_RIGHT_CREATE.',
+      'data: { fileName, counts{sent, added, notAdded}, created{groups[], brands[]}, results[{rowNo, status ' +
+      'ADDED|NOT_ADDED, itemId?, itemName?, problems?[]}] }. Each row is checked again. Left out before saving: a ' +
+      'row in error, a needsYes row not in yesRows (ITEM_IMPORT_NOT_CONFIRMED), a row whose new group / brand is ' +
+      'not in approvedGroups / approvedBrands (ITEM_IMPORT_NOT_APPROVED). The rest is ONE transaction: the new ' +
+      'masters they use, then each item as the card saves it (History "Imported from <file>, row N"). If one ' +
+      'fails nothing is saved: that row has its own reason, the others ITEM_IMPORT_ROLLED_BACK. Runs for minutes ' +
+      'on a large file (up to 17). ' +
+      `${FILE_REFUSALS} 400 ITEM_IMPORT_ROWS_MISSING / _BATCH_TOO_BIG (5,000) / _APPROVALS_INVALID; ` +
+      '409 ITEM_IMPORT_FILE_CHANGED / _BUSY; 422 ITEM_IMPORT_TOOK_TOO_LONG; 403 ITEM_IMPORT_RIGHT_CREATE / ' +
+      '_GROUP_RIGHT_CREATE (menu 35) / _BRAND_RIGHT_CREATE (menu 36).',
   })
   @ApiCreatedResponse({ description: 'The import answer (plan rev 1 §4.3).' })
   @ApiBadRequestResponse({ type: HttpErrorResponseDto })
@@ -163,9 +176,14 @@ export class ItemImportController {
   ): Promise<Envelope<ItemImportRunPayload>> {
     const data = await this.itemImportService.run(dto, file);
     // Open item lists re-read (the interceptor announces only `item-import`).
-    if (data.counts.added > 0) {
+    const changed = [
+      ...(data.counts.added > 0 ? ['items'] : []),
+      ...(data.created.groups.length > 0 ? ['item-groups'] : []),
+      ...(data.created.brands.length > 0 ? ['item-brands'] : []),
+    ];
+    for (const resource of changed) {
       this.dataChangeService.publish({
-        resource: 'items',
+        resource,
         method: 'POST',
         at: Date.now(),
         originSessionId: request.user?.sid ?? null,
@@ -181,7 +199,7 @@ export class ItemImportController {
   @Post('problem-file')
   @Version(API_VERSION)
   @HttpCode(200)
-  @UseInterceptors(FileInterceptor('file', PROBLEM_FILE_UPLOAD))
+  @UseInterceptors(FileInterceptor('file', LONG_TEXT_UPLOAD))
   @ApiConsumes('multipart/form-data')
   @ApiBody({ type: ItemImportProblemFileDto })
   @ApiOperation({

@@ -15,6 +15,7 @@ import {
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { StockTrackPolicyService } from 'src/modules/stocks/stock-track-policy/stock-track-policy.service';
 import { ITEM_GROUP_SHORT_SERIES } from 'src/modules/settings/shared/code-series-lock';
+import { withImportLockWait } from '../utils/import-lock-wait';
 import { isEmptyShortName, shortNameFromName } from '../utils/short-from-name';
 import {
   ITEM_GROUP_TREE,
@@ -51,6 +52,11 @@ const ITEM_GROUP_DELETE_STATE = {
   notDeletedCode: ItemGroupErrorCode.NOT_DELETED,
   inUseCode: ItemGroupErrorCode.IN_USE,
 };
+export interface ItemGroupSaveOptions {
+  tx?: Prisma.TransactionClient;
+  /** The History note of a NEW row, in place of "Item group created". An update ignores it. */
+  auditNote?: string;
+}
 @Injectable()
 export class ItemsGroupMasterService {
   constructor(
@@ -59,11 +65,18 @@ export class ItemsGroupMasterService {
     private readonly requestContextService: RequestContextService,
     private readonly stockTrackPolicyService: StockTrackPolicyService,
   ) {}
-  async save(saveItemGroupDto: SaveItemGroupDto): Promise<ItemGroupPayload> {
+  /**
+   * `options.tx`: the save runs inside the caller's transaction instead of its own (Item Import);
+   * a refusal then leaves that transaction unusable, as any failed write does.
+   */
+  async save(
+    saveItemGroupDto: SaveItemGroupDto,
+    options: ItemGroupSaveOptions = {},
+  ): Promise<ItemGroupPayload> {
     if (saveItemGroupDto.itg_id) {
-      return this.updateItemGroup(saveItemGroupDto);
+      return this.updateItemGroup(saveItemGroupDto, options.tx);
     }
-    return this.createItemGroup(saveItemGroupDto);
+    return this.createItemGroup(saveItemGroupDto, options);
   }
   async getById(itgId: string): Promise<ItemGroupPayload> {
     const record = await this.prisma.itemGroupMaster.findFirst({
@@ -106,12 +119,16 @@ export class ItemsGroupMasterService {
   async restore(itgId: string): Promise<{ itg_id: string; deleted: boolean }> {
     return this.setDeleted(itgId, false);
   }
+  /** A save on its own: beside a running Item Import it waits a little, then is refused in words. */
+  private ownTransaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    return this.prisma.$transaction((tx) => withImportLockWait(tx, () => work(tx)));
+  }
   private async setDeleted(
     itgId: string,
     wantDeleted: boolean,
   ): Promise<{ itg_id: string; deleted: boolean }> {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      return await this.ownTransaction(async (tx) => {
         // Find regardless of current deleted state
         const existing = await tx.itemGroupMaster.findFirst({
           where: { itgId },
@@ -211,9 +228,12 @@ export class ItemsGroupMasterService {
       throw error;
     }
   }
-  private async createItemGroup(saveItemGroupDto: SaveItemGroupDto): Promise<ItemGroupPayload> {
+  private async createItemGroup(
+    saveItemGroupDto: SaveItemGroupDto,
+    options: ItemGroupSaveOptions,
+  ): Promise<ItemGroupPayload> {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const create = async (tx: Prisma.TransactionClient) => {
         if (saveItemGroupDto.itg_parent_id) {
           await this.ensureParentExists(saveItemGroupDto.itg_parent_id, tx);
         }
@@ -270,21 +290,25 @@ export class ItemsGroupMasterService {
             originalRecord: null,
             modifiedRecord: payload,
             userId: this.requestContextService.getUserId() ?? DEFAULT_ACTOR,
-            notes: 'Item group created',
+            notes: options.auditNote ?? 'Item group created',
           },
           tx,
         );
         return payload;
-      });
+      };
+      return options.tx ? await create(options.tx) : await this.ownTransaction(create);
     } catch (error: unknown) {
       this.handleWriteError(error);
       throw error;
     }
   }
-  private async updateItemGroup(saveItemGroupDto: SaveItemGroupDto): Promise<ItemGroupPayload> {
+  private async updateItemGroup(
+    saveItemGroupDto: SaveItemGroupDto,
+    outerTx?: Prisma.TransactionClient,
+  ): Promise<ItemGroupPayload> {
     const itgId = saveItemGroupDto.itg_id!;
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const update = async (tx: Prisma.TransactionClient) => {
         const existing = await tx.itemGroupMaster.findFirst({
           where: {
             itgId,
@@ -386,7 +410,8 @@ export class ItemsGroupMasterService {
           tx,
         );
         return payload;
-      });
+      };
+      return outerTx ? await update(outerTx) : await this.ownTransaction(update);
     } catch (error: unknown) {
       this.handleWriteError(error);
       throw error;

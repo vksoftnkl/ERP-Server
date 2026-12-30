@@ -24,6 +24,8 @@ export interface WorkbookColumn {
   textFormat: boolean;
   /** The Lists column whose values this column picks from. */
   listName?: string | null;
+  /** Opt-in (Item Import 29-12): a value not in the list may be typed; Excel says this and goes on with OK. */
+  newValueNote?: string;
   width?: number;
   /** Item Import rev 3, opt-in: the header cell's fill (ARGB), in place of the `shaded` grey. */
   fill?: string;
@@ -221,9 +223,9 @@ export async function writeImportWorkbook(spec: WorkbookSpec): Promise<Buffer> {
           allowBlank: true,
           formulae: [range],
           showErrorMessage: true,
-          errorStyle: 'warning',
+          errorStyle: column.newValueNote ? 'information' : 'warning',
           errorTitle: column.header,
-          error: 'This is not in the list. It will be checked when the file is imported.',
+          error: column.newValueNote ?? 'This is not in the list. It will be checked when the file is imported.',
         });
       });
     });

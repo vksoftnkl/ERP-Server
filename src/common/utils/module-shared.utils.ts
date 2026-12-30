@@ -122,6 +122,16 @@ function isRawSqlState(error: unknown, code: string): boolean {
   const meta = (error as { meta?: { code?: unknown } }).meta;
   return meta?.code === code;
 }
+/**
+ * A query gave up waiting for a lock (SQLSTATE 55P03, the transaction's lock_timeout). A model
+ * query's error has no code of its own: the SQLSTATE is in its text only.
+ */
+export function isLockTimeoutError(error: unknown): boolean {
+  return (
+    isRawSqlState(error, '55P03') ||
+    (error instanceof Prisma.PrismaClientUnknownRequestError && error.message.includes('code: "55P03"'))
+  );
+}
 export function isForeignKeyConstraintError(error: unknown): boolean {
   return isPrismaErrorCode(error, 'P2003');
 }

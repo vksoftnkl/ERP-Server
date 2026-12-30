@@ -50,6 +50,8 @@ export interface ItemImportMasters {
   presets: PresetEntry[];
   suppliers: MasterEntry[];
   godowns: MasterEntry[];
+  /** The label designs the Item card's Design offers (dropdown 81). */
+  designs: MasterEntry[];
 }
 
 /** The price levels 1–4 (fixed.price_levels) with their switch. */
@@ -68,7 +70,7 @@ export async function loadItemImportMasters(
   client: RawClient,
   scope: { companyId: string; branchId: string },
 ): Promise<ItemImportMasters> {
-  const [units, groups, brands, categories, sections, taxes, presets, suppliers, godowns] = await Promise.all([
+  const [units, groups, brands, categories, sections, taxes, presets, suppliers, godowns, designs] = await Promise.all([
     client.$queryRaw<{ id: string; name: string; alias: string | null; code: string | null; decimals: number | null }[]>`
       SELECT unit_id::text AS id, unit_name AS name, unit_alias AS alias, unit_code AS code,
              unit_decimal_count::int AS decimals
@@ -147,6 +149,18 @@ export async function loadItemImportMasters(
         FROM inventory.godown_locations
        WHERE gdl_is_active AND NOT gdl_is_deleted AND gdl_branch_id = ${scope.branchId}::uuid
        ORDER BY gdl_name`,
+    // Dropdown 81 for an item of the company; the save judges it again (assertStickerDesign).
+    client.$queryRaw<{ id: string; name: string }[]>`
+      SELECT t.ptl_id::text AS id, t.ptl_name AS name
+        FROM public.print_template t
+        JOIN public.print_purpose p ON p.ppo_id = t.ptl_purpose_id
+        JOIN public.print_template_version v ON v.ptv_id = t.ptl_published_rev_id
+       WHERE t.ptl_is_active AND NOT t.ptl_is_deleted AND NOT p.ppo_is_deleted
+         AND p.ppo_code IN ('ITEM_LABEL', 'PACK_LABEL', 'SHELF_LABEL')
+         AND v.ptv_status = 'PUBLISHED' AND NOT v.ptv_is_deleted AND v.ptv_label_width_mm IS NOT NULL
+         AND (t.ptl_company_id IS NULL OR t.ptl_company_id = ${scope.companyId}::uuid)
+         AND (p.ppo_company_id IS NULL OR p.ppo_company_id = ${scope.companyId}::uuid)
+       ORDER BY p.ppo_sort_order, t.ptl_name`,
   ]);
   return {
     units: units.map((u) => ({ id: u.id, name: u.name, others: [u.alias, u.code], decimals: u.decimals ?? 0 })),
@@ -180,6 +194,7 @@ export async function loadItemImportMasters(
     presets: presets.map((p) => ({ id: p.id, name: p.name, others: [p.code], code: p.code })),
     suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, others: [s.short] })),
     godowns: godowns.map((g) => ({ id: g.id, name: g.name, others: [g.short, g.code] })),
+    designs: designs.map((d) => ({ id: d.id, name: d.name, others: [] })),
   };
 }
 

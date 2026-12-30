@@ -26,10 +26,19 @@ export enum ItemImportErrorCode {
   TOO_MANY_ROWS = 'ITEM_IMPORT_TOO_MANY_ROWS',
   NO_ROWS = 'ITEM_IMPORT_NO_ROWS',
   ROWS_MISSING = 'ITEM_IMPORT_ROWS_MISSING',
-  /** 400: more than 200 rows in one import call. */
+  /** 400: more than 5,000 rows in one import call. */
   BATCH_TOO_BIG = 'ITEM_IMPORT_BATCH_TOO_BIG',
   FILE_CHANGED = 'ITEM_IMPORT_FILE_CHANGED',
   PROBLEMS_INVALID = 'ITEM_IMPORT_PROBLEMS_INVALID',
+  /** 400: approvedGroups / approvedBrands is not a JSON list of keys. */
+  APPROVALS_INVALID = 'ITEM_IMPORT_APPROVALS_INVALID',
+  /** 403: an approved new group / brand would be created without Create on menu 35 / 36. */
+  GROUP_RIGHT_CREATE = 'ITEM_IMPORT_GROUP_RIGHT_CREATE',
+  BRAND_RIGHT_CREATE = 'ITEM_IMPORT_BRAND_RIGHT_CREATE',
+  /** 409: another import or save held these items or masters too long; nothing was saved. */
+  BUSY = 'ITEM_IMPORT_BUSY',
+  /** 422: the one transaction passed its time limit; nothing was saved (params rows, minutes). */
+  TOOK_TOO_LONG = 'ITEM_IMPORT_TOOK_TOO_LONG',
   /**
    * 422: rev 3 (R3-10) — the file (or a problem file) was made from the 14-12 template: it has one of
    * its headers (Base unit, Unit 2 holds, Unit 3 holds, Base weight kg, More barcodes, any "… w/o
@@ -65,6 +74,11 @@ export enum ItemImportErrorCode {
   VALUE_TAKEN = 'ITEM_IMPORT_VALUE_TAKEN',
   VALUE_TWICE_IN_FILE = 'ITEM_IMPORT_VALUE_TWICE_IN_FILE',
   NOT_FOUND = 'ITEM_IMPORT_NOT_FOUND',
+  /** WARNING: no Item Group / Brand has this name; the import creates it when approved (params value). */
+  NEW_GROUP = 'ITEM_IMPORT_NEW_GROUP',
+  NEW_BRAND = 'ITEM_IMPORT_NEW_BRAND',
+  /** The name is a group / brand that is not active (params kind, value, master): it cannot be created again. */
+  SWITCHED_OFF = 'ITEM_IMPORT_SWITCHED_OFF',
   NAME_AMBIGUOUS = 'ITEM_IMPORT_NAME_AMBIGUOUS',
   TAX_RATE_AMBIGUOUS = 'ITEM_IMPORT_TAX_RATE_AMBIGUOUS',
   NO_DEFAULT = 'ITEM_IMPORT_NO_DEFAULT',
@@ -110,10 +124,16 @@ export enum ItemImportErrorCode {
   YES_NO = 'ITEM_IMPORT_YES_NO',
   NUMBER_INVALID = 'ITEM_IMPORT_NUMBER_INVALID',
   NUMBER_RANGE = 'ITEM_IMPORT_NUMBER_RANGE',
+  /** A price so far above its cost that the markup % does not fit its column (params value, max, cost). */
+  MARKUP_TOO_BIG = 'ITEM_IMPORT_MARKUP_TOO_BIG',
   TOO_LONG = 'ITEM_IMPORT_TOO_LONG',
   VALUE_INVALID = 'ITEM_IMPORT_VALUE_INVALID',
   /** Import only: a WARNING row whose number was not in yesRows. */
   NOT_CONFIRMED = 'ITEM_IMPORT_NOT_CONFIRMED',
+  /** Import only: the row's new group / brand was not approved (params kind, value). */
+  NOT_APPROVED = 'ITEM_IMPORT_NOT_APPROVED',
+  /** Import only: this row was fine, but another one failed and the whole import was undone (params row). */
+  ROLLED_BACK = 'ITEM_IMPORT_ROLLED_BACK',
   /** Import only: the save failed for a reason that is not a refusal (message = the server's). */
   ROW_FAILED = 'ITEM_IMPORT_ROW_FAILED',
 

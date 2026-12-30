@@ -165,6 +165,54 @@ describe('ItemsBrandMasterService', () => {
     expect(result.brand_path_ids).toEqual([BRAND_ID]);
   });
 
+  describe('beside a running Item Import', () => {
+    const ormTimeout = () =>
+      new Prisma.PrismaClientUnknownRequestError('PostgresError { code: "55P03", message: "x" }', {
+        clientVersion: 'x',
+      });
+    const refused = { status: 409, response: { errors: [{ code: 'ITEM_WAITS_FOR_IMPORT' }] } };
+    beforeEach(() => {
+      prisma.$queryRaw.mockImplementation((strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        if (sql.includes('pg_advisory_xact_lock')) {
+          return Promise.reject(Object.assign(new Error('x'), { code: 'P2010', meta: { code: '55P03' } }));
+        }
+        return Promise.resolve(sql.includes('set_config') ? [{ set: '2000' }] : [{ hit: false, n: 0n, live: true, ord: 0 }]);
+      });
+      prisma.itemBrandMaster.findFirst.mockResolvedValue(makeRecord());
+    });
+
+    it('a blank Short Name waits for the series, then is refused in words', async () => {
+      await expect(service.save({ brand_name: 'Acme' })).rejects.toMatchObject(refused);
+      await expect(
+        service.save({ brand_id: '018f0a2b-7c4d-7e8f-9a0b-c1d2e3f4a5b6', brand_name: 'Acme', brand_short: '' }),
+      ).rejects.toMatchObject(refused);
+    });
+
+    it('a typed Short Name with a name the import is creating: the same words', async () => {
+      prisma.itemBrandMaster.create.mockRejectedValue(ormTimeout());
+      await expect(service.save({ brand_name: 'Acme', brand_short: 'ZT' })).rejects.toMatchObject(refused);
+    });
+
+    it('a restore of such a name: the same words', async () => {
+      prisma.itemBrandMaster.findFirst.mockResolvedValue(makeRecord({ brand_is_deleted: true }));
+      prisma.itemBrandMaster.updateMany.mockRejectedValue(ormTimeout());
+      await expect(service.restore('018f0a2b-7c4d-7e8f-9a0b-c1d2e3f4a5b6')).rejects.toMatchObject(refused);
+    });
+  });
+
+  it('Item Import: creates in the caller\'s transaction, with its own History note', async () => {
+    prisma.itemBrandMaster.create.mockResolvedValue(makeRecord());
+    prisma.itemBrandMaster.findFirst.mockResolvedValue(makeRecord());
+    const tx = { ...prisma } as unknown as Prisma.TransactionClient;
+    await service.save({ brand_name: 'Acme' }, { tx, auditNote: 'Created by item import from a.xlsx' });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(auditLogService.logEntityChange).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'New', notes: 'Created by item import from a.xlsx' }),
+      tx,
+    );
+  });
+
   it('updates an item brand when brand_id is provided', async () => {
     const existingRecord = makeRecord({ brand_path_ids: [BRAND_ID] });
     const updatedRecord = makeRecord({

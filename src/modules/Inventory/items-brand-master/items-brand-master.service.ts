@@ -14,6 +14,7 @@ import {
 } from 'src/common/utils/module-service.utils';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { ITEM_BRAND_SHORT_SERIES } from 'src/modules/settings/shared/code-series-lock';
+import { withImportLockWait } from '../utils/import-lock-wait';
 import { isEmptyShortName, shortNameFromName } from '../utils/short-from-name';
 import {
   ITEM_BRAND_TREE,
@@ -45,6 +46,11 @@ const ITEM_BRAND_DELETE_STATE = {
   notDeletedCode: ItemBrandErrorCode.NOT_DELETED,
   inUseCode: ItemBrandErrorCode.IN_USE,
 };
+export interface ItemBrandSaveOptions {
+  tx?: Prisma.TransactionClient;
+  /** The History note of a NEW row, in place of "Item brand created". An update ignores it. */
+  auditNote?: string;
+}
 @Injectable()
 export class ItemsBrandMasterService {
   constructor(
@@ -52,11 +58,18 @@ export class ItemsBrandMasterService {
     private readonly auditLogService: AuditLogService,
     private readonly requestContextService: RequestContextService,
   ) {}
-  async save(saveItemBrandDto: SaveItemBrandDto): Promise<ItemBrandPayload> {
+  /**
+   * `options.tx`: the save runs inside the caller's transaction instead of its own (Item Import);
+   * a refusal then leaves that transaction unusable, as any failed write does.
+   */
+  async save(
+    saveItemBrandDto: SaveItemBrandDto,
+    options: ItemBrandSaveOptions = {},
+  ): Promise<ItemBrandPayload> {
     if (saveItemBrandDto.brand_id) {
-      return this.updateItemBrand(saveItemBrandDto);
+      return this.updateItemBrand(saveItemBrandDto, options.tx);
     }
-    return this.createItemBrand(saveItemBrandDto);
+    return this.createItemBrand(saveItemBrandDto, options);
   }
   async getById(brandId: string): Promise<ItemBrandPayload> {
     const record = await this.prisma.itemBrandMaster.findFirst({
@@ -96,12 +109,16 @@ export class ItemsBrandMasterService {
   async restore(brandId: string): Promise<{ brand_id: string; deleted: boolean }> {
     return this.setDeleted(brandId, false);
   }
+  /** A save on its own: beside a running Item Import it waits a little, then is refused in words. */
+  private ownTransaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    return this.prisma.$transaction((tx) => withImportLockWait(tx, () => work(tx)));
+  }
   private async setDeleted(
     brandId: string,
     wantDeleted: boolean,
   ): Promise<{ brand_id: string; deleted: boolean }> {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      return await this.ownTransaction(async (tx) => {
         // Find regardless of current deleted state
         const existing = await tx.itemBrandMaster.findFirst({
           where: {
@@ -192,9 +209,12 @@ export class ItemsBrandMasterService {
       throw error;
     }
   }
-  private async createItemBrand(saveItemBrandDto: SaveItemBrandDto): Promise<ItemBrandPayload> {
+  private async createItemBrand(
+    saveItemBrandDto: SaveItemBrandDto,
+    options: ItemBrandSaveOptions,
+  ): Promise<ItemBrandPayload> {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const create = async (tx: Prisma.TransactionClient) => {
         if (saveItemBrandDto.brand_parent_id) {
           await this.ensureParentExists(saveItemBrandDto.brand_parent_id, tx);
         }
@@ -241,21 +261,25 @@ export class ItemsBrandMasterService {
             originalRecord: null,
             modifiedRecord: payload,
             userId: this.requestContextService.getUserId() ?? DEFAULT_ACTOR,
-            notes: 'Item brand created',
+            notes: options.auditNote ?? 'Item brand created',
           },
           tx,
         );
         return payload;
-      });
+      };
+      return options.tx ? await create(options.tx) : await this.ownTransaction(create);
     } catch (error: unknown) {
       this.handleWriteError(error);
       throw error;
     }
   }
-  private async updateItemBrand(saveItemBrandDto: SaveItemBrandDto): Promise<ItemBrandPayload> {
+  private async updateItemBrand(
+    saveItemBrandDto: SaveItemBrandDto,
+    outerTx?: Prisma.TransactionClient,
+  ): Promise<ItemBrandPayload> {
     const brandId = saveItemBrandDto.brand_id!;
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const update = async (tx: Prisma.TransactionClient) => {
         const existing = await tx.itemBrandMaster.findFirst({
           where: {
             brand_id: brandId,
@@ -347,7 +371,8 @@ export class ItemsBrandMasterService {
           tx,
         );
         return payload;
-      });
+      };
+      return outerTx ? await update(outerTx) : await this.ownTransaction(update);
     } catch (error: unknown) {
       this.handleWriteError(error);
       throw error;

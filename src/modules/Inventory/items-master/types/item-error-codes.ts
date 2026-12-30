@@ -110,4 +110,6 @@ export enum ItemErrorCode {
   /** 422, meat shop step 1: a kg per bird limit is 0 or less, or "to" is not more than "from"
    *  (either limit may be empty). */
   COUNT_KG_INVALID = 'ITEM_COUNT_KG_INVALID',
+  /** 409 on an item, group or brand save: another save, mostly a running item import, holds what it needs; nothing was saved here. */
+  WAITS_FOR_IMPORT = 'ITEM_WAITS_FOR_IMPORT',
 }

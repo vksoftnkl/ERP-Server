@@ -1,4 +1,4 @@
-import { HttpException, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { matchHeaders, type HeaderMatch, type ImportColumnSpec } from 'src/common/master-import/import-columns';
 import { readFormDefaults } from 'src/common/master-import/import-defaults';
 import { readImportFile } from 'src/common/master-import/import-file.reader';
@@ -24,17 +24,17 @@ import {
   type WorkbookBand,
   type WorkbookColumn,
 } from 'src/common/master-import/import-workbook.writer';
-import type { MenuRight } from 'src/common/posting/rights';
+import { assertMenuRight, loadRights, type MenuRight } from 'src/common/posting/rights';
 import { RequestContextService } from 'src/common/request-context/request-context.service';
 import { PrismaService } from 'src/database/prisma/prisma.service';
 import { AppSettingValueService } from 'src/modules/settings/appSettings/app-setting-value.service';
 import type { AppSettingEffectiveItem } from 'src/modules/settings/appSettings/types/app-settings-api.types';
 import { SaveItemCompositeDto } from '../items-master/dto/save-item-composite.dto';
-import { ItemHsnCheckService, type HsnCheckRule } from '../items-master/item-hsn-check.service';
-import { ItemsMasterService } from '../items-master/items-master.service';
+import { hsnProblem, ItemHsnCheckService, type HsnCheckRule } from '../items-master/item-hsn-check.service';
 import {
   BIG_UNIT_KEY,
   DEFAULT_UNIT_KEY,
+  DESIGN_KEY,
   FOOD_TYPE_WORDS,
   gridColumns,
   ITC_WORDS,
@@ -63,6 +63,15 @@ import {
   loadPriceLevels,
   type ItemImportMasters,
 } from './item-import.lookups';
+import {
+  collectNewMasters,
+  itemProblem,
+  KIND_COLUMN,
+  KIND_WORD,
+  loadSwitchedOffNames,
+  needsYes,
+  parseApprovedKeys,
+} from './item-import.new-masters';
 import { belowCostActionOf, type BelowCostAction } from './item-import.prices';
 import { refusalProblems } from './item-import.refusals';
 import {
@@ -71,8 +80,11 @@ import {
   holderInputsOf,
   hsnCandidatesOf,
   newRowMemory,
+  type ItemRowContext,
   type ItemRowOutcome,
 } from './item-import.rows';
+import { loadNumberLimits, type NumberLimits } from './item-import.limits';
+import { ItemImportSaver, type ImportSaveRow } from './item-import.saver';
 import type {
   ItemImportCheckDto,
   ItemImportProblemFileDto,
@@ -81,9 +93,11 @@ import type {
 } from './dto/item-import.dto';
 import type {
   ItemImportCheckPayload,
+  ItemImportCheckRow,
   ItemImportPriceLevel,
   ItemImportResult,
   ItemImportRunPayload,
+  NewMasterKind,
 } from './types/item-import-api.types';
 import { ITEM_IMPORT_RIGHT_PREFIX, ItemImportErrorCode as Code } from './types/item-import-error-codes';
 
@@ -91,11 +105,11 @@ import { ITEM_IMPORT_RIGHT_PREFIX, ItemImportErrorCode as Code } from './types/i
 export const ITEM_IMPORT_MENU_ID = 316;
 /** The Item card (its Desktop Visibility Settings drive the template). */
 export const ITEM_CARD_MENU_ID = 29;
+/** Item Groups / Brands: creating an approved new one needs their Create right. */
+export const MASTER_MENU_ID: Readonly<Record<NewMasterKind, number>> = { GROUP: 35, BRAND: 36 };
 export const ITEM_IMPORT_SHEET = 'Items';
-/** Decision 20: 5,000 item rows a file. */
+/** Decision 20: 5,000 item rows a file, all of them in one import call (29-12: one transaction). */
 export const ITEM_IMPORT_MAX_ROWS = 5000;
-/** One import call: the screen sends 50; more than 200 is refused. */
-export const ITEM_IMPORT_MAX_BATCH = 200;
 export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 export interface ImportFileBytes {
@@ -108,6 +122,8 @@ interface ImportContext {
   branchId: string;
   specs: ImportColumnSpec[];
   masters: ItemImportMasters;
+  switchedOff: ItemRowContext['switchedOff'];
+  limits: NumberLimits;
   defaults: ItemImportDefaults;
   /** Levels 1–4, each with its switch. */
   levels: (ItemImportPriceLevel & { on: boolean })[];
@@ -128,6 +144,7 @@ const LIST = {
   PRESETS: 'Tracked as',
   SUPPLIERS: 'Suppliers',
   GODOWNS: 'Godowns',
+  DESIGNS: 'Designs',
   YESNO: 'Yes / No',
   REORDER_TYPES: 'Reorder types',
   FOOD: 'Food types',
@@ -143,7 +160,7 @@ const HOW_TO_STEPS: readonly string[] = [
   '5  Cost: type it on one unit; a unit you name with a blank cost gets its share (BOX 60 -> DZ 6.00 -> PCS 0.50). Selling prices and MRP: type them on each unit you sell in; a blank one stays blank.',
   '6  Prices with tax? Yes or blank = your Cost and prices include GST; No = without GST. MRP is always with GST.',
   '7  Barcode: the code of that unit\'s pack; two or more: commas between them.',
-  '8  Do not change rows 1 and 2. Lists come from the Lists sheet: create a missing unit, group or brand first.',
+  '8  Do not change rows 1 and 2. Lists come from the Lists sheet. A new item group or brand: type its name; it is created after you approve it on the import screen. Any other missing value: create it first.',
 ];
 
 /** Fix batch C (owner 17-12): the unit of the reorder figures (How to fill). */
@@ -154,8 +171,8 @@ const WHAT_TO_TYPE: Record<string, string> = {
   item_name_en: 'As it should read on bills. A name already an item: skipped.',
   item_default_tax_id: 'A tax from the list, or its rate when only one tax has it (e.g. 18).',
   item_hsn_code: 'The HSN / SAC code in digits, up to 8, e.g. 19053100.',
-  item_group_id: 'An item group from the list.',
-  item_brand_id: 'A brand from the list.',
+  item_group_id: 'An item group from the list, or a new name: it is created after you approve it on the import screen.',
+  item_brand_id: 'A brand from the list, or a new name: it is created after you approve it on the import screen.',
   [SWITCH_KEYS.prices]: 'Yes or No: are the Cost and prices of this row typed with GST?',
   [UNIT_KEYS.unit(1)]: 'The biggest unit (BOX), or the only one (PCS).',
   [UNIT_KEYS.weight(1)]: 'Weight of one Unit 1 in kg, e.g. 50. The other units get their share.',
@@ -177,6 +194,7 @@ const WHAT_TO_TYPE: Record<string, string> = {
   [REORDER_KEYS.qty]: `${REORDER_UNIT_WORDS} How much to order each time.`,
   [REORDER_KEYS.type]: 'Purchase or Production.',
   item_track_preset_id: 'How stock is kept: a Tracked as from the list (e.g. Plain stock, Batch + expiry).',
+  [DESIGN_KEY]: 'The label design its stickers print in: a design from the list.',
   item_itc_class: 'Eligible, Ineligible or Blocked 17(5).',
   item_food_type: 'Veg, Non-veg or Not food.',
   item_min_shelf_life_pct: 'A number from 0 to 100.',
@@ -265,8 +283,8 @@ export class ItemImportService {
     private readonly prisma: PrismaService,
     private readonly requestContext: RequestContextService,
     private readonly appSettingValues: AppSettingValueService,
-    private readonly itemsMasterService: ItemsMasterService,
     private readonly itemHsnCheck: ItemHsnCheckService,
+    private readonly saver: ItemImportSaver,
   ) {}
 
   // ── the four routes ──────────────────────────────────────────────────────────────────────
@@ -289,6 +307,10 @@ export class ItemImportService {
     const outcomes = await this.checkRows(ctx, read.sheet, match, null);
     await this.safetyNet(outcomes, ctx.specs);
 
+    this.sameSpelling(outcomes);
+    const anyNew = outcomes.some((outcome) => outcome.newMasters.length > 0);
+    const newMasters = anyNew ? collectNewMasters(outcomes, await this.mayApprove()) : [];
+
     const inFile = new Set([...match.byIndex.values()].map((spec) => spec.key));
     return {
       fileName: read.fileName,
@@ -297,38 +319,68 @@ export class ItemImportService {
       sheets: read.sheet.sheets,
       columns: gridColumns(ctx.specs, inFile, ctx.levels.filter((level) => level.on).map((level) => level.slot)),
       notes: this.notesOf(match, ctx),
-      defaults: defaultsList(ctx.defaults, ctx.specs),
+      defaults: defaultsList(ctx.defaults, ctx.specs, inFile),
       priceLevels: ctx.levels.filter((level) => level.on).map(({ on: _on, ...level }) => level),
       counts: countRows(outcomes, 'item_name_en'),
+      newMasters,
       rows: outcomes.map((outcome) => this.rowOf(outcome)),
     };
   }
 
-  /** POST /item-import/import — one batch, each row its own composite save (rev 1 §4.3). Create. */
+  /**
+   * POST /item-import/import — the wanted rows and the approved new groups / brands in ONE
+   * transaction (plan 2026-12-29); the rows that cannot be saved are left out before it. Create.
+   */
   async run(dto: ItemImportRunDto, upload: ImportUpload | undefined): Promise<ItemImportRunPayload> {
     await this.assertAllowed('create', 'import items', dto);
     const wanted = rowList(dto.rows);
-    assertBatch(wanted, ITEM_IMPORT_RIGHT_PREFIX, ITEM_IMPORT_MAX_BATCH);
+    assertBatch(wanted, ITEM_IMPORT_RIGHT_PREFIX, ITEM_IMPORT_MAX_ROWS);
     const yes = new Set(rowList(dto.yesRows));
+    const approved = {
+      GROUP: parseApprovedKeys('approvedGroups', dto.approvedGroups, ITEM_IMPORT_MAX_ROWS),
+      BRAND: parseApprovedKeys('approvedBrands', dto.approvedBrands, ITEM_IMPORT_MAX_ROWS),
+    };
     const ctx = await this.loadContext(dto.companyId, dto.branchId);
     const read = await this.readFile(upload, dto.sheet, ctx.specs);
     assertSameFile(read.fileHash, dto.fileHash, read.sheet, wanted, ITEM_IMPORT_RIGHT_PREFIX);
     const match = this.matchOrRefuse(read.sheet, ctx.specs);
     // Every row is checked again: the masters, names and barcodes may have changed since.
     const outcomes = await this.checkRows(ctx, read.sheet, match, Math.max(...wanted));
+    this.sameSpelling(outcomes);
     const wantedSet = new Set(wanted);
+    const inFileOrder = outcomes.filter((outcome) => wantedSet.has(outcome.rowNo));
 
-    const results: ItemImportResult[] = [];
-    for (const outcome of outcomes) {
-      if (wantedSet.has(outcome.rowNo)) {
-        results.push(await this.importRow(outcome, yes, ctx, read.fileName));
-      }
+    const results = new Map<number, ItemImportResult>();
+    const ready = await this.rowsToSave(inFileOrder, ctx, (outcome) => this.leftOut(outcome, yes, approved), results);
+    await this.assertMayCreate(new Set(ready.flatMap((row) => row.newMasters.map((ref) => ref.kind))));
+    const values = new Map(ready.map((row) => [row.rowNo, row.values] as const));
+    const saved = await this.saver.saveAll(ready, read.fileName, (error, row) =>
+      // Review fix 5: the refusal read in its own try (refusalProblems never throws).
+      refusalProblems(
+        error,
+        { dto: row.dto, values: values.get(row.rowNo) ?? {} },
+        {
+          specs: ctx.specs,
+          taxes: ctx.masters.taxes,
+          masters: ctx.masters,
+          loadHolders: (input) => loadItemHolders(this.prisma, { companyId: ctx.companyId, ...input }),
+        },
+        (failure) => {
+          const why = failure instanceof Error ? failure.message : String(failure);
+          this.logger.error(`Item import row ${row.rowNo}: its refusal could not be read: ${why}`);
+        },
+      ),
+    );
+    for (const result of saved.results) {
+      results.set(result.rowNo, result);
     }
-    const added = results.filter((result) => result.status === 'ADDED').length;
+    const all = inFileOrder.map((outcome) => results.get(outcome.rowNo)!);
+    const added = all.filter((result) => result.status === 'ADDED').length;
     return {
       fileName: read.fileName,
-      counts: { sent: wanted.length, added, notAdded: results.length - added },
-      results,
+      counts: { sent: wanted.length, added, notAdded: all.length - added },
+      created: saved.created,
+      results: all,
     };
   }
 
@@ -370,9 +422,11 @@ export class ItemImportService {
 
   /** The columns (levels, MRP, visibility), the masters, the settings and the template of this client. */
   private async loadContext(companyId: string, branchId: string): Promise<ImportContext> {
-    const [formFields, masters, settings, levelRows, hsnRule] = await Promise.all([
+    const [formFields, masters, switchedOff, limits, settings, levelRows, hsnRule] = await Promise.all([
       loadFormFields(this.prisma, ITEM_CARD_MENU_ID),
       loadItemImportMasters(this.prisma, { companyId, branchId }),
+      loadSwitchedOffNames(this.prisma),
+      loadNumberLimits(this.prisma),
       this.appSettingValues.resolveEffective({ companyId, branchId, deviceId: null, userId: null }),
       loadPriceLevels(this.prisma),
       this.itemHsnCheck.ruleFor({ companyId, branchId }),
@@ -393,7 +447,7 @@ export class ItemImportService {
     const template = readFormDefaults(settings, ITEM_TEMPLATE_SETTING_KEY);
     const defaults = resolveItemDefaults({ json: template.json, source: template.source, masters });
     const specs = itemColumns({ formFields, levels, skipMrp });
-    return { companyId, branchId, specs, masters, defaults, levels, skipMrp, belowCost, hsnRule };
+    return { companyId, branchId, specs, masters, switchedOff, limits, defaults, levels, skipMrp, belowCost, hsnRule };
   }
 
   /**
@@ -441,7 +495,10 @@ export class ItemImportService {
     for (const column of match.unknown) {
       notes.push(wordedProblem({ severity: 'NOTE', code: Code.COLUMN_UNKNOWN, column }));
     }
+    const inFile = new Set([...match.byIndex.values()].map((spec) => spec.key));
     for (const key of ctx.defaults.gone) {
+      // Its template value is read only for a file that has the column.
+      if (key === DESIGN_KEY && !inFile.has(key)) continue;
       notes.push(wordedProblem({ severity: 'NOTE', code: Code.DEFAULT_GONE, field: key, column: header(key) }));
     }
     return notes;
@@ -473,6 +530,8 @@ export class ItemImportService {
       specs: ctx.specs,
       cellIndex,
       masters: ctx.masters,
+      switchedOff: ctx.switchedOff,
+      limits: ctx.limits,
       defaults: ctx.defaults,
       holders,
       levels: ctx.levels.filter((level) => level.on),
@@ -496,67 +555,128 @@ export class ItemImportService {
     }
   }
 
-  private async importRow(
+  /** Why a wanted row is left out before anything is saved; null = it goes into the transaction. */
+  private leftOut(
     outcome: ItemRowOutcome,
     yes: ReadonlySet<number>,
-    ctx: ImportContext,
-    fileName: string,
-  ): Promise<ItemImportResult> {
-    const notAdded = (problems: ImportProblem[]): ItemImportResult => ({
-      rowNo: outcome.rowNo,
-      status: 'NOT_ADDED',
-      problems,
-    });
+    approved: Readonly<Record<NewMasterKind, ReadonlySet<string>>>,
+  ): ImportProblem[] | null {
     if (!outcome.dto || outcome.status === 'DUPLICATE' || outcome.status === 'ERROR') {
-      return notAdded(outcome.problems.filter((problem) => problem.severity !== 'NOTE'));
+      return outcome.problems.filter((problem) => problem.severity !== 'NOTE');
     }
-    if (outcome.status === 'WARNING' && !yes.has(outcome.rowNo)) {
-      return notAdded([wordedProblem({ severity: 'ERROR', code: Code.NOT_CONFIRMED })]);
+    const refused = outcome.newMasters.filter((ref) => !approved[ref.kind].has(ref.key));
+    if (refused.length > 0) {
+      return refused.map(({ kind, name }) =>
+        itemProblem({
+          severity: 'ERROR',
+          code: Code.NOT_APPROVED,
+          field: kind === 'GROUP' ? 'item_group_id' : 'item_brand_id',
+          column: KIND_COLUMN[kind],
+          params: { kind: KIND_WORD[kind], value: name },
+        }),
+      );
     }
-    // The user said Yes to the row's warnings: an HSN warning is confirmed as the card's Yes is.
-    const body = outcome.hsnWarning ? { ...outcome.dto, item_hsn_confirmed: true } : outcome.dto;
-    const checked = await validateImportDto(body, SaveItemCompositeDto);
-    if ('details' in checked) {
-      applyDtoRefusal(outcome, checked.details, ctx.specs);
-      return notAdded(outcome.problems.filter((problem) => problem.code === Code.VALUE_INVALID));
+    if (needsYes(outcome) && !yes.has(outcome.rowNo)) {
+      return [wordedProblem({ severity: 'ERROR', code: Code.NOT_CONFIRMED })];
     }
-    try {
-      const saved = await this.itemsMasterService.saveComposite(checked.dto, {
-        auditNote: `Imported from ${fileName}, row ${outcome.rowNo}`,
-      });
-      return {
-        rowNo: outcome.rowNo,
-        status: 'ADDED',
-        itemId: saved.item.item_id,
-        itemName: saved.item.item_name_en,
-      };
-    } catch (error) {
-      if (error instanceof HttpException) {
-        // Review fix 5: the refusal read in its own try (refusalProblems never throws).
-        const problems = await refusalProblems(
-          error,
-          { dto: checked.dto, values: outcome.values },
-          {
-            specs: ctx.specs,
-            taxes: ctx.masters.taxes,
-            loadHolders: (input) => loadItemHolders(this.prisma, { companyId: ctx.companyId, ...input }),
-          },
-          (failure) => {
-            const why = failure instanceof Error ? failure.message : String(failure);
-            this.logger.error(`Item import row ${outcome.rowNo}: its refusal could not be read: ${why}`);
-          },
-        );
-        return notAdded(problems);
+    return null;
+  }
+
+  /**
+   * The wanted rows that can be saved, each as the save's DTO; the others go to `results`. The HSN
+   * is judged here by the card's own rule (assertHsn's scope: this user and counter), in one read
+   * for the file; the saves inside the transaction do not ask it again.
+   */
+  private async rowsToSave(
+    outcomes: readonly ItemRowOutcome[],
+    ctx: ImportContext,
+    leftOut: (outcome: ItemRowOutcome) => ImportProblem[] | null,
+    results: Map<number, ItemImportResult>,
+  ): Promise<(ImportSaveRow & { values: Record<string, string> })[]> {
+    const notAdded = (rowNo: number, problems: ImportProblem[]) =>
+      results.set(rowNo, { rowNo, status: 'NOT_ADDED', problems });
+    const ready: (ImportSaveRow & { values: Record<string, string> })[] = [];
+    for (const outcome of outcomes) {
+      const why = leftOut(outcome);
+      if (why) {
+        notAdded(outcome.rowNo, why);
+        continue;
       }
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error(`Item import row ${outcome.rowNo} failed: ${message}`);
-      return notAdded([wordedProblem({ severity: 'ERROR', code: Code.ROW_FAILED, message })]);
+      // The user said Yes to the row's warnings: an HSN warning is confirmed as the card's Yes is.
+      const body = outcome.hsnWarning ? { ...outcome.dto, item_hsn_confirmed: true } : outcome.dto!;
+      const checked = await validateImportDto(body, SaveItemCompositeDto);
+      if ('details' in checked) {
+        applyDtoRefusal(outcome, checked.details, ctx.specs);
+        notAdded(outcome.rowNo, outcome.problems.filter((problem) => problem.code === Code.VALUE_INVALID));
+        continue;
+      }
+      ready.push({ rowNo: outcome.rowNo, dto: checked.dto, newMasters: outcome.newMasters, values: outcome.values });
+    }
+    if (ready.length === 0) {
+      return ready;
+    }
+    const rule = await this.itemHsnCheck.ruleFor({
+      companyId: ctx.companyId,
+      branchId: this.requestContext.getWorkBranchId() || null,
+      deviceId: this.requestContext.getDeviceId() ?? null,
+      userId: this.requestContext.getUserId() ?? null,
+    });
+    if (rule.mode === 'OFF') {
+      return ready;
+    }
+    const codeOf = (row: ImportSaveRow) => (row.dto.item_hsn_code ?? '').trim();
+    const inList = await this.itemHsnCheck.codesInList(ready.map(codeOf));
+    return ready.filter((row) => {
+      const code = codeOf(row);
+      const problem = code ? hsnProblem(code, inList.has(code), rule.minDigits) : null;
+      if (!problem || (rule.mode === 'WARN' && row.dto.item_hsn_confirmed === true)) {
+        return true;
+      }
+      const column = ctx.specs.find((spec) => spec.key === 'item_hsn_code')?.header.replace(/\s*\*$/, '') ?? 'HSN code';
+      notAdded(row.rowNo, [wordedProblem({ severity: 'ERROR', code: problem.code, field: 'item_hsn_code', column })]);
+      return false;
+    });
+  }
+
+  /** Create on Item Groups / Brands for the approved new masters this import would create. */
+  private async assertMayCreate(kinds: ReadonlySet<NewMasterKind>): Promise<void> {
+    for (const kind of kinds) {
+      await assertMenuRight(this.prisma, {
+        userId: this.requestContext.getUserId(),
+        menuId: MASTER_MENU_ID[kind],
+        right: 'create',
+        codePrefix: `${ITEM_IMPORT_RIGHT_PREFIX}_${kind}`,
+        action: kind === 'GROUP' ? 'create item groups' : 'create brands',
+      });
     }
   }
 
-  private rowOf(outcome: ItemRowOutcome) {
-    const { dto: _dto, looksSame: _looksSame, hsnWarning: _hsnWarning, ...row } = outcome;
-    return row;
+  /** Which kinds this user may approve (Create on menu 35 / 36). */
+  private async mayApprove(): Promise<Record<NewMasterKind, boolean>> {
+    const userId = this.requestContext.getUserId();
+    if (!userId) {
+      return { GROUP: false, BRAND: false };
+    }
+    const [groups, brands] = await Promise.all([
+      loadRights(this.prisma, userId, MASTER_MENU_ID.GROUP),
+      loadRights(this.prisma, userId, MASTER_MENU_ID.BRAND),
+    ]);
+    return { GROUP: groups.create, BRAND: brands.create };
+  }
+
+  /** A new master is named by its first spelling among the rows that can be imported (what the list shows). */
+  private sameSpelling(outcomes: readonly ItemRowOutcome[]): void {
+    const names = new Map(
+      collectNewMasters(outcomes, { GROUP: true, BRAND: true }).map((entry) => [`${entry.kind}|${entry.key}`, entry.name] as const),
+    );
+    for (const ref of outcomes.flatMap((outcome) => outcome.newMasters)) {
+      ref.name = names.get(`${ref.kind}|${ref.key}`) ?? ref.name;
+    }
+  }
+
+  private rowOf(outcome: ItemRowOutcome): ItemImportCheckRow {
+    const { dto: _dto, looksSame: _looksSame, hsnWarning: _hsnWarning, newMasters: _newMasters, ...row } = outcome;
+    return { ...row, needsYes: needsYes(outcome) };
   }
 
   /**
@@ -596,6 +716,8 @@ export class ItemImportService {
           return LIST.SUPPLIERS;
         case REORDER_KEYS.godown:
           return LIST.GODOWNS;
+        case DESIGN_KEY:
+          return LIST.DESIGNS;
         case REORDER_KEYS.type:
           return LIST.REORDER_TYPES;
         case 'item_food_type':
@@ -615,6 +737,9 @@ export class ItemImportService {
       // Codes, barcodes and HSN keep their leading zeros.
       textFormat: textKeys.has(spec.key),
       listName: listOf(spec),
+      ...(spec.key === 'item_group_id' || spec.key === 'item_brand_id'
+        ? { newValueNote: 'This name is not in the list. It will be created after you approve it on the import screen.' }
+        : {}),
     }));
     // R3-9: one band per run of columns of a block (the blocks are contiguous, in file order).
     const bands: WorkbookBand[] = [];
@@ -689,6 +814,7 @@ export class ItemImportService {
           { name: LIST.PRESETS, values: ctx.masters.presets.map((p) => p.name) },
           { name: LIST.SUPPLIERS, values: ctx.masters.suppliers.map((s) => s.name) },
           { name: LIST.GODOWNS, values: godownNames },
+          { name: LIST.DESIGNS, values: ctx.masters.designs.map((d) => d.name) },
           { name: LIST.YESNO, values: ['Yes', 'No'] },
           { name: LIST.REORDER_TYPES, values: [...REORDER_TYPE_WORDS] },
           { name: LIST.FOOD, values: FOOD_TYPE_WORDS.map((w) => w.word) },
@@ -708,7 +834,8 @@ export class ItemImportService {
     if (key === 'item_default_tax_id' || key === 'item_hsn_code') {
       return display || "The item group's, else the category's; else an error.";
     }
-    if (key === 'item_group_id' || key === 'item_brand_id') {
+    if (key === 'item_brand_id') return 'Nothing: the item has no brand.';
+    if (key === 'item_group_id') {
       return display ? `${display} (template)` : 'An error: the default template has none.';
     }
     if (key === SWITCH_KEYS.prices) return 'Yes.';
