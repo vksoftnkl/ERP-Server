@@ -3,12 +3,14 @@ import { AuditLogModule } from '../audit-log/audit-log.module';
 import { AppSettingsModule } from '../settings/appSettings/app-settings.module';
 import { PrintRenderModule } from '../settings/print-render/print-render.module';
 import { WaConnectionController } from './controllers/wa-connection.controller';
+import { WaLogController } from './controllers/wa-log.controller';
 import { WaMessagesController } from './controllers/wa-messages.controller';
 import { WaAfterPostService } from './wa-after-post.service';
 import { WaConnectionService } from './wa-connection.service';
 import { WaCryptoService } from './wa-crypto.service';
 import { WaEventsService } from './wa-events.service';
 import { WaExceptionFilter } from './wa-exception.filter';
+import { WaLogService } from './wa-log.service';
 import { WaMessagesService } from './wa-messages.service';
 import { WaOfferService } from './wa-offer.service';
 import { WaPollerService } from './wa-poller.service';
@@ -31,7 +33,7 @@ import { WaStore } from './wa-store.service';
  */
 @Module({
   imports: [AuditLogModule, AppSettingsModule, PrintRenderModule],
-  controllers: [WaConnectionController, WaMessagesController],
+  controllers: [WaConnectionController, WaMessagesController, WaLogController],
   providers: [
     WaStore,
     WaCryptoService,
@@ -43,6 +45,7 @@ import { WaStore } from './wa-store.service';
     WaEventsService,
     WaConnectionService,
     WaMessagesService,
+    WaLogService,
     WaAfterPostService,
     WaPollerService,
     WaExceptionFilter,

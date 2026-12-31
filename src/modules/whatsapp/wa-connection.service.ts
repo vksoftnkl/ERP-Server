@@ -21,7 +21,7 @@ const cut = (v: string | null | undefined, max: number): string | null => {
 /**
  * Plan §5.3 "307: connection and settings" — activate with VK's code, Connect
  * (a one-time link to the relay's Embedded Signup page), refresh, disconnect,
- * rotate the key, send a test. The relay's install key is stored encrypted
+ * rotate the key, send a test. Every one: the menu right, then the login's own company. The relay's install key is stored encrypted
  * (WA_CRED_KEY) and never returned: only its first 8 characters.
  */
 @Injectable()
@@ -37,6 +37,7 @@ export class WaConnectionService {
 
   async get(companyId: string) {
     await this.store.right(WA_MENU.WHATSAPP, 'view', 'open WhatsApp settings');
+    this.store.assertCompany(companyId);
     return this.view(companyId);
   }
 
@@ -81,6 +82,7 @@ export class WaConnectionService {
    */
   async activate(dto: { companyId: string; activationCode: string; replace?: boolean }) {
     await this.store.right(WA_MENU.WHATSAPP, 'edit', 'activate WhatsApp');
+    this.store.assertCompany(dto.companyId);
     this.store.assertMainServer();
     if (!(await this.store.companyExists(dto.companyId))) {
       // Review N9 — the house "Company not found" (404), not the WhatsApp document code.
@@ -152,6 +154,7 @@ export class WaConnectionService {
   /** POST /connection/connect-start — a 15-minute link to the relay's Embedded Signup page. */
   async connectStart(dto: { companyId: string }) {
     await this.store.right(WA_MENU.WHATSAPP, 'edit', 'connect WhatsApp');
+    this.store.assertCompany(dto.companyId);
     this.store.assertMainServer();
     const row = await this.store.rowOrRefuse(dto.companyId);
     if (row.wacState === 'CONNECTED') {
@@ -184,6 +187,7 @@ export class WaConnectionService {
   /** POST /connection/refresh — pull the connection + events now; answers as /get. */
   async refresh(dto: { companyId: string }) {
     await this.store.right(WA_MENU.WHATSAPP, 'view', 'refresh WhatsApp');
+    this.store.assertCompany(dto.companyId);
     const row = await this.store.row(dto.companyId);
     if (row && !this.store.offlineSite()) {
       await this.callRelay(row, () => this.events.pullOnce(dto.companyId, { force: true }));
@@ -193,6 +197,7 @@ export class WaConnectionService {
 
   async disconnect(dto: { companyId: string; reason?: string | null }) {
     await this.store.right(WA_MENU.WHATSAPP, 'edit', 'disconnect WhatsApp');
+    this.store.assertCompany(dto.companyId);
     this.store.assertMainServer();
     const row = await this.store.rowOrRefuse(dto.companyId);
     const actor = await this.store.actor();
@@ -213,6 +218,7 @@ export class WaConnectionService {
   /** POST /connection/rotate-key — a new install key; the old one works 24 h at the relay. */
   async rotateKey(dto: { companyId: string }) {
     await this.store.right(WA_MENU.WHATSAPP, 'edit', 'rotate the WhatsApp key');
+    this.store.assertCompany(dto.companyId);
     this.store.assertMainServer();
     const row = await this.store.rowOrRefuse(dto.companyId);
     const actor = await this.store.actor();
@@ -233,9 +239,10 @@ export class WaConnectionService {
     return { keyPrefix: res.keyPrefix, rotatedOn: now.toISOString(), oldKeyValidUntil: res.oldKeyValidUntil };
   }
 
-  /** POST /connection/test — hello_world to a typed number (307 View, Q13), synchronous. */
+  /** POST /connection/test — VK's test text to a typed number (307 View, Q13), synchronous. */
   async test(dto: { companyId: string; phone: string }): Promise<WaSendOutcome> {
     await this.store.right(WA_MENU.WHATSAPP, 'view', 'send a WhatsApp test');
+    this.store.assertCompany(dto.companyId);
     this.store.assertMainServer();
     const actor = await this.store.actor();
     const prepared = await this.sends.prepareTest({ companyId: dto.companyId, phone: dto.phone, actor });

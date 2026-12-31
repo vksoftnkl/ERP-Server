@@ -11,7 +11,7 @@ const ok = <T>(message: string, data: T) => ({ success: true as const, message, 
 
 /**
  * Plan §5.3 "Documents", scope cut 17/11: the Sales Order confirmation sent by
- * hand, and a retry from the log. The log is grid 222 (/configured-grid-sql/run).
+ * hand, and a retry from the log. The log itself is WaLogController.
  */
 @ApiTags('WhatsApp')
 @ApiBearerAuth('access-token')
@@ -31,7 +31,7 @@ export class WaMessagesController {
       'Send a confirmed Sales Order by hand (Print on menu 11), synchronously → { wmlId, accYear, status, phone, phoneSource, ' +
       'templateName, lang, langNote, errorCode, errorText }. SKIPPED / FAILED rows answer 200 with their code; 403 WA_RIGHT_PRINT; ' +
       '404 WA_DOC_NOT_FOUND; 409 WA_DOC_NOT_POSTED / WA_DOC_CANCELLED / WA_NOT_CONNECTED / WA_NOT_ACTIVATED / WA_OPTED_OUT / ' +
-      'WA_SITE_OFFLINE; 400 WA_BAD_NUMBER.',
+      'WA_SITE_OFFLINE, WA_RETRY_NOT_ALLOWED while one to the same number is still SENDING; FAILED with WA_MAYBE_SENT = no clear answer came; 400 WA_BAD_NUMBER.',
   })
   async send(@Body() dto: WaSendDto) {
     return ok('WhatsApp send done', await this.messages.send(dto));
@@ -42,8 +42,11 @@ export class WaMessagesController {
   @ApiOperation({
     summary:
       'A new try of a logged message (309 Post): the order as it now stands (a popup-typed number goes first again), or the ' +
-      'test again → as /messages/send. Judged on the LATEST try of the chain: 409 WA_RETRY_NOT_ALLOWED while it is SENDING; ' +
-      '409 WA_ALREADY_DELIVERED (extra status, latestWmlId, latestAccYear) when it is DELIVERED / READ unless confirmResend; ' +
+      'test again → as /messages/send. 409 WA_RETRY_NOT_ALLOWED while a try, or another message of this ' +
+      'document to this number, is SENDING; ' +
+      '409 WA_ALREADY_DELIVERED when one of them is SENT / DELIVERED / READ, ' +
+      '409 WA_MAYBE_SENT when one may have gone (both with extra status, latestWmlId, latestAccYear), unless confirmResend; ' +
+      '403 WA_RIGHT_POST, AUTH_COMPANY_NOT_ALLOWED for another company than the login\'s; ' +
       '400 VALIDATION_IS_IN for a kind this build does not send; 404 WA_DOC_NOT_FOUND. status SENDING in the answer = ' +
       'the relay has not confirmed yet (RELAY_SEND_UNCONFIRMED): the WhatsApp Log settles it.',
   })

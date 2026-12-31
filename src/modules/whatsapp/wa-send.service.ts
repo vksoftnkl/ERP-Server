@@ -32,7 +32,6 @@ import {
   WA_POPUP_PHONE_MARK,
   WA_SYNC_ANSWER_MS,
   WA_TEMPLATE_OF_KIND,
-  WA_TEST_LANG,
   waOfferMetaCode,
   type WaDocType,
   type WaKind,
@@ -81,7 +80,7 @@ export interface PreparedSend {
   errorCode: string | null;
   errorText: string | null;
   params: Record<string, string>;
-  /** Null for a template without a DOCUMENT header (hello_world). */
+  /** Null for a template without a DOCUMENT header (the test, a coupon). */
   pdf: { purposeCode: string; docId: string | null; docAccYear: string | null; params: Record<string, unknown>; filename: string } | null;
   doc: DocFacts | null;
   /** What the log row is about when it is no posted document: a coupon. It has no status steps. */
@@ -285,7 +284,6 @@ export class WaSendService {
     // 5 · language
     const templates = await this.store.templates(p.companyId);
     const pick = pickLanguage({
-      kind,
       templateName,
       requested: p.lang,
       partyLang: walkIn ? null : party?.lang,
@@ -331,7 +329,7 @@ export class WaSendService {
     return prepared;
   }
 
-  /** 307 F07 — hello_world (en_US, no document) to a typed number. `tx`: a retry's transaction. */
+  /** 307 F07 — VK's test text (nex_test_v1, no document) to a typed number, in the company's language, else English. `tx`: a retry's transaction. */
   async prepareTest(
     p: { companyId: string; phone: string; tryNo?: number; retryOf?: string | null; actor: WaActor },
     tx?: Prisma.TransactionClient,
@@ -364,11 +362,15 @@ export class WaSendService {
       settings,
       actor: p.actor,
     };
-    const pick = pickLanguage({ kind: 'TEST', templateName, templates: await this.store.templates(p.companyId) });
+    const pick = pickLanguage({
+      templateName,
+      companyDefault: settings.defaultLanguage,
+      templates: await this.store.templates(p.companyId),
+    });
     if (!pick.ok) {
-      return this.writeSkipOrFail({ ...base, langWanted: WA_TEST_LANG, status: 'FAILED', errorCode: pick.code, errorText: pick.note }, tx);
+      return this.writeSkipOrFail({ ...base, langWanted: pick.wanted, status: 'FAILED', errorCode: pick.code, errorText: pick.note }, tx);
     }
-    return this.writeRow({ ...base, langWanted: WA_TEST_LANG, langSent: WA_TEST_LANG, langNote: null, params: {}, status: 'SENDING' }, tx);
+    return this.writeRow({ ...base, langWanted: pick.wanted, langSent: pick.lang, langNote: pick.note, params: {}, status: 'SENDING' }, tx);
   }
 
   private refuseNotConnected(conn: WaConnection | null): never {
@@ -527,7 +529,8 @@ export class WaSendService {
    *
    * STOP is looked up here for every message, as the last thing before the relay call: no other code calls relay.send.
    * `lastCheck` (a coupon) runs right before that and stops the send with a reason. Once a coupon was given to the
-   * relay, only a clear answer fails it: anything else leaves it SENDING, for the event poll or the sweeper.
+   * relay, only a clear answer fails it: anything else leaves it SENDING, for the event poll or the sweeper. An order or
+   * a test without a clear answer is FAILED WA_MAYBE_SENT.
    */
   async deliver(
     p: PreparedSend,
@@ -591,7 +594,7 @@ export class WaSendService {
       if (await isStopped(this.store.prisma, p.companyId, p.phone, p.stopPartyId ?? null)) {
         return await this.fail(p, WA_CODES.OPTED_OUT, STOPPED);
       }
-      mayHaveGone = p.kind === 'COUPON';
+      mayHaveGone = true;
       try {
         const res = await this.relay.send(
           conn.wacRelayUrl,
@@ -625,7 +628,7 @@ export class WaSendService {
           // Review S3 — the relay could not confirm in time: the message may have
           // gone. Not FAILED (no "No internet", no retry while it is SENDING): the
           // event poll settles the row by its clientRef (= wml_id), or the sweeper
-          // fails it WA_SEND_INTERRUPTED after 10 minutes.
+          // fails it (WA_MAYBE_SENT, a coupon WA_OFFER_NOT_SURE) after 10 minutes.
           this.logger.warn(`WhatsApp send ${p.wmlId}: the relay has not confirmed it yet (left SENDING)`);
           const relayMsgId = error.relay.relayMsgId && UUID.test(error.relay.relayMsgId) ? error.relay.relayMsgId : null;
           if (relayMsgId) {
@@ -638,6 +641,12 @@ export class WaSendService {
           return this.outcome(p);
         }
         if (error instanceof WaRelayError) {
+          if (error.maybeSent) {
+            await this.store.fastPoll(p.companyId);
+            return await this.fail(p, WA_CODES.MAYBE_SENT, error.message);
+          }
+          // A clear refusal: it did not go. (A coupon stays open whatever breaks from here: the relay is asked about it.)
+          mayHaveGone = p.kind === 'COUPON';
           await this.store.noteRelayError(conn, error, p.actor.userName);
           const metaCode = error.relay.metaCode ?? null;
           const code = p.kind === 'COUPON' && metaCode !== null ? waOfferMetaCode(metaCode) : error.waCode;
@@ -647,8 +656,8 @@ export class WaSendService {
       }
     } catch (error) {
       this.logger.error(`WhatsApp send ${p.wmlId} broke: ${error instanceof Error ? error.stack : String(error)}`);
-      if (mayHaveGone) return this.outcome(p);
-      return this.fail(p, WA_CODES.RELAY_ERROR, `The send stopped on a server error: ${String(error).slice(0, 200)}`).catch(() =>
+      if ((p.status as WaStatus) === 'SENT' || (mayHaveGone && p.kind === 'COUPON')) return this.outcome(p);
+      return this.fail(p, mayHaveGone ? WA_CODES.MAYBE_SENT : WA_CODES.RELAY_ERROR, `The send stopped on a server error: ${String(error).slice(0, 200)}`).catch(() =>
         this.outcome(p),
       );
     } finally {
@@ -752,7 +761,7 @@ export class WaSendService {
           remarks:
             result === 'SENT'
               ? `WhatsApp ${p.templateName} (${p.lang ?? ''}) to ${p.phone ?? ''}`
-              : `WhatsApp not sent: ${p.errorCode ?? ''} ${p.errorText ?? ''}`.trim(),
+              : `${p.errorCode === WA_CODES.MAYBE_SENT ? 'WhatsApp may have gone' : 'WhatsApp not sent'}: ${p.errorCode ?? ''} ${p.errorText ?? ''}`.trim(),
           deviceId: doc.deviceId,
           notifyChannel: TxnStatusNotifyChannel.WHATSAPP,
           notifiedOn: new Date(),

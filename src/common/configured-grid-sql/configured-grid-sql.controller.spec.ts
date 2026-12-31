@@ -118,6 +118,18 @@ describe('ConfiguredGridSqlController', () => {
     expect(service.runPagedQuery).not.toHaveBeenCalled();
   });
 
+  it('does not run grid 222 (WhatsApp Log) either: its route is GET /whatsapp/log with menu 309 rights', async () => {
+    const failure = controller.run({ grid_id: '222', page: 1, limit: 15, grid_param: '{"p_company_id":"x"}' });
+    await expect(failure).rejects.toMatchObject({
+      status: 404,
+      response: {
+        message: 'Grid with id 222 not found',
+        errors: [{ field: 'grid_id', code: 'GRID_RUN_GRID_NOT_FOUND', message: expect.stringContaining('/whatsapp/log') }],
+      },
+    });
+    expect(service.loadCandidates).not.toHaveBeenCalled();
+  });
+
   it('rethrows a failure that is neither a data nor an access-rule error', async () => {
     const baseSql = 'SELECT sq_id FROM sales.sale_quotation';
     service.loadCandidates.mockResolvedValue([{ gridId: 84n, gridSql: baseSql }]);

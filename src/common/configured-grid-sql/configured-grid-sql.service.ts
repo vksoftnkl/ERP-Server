@@ -188,51 +188,61 @@ export class ConfiguredGridSqlService {
       normalizedSql,
     };
   }
+  /**
+   * `baseSql` with the search on it: the rule every grid list searches by. A route that also
+   * totals its rows builds this once and hands it to both runPagedQuery (without `search`) and
+   * its totals query, so the two always count the same rows.
+   */
+  async withSearch(
+    options: Pick<RunConfiguredGridSqlPageOptions, 'baseSql' | 'params' | 'alias' | 'search' | 'gridId' | 'searchableFieldNames'>,
+  ): Promise<{ sql: string; params: unknown[] }> {
+    const params = options.params ?? [];
+    if (!options.search?.trim()) {
+      return { sql: options.baseSql, params };
+    }
+    // Prefer caller-supplied field names (e.g. dropdown details); otherwise derive from grid columns.
+    let searchableFieldNames = options.searchableFieldNames;
+    if (searchableFieldNames === undefined && options.gridId !== undefined) {
+      searchableFieldNames = await this.getSearchableFieldNames(options.gridId, options.baseSql);
+    }
+    if (searchableFieldNames === undefined) {
+      return { sql: options.baseSql, params };
+    }
+    if (searchableFieldNames.length === 0) {
+      // buildSearchSql falls back to `1 = 0` here, which is right — a grid
+      // with nothing searchable must not answer a search with everything —
+      // but it is indistinguishable from "no match" at the client, and the
+      // response carries no channel to say so. Say it in the log instead:
+      // the usual cause is that no column carries grid_column_filter, or
+      // that the grid has no live columns at all.
+      this.logger.warn(
+        `Grid ${options.gridId ?? '(none)'}: a search was requested but no column is ` +
+          'searchable (grid_column_filter), so the result is empty by construction',
+      );
+    }
+    return this.buildSearchSql({
+      baseSql: options.baseSql,
+      alias: options.alias,
+      search: options.search,
+      searchableFieldNames,
+      params,
+    });
+  }
   async runPagedQuery<TItem>(
     options: RunConfiguredGridSqlPageOptions,
   ): Promise<RunConfiguredGridSqlPageResult<TItem>> {
-    let baseSql = options.baseSql;
-    let params = options.params ?? [];
-    let preloadedColumns: GridColumnItem[] | undefined;
-    if (options.search?.trim()) {
-      // Prefer caller-supplied field names (e.g. dropdown details); otherwise derive from grid columns.
-      let searchableFieldNames = options.searchableFieldNames;
-      if (searchableFieldNames === undefined && options.gridId !== undefined) {
-        // Load columns once — reused for both searchable field derivation and styles response.
-        // This avoids a second gridColumn query that getSearchableFieldNames would otherwise make.
-        preloadedColumns = await this.loadGridColumns(options.gridId);
-        searchableFieldNames = this.deriveSearchableFieldNames(preloadedColumns, options.baseSql);
-      }
-      if (searchableFieldNames !== undefined) {
-        if (searchableFieldNames.length === 0) {
-          // buildSearchSql falls back to `1 = 0` here, which is right — a grid
-          // with nothing searchable must not answer a search with everything —
-          // but it is indistinguishable from "no match" at the client, and the
-          // response carries no channel to say so. Say it in the log instead:
-          // the usual cause is that no column carries grid_column_filter, or
-          // that the grid has no live columns at all.
-          this.logger.warn(
-            `Grid ${options.gridId ?? '(none)'}: a search was requested but no column is ` +
-              'searchable (grid_column_filter), so the result is empty by construction',
-          );
-        }
-        const searchableSql = this.buildSearchSql({
-          baseSql: options.baseSql,
-          alias: options.alias,
-          search: options.search,
-          searchableFieldNames,
-          params,
-        });
-        baseSql = searchableSql.sql;
-        params = searchableSql.params;
-      }
-    }
+    const searched = await this.withSearch(options);
+    let baseSql = searched.sql;
+    const params = searched.params;
     if (options.scopeWhere) {
       baseSql = `SELECT * FROM (${baseSql}) AS ${options.alias}_scope WHERE ${options.scopeWhere}`;
     }
     const countSql = `SELECT COUNT(*)::bigint AS total FROM (${baseSql}) AS ${options.alias}_count`;
+    const direction = options.sortDir === 'desc' ? 'DESC' : 'ASC';
     const orderByClause = options.sortBy
-      ? ` ORDER BY "${options.sortBy.replace(/"/g, '""')}" ${options.sortDir === 'desc' ? 'DESC' : 'ASC'}`
+      ? ` ORDER BY ${[options.sortBy, ...(options.tieBreakBy ? [options.tieBreakBy] : [])]
+          .map((column) => `"${column.replace(/"/g, '""')}" ${direction}`)
+          .join(', ')}`
       : '';
     const rowsSql = `SELECT * FROM (${baseSql}) AS ${options.alias}_rows${orderByClause} LIMIT $${
       params.length + 1

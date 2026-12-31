@@ -40,14 +40,19 @@ export const WA_SETTING_DEFAULTS: WaSettings = {
   logRetentionYears: 2,
 };
 
+/** Text or a number as text; anything else is '' (String([1]) is '1', and a list is no value). */
+function textOf(v: unknown): string {
+  return typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
+}
+
 function intIn(v: unknown, min: number, max: number): number | null {
-  const raw = String(v ?? '').trim();
-  const t = typeof v === 'number' ? v : Number(raw);
+  const raw = textOf(v);
+  const t = Number(raw);
   return raw !== '' && Number.isInteger(t) && t >= min && t <= max ? t : null;
 }
 
 function decIn(v: unknown, min: number, max: number | null, places: number): Prisma.Decimal | null {
-  const t = String(v ?? '').trim();
+  const t = textOf(v);
   if (!/^\d+(\.\d+)?$/.test(t)) return null;
   const d = new Prisma.Decimal(t);
   if (d.lessThan(min) || (max !== null && d.greaterThan(max)) || d.decimalPlaces() > places) return null;
@@ -56,7 +61,7 @@ function decIn(v: unknown, min: number, max: number | null, places: number): Pri
 
 function boolOf(v: unknown): boolean | null {
   if (typeof v === 'boolean') return v;
-  const t = String(v ?? '').trim().toLowerCase();
+  const t = textOf(v).toLowerCase();
   return t === 'true' || t === '1' ? true : t === 'false' || t === '0' ? false : null;
 }
 
@@ -169,6 +174,7 @@ export class WaSettingsService {
     return {
       defaultLanguage: s.defaultLanguage,
       ratePerMessage: s.ratePerMessage.toFixed(4),
+      ratePerOffer: s.ratePerOffer.toFixed(4),
       rateGstPercent: s.rateGstPercent.toFixed(2),
       fallbackClickToChat: s.fallbackClickToChat,
       logRetentionYears: s.logRetentionYears,
@@ -194,14 +200,19 @@ export class WaSettingsService {
     const has = (k: string) => dto[k] !== undefined;
 
     if (has('defaultLanguage')) {
-      const l = String(dto.defaultLanguage ?? '').trim().toLowerCase();
+      const l = textOf(dto.defaultLanguage).toLowerCase();
       if (l !== 'en' && l !== 'ta') say('defaultLanguage', 'Message language must be en or ta');
       else writes.push({ key: WA_SETTING.DEFAULT_LANGUAGE, value: l });
     }
     if (has('ratePerMessage')) {
       const r = decIn(dto.ratePerMessage, 0, 9999, 4);
-      if (r === null) say('ratePerMessage', 'Rate per message must be 0 or more, at most 4 decimals');
+      if (r === null) say('ratePerMessage', 'The order charge must be 0 to 9999, at most 4 decimals');
       else writes.push({ key: WA_SETTING.RATE, value: r.toString() });
+    }
+    if (has('ratePerOffer')) {
+      const r = decIn(dto.ratePerOffer, 0, 9999, 4);
+      if (r === null) say('ratePerOffer', 'The coupon charge must be 0 to 9999, at most 4 decimals');
+      else writes.push({ key: WA_SETTING.RATE_OFFER, value: r.toString() });
     }
     if (has('rateGstPercent')) {
       const g = decIn(dto.rateGstPercent, 0, 100, 2);

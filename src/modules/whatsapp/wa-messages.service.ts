@@ -4,6 +4,7 @@ import { MESSAGE_KEYS } from '../sales/quick-coupon/coupon-message';
 import { WA_HOUSE_CODES, waRefuse } from './wa-errors';
 import { WaOfferService, type OfferReady } from './wa-offer.service';
 import { WaSendService, type PreparedSend, type WaSendOutcome } from './wa-send.service';
+import { isUnsure } from './wa-status';
 import { WaStore } from './wa-store.service';
 import { WA_CODES, WA_MENU, WA_MENU_OF_DOC, WA_POPUP_PHONE_MARK, WA_TEMPLATE_OF_COUPON, type WaDocType } from './wa.constants';
 
@@ -11,8 +12,11 @@ type Raw = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
 /** The kinds this build sends again: the test, the Sales Order confirmation and a coupon. */
 const RESENT_KINDS = ['TEST', 'ORDER', 'COUPON'];
-/** A retry's one transaction: the root lock is held while steps 1–6 read and write the new try. */
-const RETRY_TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
+/** A send's one transaction: the lock is held while steps 1–6 read and write the new row. */
+const TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
+
+/** What decides whether a message may go again. */
+type Try = Pick<LogRow, 'wml_id' | 'wml_acc_year' | 'wml_status' | 'wml_error_code' | 'wml_try_no' | 'wml_created_on'>;
 
 interface LogRow {
   wml_id: string;
@@ -67,7 +71,7 @@ interface LogRow {
 /**
  * Plan §5.3 "Documents" (scope cut 17/11): a hand send of a Sales Order
  * (Print on menu 11) and a retry from the log (309 Post). The log itself is
- * read through the registered grid 222 (/configured-grid-sql/run).
+ * read by WaLogService (GET /whatsapp/log).
  */
 @Injectable()
 export class WaMessagesService {
@@ -77,7 +81,10 @@ export class WaMessagesService {
     private readonly offers: WaOfferService,
   ) {}
 
-  /** POST /messages/send — synchronous: the answer is the row as it ended. */
+  /**
+   * POST /messages/send — synchronous: the answer is the row as it ended. While a message of the same document to the
+   * same number is still on its way, another one is refused: a send by hand and a retry at one moment send one.
+   */
   async send(dto: {
     companyId: string;
     branchId: string;
@@ -90,19 +97,30 @@ export class WaMessagesService {
     await this.store.right(WA_MENU_OF_DOC[dto.docType], 'print', 'send this document (Print right)');
     this.store.assertMainServer();
     const actor = await this.store.actor();
-    const prepared = await this.sends.prepareDocument({
-      companyId: dto.companyId,
-      docType: dto.docType,
-      docId: dto.docId,
-      docAccYear: dto.docAccYear,
-      trigger: 'MANUAL',
-      bodyPhone: dto.phone?.trim() || null,
-      lang: dto.lang ?? null,
-      actor,
-    });
-    if ('notConnected' in prepared) {
-      waRefuse(WA_CODES.NOT_CONNECTED, 'WhatsApp is not connected', 'companyId');
-    }
+    const prepared = await this.store.prisma.$transaction(async (tx): Promise<PreparedSend> => {
+      await this.lockDocument(tx, dto.companyId, dto.docType, dto.docId);
+      const next = await this.sends.prepareDocument(
+        {
+          companyId: dto.companyId,
+          docType: dto.docType,
+          docId: dto.docId,
+          docAccYear: dto.docAccYear,
+          trigger: 'MANUAL',
+          bodyPhone: dto.phone?.trim() || null,
+          lang: dto.lang ?? null,
+          actor,
+        },
+        tx,
+      );
+      if ('notConnected' in next) {
+        waRefuse(WA_CODES.NOT_CONNECTED, 'WhatsApp is not connected', 'companyId');
+      }
+      if (next.status === 'SENDING') {
+        // confirmed: a send by hand is never asked about one that went; only one still going stops it.
+        this.assertMayGo(await this.sameNumber(tx, dto.companyId, next.kind, dto.docType, dto.docId, next.phone, next.wmlId), true, 'docId');
+      }
+      return next;
+    }, TX_OPTIONS);
     return this.sends.deliverForAnswer(prepared);
   }
 
@@ -110,12 +128,11 @@ export class WaMessagesService {
    * POST /messages/retry — a new try (wml_retry_of = the row retried, try no + 1)
    * that sends the document AS IT NOW STANDS (Q19).
    *
-   * Review S4 — judged on the LATEST try of the chain, in ONE transaction that
-   * holds the chain's first row FOR UPDATE until the new try is written: a
-   * double click, or a retry of an old FAILED try after a later one went,
-   * waits for the other and then sees its try. Latest SENDING → 409
-   * WA_RETRY_NOT_ALLOWED; latest DELIVERED / READ → 409 WA_ALREADY_DELIVERED
-   * unless confirmResend. The PDF and the relay run after the commit.
+   * Review S4 — in ONE transaction, locked until the new try is written (the document; for a test, its chain's
+   * first row): a double click, a retry of an old FAILED try after a later one went, or a send by hand waits for the
+   * other and then sees its row. Judged on every try of the chain and every message of the same document to the same
+   * number (31-12): one still SENDING → 409 WA_RETRY_NOT_ALLOWED; one that went → 409 WA_ALREADY_DELIVERED, one that
+   * may have gone → 409 WA_MAYBE_SENT, both unless confirmResend. The PDF and the relay run after the commit.
    *
    * Review S5 — a number typed in the send popup goes again as the popup number
    * (before the master numbers); a number typed on the order is read from the
@@ -123,6 +140,7 @@ export class WaMessagesService {
    */
   async retry(dto: { companyId: string; wmlId: string; accYear: string; confirmResend?: boolean }): Promise<WaSendOutcome> {
     await this.store.right(WA_MENU.LOG, 'post', 'resend WhatsApp messages');
+    this.store.assertCompany(dto.companyId);
     this.store.assertMainServer();
     const actor = await this.store.actor();
     const coupon = await this.couponReady(dto);
@@ -137,34 +155,25 @@ export class WaMessagesService {
           { kind: row.wml_kind },
         );
       }
-      await this.lockRoot(tx, row);
+      const docId = row.wml_kind === 'ORDER' ? row.wml_src_doc_id : null;
+      if (docId) await this.lockDocument(tx, dto.companyId, row.wml_src_doc_type as WaDocType, docId);
+      else await this.lockRoot(tx, row);
       const chain = await this.chain(tx, row);
       const latest = chain.reduce<LogRow>(
         (a, r) => (r.wml_try_no > a.wml_try_no || (r.wml_try_no === a.wml_try_no && r.wml_created_on > a.wml_created_on) ? r : a),
         row,
       );
-      const which = latest.wml_id === row.wml_id ? 'This message' : `Its latest try (${latest.wml_try_no})`;
-      if (latest.wml_status === 'SENDING') {
-        waRefuse(WA_CODES.RETRY_NOT_ALLOWED, `${which} is still being sent`, 'wmlId', {
-          status: latest.wml_status,
-          latestWmlId: latest.wml_id,
-          latestAccYear: latest.wml_acc_year,
-        });
-      }
       if (coupon) {
+        this.assertMayGo([latest], true, 'wmlId');
         // By the rules of a first send; one that went is never sent again, confirmResend or not.
         const messageKey = MESSAGE_KEYS.find((k) => WA_TEMPLATE_OF_COUPON[k] === row.wml_template_name) ?? 'GENERAL';
         const couponId = row.wml_src_doc_id as string;
         return this.offers.prepareCoupon(tx, { ready: coupon, couponId, messageKey, trigger: 'RETRY' });
       }
-      if ((latest.wml_status === 'DELIVERED' || latest.wml_status === 'READ') && dto.confirmResend !== true) {
-        waRefuse(
-          WA_CODES.ALREADY_DELIVERED,
-          `${which} is already ${latest.wml_status}: send confirmResend: true to send it again`,
-          'confirmResend',
-          { status: latest.wml_status, latestWmlId: latest.wml_id, latestAccYear: latest.wml_acc_year },
-        );
-      }
+      const confirmed = dto.confirmResend === true;
+      const toNumber = (phone: string | null, except?: string) =>
+        docId ? this.sameNumber(tx, dto.companyId, row.wml_kind, row.wml_src_doc_type as WaDocType, docId, phone, except) : Promise.resolve([]);
+      this.assertMayGo([...chain, ...(await toNumber(row.wml_phone))], confirmed, 'wmlId');
       const tryNo = latest.wml_try_no + 1;
       if (row.wml_kind === 'TEST') {
         return this.sends.prepareTest(
@@ -190,18 +199,64 @@ export class WaMessagesService {
       if ('notConnected' in next) {
         waRefuse(WA_CODES.NOT_CONNECTED, 'WhatsApp is not connected', 'companyId');
       }
+      // The customer's number was changed since: the document may have gone to the new one already.
+      if (next.phone !== row.wml_phone) this.assertMayGo(await toNumber(next.phone, next.wmlId), confirmed, 'wmlId');
       return next;
-    }, RETRY_TX_OPTIONS);
+    }, TX_OPTIONS);
     return prepared.kind === 'COUPON' ? this.offers.deliverForAnswer(prepared) : this.sends.deliverForAnswer(prepared);
   }
 
-  /** A coupon: its own right too, only the login's company, and what the offer service reads before the transaction. */
+  /** Refuses (and so rolls back) unless none of these is on its way and, when not `confirmed`, none went or may have gone. */
+  private assertMayGo(tries: Try[], confirmed: boolean, field: string): void {
+    const newest = (which: (t: Try) => boolean) =>
+      tries.filter(which).reduce<Try | null>(
+        (a, t) => (!a || +t.wml_created_on > +a.wml_created_on || (+t.wml_created_on === +a.wml_created_on && t.wml_try_no > a.wml_try_no) ? t : a),
+        null,
+      );
+    const say = (code: string, t: Try, on: string, text: string) =>
+      waRefuse(code, `Message ${t.wml_id} (try ${t.wml_try_no}) ${text}`, on, {
+        status: t.wml_status,
+        latestWmlId: t.wml_id,
+        latestAccYear: t.wml_acc_year,
+      });
+    const going = newest((t) => t.wml_status === 'SENDING');
+    if (going) say(WA_CODES.RETRY_NOT_ALLOWED, going, field, 'is still being sent');
+    if (confirmed) return;
+    const went = newest((t) => ['SENT', 'DELIVERED', 'READ'].includes(t.wml_status));
+    if (went) say(WA_CODES.ALREADY_DELIVERED, went, 'confirmResend', `is already ${went.wml_status}: send confirmResend: true to send it again`);
+    const unsure = newest((t) => isUnsure({ status: t.wml_status, errorCode: t.wml_error_code }));
+    if (unsure) say(WA_CODES.MAYBE_SENT, unsure, 'confirmResend', 'may have gone: send confirmResend: true to send it again');
+  }
+
+  /** Every message of one document to one number, by any chain (ix_wml_doc). */
+  private async sameNumber(
+    tx: Raw,
+    companyId: string,
+    kind: string,
+    docType: WaDocType,
+    docId: string,
+    phone: string | null,
+    except: string | null = null,
+  ): Promise<Try[]> {
+    if (!phone) return [];
+    return tx.$queryRaw<Try[]>`
+      SELECT wml_id, wml_acc_year, wml_status, wml_error_code, wml_try_no, wml_created_on
+        FROM public.wa_message_log
+       WHERE wml_src_doc_type = ${docType} AND wml_src_doc_id = ${docId}::uuid
+         AND wml_company_id = ${companyId}::uuid AND wml_kind = ${kind} AND wml_phone = ${phone}
+         AND wml_is_deleted = false AND wml_id IS DISTINCT FROM ${except}::uuid`;
+  }
+
+  /** Sends of one document, by hand and again, one after the other until the row is written. */
+  private async lockDocument(tx: Raw, companyId: string, docType: WaDocType, docId: string): Promise<void> {
+    await tx.$queryRaw`
+      SELECT count(pg_advisory_xact_lock(hashtextextended(${`wa_doc|${companyId}|${docType}|${docId}`.toLowerCase()}::text, 0)))::int AS locked`;
+  }
+
+  /** A coupon: its own right too, and what the offer service reads before the transaction. */
   private async couponReady(dto: { companyId: string; wmlId: string; accYear: string }): Promise<OfferReady | null> {
     const row = await this.loadRow(dto.companyId, dto.wmlId, dto.accYear);
     if (row.wml_kind !== 'COUPON') return null;
-    if (row.wml_company_id !== this.store.loginCompanyId()) {
-      waRefuse(WA_CODES.DOC_NOT_FOUND, 'This coupon is of another company than this login', 'wmlId');
-    }
     const couponId = row.wml_src_doc_id as string;
     await this.offers.assertRight(dto.companyId, couponId);
     await this.offers.settle(dto.companyId, [couponId]);
@@ -228,7 +283,7 @@ export class WaMessagesService {
 
   /**
    * Review S4 — lock the chain's first try (up the retry_of links) FOR UPDATE:
-   * every retry of one message queues on that one row.
+   * every retry of a test queues on that one row (a coupon: on its own locks as well).
    */
   private async lockRoot(tx: Raw, row: LogRow): Promise<void> {
     await tx.$queryRaw`

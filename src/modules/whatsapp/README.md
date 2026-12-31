@@ -24,7 +24,8 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 | POST `/occasion-coupons/send` (module sales/occasion-coupon) | Create on 329 |
 | GET parties/stopped `?companyId=&partyId=&phone=` | any login, any live company and any ledger of it (a report can show another company); of another than the login's only whether and since when, no numbers, no button |
 | POST parties/allow-again | the login's own company; Edit on 10 (customer) or 22 (supplier); one is enough for a party that is both |
-| The log: `/configured-grid-sql/run?grid_id=222` (registered grid, no `/list`) | grid rights |
+| GET log `?companyId=&from=&to=&branchId=&kind=&status=&search=&page=&limit=` (rows of grid 222, totals, cost) | 309 View |
+| GET log/export (the same filters, at most 20,000 rows) | 309 View + Export |
 
 ## Files
 
@@ -38,7 +39,8 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 | `wa-after-post.service.ts` + `hook/wa-post-hook.ts` | WhatsApp on Post: a global hook the SO post calls AFTER its commit; never throws |
 | `wa-events.service.ts` | pull + apply relay events (STATUS by rank, TAP, typed STOP), cursor in the same tx, lease |
 | `wa-poller.service.ts` | 10 s tick: pulls when due (60 s / 10 s fast window / 5 min back-off), SENDING sweeper, daily retention |
-| `wa-messages.service.ts` | hand send + retry (one transaction: chain root locked, latest try judged) |
+| `wa-log.service.ts` | the WhatsApp Log: grid 222's own SQL, bound, read-only pool; totals and cost over every matching row |
+| `wa-messages.service.ts` | hand send + retry (one transaction: document locked, every message to that number judged) |
 | `wa-offer.service.ts` + `wa-offer.rule.ts` | coupons: every check, the log row, the last look before the relay, the list in the background |
 | `wa-stop.service.ts` | typed STOP by number (`wa_stopped_number`): kept, shown, Allow again |
 | `wa-consent.ts` | the readers `isStopped` / `stoppedNumbers`, for other modules too; takes `cus_wa_offers` off (typed STOP, Meta 131050), only customers of the company or shared, with history |
@@ -46,6 +48,11 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 | `wa-phone.ts`, `wa-language.ts`, `wa-status.ts`, `wa-doc-facts.ts` | pure helpers (jest) |
 
 ## Rules worth knowing
+
+- **Right, then company, then the rest** (31/12): every 307 route, the log and `messages/retry` refuse a `companyId` that is not the
+  login's (403 `AUTH_COMPANY_NOT_ALLOWED`, no detail). `messages/send` does not yet.
+- **Test text** `nex_test_v1` (UTILITY, no blanks) in the company's language, else English. Not approved: 200, a FAILED row, `WA_TEMPLATE_NOT_APPROVED`.
+- **Grid 222** is closed on `/configured-grid-sql/run` (404). Cost = each Delivered or Read row's own rate and GST; only the sums are rounded.
 
 - **Offline = fail at once** (Q12): no queue, no HELD. A relay that cannot be reached → row FAILED
   `WA_RELAY_UNREACHABLE`; the operator resends from the log (`/messages/retry`).
@@ -60,11 +67,14 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 - **Statuses** apply by rank (SENDING < SENT < FAILED < DELIVERED < READ), each time set once: any order, idempotent.
 - **Poller** runs only on a main server (not `CLOUD_SYNC_ENABLED`), only with `WA_CRED_KEY` + `WA_RELAY_URL` set,
   off under `NODE_ENV=test` unless `WA_POLL_IN_TEST=1`; a DB lease on wa_connection keeps the two dev APIs apart.
+- **May have gone (31/12)**: no clear answer from the relay (cut connection, time-out, an answer that cannot be read, its own
+  failure) or a row the sweeper found: an order or a test is FAILED with `WA_MAYBE_SENT` in `wml_error_code`, a coupon as above.
+  A later SENT / DELIVERED / READ / FAILED event replaces it (`isUnsure`); a clear failure is lifted by DELIVERED / READ only.
 - **Coupons (27/12)**: kind COUPON, `wml_src_doc_type` COUPON + `lcp_id`, no PDF, no status step, rate `whatsapp.rate_per_offer`.
   - One coupon goes once. `prepareCoupon` locks the coupon, looks at its log rows and writes SENDING; a refusal writes nothing.
   - `wml_sending_on` of a coupon = given to the relay. Set by `claim()` right before the call, after consent and coupon are
     read again. Never set: the sweeper gives `WA_SEND_INTERRUPTED` and it may go again. Set and no clear answer: the row stays
-    SENDING until an event settles it, or the relay is asked. An order fails at once, as before.
+    SENDING until an event settles it, or the relay is asked. An order or a test: `WA_MAYBE_SENT` at once.
   - **Asking the relay** (`settle`, `GET /v1/messages/by-ref/:wmlId`): rows given to it over 2 minutes ago, by the sweeper every
     minute and by a press. Never started there: FAILED `WA_RELAY_ERROR`, may go again. ACCEPTED: SENT. REFUSED: Meta's reason.
     UNCONFIRMED, no answer or an older relay: after 10 minutes `WA_OFFER_NOT_SURE`, not sent again unless the relay can still
@@ -95,8 +105,11 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 - **Review fixes (18/11):**
   - S3: `/v1/messages` waits 60 s. A relay 504 `RELAY_SEND_UNCONFIRMED` leaves the row **SENDING** (no "No internet",
     no retry while SENDING); the event poll settles it and files its status step, or the sweeper fails it after 10 min.
-    A DELIVERED / READ that wins clears the error fields.
-  - S4: `/messages/retry` locks the chain's first try `FOR UPDATE` and judges the LATEST try, in one transaction.
+    A status that wins over a FAILED clears the error fields.
+  - S4: `/messages/retry` in one transaction, under a lock per document (`lockDocument`, `/messages/send` too; a test: the chain's
+    first row). It looks at every try of the chain and every message of that document to the same number: SENDING is refused;
+    SENT, DELIVERED, READ (`WA_ALREADY_DELIVERED`) and may-have-gone (`WA_MAYBE_SENT`) need `confirmResend`. `/messages/send`
+    refuses only while one is SENDING.
   - S5: a number typed in the send popup is marked in `wml_params` (`$typedInPopup: true`, never sent) and a retry
     passes it as the popup number again.
   - N5: the poll lease is not re-entrant, 300 s, and a pull starts no page after 120 s.

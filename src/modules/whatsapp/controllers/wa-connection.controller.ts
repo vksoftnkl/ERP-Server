@@ -11,7 +11,11 @@ import { WA_MENU } from '../wa.constants';
 
 const ok = <T>(message: string, data: T) => ({ success: true as const, message, data });
 
-/** Plan §5.3 "307: connection and settings" — /api/v1/whatsapp/connection/* and /settings/*. */
+/**
+ * Plan §5.3 "307: connection and settings" — /api/v1/whatsapp/connection/* and /settings/*.
+ * Every route: 403 WA_RIGHT_* without the right on 307, then 403 AUTH_COMPANY_NOT_ALLOWED when
+ * companyId is not the company this login works in.
+ */
 @ApiTags('WhatsApp')
 @ApiBearerAuth('access-token')
 @CacheTTL(1)
@@ -82,8 +86,8 @@ export class WaConnectionController {
   @Version(API_VERSION)
   @ApiOperation({
     summary:
-      'Send hello_world to a number (307 View) → { wmlId, accYear, status, phone, phoneSource, templateName, lang, langNote, ' +
-      'errorCode, errorText }. A relay / Meta failure is status FAILED with its code (200); 400 WA_BAD_NUMBER; 409 WA_NOT_CONNECTED.',
+      'Send the test text nex_test_v1 to a number (307 View), in the company language, else English → { wmlId, accYear, status, phone, phoneSource, templateName, lang, langNote, ' +
+      'errorCode, errorText }. A relay / Meta failure is status FAILED with its code (200); so is a text Meta has not approved (WA_TEMPLATE_NOT_APPROVED); 400 WA_BAD_NUMBER; 409 WA_NOT_CONNECTED.',
   })
   async test(@Body() dto: WaTestDto) {
     return ok('WhatsApp test sent', await this.connection.test(dto));
@@ -93,10 +97,12 @@ export class WaConnectionController {
   @Version(API_VERSION)
   @ApiOperation({
     summary:
-      'The whatsapp.* company settings + onPostTypes[{ vchrTypeId, vchrTypeName, vchrParentId, kind, templateName, on }] (307 View).',
+      'The whatsapp.* company settings { defaultLanguage, ratePerMessage, ratePerOffer (a coupon), rateGstPercent, ' +
+      'fallbackClickToChat, logRetentionYears } + onPostTypes[{ vchrTypeId, vchrTypeName, vchrParentId, kind, templateName, on }] (307 View).',
   })
   async settingsGet(@Query() q: WaCompanyDto) {
     await this.store.right(WA_MENU.WHATSAPP, 'view', 'open WhatsApp settings');
+    this.store.assertCompany(q.companyId);
     return ok('WhatsApp settings', await this.settings.get(q.companyId));
   }
 
@@ -110,6 +116,7 @@ export class WaConnectionController {
   })
   async settingsSave(@Body() dto: WaSettingsSaveDto) {
     await this.store.right(WA_MENU.WHATSAPP, 'edit', 'change WhatsApp settings');
+    this.store.assertCompany(dto.companyId);
     this.store.assertMainServer();
     const { companyId, ...rest } = dto;
     return ok('WhatsApp settings saved', await this.settings.save(companyId, rest as Record<string, unknown>));

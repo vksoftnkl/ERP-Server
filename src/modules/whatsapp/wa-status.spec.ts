@@ -113,3 +113,28 @@ it.each([
   expect(mergeStatus(sending, ev, true).errorCode).toBe(code);
   expect(mergeStatus(sending, ev).errorCode).toBe(metaErrorCode === 131026 ? code : 'WA_META_OTHER');
 });
+
+describe('a FAILED that only means "no clear answer" takes what Meta says', () => {
+  const own = (errorCode: string): StatusRowState => ({ ...sending, status: 'FAILED', sentOn: null, failedOn: at(0), errorCode, errorText: 'no answer' });
+  const ev = (status: RelayStatus, metaErrorCode: number | null = null) => ({ status, at: at(5), metaErrorCode });
+
+  it('SENT, DELIVERED and READ lift it and clear the reason; a FAILED of Meta gives the true one', () => {
+    for (const code of ['WA_MAYBE_SENT', 'WA_SEND_INTERRUPTED']) {
+      for (const s of ['SENT', 'DELIVERED', 'READ'] as const) {
+        expect(mergeStatus(own(code), ev(s))).toMatchObject({ status: s, errorCode: null, errorText: null });
+      }
+      expect(mergeStatus(own(code), ev('FAILED', 131026))).toMatchObject({ status: 'FAILED', errorCode: 'WA_META_131026' });
+    }
+    expect(mergeStatus(own('WA_OFFER_NOT_SURE'), ev('SENT'), true)).toMatchObject({ status: 'SENT', errorCode: null });
+  });
+
+  it('a late SENT never lifts a clear failure, and any order of SENT and FAILED ends FAILED', () => {
+    for (const code of ['WA_META_131026', 'WA_RELAY_UNREACHABLE', 'WA_OPTED_OUT']) {
+      expect(mergeStatus(own(code), ev('SENT'))).toMatchObject({ status: 'FAILED', errorCode: code });
+    }
+    expect(mergeStatus(own('WA_SEND_INTERRUPTED'), ev('SENT'), true).status).toBe('FAILED'); // a coupon never given to the relay
+    for (const order of permutations([ev('SENT'), ev('FAILED', 131026)])) {
+      expect(order.reduce((r, e) => mergeStatus(r, e), own('WA_MAYBE_SENT'))).toMatchObject({ status: 'FAILED', errorCode: 'WA_META_131026' });
+    }
+  });
+});

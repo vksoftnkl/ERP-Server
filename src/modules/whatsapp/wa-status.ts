@@ -22,7 +22,8 @@ export type RelayStatus = 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
  * "No internet" on a message that did go, or a FAILED that READ overtook), so
  * FAILED-then-READ and READ-then-FAILED end in the same row.
  *
- * A coupon marked "not sure if it was sent" (WA_OFFER_NOT_SURE) takes Meta's own FAILED: then it is sure.
+ * A FAILED of this server's own that only means "no clear answer" (isUnsure) takes the SENT or FAILED of Meta: then it is
+ * sure. A clear failure is never lifted by a late SENT.
  */
 const RANK: Record<string, number> = { SENDING: 0, SENT: 1, FAILED: 2, DELIVERED: 3, READ: 4 };
 
@@ -44,6 +45,14 @@ export interface StatusEvent {
   metaErrorTitle?: string | null;
 }
 
+/** A FAILED row whose message may have gone. An order or test swept before WA_MAYBE_SENT existed has SEND_INTERRUPTED. */
+export function isUnsure(row: { status: string; errorCode: string | null }, isOffer = false): boolean {
+  if (row.status !== 'FAILED') return false;
+  return isOffer
+    ? row.errorCode === WA_CODES.OFFER_NOT_SURE
+    : row.errorCode === WA_CODES.MAYBE_SENT || row.errorCode === WA_CODES.SEND_INTERRUPTED;
+}
+
 export function mergeStatus(row: StatusRowState, ev: StatusEvent, isOffer = false): StatusRowState {
   if (row.status === 'SKIPPED') {
     return row;
@@ -63,14 +72,14 @@ export function mergeStatus(row: StatusRowState, ev: StatusEvent, isOffer = fals
       next.failedOn = row.failedOn ?? ev.at;
       break;
   }
-  const nowSure = ev.status === 'FAILED' && row.errorCode === WA_CODES.OFFER_NOT_SURE;
+  const nowSure = (ev.status === 'FAILED' || ev.status === 'SENT') && isUnsure(row, isOffer);
   if (nowSure || (RANK[ev.status] ?? -1) > (RANK[row.status] ?? -1)) {
     next.status = ev.status;
     if (ev.status === 'FAILED') {
       next.errorCode = (isOffer ? waOfferMetaCode : waMetaCode)(ev.metaErrorCode ?? null);
       next.metaErrorCode = ev.metaErrorCode ?? null;
       next.errorText = (ev.metaErrorTitle ?? null)?.slice(0, 300) ?? null;
-    } else if (ev.status === 'DELIVERED' || ev.status === 'READ') {
+    } else {
       next.errorCode = null;
       next.metaErrorCode = null;
       next.errorText = null;

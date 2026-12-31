@@ -94,7 +94,7 @@ describe('the lease (two API processes on one DB)', () => {
 
 describe('the SENDING sweeper (risk 6)', () => {
   const offers = { settleAll: jest.fn().mockRejectedValue(new Error('relay away')) };
-  it('fails rows SENDING for 10 minutes as WA_SEND_INTERRUPTED, leaving this process\'s live sends alone', async () => {
+  it('fails rows SENDING for 10 minutes (an order or a test WA_MAYBE_SENT, a coupon by its own codes), leaving this process\'s live sends alone', async () => {
     const $queryRaw = jest.fn().mockResolvedValue([{ wml_id: 'a' }]);
     const sends = { inFlight: new Set(['live-1']), statusStepForRow: jest.fn() };
     const poller = new WaPollerService({ prisma: { $queryRaw } } as never, {} as never, sends as never, {} as never, {} as never, offers as never);
@@ -105,7 +105,8 @@ describe('the SENDING sweeper (risk 6)', () => {
     const sql = (strings as string[]).join('?');
     expect(sql).toContain("wml_status = 'SENDING'");
     expect(sql).toContain('NOT (wml_id = ANY(');
-    expect(values).toEqual(expect.arrayContaining(['WA_SEND_INTERRUPTED', 10, ['live-1']]));
+    expect(sql).toContain("WHEN wml_kind <> 'COUPON' THEN ?");
+    expect(values).toEqual(expect.arrayContaining(['WA_MAYBE_SENT', 'WA_OFFER_NOT_SURE', 'WA_SEND_INTERRUPTED', 10, ['live-1']]));
     expect(sends.statusStepForRow).not.toHaveBeenCalled(); // a row with no document (a test send)
   });
   it('N6: a swept document send files its WHATSAPP_FAILED step, as the send path does', async () => {

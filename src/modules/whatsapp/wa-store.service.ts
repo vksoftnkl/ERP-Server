@@ -7,7 +7,7 @@ import { RequestContextService } from 'src/common/request-context/request-contex
 import { assertMenuRight, loadRights, NO_RIGHTS, type MenuRight, type MenuRights } from 'src/common/posting/rights';
 import { isOfflineSite } from 'src/config/offline-site';
 import { WaCryptoService } from './wa-crypto.service';
-import { WaRelayError, waRefuse } from './wa-errors';
+import { WA_HOUSE_CODES, WaRelayError, waRefuse } from './wa-errors';
 import type { TemplateMirror } from './wa-language';
 import type { RelayConnection } from './wa-relay.client';
 import { wacStateOf } from './wa-status';
@@ -68,6 +68,13 @@ export class WaStore {
   /** The company this login works in (a coupon never crosses it, whatever the body says). */
   loginCompanyId(): string | null {
     return this.requestContext.getCompanyId();
+  }
+
+  /** 403 AUTH_COMPANY_NOT_ALLOWED for another company; it says nothing about that one. Asked right after the menu right. */
+  assertCompany(companyId: string): void {
+    if (companyId.toLowerCase() !== this.loginCompanyId()?.toLowerCase()) {
+      waRefuse(WA_HOUSE_CODES.COMPANY_NOT_ALLOWED, 'This login does not work in the company asked for', 'companyId');
+    }
   }
 
   async right(menuId: number, right: MenuRight, action: string, codePrefix = 'WA'): Promise<void> {

@@ -6,7 +6,9 @@ import {
   IsDate,
   IsDateString,
   IsEmail,
+  IsIn,
   IsInt,
+  IsISO8601,
   IsNumber,
   IsNumberString,
   IsOptional,
@@ -316,3 +318,43 @@ export const OptionalLowerMaxString = (maxLength?: number) =>
     ...(maxLength !== undefined ? [MaxLength(maxLength)] : []),
   );
 export * from './DtoTransforms';
+
+// ─── lists with filters (moved here from bug-log.dto.ts for the WhatsApp Log) ───
+
+/** '' or absent = no filter; else the upper-cased value must be one of `values`. */
+export const OptionalUpperIn = (values: readonly string[]) =>
+  applyDecorators(
+    IsOptional(),
+    Transform(({ value }) => toOptionalTrimmedString(value)?.toUpperCase()),
+    IsIn([...values]),
+  );
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_BUT_LINE_BREAKS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+/**
+ * No control characters: U+0000–U+001F and U+007F (`allowLineBreaks`: tab, LF and CR may stay, for a
+ * note). Postgres refuses a NUL in text, so a%00b reached the database and answered 500; it is now
+ * 400 VALIDATION_NO_CONTROL_CHARS (worded by the catalogue's VALIDATION_* row).
+ */
+export const NoControlChars = (allowLineBreaks = false) =>
+  ValidateBy({
+    name: 'noControlChars',
+    validator: {
+      validate: (value: unknown) =>
+        typeof value !== 'string' || !(allowLineBreaks ? CONTROL_CHARS_BUT_LINE_BREAKS : CONTROL_CHARS).test(value),
+      defaultMessage: () => '$property must not hold control characters',
+    },
+  });
+
+/** A real calendar day YYYY-MM-DD (an IST day; 2026-02-30 is refused). */
+const IsIsoDay = () =>
+  applyDecorators(
+    Matches(/^\d{4}-\d{2}-\d{2}$/, { message: '$property must be YYYY-MM-DD' }),
+    IsISO8601({ strict: true, strictSeparator: true }, { message: '$property must be a real day (YYYY-MM-DD)' }),
+  );
+/** '' or absent = no bound. */
+export const OptionalIsoDay = () =>
+  applyDecorators(IsOptional(), Transform(({ value }) => toOptionalTrimmedString(value)), IsIsoDay());
+export const RequiredIsoDay = () => applyDecorators(Transform(({ value }) => toTrimmedString(value)), IsIsoDay());

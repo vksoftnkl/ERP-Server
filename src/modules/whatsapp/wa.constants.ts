@@ -28,6 +28,7 @@ export const WA_CODES = {
   RIGHT_EDIT: 'WA_RIGHT_EDIT',
   RIGHT_POST: 'WA_RIGHT_POST',
   RIGHT_PRINT: 'WA_RIGHT_PRINT',
+  RIGHT_EXPORT: 'WA_RIGHT_EXPORT',
   KEY_MISSING: 'WA_KEY_MISSING',
   RELAY_NOT_SET: 'WA_RELAY_NOT_SET',
   RELAY_UNREACHABLE: 'WA_RELAY_UNREACHABLE',
@@ -65,6 +66,10 @@ export const WA_CODES = {
   RETRY_NOT_ALLOWED: 'WA_RETRY_NOT_ALLOWED',
   ALREADY_DELIVERED: 'WA_ALREADY_DELIVERED',
   SEND_INTERRUPTED: 'WA_SEND_INTERRUPTED',
+  /** An order or a test: the relay was asked but gave no clear answer. The FAILED row says so, and Send again asks first. */
+  MAYBE_SENT: 'WA_MAYBE_SENT',
+  /** The WhatsApp Log was asked from a day after its to day. */
+  LOG_DATES: 'WA_LOG_DATES',
   ALLOW_AGAIN_CONFIRM: 'WA_ALLOW_AGAIN_CONFIRM',
   META_OTHER: 'WA_META_OTHER',
   OFFER_NOT_AGREED: 'WA_OFFER_NOT_AGREED',
@@ -109,11 +114,13 @@ export type WacState = 'ACTIVATED' | 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED'
 export type WaConnectionState = WacState | 'NOT_ACTIVATED';
 
 /** ck_wml_kind / ck_wml_trigger / ck_wml_status. */
-export type WaKind = 'BILL' | 'ORDER' | 'RECEIPT' | 'REMINDER' | 'TEST' | 'COUPON';
+export const WA_KINDS = ['BILL', 'ORDER', 'RECEIPT', 'REMINDER', 'TEST', 'COUPON'] as const;
+export type WaKind = (typeof WA_KINDS)[number];
 /** The kinds with one wording of their own; a coupon has WA_TEMPLATE_OF_COUPON. */
 export type WaDocKind = Exclude<WaKind, 'COUPON'>;
 export type WaTrigger = 'ON_POST' | 'MANUAL' | 'BULK' | 'RETRY' | 'TEST' | 'AUTO';
-export type WaStatus = 'SKIPPED' | 'SENDING' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
+export const WA_STATUSES = ['SENDING', 'SENT', 'DELIVERED', 'READ', 'FAILED', 'SKIPPED'] as const;
+export type WaStatus = (typeof WA_STATUSES)[number];
 export type WaDocType = 'SALE_BILL' | 'SALES_ORDER' | 'RECEIPT';
 /** What a log row can be about: a posted document, or a coupon. */
 export type WaSrcDocType = WaDocType | 'COUPON';
@@ -145,7 +152,7 @@ export const WA_TEMPLATE_OF_KIND: Record<WaDocKind, string> = {
   ORDER: 'nex_order_confirm_v1',
   RECEIPT: 'nex_receipt_v1',
   REMINDER: 'nex_payment_reminder_v1',
-  TEST: 'hello_world',
+  TEST: 'nex_test_v1',
 };
 /** A coupon has one wording per occasion: Copy code button, no document. */
 export const WA_TEMPLATE_OF_COUPON: Record<MessageKey, string> = {
@@ -155,8 +162,6 @@ export const WA_TEMPLATE_OF_COUPON: Record<MessageKey, string> = {
 };
 /** What the Copy code button takes (Meta: at most 20). */
 export const WA_COUPON_CODE = /^[A-Za-z0-9]{1,20}$/;
-/** hello_world is Meta's own sample: en_US, no document. */
-export const WA_TEST_LANG = 'en_US';
 export const WA_LANGS = ['en', 'ta'] as const;
 export type WaLang = (typeof WA_LANGS)[number];
 
@@ -186,6 +191,9 @@ export const WA_SETTING = {
    */
   ON_POST_TYPES: 'whatsapp.on_post_types',
 } as const;
+
+/** The WhatsApp Log (309): MAIN LIST grid 222, read by GET /whatsapp/log only. Limits as Bug Log. */
+export const WA_LOG = { GRID_ID: 222, DEFAULT_LIMIT: 100, MAX_LIMIT: 500, MAX_PAGE: 100_000, EXPORT_MAX_ROWS: 20_000 } as const;
 
 /** Relay limits (wa-relay-keys §1). */
 export const WA_PDF_MAX_BYTES = 10 * 1024 * 1024;

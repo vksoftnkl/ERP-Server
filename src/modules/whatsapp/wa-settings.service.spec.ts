@@ -77,3 +77,48 @@ describe('WaSettingsService (S7)', () => {
     expect(h.appSettings.save).not.toHaveBeenCalled();
   });
 });
+
+describe('ratePerOffer (the coupon charge), beside ratePerMessage', () => {
+  it('get answers it as text with 4 decimals; no stored value, or a bad one, reads as the default', async () => {
+    expect(await harness([item('whatsapp.rate_per_offer', '0.9')]).svc.get('co')).toMatchObject({ ratePerOffer: '0.9000', ratePerMessage: '0.1150' });
+    for (const stored of [[], [item('whatsapp.rate_per_offer', 'x')]]) {
+      expect(await harness(stored).svc.get('co')).toMatchObject({ ratePerOffer: '0.8631' });
+    }
+  });
+
+  it('save writes only what was sent', async () => {
+    for (const [sent, stored] of [['0', '0'], ['0.8631', '0.8631'], [1.5, '1.5'], ['9999', '9999']]) {
+      const h = harness([]);
+      await h.svc.save('co', { ratePerOffer: sent });
+      expect(h.appSettings.save).toHaveBeenCalledWith([
+        expect.objectContaining({ asvSettingKey: 'whatsapp.rate_per_offer', asvScope: 'COMPANY', asvCompanyId: 'co', asvValue: stored }),
+      ]);
+    }
+  });
+
+  it('five decimals, a minus, a text, empty, null, over 9999: 400 WA_SETTING_INVALID, one line per field, nothing written', async () => {
+    for (const bad of ['0.12345', '-1', 'abc', '', null, '10000']) {
+      const h = harness([]);
+      const e = (await h.svc.save('co', { ratePerOffer: bad, ratePerMessage: '-2', defaultLanguage: 'ta' }).catch((x: unknown) => x)) as HttpException;
+      expect(e.getStatus()).toBe(400);
+      expect((e.getResponse() as { errors: { code: string; field: string }[] }).errors.map((x) => [x.code, x.field])).toEqual([
+        ['WA_SETTING_INVALID', 'ratePerMessage'],
+        ['WA_SETTING_INVALID', 'ratePerOffer'],
+      ]);
+      expect(h.appSettings.save).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a list, an object or true is no charge, GST, years, language or tick: 400 on each, nothing written', async () => {
+    const h = harness([]);
+    const sent = { defaultLanguage: ['ta'], ratePerMessage: [1], ratePerOffer: [1], rateGstPercent: [18], fallbackClickToChat: [true], logRetentionYears: [2] };
+    const e = (await h.svc.save('co', sent).catch((x: unknown) => x)) as HttpException;
+    expect((e.getResponse() as { errors: { code: string; field: string }[] }).errors.map((x) => [x.code, x.field])).toEqual(
+      Object.keys(sent).map((k) => ['WA_SETTING_INVALID', k]),
+    );
+    for (const bad of [{ a: 1 }, true]) {
+      await expect(h.svc.save('co', { ratePerOffer: bad })).rejects.toBeInstanceOf(HttpException);
+    }
+    expect(h.appSettings.save).not.toHaveBeenCalled();
+  });
+});

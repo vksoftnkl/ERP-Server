@@ -305,7 +305,45 @@ describe('WaSendService.deliver: a coupon', () => {
   it('a cut connection leaves it SENDING (it may have gone); a refused one fails it', async () => {
     expect((await harness(broken('ECONNRESET')).service.deliver(coupon())).status).toBe('SENDING');
     expect(await harness(broken('ECONNREFUSED')).service.deliver(coupon())).toMatchObject({ status: 'FAILED', errorCode: 'WA_RELAY_UNREACHABLE' });
-    // a document fails at once, as before
-    expect((await harness(broken('ECONNRESET')).service.deliver(prepared())).status).toBe('FAILED');
+  });
+});
+
+describe('WaSendService.deliver: an order or a test without a clear answer is WA_MAYBE_SENT', () => {
+  const answer = (status: number, body: string) => jest.fn().mockResolvedValue({ ok: status < 300, status, text: async () => body });
+  const broken = (code: string) => jest.fn().mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code } }));
+  const relay = (status: number, code: string) => answer(status, JSON.stringify({ success: false, code, message: 'x', errors: [] }));
+  const test = (): PreparedSend => ({ ...prepared(), kind: 'TEST', pdf: null, doc: null });
+
+  it.each([
+    ['the connection was cut', () => broken('ECONNRESET'), 'WA_MAYBE_SENT'],
+    ['502 without a body', () => answer(502, ''), 'WA_MAYBE_SENT'],
+    ['504 without a body', () => answer(504, ''), 'WA_MAYBE_SENT'],
+    ['200 that cannot be read', () => answer(200, '<html>'), 'WA_MAYBE_SENT'],
+    ['the relay failed itself', () => relay(500, 'RELAY_INTERNAL'), 'WA_MAYBE_SENT'],
+    ['the connection was refused', () => broken('ECONNREFUSED'), 'WA_RELAY_UNREACHABLE'],
+    ['503 of a proxy', () => answer(503, ''), 'WA_RELAY_ERROR'],
+    ['Meta did not answer the relay', () => relay(502, 'RELAY_META_UNREACHABLE'), 'WA_RELAY_UNREACHABLE'],
+  ])('%s', async (_, fetchFn, errorCode) => {
+    for (const p of [prepared(), test()]) {
+      const h = harness(fetchFn());
+      expect(await h.service.deliver(p)).toMatchObject({ status: 'FAILED', errorCode });
+      expect(h.store.fastPoll).toHaveBeenCalledTimes(errorCode === 'WA_MAYBE_SENT' ? 1 : 0);
+    }
+  });
+
+  it('accepted, but the row could not be written: may have gone; a break before the relay: not sent', async () => {
+    const h = harness(answer(200, JSON.stringify({ success: true, data: { relayMsgId: '01a1e9ef-0000-7000-8000-000000000001', wamid: 'w' } })));
+    h.prisma.$executeRaw.mockResolvedValueOnce(1).mockRejectedValueOnce(new Error('db gone'));
+    expect(await h.service.deliver(prepared())).toMatchObject({ status: 'FAILED', errorCode: 'WA_MAYBE_SENT' });
+    expect(h.steps[0]).toMatchObject({ tslEvent: 'WHATSAPP_FAILED', tslRemarks: expect.stringContaining('may have gone') });
+    const early = harness(jest.fn());
+    early.print.renderForWhatsApp.mockRejectedValue(new Error('no print'));
+    expect(await early.service.deliver(prepared())).toMatchObject({ status: 'FAILED', errorCode: 'WA_RELAY_ERROR' });
+  });
+
+  it('a row already SENT stays SENT in the answer whatever breaks after it', async () => {
+    const h = harness(answer(200, JSON.stringify({ success: true, data: { relayMsgId: '01a1e9ef-0000-7000-8000-000000000001', wamid: 'w' } })));
+    h.store.fastPoll.mockRejectedValue(new Error('db gone'));
+    expect((await h.service.deliver(prepared())).status).toBe('SENT');
   });
 });

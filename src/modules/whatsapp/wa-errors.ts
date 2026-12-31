@@ -1,5 +1,6 @@
 import { HttpException } from '@nestjs/common';
 import { buildErrorResponse } from 'src/common/utils/module-shared.utils';
+import { AuthErrorCode } from '../auth/types/auth-error-codes';
 import { RELAY_CODES, WA_CODES } from './wa.constants';
 
 /**
@@ -13,6 +14,10 @@ export const WA_HOUSE_CODES = {
   KIND_NOT_SENT: 'VALIDATION_IS_IN',
   /** a coupon that is not there, or of another company (as /quick-coupons/get). */
   COUPON_NOT_FOUND: 'COUPON_NOT_FOUND',
+  /** another company than the one this login works in. */
+  COMPANY_NOT_ALLOWED: AuthErrorCode.COMPANY_NOT_ALLOWED,
+  /** a branch that is not a live one of the company. */
+  BRANCH_NOT_ALLOWED: AuthErrorCode.BRANCH_NOT_ALLOWED,
 } as const;
 
 /** One refusal detail: the house shape plus whatever the screen needs to act on it. */
@@ -31,6 +36,7 @@ const STATUS_OF: Record<string, number> = {
   [C.RIGHT_EDIT]: 403,
   [C.RIGHT_POST]: 403,
   [C.RIGHT_PRINT]: 403,
+  [C.RIGHT_EXPORT]: 403,
   [C.KEY_MISSING]: 503,
   [C.RELAY_NOT_SET]: 503,
   [C.RELAY_UNREACHABLE]: 503,
@@ -39,6 +45,7 @@ const STATUS_OF: Record<string, number> = {
   [C.RELAY_BAD_REQUEST]: 400,
   [C.ACTIVATION_INVALID]: 422,
   [C.SETTING_INVALID]: 400,
+  [C.LOG_DATES]: 400,
   [C.DOC_NOT_FOUND]: 404,
   [C.PARTY_NOT_FOUND]: 404,
   [C.BAD_NUMBER]: 400,
@@ -48,6 +55,8 @@ const STATUS_OF: Record<string, number> = {
   [WA_HOUSE_CODES.COUPON_NOT_FOUND]: 404,
   [WA_HOUSE_CODES.COMPANY_NOT_FOUND]: 404,
   [WA_HOUSE_CODES.KIND_NOT_SENT]: 400,
+  [WA_HOUSE_CODES.COMPANY_NOT_ALLOWED]: 403,
+  [WA_HOUSE_CODES.BRANCH_NOT_ALLOWED]: 403,
 };
 
 /** 409 unless listed: the request is fine, the state of things refuses it. */

@@ -13,7 +13,7 @@ export class WaExceptionFilter extends SettingsExceptionFilter<
 > {
   constructor() {
     super(
-      /\b(companyId|branchId|activationCode|replace|reason|phone|docType|docId|docAccYear|lang|wmlId|accYear|confirmResend|onPostTypes|defaultLanguage|ratePerMessage|rateGstPercent|fallbackClickToChat|logRetentionYears|vchrTypeId|on)\b/,
+      /\b(companyId|branchId|activationCode|replace|reason|phone|docType|docId|docAccYear|lang|wmlId|accYear|confirmResend|onPostTypes|defaultLanguage|ratePerMessage|ratePerOffer|rateGstPercent|fallbackClickToChat|logRetentionYears|vchrTypeId|on)\b/,
     );
   }
 }

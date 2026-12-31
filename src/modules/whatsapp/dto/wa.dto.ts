@@ -76,9 +76,13 @@ export class WaSettingsSaveDto extends WaCompanyDto {
   @IsOptional()
   defaultLanguage?: unknown;
 
-  @ApiPropertyOptional({ type: String, example: '0.115', description: 'Decimal string or number, ≥ 0, ≤ 4 decimals' })
+  @ApiPropertyOptional({ type: String, example: '0.115', description: 'Decimal string or number, 0 to 9999, ≤ 4 decimals' })
   @IsOptional()
   ratePerMessage?: unknown;
+
+  @ApiPropertyOptional({ type: String, example: '0.8631', description: 'A coupon: decimal string or number, 0 to 9999, ≤ 4 decimals' })
+  @IsOptional()
+  ratePerOffer?: unknown;
 
   @ApiPropertyOptional({ type: String, example: '18', description: '0–100, ≤ 2 decimals' })
   @IsOptional()
@@ -142,7 +146,7 @@ export class WaRetryDto extends WaCompanyDto {
   @Matches(ACC_YEAR)
   accYear!: string;
 
-  @ApiPropertyOptional({ description: 'Send a DELIVERED / READ message again (answer to 409 WA_ALREADY_DELIVERED)' })
+  @ApiPropertyOptional({ description: 'Send again one that went or may have gone (answer to 409 WA_ALREADY_DELIVERED / WA_MAYBE_SENT)' })
   @OptionalBoolean()
   confirmResend?: boolean;
 }

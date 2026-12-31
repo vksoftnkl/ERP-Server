@@ -1,4 +1,4 @@
-import { WA_CODES, WA_TEST_LANG, type WaKind } from './wa.constants';
+import { WA_CODES } from './wa.constants';
 
 /** One mirrored template row (public.wa_template), as the language pick reads it. */
 export interface TemplateMirror {
@@ -22,10 +22,9 @@ const LANG_NAME: Record<string, string> = { en: 'English', ta: 'Tamil' };
  * (led_wa_lang), else the company's whatsapp.default_language, else en. When the
  * wanted language's template is not APPROVED at Meta, English goes if IT is
  * approved, and the log notes why; with neither, the send FAILS
- * WA_TEMPLATE_NOT_APPROVED. The test template is en_US whatever is wanted.
+ * WA_TEMPLATE_NOT_APPROVED. A test has no party: the company's language, else English.
  */
 export function pickLanguage(p: {
-  kind: WaKind;
   templateName: string;
   requested?: string | null;
   partyLang?: string | null;
@@ -36,17 +35,6 @@ export function pickLanguage(p: {
     p.templates.find(
       (t) => t.name === p.templateName && t.lang === lang && t.status === 'APPROVED',
     );
-  if (p.kind === 'TEST') {
-    const t = approved(WA_TEST_LANG);
-    return t
-      ? { ok: true, lang: WA_TEST_LANG, template: t, note: null, wanted: WA_TEST_LANG }
-      : {
-          ok: false,
-          code: WA_CODES.TEMPLATE_NOT_APPROVED,
-          wanted: WA_TEST_LANG,
-          note: `${p.templateName} (${WA_TEST_LANG}) is not approved`,
-        };
-  }
   const wanted = clean(p.requested) ?? clean(p.partyLang) ?? clean(p.companyDefault) ?? 'en';
   const own = approved(wanted);
   if (own) {

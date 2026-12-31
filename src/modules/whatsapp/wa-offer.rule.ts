@@ -124,7 +124,6 @@ export const languageOf = (
   templateName: string,
 ): LanguagePick =>
   pickLanguage({
-    kind: 'COUPON',
     templateName,
     partyLang: c?.lang,
     companyDefault: site.defaultLanguage,

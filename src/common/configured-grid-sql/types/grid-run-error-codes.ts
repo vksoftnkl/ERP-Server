@@ -37,6 +37,7 @@ export interface GridRunErrorDetail extends ModuleErrorDetail {
  * (GRID_RUN_GRID_NOT_FOUND), so this route says nothing about their rows.
  */
 export const GRIDS_SERVED_ELSEWHERE: ReadonlyMap<bigint, string> = new Map([
+  [222n, 'Grid 222 (WhatsApp Log) is served by GET /whatsapp/log with menu 309 rights, not by this route'],
   [235n, 'Grid 235 (Bug Log) is served by GET /bug-log with menu 311 rights, not by this route'],
   [238n, 'Grid 238 (Price List sent) is served by GET /price-list/sent with menu 317 rights, not by this route'],
   [239n, 'Grid 239 (Price List templates) is served by GET /price-list/templates with menu 317 rights, not by this route'],

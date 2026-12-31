@@ -247,10 +247,10 @@ VALUES
     -- 334 Test Average (20261228110000_test_average_report): the test averages of the phone, one line per day and bird. Verbs below.
     ,( 334,  300, 'Test Average'                         , NULL                  , true ,  50.00, NULL, NULL, NULL, true , false)
     -- 308 Payment Reminders (after Party Outstanding) and 309 WhatsApp Log (20261119100000_whatsapp,
-    -- plan whatsapp/whatsapp-plan-v1-2026-11-17.md §3.4, decision 19): seeded HIDDEN; the deferred
-    -- Qt phase shows them. Verbs below.
+    -- plan whatsapp/whatsapp-plan-v1-2026-11-17.md §3.4, decision 19): 308 stays HIDDEN until payment
+    -- reminders are built; 309 visible since 2026-12-31 (owner; 20261231130000_whatsapp_screens_menus). Verbs below.
     ,( 308,    6, 'Payment Reminders'                    , NULL                  , false,   7.60, NULL, NULL, NULL, true , false)
-    ,( 309,    6, 'WhatsApp Log'                         , NULL                  , false,  25.00, NULL, NULL, NULL, true , false)
+    ,( 309,    6, 'WhatsApp Log'                         , NULL                  , true ,  25.00, NULL, NULL, NULL, true , false)
     -- 258 Ledger Statement: visible since 2026-12-15 (owner; 20261215233000_show_ledger_statement_menus,
     -- with the Ledger Statement redesign). Verbs below.
     ,( 258,  137, 'Ledger Statement'                     , NULL                  , true ,   0.50, NULL, NULL, NULL, true , false)
@@ -289,8 +289,9 @@ VALUES
     -- Print Assignments. Verbs: the column default.
     ,( 303,   60, 'Voucher Types'                        , NULL                  , true ,  75.00, NULL, NULL, NULL, true , false)
     -- 307 WhatsApp (20261119100000_whatsapp, plan §3.4): connection, settings and the on-post
-    -- ticks, between 248 Print Assignments and 266 App Themes; seeded HIDDEN (decision 19).
-    ,( 307,   60, 'WhatsApp'                             , NULL                  , false,  85.00, NULL, NULL, NULL, true , false)
+    -- ticks, between 248 Print Assignments and 266 App Themes; visible since 2026-12-31
+    -- (owner; 20261231130000_whatsapp_screens_menus).
+    ,( 307,   60, 'WhatsApp'                             , NULL                  , true ,  85.00, NULL, NULL, NULL, true , false)
     -- 312 Start New Year (20261204100000_txn_date_rule_p0, plan-txn-date-rule-2026-12-03 rev 2.1
     -- decision 30): its own right, between 56 Company and 191 Branches. Verbs below.
     ,( 312,    7, 'Start New Year'                       , NULL                  , true ,  15.00, NULL, NULL, NULL, true , false)

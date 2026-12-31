@@ -65,6 +65,8 @@ export interface RunConfiguredGridSqlPageOptions {
   searchableFieldNames?: string[];
   sortBy?: string;
   sortDir?: 'asc' | 'desc';
+  /** A unique column, in the same direction: rows with equal `sortBy` keep one order over the pages. */
+  tieBreakBy?: string;
   /**
    * A fixed condition (code-owned SQL, never request text) over the grid's output columns,
    * applied after the search and before the count and the page (e.g. grid-row-scopes.ts).
