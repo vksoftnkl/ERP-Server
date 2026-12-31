@@ -176,7 +176,7 @@ describe('sheets and layouts', () => {
 describe('our template and a saved bill', () => {
   const filled = async (over: Record<string, V>) => {
     const wb = await import('exceljs').then((m) => new m.Workbook());
-    await wb.xlsx.load(await writeBillTemplate({ supplier: { name: 'Demo Traders', gstin: null }, items: [{ code: 'S1', barcode: null, name: 'ZT Soap', unit: 'Numbers', gst: '18', mrp: null, lastRate: '10', lastBought: '2026-12-01' }] }) as never);
+    await wb.xlsx.load(await writeBillTemplate({ supplier: { name: 'Demo Traders', gstin: null }, items: [{ code: 'S1', barcode: null, name: 'ZT Soap', hsn: '100630', unit: 'Numbers', gst: '18', mrp: null, lastRate: '10', lastBought: '2026-12-01' }] }) as never);
     for (const [at, v] of Object.entries(over)) wb.worksheets[0].getCell(at).value = v;
     return { buffer: Buffer.from(await wb.xlsx.writeBuffer()), originalname: 't.xlsx' };
   };
@@ -194,6 +194,35 @@ describe('our template and a saved bill', () => {
     const wrong = await build().service.parse(dto(), await filled({ [`${col(/^Qty/i)}${headRow + 2}`]: 3, C3: `${GSTIN.slice(0, 14)}${GSTIN.endsWith('A') ? 'B' : 'A'}` }));
     expect(wrong.checks.find((c) => c.code === 'BR_GSTIN_CHECK')?.message).toBe(`The GSTIN in the file (${wrong.supplier.gstinRead}) has a wrong check digit. The supplier is Demo Traders. Compare it with the GSTIN in the Supplier master.`);
     expect(wrong.supplier).toMatchObject({ id: SUP, how: 'NAME', gstinRead: expect.stringMatching(/^33ABCDE1234F1Z/) });
+  });
+  describe('template 2: scheme and the two rates', () => {
+    // row 9 is the usual item (soap, our S1, 18 %); its GST % is taken out of the file, so that the item says it
+    const keys = ['name', 'code', 'barcode', 'hsn', 'qty', 'free', 'unit', 'mrp', 'rate', 'disc', 'gst', 'batch', 'expiry', 'amount'];
+    it('cells.sch stands beside the 14 cells of a PDF line, shaped like disc; another sheet has none', async () => {
+      const r = await build().service.parse(dto({ supplierId: SUP }), await filled({ C6: 560.5, F9: 5, H9: 100, K9: 5, L9: null }));
+      expect(Object.keys(r.lines[0].cells)).toEqual([...keys, 'sch']);
+      expect(r.lines[0].cells.sch).toEqual({ value: 5, raw: '5', page: 1, box: null, conf: 100, state: 'OK', at: 'K9' });
+      expect([r.header.total.state, r.lines[0].cells.hsn, r.checks.filter((c) => c.lineNo)]).toEqual(['OK', { value: '100630', raw: '100630', page: 1, box: null, conf: 100, state: 'OK', at: 'D9' }, []]);
+      expect(Object.keys((await build().service.parse(dto(), await one([['ZT Oil 1 l', 1, 10, 18, 10]]))).lines[0].cells)).toEqual(keys);
+    });
+    it("only the rate with GST: the item's GST % is taken out, the scheme counts", async () => {
+      const r = await build().service.parse(dto({ supplierId: SUP }), await filled({ C6: 560.5, F9: 5, I9: 118, K9: 5, L9: null }));
+      expect(r.lines[0]).toMatchObject({ rateWithGst: 118, cells: { rate: { value: 100, state: 'LOOK', at: 'I9' } } });
+      expect([r.header.total.state, codes(r).filter((c) => c.startsWith('BR_RATE'))]).toEqual(['OK', ['BR_RATE_GST_TAKEN_OUT']]);
+    });
+    it("both rates are compared with the item's GST %; on a bill without GST they must be the same", async () => {
+      const at = async (h: number, i: number, over = {}, w: World = {}) => { const r = await build(w).service.parse(dto({ supplierId: SUP, ...over }), await filled({ C6: 500, F9: 5, H9: h, I9: i, L9: null })); return [r.lines[0].cells.rate.value, r.lines[0].cells.rate.state, r.lines[0].rateWithGst, codes(r).includes('BR_RATES_DIFFER')]; };
+      expect(await at(100, 118)).toEqual([100, 'LOOK', undefined, false]);                    // the total of 500 has no GST: BR_RATE_MAY_HAVE_GST
+      expect(await at(100, 120)).toEqual([100, 'LOOK', undefined, true]);
+      expect(await at(100, 118, { gstBill: 'false' })).toEqual([100, 'LOOK', undefined, true]);
+      expect(await at(100, 100, { gstBill: 'false' })).toEqual([100, 'OK', undefined, false]);
+      expect(await at(100, 100, {}, { gstType: 'COMPOSITION' })).toEqual([100, 'OK', undefined, false]);
+    });
+    it('copied rows with the headings of the template: our own item code', async () => {
+      const r = await build().service.parse(dto({ supplierId: SUP, pasted: 'Item code\tItem name\tQty *\tRate without GST\tScheme Disc %\nS1\t\t2\t100\t5' }));
+      expect(r).toMatchObject({ template: true, layoutUsed: 'TEMPLATE', header: { total: { state: 'OK' } } });
+      expect(r.lines[0]).toMatchObject({ match: { itemId: 'soap', how: 'ITEM_CODE' }, cells: { sch: { value: 5, at: 'E2' } } });
+    });
   });
   it('a saved bill: no layout asked for, no picks, and the top is to be compared', async () => {
     const t = build({ picks: [{ name: 'X', chargeId: null }] });
@@ -280,13 +309,13 @@ describe('charges', () => {
 
 describe('template', () => {
   it('empty without a supplier; with his name and usual items otherwise', async () => {
-    const t = build({ usual: [{ code: 'I-1', barcode: '0890100000001', name: 'ZT Rice 5 kg', unit: 'Numbers', gst: D(5), mrp: D(120), last_rate: D(99.5), last_bought: '2026-12-01' }] });
+    const t = build({ usual: [{ code: 'I-1', barcode: '0890100000001', name: 'ZT Rice 5 kg', hsn: '0100630', unit: 'Numbers', gst: D(5), mrp: D(120), last_rate: D(99.5), last_bought: '2026-12-01' }] });
     expect((await t.service.template(CO)).fileName).toBe('purchase-bill-template.xlsx');
     expect(t.seen).toEqual([]);
     const f = await t.service.template(CO, SUP);
     expect(f.fileName).toBe('purchase-bill-template-Demo-Traders.xlsx');
     const all = (await readSheetFile(f.bytes)).sheets[0].rows.flat().map((c) => c?.t);
-    expect(all).toEqual(expect.arrayContaining(['Demo Traders', 'I-1', '0890100000001', '99.5', '01-12-2026']));
+    expect(all).toEqual(expect.arrayContaining(['Demo Traders', 'I-1', '0890100000001', '0100630', '99.5', '01-12-2026']));
     expect(await refusal(() => t.service.template(CO, '01a2aaaa-0000-7000-8000-0000000000ff'))).toMatchObject({ status: 404 });
   });
 });

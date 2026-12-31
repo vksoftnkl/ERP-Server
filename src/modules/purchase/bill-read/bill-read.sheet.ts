@@ -29,6 +29,8 @@ export const BRS = {
   RATE_GST_TAKEN_OUT: 'BR_RATE_GST_TAKEN_OUT',
   /** The column is "Rate with GST" and the GST % of the line is not known: nothing is taken out, the rate stays empty. */
   RATE_GST_UNKNOWN: 'BR_RATE_GST_UNKNOWN',
+  /** Our template has both rates on a line and they do not agree, or could not be compared: the one without GST is taken. */
+  RATES_DIFFER: 'BR_RATES_DIFFER',
   /** Two different values under labels that are equally good. */
   TWO_FOUND: 'BR_TWO_FOUND',
   /** The only bill number (or date) found is that of another bill: "Previous Bill No". */
@@ -54,6 +56,10 @@ export const BRS = {
 
 /** What a sheet's column can mean: as on a PDF, and a rate that has the GST in it (owner 28-12, question 2). */
 export type BrSheetMeaning = BrMeaning | 'rateGst';
+/** What a column of the sheet that was read means: also the Scheme Disc % of our own template, which no layout can say. */
+export type BrColumnMeaning = BrSheetMeaning | 'sch';
+/** The keys a line's cells are read under. */
+type CellKey = BrLineKey | 'sch';
 /** One read value of a sheet: a BrCell with its address; never a box. */
 export interface BrSheetCell extends BrCell {
   box: null;
@@ -64,13 +70,18 @@ export interface BrSheetCell extends BrCell {
   /** A header cell of a file that Read bill saved as Excel: the doubt written beside it (also in `checks`, BR_SAVED_DOUBT). */
   note?: string;
 }
-export type BrSheetCells = Record<BrLineKey, BrSheetCell | null>;
+export type BrSheetCells = Record<BrLineKey, BrSheetCell | null> & {
+  /** Scheme discount: percent of the amount after `disc`. Only on the lines of a sheet with our template's column for it. */
+  sch?: BrSheetCell;
+};
 export interface BrSheetLine extends BrLine {
   cells: BrSheetCells;
   /** The row of the sheet, from 1. */
   row: number;
   /** Column "Rate with GST": the rate as the file has it. cells.rate is without GST (or empty while the GST % is unknown). */
   rateWithGst?: number;
+  /** Our template with both rates filled on this line: the one with GST (null = no clean number); cells.rate is the one without. Not in the answer. */
+  otherRate?: number | null;
   /** The cess % of the line; it comes on top of the GST %. null = there is a cess that is no percent. Absent = none. */
   cess?: number | null;
   /** The "Please check" text of a file that Read bill saved as Excel. */
@@ -92,7 +103,7 @@ export interface BrSheetInfo {
   names: { name: string; rows: number }[];
   /** Rows from 1; null = none found. headRow is the first row of a heading of two rows. */
   headRow: number | null; firstLine: number | null; lastLine: number | null;
-  columns: { col: string; heading: string; meaning: BrSheetMeaning | null }[];
+  columns: { col: string; heading: string; meaning: BrColumnMeaning | null }[];
   /** The sheet as shown, row by row from row 1; empty cells at a row's end left out. 100 letters of a cell, 1,000,000 in all. */
   cells: string[][];
   leftOut: { noQty: number; totals: number };
@@ -120,6 +131,8 @@ export interface BrSheetOptions {
   buyerGstin?: string | null;
   /** yyyy-mm-dd, for the date check; omit = no such check. */
   today?: string | null;
+  /** Rows copied in Excel: they come without the top part, so our template is known by its heading row (pastedHead). */
+  pasted?: boolean;
 }
 
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
@@ -183,7 +196,7 @@ const FIGURE_NAMES: (BrMeaning | undefined)[] = ['free', 'disc', 'gst', 'rate', 
 /** One of the words of the heading is a known name of a figure. */
 const namesKnown = (heading: string): boolean => heading.split(/[^A-Za-z]+/).some((w) => FIGURE_NAMES.includes(HEADING_OF.get(w.toLowerCase())));
 
-interface Column { c: number; heading: string; meaning: BrSheetMeaning | null; exact: boolean; /** last column of its merged heading */ c1: number }
+interface Column { c: number; heading: string; meaning: BrColumnMeaning | null; exact: boolean; /** last column of its merged heading */ c1: number }
 interface Head { row: number; rows: 1 | 2; columns: Column[]; /** CGST % + SGST % (and IGST %) columns that make the GST % together */ halves?: Halves }
 
 const IDS: BrSheetMeaning[] = ['name', 'code', 'barcode'];
@@ -331,10 +344,10 @@ const blank = (cell: BrGridCell | null | undefined): boolean => !cell || (cell.k
 
 interface Figure { value: number | null; pct: boolean; unit?: string }
 /** The figure of a cell; null = it holds none that is sure (a decimal comma, "12 or 13"). */
-function figure(cell: BrGridCell | null | undefined, meaning: BrSheetMeaning): Figure {
+function figure(cell: BrGridCell | null | undefined, meaning: BrColumnMeaning): Figure {
   const none = { value: null, pct: false };
   if (!cell || blank(cell)) return none;
-  const percent = meaning === 'disc' || meaning === 'gst';
+  const percent = meaning === 'disc' || meaning === 'sch' || meaning === 'gst';
   if (cell.k === 'N') return { value: round6(percent && cell.pct ? (cell.n as number) * 100 : (cell.n as number)), pct: !!cell.pct };
   if (cell.k !== 'T') return none;
   const text = unescapeFormula(cell.t);
@@ -434,7 +447,13 @@ function cessFigures(cols: CessCol[], row: (BrGridCell | null)[]): CessFigures {
 /** The cess % of a row. null = a cess in money, for each piece, or not clear; undefined = none. */
 const cessOf = ({ pct, money, bad }: CessFigures): number | null | undefined => (bad || money || pct > 300 ? null : pct ? round6(pct) : undefined);
 
-const colOf = (columns: Column[], m: BrSheetMeaning): number => columns.find((c) => c.meaning === m)?.c ?? -1;
+const colOf = (columns: Column[], m: BrColumnMeaning): number => columns.find((c) => c.meaning === m)?.c ?? -1;
+/** The column a row's rate stands in. Our template has a column for each of the two rates, and a line fills one: with both filled, the rate without GST. */
+function rateColumn(columns: Column[], row: (BrGridCell | null)[], template: boolean): number {
+  const without = colOf(columns, 'rate'), withGst = colOf(columns, 'rateGst');
+  if (without < 0 || (template && withGst >= 0 && blank(row[without]) && !blank(row[withGst]))) return withGst;
+  return without;
+}
 
 /** One column for each meaning, chosen by what the columns hold. Changes the columns in place. */
 function settleColumns(grid: BrGrid, head: Head): void {
@@ -454,7 +473,7 @@ function settleColumns(grid: BrGrid, head: Head): void {
     const held = body.map((r) => figure(r[col.c], 'gst').value).filter((v): v is number => v !== null && v !== 0);
     if (held.length && held.filter(isGstRate).length / held.length < 0.6) col.meaning = 'other';
   }
-  const of = (...m: BrSheetMeaning[]) => columns.filter((c) => c.meaning && m.includes(c.meaning)).sort((a, b) => Number(b.exact) - Number(a.exact) || a.c - b.c);
+  const of = (...m: BrColumnMeaning[]) => columns.filter((c) => c.meaning && m.includes(c.meaning)).sort((a, b) => Number(b.exact) - Number(a.exact) || a.c - b.c);
   const keep = (list: Column[], one: Column | undefined) => list.forEach((c) => { if (c !== one) c.meaning = 'other'; });
   // two rates, one with GST: the one without
   if (of('rate').length) of('rateGst').forEach((c) => { c.meaning = 'other'; });
@@ -531,7 +550,6 @@ class Sums {
 function scanRows(grid: BrGrid, head: Head, template: boolean, billTotal: number | null, cess: CessCol[]): Scan {
   const { columns } = head;
   const at = Object.fromEntries((['sl', ...BR_LINE_KEYS] as BrSheetMeaning[]).map((m) => [m, colOf(columns, m)])) as Record<BrSheetMeaning, number>;
-  at.rate = at.rate >= 0 ? at.rate : colOf(columns, 'rateGst');
   const headTexts = columns.filter((c) => c.heading).map((c) => ({ c: c.c, key: brKey(c.heading) })).filter((h) => h.key);
   const firstRowKeys = new Map((grid.rows[head.row] ?? []).flatMap((c, i) => (c && brKey(c.t) ? [[i, brKey(c.t)] as [number, string]] : [])));
   const out: Scan = { lines: [], below: [], totals: 0, noQty: 0, missed: [] };
@@ -542,6 +560,7 @@ function scanRows(grid: BrGrid, head: Head, template: boolean, billTotal: number
     const row = grid.rows[r];
     if (skip > 0) { skip--; continue; }
     if (!row.length) continue;
+    at.rate = rateColumn(columns, row, template);
     const cell = (m: BrSheetMeaning) => (m === 'gst' ? cellFor(head, row, m) : at[m] >= 0 ? row[at[m]] ?? null : null);
     // the heading again, on every printed page
     const again = headTexts.filter((h) => brKey(row[h.c]?.t ?? '') === h.key || brKey(row[h.c]?.t ?? '') === (firstRowKeys.get(h.c) ?? '-')).length;
@@ -655,12 +674,12 @@ const lineOf = (v: Partial<Record<BrLineKey, BrCell['value']>>): BrLine => ({ li
 
 /** 8.9E+12: Excel shortened the number; its digits are gone. */
 const SHORTENED = /^\d(\.\d+)?E\+?\d{1,3}$/i;
-const FIGURES: BrLineKey[] = ['qty', 'free', 'mrp', 'rate', 'amount', 'disc', 'gst'];
+const FIGURES: CellKey[] = ['qty', 'free', 'mrp', 'rate', 'amount', 'disc', 'sch', 'gst'];
 
 interface ReadContext { csv: boolean; date1904: boolean; checks: BrCheck[]; template: boolean }
 
 /** One cell of a line as the value its column means; what is doubtful is said in `checks`. */
-function lineCell(key: BrLineKey, cell: BrGridCell | null, at: string, lineNo: number, ctx: ReadContext): BrSheetCell {
+function lineCell(key: CellKey, cell: BrGridCell | null, at: string, lineNo: number, ctx: ReadContext): BrSheetCell {
   const say = (code: string, level: BrCheck['level'], message: string) => ctx.checks.push({ code, level, lineNo, cells: [key], message });
   if (!cell || (FIGURES.includes(key) && blank(cell))) return empty('OK', at);
   if (cell.k === 'E') { say(BR.CELL_UNREAD, 'ERROR', `${at}: the file says ${cell.t} here. Type it from the bill.`); return read(null, cell.t, at, 'ERROR'); }
@@ -673,6 +692,10 @@ function lineCell(key: BrLineKey, cell: BrGridCell | null, at: string, lineNo: n
   if (FIGURES.includes(key)) {
     const f = figure(cell, key);
     if (f.value === null) { say(BR.CELL_UNREAD, 'ERROR', `${at}: "${raw}" is not a clean number. Type it from the bill.`); return read(null, raw, at, 'ERROR'); }
+    if (key === 'sch' && (f.value < 0 || f.value > 100)) {
+      say(BR.CELL_UNREAD, 'LOOK', `${at}: ${raw} is no scheme discount in percent (0 to 100), so it was left out. Type it from the bill.`);
+      return read(null, raw, at, 'LOOK');
+    }
     if (key === 'disc' ? false : f.value < 0 || (key === 'gst' && f.value > 100)) return read(f.value, raw, at, 'LOOK');
     return read(f.value, raw, at);
   }
@@ -768,12 +791,40 @@ export function takeGstOut(line: BrSheetLine, gst: number | null, checks: BrChec
   checks.push({ code: BRS.RATE_GST_TAKEN_OUT, level: 'LOOK', lineNo: line.lineNo, cells: ['rate'], message: line.cess ? `${shown} with GST and cess is ${without.toString()} without them.` : `${shown} with GST is ${without.toString()} without GST.` });
 }
 
-const valueOf = (cell: BrCell | null): number | null => (cell && typeof cell.value === 'number' ? cell.value : null);
+const valueOf = (cell: BrCell | null | undefined): number | null => (cell && typeof cell.value === 'number' ? cell.value : null);
 
 /** The states checkSheetTotal changed: what they were before, so that a second call begins where the first one did. */
 const changedStates = new WeakMap<BrSheetCell, { was: BrState; set: BrState }>();
 const takeBack = (cell: BrSheetCell | null): void => { const c = cell && changedStates.get(cell); if (cell && c) { if (cell.state === c.set) cell.state = c.was; changedStates.delete(cell); } };
 const mark = (cell: BrSheetCell): void => { const was = cell.state, set = worse(was, 'LOOK'); if (set === was) return; changedStates.set(cell, { was, set }); cell.state = set; };
+
+/** The state of a rate before checkTwoRates looked at it. */
+const rateBefore = new WeakMap<BrSheetCell, BrState>();
+/**
+ * Our template with both rates on a line: the one without GST was taken, and is for a look when the other one says something else.
+ * They agree when either, worked out from the other, is the same to the paisa. gst null = not known. gstDue false = a bill without
+ * GST: the two must be the same. Any number of calls (the service knows the item's GST %) give what the last one alone gives;
+ * checkSheetTotal comes after it.
+ */
+export function checkTwoRates(line: BrSheetLine, gst: number | null, gstDue: boolean, checks: BrCheck[]): void {
+  const rate = line.cells.rate, other = line.otherRate, without = valueOf(rate);
+  if (!rate || other === undefined || without === null) return;                              // no clean number: the line is red for it already
+  for (let i = checks.length - 1; i >= 0; i--) if (checks[i].lineNo === line.lineNo && checks[i].code === BRS.RATES_DIFFER) checks.splice(i, 1);
+  takeBack(rate);
+  if (!rateBefore.has(rate)) rateBefore.set(rate, rate.state);
+  rate.state = rateBefore.get(rate) as BrState;
+  const look = (why: string) => {
+    rate.state = worse(rate.state, 'LOOK');
+    checks.push({ code: BRS.RATES_DIFFER, level: 'LOOK', lineNo: line.lineNo, cells: ['rate'], message: `Line ${line.lineNo}: ${why} The rate without GST, ${plainNumber(without)}, is taken. Check it.` });
+  };
+  if (other === null) return look('both rates are filled, but the rate with GST is not a clean number.');
+  const tax = gstDue ? gst : 0;
+  if (tax === null || tax < 0) return look(`both rates are filled, but the GST % is not known, so they could not be compared (${plainNumber(other)} with GST).`);
+  const factor = D(100).plus(tax).div(100), paise = (v: Prisma.Decimal) => v.toDecimalPlaces(2);
+  if (paise(D(without).times(factor)).equals(paise(D(other))) || paise(D(other).div(factor)).equals(paise(D(without)))) return;
+  look(gstDue ? `the two rates do not agree: ${plainNumber(without)} is ${money(D(without).times(factor))} with GST ${plainNumber(tax)} %, the file says ${plainNumber(other)}.`
+    : `this bill has no GST, but the rate with GST, ${plainNumber(other)}, is not the same as the one without.`);
+}
 
 /** Of a sheet, by its bill total cell: what is said of the rows that were not read. `proved` = only that, once lines and total agree. */
 const notRead = new WeakMap<BrSheetCell, Record<'all' | 'proved', BrCheck[]>>();
@@ -837,8 +888,8 @@ function totalAgrees(p: Pick<BrSheetParsed, 'header' | 'lines' | 'checks'>, opts
   let plain = D(0), without = D(0), withGst: Prisma.Decimal | null = D(0), due = false, unknown = false, noGst = false;
   const cess = lines.filter((l) => l.cess === null).length;
   for (const l of lines) {
-    const q = valueOf(l.cells.qty), printed = valueOf(l.cells.amount), rate = valueOf(l.cells.rate), disc = valueOf(l.cells.disc) ?? 0;
-    const net = (r: number) => D(q as number).times(r).times(D(100).minus(disc)).div(100);
+    const q = valueOf(l.cells.qty), printed = valueOf(l.cells.amount), rate = valueOf(l.cells.rate), disc = valueOf(l.cells.disc) ?? 0, sch = valueOf(l.cells.sch) ?? 0;
+    const net = (r: number) => D(q as number).times(r).times(D(100).minus(disc)).div(100).times(D(100).minus(sch)).div(100);
     const ex = q !== null && rate !== null ? net(rate) : printed !== null && l.rateWithGst === undefined ? D(printed) : null;
     const shown = printed !== null ? D(printed) : q !== null && l.rateWithGst !== undefined ? net(l.rateWithGst) : ex;
     if (ex === null || shown === null) { mark(header.total); return false; }                 // the line itself says what is wrong
@@ -1259,20 +1310,27 @@ function checkSavedCharge(line: BrSheetLine, checks: BrCheck[]): void {
 
 // ── the whole sheet ──────────────────────────────────────────────────────
 
-/** Our template's heading row, or a refusal when the headings are no longer ours. */
-function templateHead(grid: BrGrid): Head {
-  const changed = (): never => purRefuse('The headings of this template were changed', PBS.TEMPLATE_CHANGED, 'file');
+/** The heading row of a template of ours of that version; null = its headings are not all ours, or a needed one is gone. */
+function ownHead(grid: BrGrid, version: number): Head | null {
   let best: { row: number; hits: number } = { row: -1, hits: 0 };
-  grid.rows.slice(0, 40).forEach((row, r) => { const hits = row.filter((c) => c?.k === 'T' && templateColumnOf(c.t)).length; if (hits > best.hits) best = { row: r, hits }; });
-  if (best.hits < 3) return changed();
-  const columns = grid.rows[best.row].map((cell, c): Column => {
-    const known = cell ? templateColumnOf(cell.t) : null;
-    if (cell && !known) return changed();
-    return { c, heading: cell?.t ?? '', meaning: known?.meaning ?? null, exact: true, c1: c };
-  });
+  grid.rows.slice(0, 40).forEach((row, r) => { const hits = row.filter((c) => c?.k === 'T' && templateColumnOf(c.t, version)).length; if (hits > best.hits) best = { row: r, hits }; });
+  if (best.hits < 3) return null;
+  const titles = grid.rows[best.row].map((cell) => (cell ? templateColumnOf(cell.t, version) : null));
+  if (grid.rows[best.row].some((cell, c) => cell && !titles[c])) return null;
+  const columns = titles.map((known, c): Column => ({ c, heading: grid.rows[best.row][c]?.t ?? '', meaning: known?.meaning ?? null, exact: true, c1: c }));
   const has = columns.map((c) => c.meaning).filter((m) => m && m !== 'other');
-  if (new Set(has).size !== has.length || !has.includes('qty') || !has.includes('rate') || !IDS.some((m) => has.includes(m))) return changed();
+  if (new Set(has).size !== has.length || !has.includes('qty') || !RATES.some((m) => has.includes(m)) || !IDS.some((m) => has.includes(m))) return null;
   return { row: best.row, rows: 1, columns };
+}
+/** Our template's heading row, or a refusal when the headings are no longer ours. */
+const templateHead = (grid: BrGrid, version: number): Head => ownHead(grid, version) ?? purRefuse('The headings of this template were changed', PBS.TEMPLATE_CHANGED, 'file');
+/**
+ * Copied rows with the headings of our template: all of them are ours, and among them the scheme or both rates, which only a
+ * template of version 2 has side by side. Any other copied heading row is read like a supplier's.
+ */
+function pastedHead(grid: BrGrid): Head | null {
+  const head = ownHead(grid, BR_TEMPLATE_VERSION);
+  return head && (colOf(head.columns, 'sch') >= 0 || RATES.every((m) => colOf(head.columns, m) >= 0)) ? head : null;
 }
 
 /** Which sheet to read; null = the user must pick. */
@@ -1307,11 +1365,12 @@ export function readBillSheet(file: BrSheetFile, opts: BrSheetOptions = {}): BrS
   // ── heading row and columns ──
   const version = templateVersion(grid.rows[0]?.[0]?.t);
   if (version !== null && version > BR_TEMPLATE_VERSION) purRefuse(`This template is version ${version}, made by a newer NexERP`, PBS.TEMPLATE_CHANGED, 'file');
-  const template = version !== null;
+  const ownRows = version === null && opts.pasted ? pastedHead(grid) : null;
+  const template = version !== null || ownRows !== null;
   const savedBy = template ? null : savedBillVersion(grid.rows[0]?.[0]?.t);
   const savedHead = savedBy === BR_SAVED_BILL_VERSION ? headOfSaved(grid) : null, savedBill = savedHead !== null;
   let layoutUsed: BrSheetParsed['layoutUsed'] = template ? 'TEMPLATE' : 'GENERAL';
-  let head: Head | null = template ? templateHead(grid) : savedHead;
+  let head: Head | null = version !== null ? templateHead(grid, version) : ownRows ?? savedHead;
   if (!template && !savedBill && opts.layout) {
     head = findTaughtHead(grid, opts.layout);
     if (head) layoutUsed = 'GIVEN';
@@ -1328,13 +1387,13 @@ export function readBillSheet(file: BrSheetFile, opts: BrSheetOptions = {}): BrS
   const scan: Scan = savedHead ? scanSaved(grid, savedHead, top) : head ? scanRows(grid, head, template, valueOf(top.header.total), cess) : { lines: [], below: [], totals: 0, noQty: 0, missed: [] };
   if (scan.lines.length > BR_MOST_LINES) purRefuse(`This sheet has ${scan.lines.length} lines; the limit is ${BR_MOST_LINES}`, PBS.TOO_MANY_LINES, 'file');
   const columns = head?.columns ?? [];
-  const at = (m: BrSheetMeaning) => colOf(columns, m);
+  const at = (m: BrColumnMeaning) => colOf(columns, m);
   const discPct = /%|(per|pct|percent|percentage)\W*$/i.test(columns.find((c) => c.meaning === 'disc')?.heading ?? '');
-  const withGst = at('rateGst');
+  const withGst = at('rateGst'), schAt = at('sch');
   const lines: BrSheetLine[] = [], work: BrWorkLine[] = [], noteAt = savedBill ? columns.find((c) => brKey(c.heading) === 'pleasecheck')?.c ?? -1 : -1;
   const formulas: BrSheetLine[] = [];
   for (const s of scan.lines) {
-    const lineNo = lines.length + 1, row = grid.rows[s.r];
+    const lineNo = lines.length + 1, row = grid.rows[s.r], rateAt = rateColumn(columns, row, template);
     const has = (k: BrLineKey) => at(k) >= 0 || (k === 'rate' && withGst >= 0);
     const cells = Object.fromEntries(BR_LINE_KEYS.map((k) => {
       if (s.charge && (k === 'name' || k === 'amount')) {
@@ -1342,14 +1401,17 @@ export function readBillSheet(file: BrSheetFile, opts: BrSheetOptions = {}): BrS
         return [k, k === 'name' ? read(textValue(s.charge.label) || null, s.charge.label, cellAt(s.r, c)) : lineCell('amount', row[c], cellAt(s.r, c), lineNo, ctx)];
       }
       if (!has(k)) return [k, null];
-      const c = at(k) >= 0 ? at(k) : withGst;
+      const c = k === 'rate' ? rateAt : at(k);
       return [k, s.charge ? empty('OK', cellAt(s.r, c)) : lineCell(k, k === 'gst' && head ? cellFor(head, row, 'gst') : row[c] ?? null, cellAt(s.r, c), lineNo, ctx)];
     })) as BrSheetCells;
+    if (schAt >= 0) cells.sch = lineCell('sch', row[schAt] ?? null, cellAt(s.r, schAt), lineNo, ctx);
     const unit = !s.charge && at('qty') >= 0 ? figure(row[at('qty')], 'qty').unit : undefined;          // "25 NOS" in the Qty column
     if (unit && (!cells.unit || cells.unit.value === null)) cells.unit = read(unit, row[at('qty')]!.t, cellAt(s.r, at('qty')));
     const slText = at('sl') >= 0 ? (row[at('sl')]?.t ?? '').replace(/\.$/, '') : '';
     const line: BrSheetLine = { lineNo, page: 1, row: s.r + 1, slPrinted: !s.charge && /^\d{1,4}$/.test(slText) ? parseInt(slText, 10) : null, cells, ...(s.charge ? { charge: true } : {}) };
-    if (withGst >= 0 && !s.charge) { const v = valueOf(cells.rate); if (v !== null) line.rateWithGst = v; }
+    const twoRates = template && withGst >= 0 && rateAt !== withGst;
+    if (twoRates && !blank(row[rateAt]) && !blank(row[withGst])) line.otherRate = figure(row[withGst], 'rateGst').value;
+    if (withGst >= 0 && !twoRates && !s.charge) { const v = valueOf(cells.rate); if (v !== null) line.rateWithGst = v; }
     if (!s.charge && at('amount') >= 0 && row[at('amount')]?.k === 'F') formulas.push(line);
     if (s.doubt && cells.name) {
       cells.name.state = worse(cells.name.state, 'LOOK');
@@ -1367,6 +1429,7 @@ export function readBillSheet(file: BrSheetFile, opts: BrSheetOptions = {}): BrS
       nums: {}, ocr: false, discPct: discPct || template || (at('disc') >= 0 && figure(row[at('disc')] ?? null, 'disc').pct) });
   }
   checkLines(work, lines, checks, cessAt);
+  for (const l of lines) checkTwoRates(l, valueOf(l.cells.gst), true, checks);
   // an amount that is a formula without a saved result: quantity x rate stands for it (one note for all), else the line is for a look
   let notSaved = 0;
   for (const l of formulas) {
@@ -1423,7 +1486,7 @@ export function readBillSheet(file: BrSheetFile, opts: BrSheetOptions = {}): BrS
   const shown = columns.filter((c) => c.heading || c.meaning);
   return result({
     template, savedBill, layoutUsed, lines, header: top.header, gstins: top.gstins, taxKinds: top.taxKinds, supplierName: top.supplierName,
-    detectedLayout: head && layoutUsed === 'GENERAL' && !savedBill ? { kind: 'XLSX', sheet: grid.name, columns: columns.flatMap((c) => (c.meaning ? [{ heading: brKey(c.heading), col: columnLetters(c.c), meaning: c.meaning }] : [])), header: top.spots } : null,
+    detectedLayout: head && layoutUsed === 'GENERAL' && !savedBill ? { kind: 'XLSX', sheet: grid.name, columns: columns.flatMap((c) => (c.meaning && c.meaning !== 'sch' ? [{ heading: brKey(c.heading), col: columnLetters(c.c), meaning: c.meaning }] : [])), header: top.spots } : null,
     sheet: { name: grid.name, names: offered.map((s) => ({ name: s.name, rows: s.used })), headRow: head ? head.row + 1 : null, firstLine: lines[0]?.row ?? null, lastLine: lines[lines.length - 1]?.row ?? null,
       columns: shown.map((c) => ({ col: columnLetters(c.c), heading: c.heading, meaning: c.meaning })), cells, leftOut: { noQty: scan.noQty, totals: scan.totals }, notes },
   });

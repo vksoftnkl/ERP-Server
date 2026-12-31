@@ -11533,16 +11533,16 @@ model PurSupplierItem {
 /// Read bill (Purchase Entry OCR, 20261223130000_purchase_bill_read): the layout taught once
 /// for a supplier's bill, menu 318. ONE row per company + supplier + kind: pblId = uuid v5 over
 /// `company|supplier|kind` (the PurSupplierItem way), a save is an upsert with pblVersion + 1.
-/// DB-only: ck_pbl_kind (PDF | SCAN), ck_pbl_version, ck_pbl_layout (a json object),
+/// DB-only: ck_pbl_kind (PDF | SCAN | XLSX), ck_pbl_version, ck_pbl_layout (a json object),
 /// fk_pbl_supplier, the partial indexes ix_pbl_supplier and ix_sync_pending_pur_bill_layout.
 model PurBillLayout {
   pblId         String    @id(map: "pk_pur_bill_layout") @db.Uuid @map("pbl_id")
   pblCompanyId  String    @db.Uuid @map("pbl_company_id")
   pblSupplierId String    @db.Uuid @map("pbl_supplier_id")
-  /// PDF | SCAN
+  /// PDF | SCAN | XLSX (an Excel or CSV file)
   pblKind       String    @db.VarChar(4) @map("pbl_kind")
   pblVersion    Int       @default(1) @db.SmallInt @map("pbl_version")
-  /// The Layout object of purchase/bill-read/parse
+  /// The Layout object of purchase/bill-read/parse; for XLSX the layout of a sheet
   pblLayout     Json      @map("pbl_layout")
   pblIsActive   Boolean   @default(true) @map("pbl_is_active")
   pblIsDeleted  Boolean   @default(false) @map("pbl_is_deleted")
@@ -11584,7 +11584,7 @@ model PurSupplierItemName {
 
 /// Read bill: one row per posted Purchase Entry that was read from a file (written on post
 /// only). uuid v7 key, no UNIQUE, no foreign keys. DB-only: ck_pbr_source (PDF_TEXT | OCR |
-/// MIXED), ck_pbr_file_sha256 (64 lower-case hex), ck_pbr_counts, ck_pbr_pi (id and year both
+/// MIXED | XLSX), ck_pbr_file_sha256 (64 lower-case hex), ck_pbr_counts, ck_pbr_pi (id and year both
 /// set or both NULL), ck_pbr_corrections (a json array), the partial indexes ix_pbr_layout,
 /// ix_pbr_pi, ix_pbr_file and ix_sync_pending_pur_bill_read_log.
 model PurBillReadLog {
@@ -11593,7 +11593,7 @@ model PurBillReadLog {
   pbrBranchId       String    @db.Uuid @map("pbr_branch_id")
   pbrSupplierId     String?   @db.Uuid @map("pbr_supplier_id")
   pbrFileSha256     String?   @db.VarChar(64) @map("pbr_file_sha256")
-  /// PDF_TEXT | OCR | MIXED
+  /// PDF_TEXT | OCR | MIXED | XLSX
   pbrSource         String    @db.VarChar(10) @map("pbr_source")
   pbrPages          Int       @default(1) @db.SmallInt @map("pbr_pages")
   pbrLayoutId       String?   @db.Uuid @map("pbr_layout_id")
@@ -12405,7 +12405,7 @@ model PurClaimSettlement {
   @@schema("purchase")
 }
 
-/// Bill scans / photos, one row per page; any module.
+/// Bill scans / photos / Excel files, one row per page or file; any module. DB-only: ck_tat_mime.
 model TxnAttachment {
   tatId         String    @default(dbgenerated("uuidv7()")) @db.Uuid @map("tat_id")
   tatCompanyId  String    @db.Uuid @map("tat_company_id")
@@ -12416,6 +12416,7 @@ model TxnAttachment {
   tatSrcDocId   String    @db.Uuid @map("tat_src_doc_id")
   tatPageNo     Int       @default(1) @db.SmallInt @map("tat_page_no")
   tatFileName   String    @db.VarChar(200) @map("tat_file_name")
+  /// application/xlsx = the short name kept for an .xlsx file (the official one has 65 letters)
   tatMimeType   String    @db.VarChar(60) @map("tat_mime_type")
   tatSizeBytes  Int       @map("tat_size_bytes")
   tatSha256     String    @db.Char(64) @map("tat_sha256")

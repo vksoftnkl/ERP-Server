@@ -9,7 +9,7 @@ import { BR } from './bill-read.checks';
 import { BrSheetQueue } from './bill-read.queue';
 import { BillReadLearnRepository, type BrSavedSheetLayout } from './bill-read.repository';
 import { PurchaseBillReadService, todayIst, type BillReadAnswer, type BillReadMatch, type BillReadMatchHow } from './bill-read.service';
-import { BRS, checkSheetTotal, readBillSheet, readRateAgain, type BrSheetCell, type BrSheetInfo, type BrSheetLayout, type BrSheetLine, type BrSheetParsed } from './bill-read.sheet';
+import { BRS, checkSheetTotal, checkTwoRates, readBillSheet, readRateAgain, type BrSheetCell, type BrSheetInfo, type BrSheetLayout, type BrSheetLine, type BrSheetParsed } from './bill-read.sheet';
 import { plainSheetLayout, type ParseBillSheetDto } from './bill-read.sheet.dto';
 import { BR_PASTED_BYTES, BR_SHEET_LIMITS, columnLetters, PBS, readSheetFile, splitCsv, type BrSheetFile } from './bill-read.sheet-file';
 import { BR_TEMPLATE_ITEMS, writeBillTemplate, type BrTemplateItem } from './bill-read.template';
@@ -37,7 +37,9 @@ export interface BillSheetAnswer extends Omit<BillReadAnswer, 'header' | 'lines'
   template: boolean;
   savedBill: boolean;
   header: Record<BrHeaderKey, BrSheetCell>;
-  lines: { lineNo: number; page: number; row: number; note?: string; rateWithGst?: number; cess?: number | null; cells: Record<BrLineKey, BrSheetCell>; match: BillReadMatch<BillReadMatchHow> }[];
+  lines: { lineNo: number; page: number; row: number; note?: string; rateWithGst?: number; cess?: number | null;
+    /** `sch` only when the sheet has our template's column Scheme Disc %. */
+    cells: Record<BrLineKey, BrSheetCell> & { sch?: BrSheetCell }; match: BillReadMatch<BillReadMatchHow> }[];
   layoutUsed: { id: string; kind: 'XLSX'; version: number } | 'GENERAL' | 'GIVEN' | 'TEMPLATE';
   detectedLayout: BrSheetLayout | null;
   sheet: BrSheetInfo;
@@ -65,7 +67,7 @@ export class PurchaseBillSheetService {
     const file = pasted ? await readSheetFile(Buffer.from(`sep=\t\n${dto.pasted}`), 'Copied rows') : await readSheetFile(upload?.buffer, upload?.originalname);
     const { ourGstin, given } = await this.books.buyerAndSupplier(dto);
     const today = todayIst(), tried = dto.layout ? plainSheetLayout(dto.layout) : null;
-    const read = (layout: BrSheetLayout | null, sheet = dto.sheet) => readBillSheet(file, { sheet, layout, buyerGstin: ourGstin, today });
+    const read = (layout: BrSheetLayout | null, sheet = dto.sheet) => readBillSheet(file, { sheet, layout, buyerGstin: ourGstin, today, pasted });
 
     // the layout tried (Teach), else the one of the supplier picked by hand; else that of the supplier the sheet names, below
     let saved = !tried && given ? await this.learned.activeSheetLayout(companyId, given.sup_id) : null;
@@ -109,6 +111,7 @@ export class PurchaseBillSheetService {
     const gstOf = new Map(lines.map((l, i) => [l.lineNo, typeof l.cells.gst?.value === 'number' ? l.cells.gst.value : itemGst[i]]));
     const gstDue = dto.gstBill !== 'false' && !/^(COMP|UNREG)/i.test(master?.sup_gst_type ?? '');          // a composition or unregistered supplier's bill has none, as its save says (gstBillState)
     for (const l of lines) if (l.rateWithGst !== undefined && (!gstDue || typeof l.cells.gst?.value !== 'number')) readRateAgain(l, gstOf.get(l.lineNo) ?? null, gstDue, checks);
+    for (const l of lines) checkTwoRates(l, gstOf.get(l.lineNo) ?? null, gstDue, checks);
     checkSheetTotal(bill, { gstOf: (l) => gstOf.get(l.lineNo) ?? null, gstDue });
     if (pasted) this.onlyLines(bill);
     if (byPlace) this.placeProvesNothing(lines, itemHsn, checks);                             // last: nothing after it makes a figure sure again
@@ -131,7 +134,7 @@ export class PurchaseBillSheetService {
       header: Object.fromEntries(BR_HEADER_KEYS.map((k) => [k, bill.header[k]])) as Record<BrHeaderKey, BrSheetCell>,
       lines: lines.map((l, i) => ({ lineNo: l.lineNo, page: l.page, row: l.row, ...(l.note === undefined ? {} : { note: l.note }), ...(l.rateWithGst === undefined ? {} : { rateWithGst: l.rateWithGst }),
         ...(l.cess === undefined ? {} : { cess: l.cess }),
-        cells: Object.fromEntries(BR_LINE_KEYS.map((k) => [k, l.cells[k] ?? blank(l, k, matches[i].itemId)])) as Record<BrLineKey, BrSheetCell>, match: matches[i] })),
+        cells: { ...(Object.fromEntries(BR_LINE_KEYS.map((k) => [k, l.cells[k] ?? blank(l, k, matches[i].itemId)])) as Record<BrLineKey, BrSheetCell>), ...(l.cells.sch ? { sch: l.cells.sch } : {}) }, match: matches[i] })),
       charges: books.charges, chargePicks: books.chargePicks, checks: bill.checks,
       layoutUsed: bill.layoutUsed === 'GIVEN' && saved ? { id: saved.id, kind: saved.kind, version: saved.version } : bill.layoutUsed,
       detectedLayout: bill.detectedLayout, einvoice: null, sheet: bill.sheet,
@@ -210,7 +213,7 @@ export class PurchaseBillSheetService {
     const year = (await yearHoldingDate(this.prisma, companyId, today))?.fyYearName ?? accYearOf(today);
     const [, from, to] = /^(\d{4})-(\d{4})$/.exec(year) ?? [];
     const years = from && to ? [year, `${Number(from) - 1}-${from}`] : [year];
-    const rows = await this.prisma.$queryRaw<{ code: string | null; barcode: string | null; name: string; unit: string | null; gst: Prisma.Decimal | null; mrp: Prisma.Decimal | null; last_rate: Prisma.Decimal | null; last_bought: string | null }[]>`
+    const rows = await this.prisma.$queryRaw<{ code: string | null; barcode: string | null; name: string; hsn: string | null; unit: string | null; gst: Prisma.Decimal | null; mrp: Prisma.Decimal | null; last_rate: Prisma.Decimal | null; last_bought: string | null }[]>`
       WITH bought AS (
         SELECT pii.pii_item_id AS item_id, count(DISTINCT pi.pi_id) AS bills, max(pi.pi_doc_date) AS last_on,
                (array_agg(pii.pii_id ORDER BY pi.pi_doc_date DESC, pi.pi_created_on DESC, pii.pii_line_no DESC, pii.pii_id DESC))[1] AS last_id
@@ -223,7 +226,7 @@ export class PurchaseBillSheetService {
           FROM purchase.pur_supplier_item psi
          WHERE psi.psi_supplier_id = ${supplierId}::uuid AND psi.psi_is_active AND NOT psi.psi_is_deleted AND (psi.psi_company_id IS NULL OR psi.psi_company_id = ${companyId}::uuid)
          ORDER BY psi.psi_item_id, psi.psi_company_id NULLS LAST)
-      SELECT NULLIF(btrim(im.item_code), '') AS code, NULLIF(btrim(im.item_default_barcode), '') AS barcode, im.item_name_en AS name, u.unit_name AS unit,
+      SELECT NULLIF(btrim(im.item_code), '') AS code, NULLIF(btrim(im.item_default_barcode), '') AS barcode, im.item_name_en AS name, NULLIF(btrim(im.item_hsn_code), '') AS hsn, u.unit_name AS unit,
              t.tax_rate_perc AS gst, NULLIF(l.pii_mrp, 0) AS mrp, l.pii_rate AS last_rate, to_char(b.last_on, 'YYYY-MM-DD') AS last_bought
         FROM (SELECT item_id FROM bought UNION SELECT item_id FROM mapped) k
         JOIN inventory.item_master im ON im.item_id = k.item_id
@@ -240,6 +243,6 @@ export class PurchaseBillSheetService {
        WHERE NOT im.item_is_deleted AND im.item_is_active AND (im.item_company_id IS NULL OR im.item_company_id = ${companyId}::uuid)
        ORDER BY b.bills DESC NULLS LAST, b.last_on DESC NULLS LAST, im.item_name_en
        LIMIT ${BR_TEMPLATE_ITEMS}`;
-    return rows.map((r) => ({ code: r.code, barcode: r.barcode, name: r.name, unit: r.unit, gst: r.gst?.toString() ?? null, mrp: r.mrp?.toString() ?? null, lastRate: r.last_rate?.toString() ?? null, lastBought: r.last_bought }));
+    return rows.map((r) => ({ code: r.code, barcode: r.barcode, name: r.name, hsn: r.hsn, unit: r.unit, gst: r.gst?.toString() ?? null, mrp: r.mrp?.toString() ?? null, lastRate: r.last_rate?.toString() ?? null, lastBought: r.last_bought }));
   }
 }

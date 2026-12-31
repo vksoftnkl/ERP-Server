@@ -1,13 +1,14 @@
 import * as ExcelJS from 'exceljs';
 import { brKey, stripControlChars } from './bill-read.text';
-import type { BrLineKey } from './bill-read.types';
+import type { BrTemplateMeaning } from './bill-read.types';
 
 /**
  * Our own purchase bill template (plan-purchase-excel-2026-12-28, 8.7): for a supplier who sends no Excel.
  * This file writes it and says what it looks like; bill-read.sheet.ts reads it back. No DB.
  * The marker in A1 carries the version: change the columns' meaning → a new number, and the reader keeps the old one.
+ * 2 (owner 30-12-2026): HSN Code, Rate with GST and Scheme Disc %; of the two rates one is filled.
  */
-export const BR_TEMPLATE_VERSION = 1;
+export const BR_TEMPLATE_VERSION = 2;
 export const BR_TEMPLATE_TITLE = `NexERP purchase bill template ${BR_TEMPLATE_VERSION}`;
 export const BR_TEMPLATE_SHEET = 'Bill';
 export const BR_TEMPLATE_HOW_SHEET = 'How to fill';
@@ -29,19 +30,23 @@ export function templateVersion(a1: string | null | undefined): number | null {
   return m ? Number(m[1]) : null;
 }
 
-type Fill = 'code' | 'barcode' | 'name' | 'unit' | 'gst' | 'mrp' | 'lastRate' | 'lastBought';
-interface TemplateColumn { title: string; meaning: BrLineKey | 'other'; width: number; format: string; must?: true; fill?: Fill }
+type Fill = 'code' | 'barcode' | 'name' | 'hsn' | 'unit' | 'gst' | 'mrp' | 'lastRate' | 'lastBought';
+/** `since` = the first version with this column (absent = 1); `figure` = only numbers of 0 or more may be typed. */
+interface TemplateColumn { title: string; meaning: BrTemplateMeaning; width: number; format: string; must?: true; fill?: Fill; since?: number; figure?: true }
 export const BR_TEMPLATE_COLUMNS: TemplateColumn[] = [
   { title: 'Item code', meaning: 'code', width: 12, format: '@', fill: 'code' },
   { title: 'Barcode', meaning: 'barcode', width: 17, format: '@', fill: 'barcode' },
   { title: 'Item name', meaning: 'name', width: 32, format: '@', fill: 'name' },
+  { title: 'HSN Code', meaning: 'hsn', width: 12, format: '@', fill: 'hsn', since: 2 },
   { title: 'Unit', meaning: 'unit', width: 8, format: '@', fill: 'unit' },
-  { title: 'Qty', meaning: 'qty', width: 9, format: '0.######', must: true },
-  { title: 'Free', meaning: 'free', width: 8, format: '0.######' },
-  { title: 'Rate without GST', meaning: 'rate', width: 18, format: '0.00####', must: true },
-  { title: 'Disc %', meaning: 'disc', width: 9, format: '0.00##' },
-  { title: 'GST %', meaning: 'gst', width: 8, format: '0.##', fill: 'gst' },
-  { title: 'MRP', meaning: 'mrp', width: 10, format: '0.00', fill: 'mrp' },
+  { title: 'Qty', meaning: 'qty', width: 9, format: '0.######', must: true, figure: true },
+  { title: 'Free', meaning: 'free', width: 8, format: '0.######', figure: true },
+  { title: 'Rate without GST', meaning: 'rate', width: 18, format: '0.00####', figure: true },
+  { title: 'Rate with GST', meaning: 'rateGst', width: 15, format: '0.00####', since: 2, figure: true },
+  { title: 'Disc %', meaning: 'disc', width: 9, format: '0.00##', figure: true },
+  { title: 'Scheme Disc %', meaning: 'sch', width: 15, format: '0.00##', since: 2, figure: true },
+  { title: 'GST %', meaning: 'gst', width: 8, format: '0.##', fill: 'gst', figure: true },
+  { title: 'MRP', meaning: 'mrp', width: 10, format: '0.00', fill: 'mrp', figure: true },
   { title: 'Batch', meaning: 'batch', width: 12, format: '@' },
   { title: 'Expiry', meaning: 'expiry', width: 13, format: 'dd-mm-yyyy' },
 ];
@@ -50,9 +55,10 @@ export const BR_TEMPLATE_LAST: TemplateColumn[] = [
   { title: 'Last rate', meaning: 'other', width: 11, format: '0.00####', fill: 'lastRate' },
   { title: 'Last bought', meaning: 'other', width: 13, format: 'dd-mm-yyyy', fill: 'lastBought' },
 ];
-export const templateColumnOf = (heading: string): TemplateColumn | null => {
+/** The column with this heading in a template of that version. */
+export const templateColumnOf = (heading: string, version: number = BR_TEMPLATE_VERSION): TemplateColumn | null => {
   const key = brKey(heading);
-  return [...BR_TEMPLATE_COLUMNS, ...BR_TEMPLATE_LAST].find((c) => brKey(c.title) === key) ?? null;
+  return [...BR_TEMPLATE_COLUMNS, ...BR_TEMPLATE_LAST].find((c) => (c.since ?? 1) <= version && brKey(c.title) === key) ?? null;
 };
 /** The labels of rows 2 to 6 (column A; the value stands in C). */
 export const BR_TEMPLATE_TOP = { supplier: 'Supplier', gstin: 'Supplier GSTIN', billNo: 'Bill no', billDate: 'Bill date', total: 'Bill total' } as const;
@@ -66,7 +72,7 @@ export const escapeFormula = (text: string): string => (/^\s*[=+\-@]/.test(text)
 export const unescapeFormula = (text: string): string => text.replace(/^['’](?=\s*[=+\-@\d.])/, '');
 
 export interface BrTemplateItem {
-  code: string | null; barcode: string | null; name: string; unit: string | null;
+  code: string | null; barcode: string | null; name: string; hsn: string | null; unit: string | null;
   gst: number | string | null; mrp: number | string | null; lastRate: number | string | null;
   /** yyyy-mm-dd */
   lastBought: string | null;
@@ -76,11 +82,14 @@ export interface BrTemplateInput { supplier?: { name: string; gstin: string | nu
 const HOW: [string, string][] = [
   ['Top part', 'Supplier or GSTIN, bill no, bill date and bill total. Type the values in column C.'],
   ['Item code / Barcode / Item name', 'Fill at least one of the three. Your own item code, or the barcode, or the name as on your item card.'],
+  ['HSN Code', 'HSN of the goods, as on the bill. It may stay empty.'],
   ['Unit', "The unit you are billed in, as on your item card (PCS, BOX). Empty = the item's usual buying unit."],
   ['Qty *', 'Quantity billed. A line without a quantity is left out.'],
   ['Free', 'Free quantity, in the same unit.'],
-  ['Rate without GST *', 'Rate of one unit, before discount and without GST.'],
+  ['Rate without GST', 'Rate of one unit, before discount and without GST. Fill one of the two rates.'],
+  ['Rate with GST', 'Rate of one unit, before discount and with the GST in it. Fill one of the two rates; the program takes the GST out.'],
   ['Disc %', 'Discount on the line, in percent.'],
+  ['Scheme Disc %', 'Scheme discount, in percent of the amount after Disc %. From 0 to 100.'],
   ['GST %', 'Empty = the GST of your item card.'],
   ['MRP', 'With GST, as printed on the pack.'],
   ['Batch', 'For batch items.'],
@@ -136,11 +145,16 @@ export async function writeBillTemplate(input: BrTemplateInput = {}): Promise<Bu
       cell.numFmt = c.format; cell.border = BORDER;
       if (grey) cell.fill = solid(PALE);
       const item = items[r - BR_TEMPLATE_HEAD_ROW - 1];
-      if (item && c.fill) cell.value = cellValue(item[c.fill], c.format);
+      if (item && c.fill) cell.value = cellValue(item[c.fill] ?? null, c.format);
     }
   });
-  (ws as unknown as { dataValidations: { add(range: string, v: ExcelJS.DataValidation): void } }).dataValidations.add(`E${BR_TEMPLATE_HEAD_ROW + 1}:J${lastRow}`, {
-    type: 'decimal', operator: 'greaterThanOrEqual', formulae: [0], allowBlank: true, showErrorMessage: true, errorTitle: 'Number', error: 'Type a number, 0 or more.' });
+  // the number check: one range for each run of figure columns that stand side by side
+  const { dataValidations } = ws as unknown as { dataValidations: { add(range: string, v: ExcelJS.DataValidation): void } };
+  for (let from = 0, to; from < columns.length; from = to + 1) {
+    for (to = from; columns[to]?.figure; to++);
+    if (to > from) dataValidations.add(`${ws.getColumn(from + 1).letter}${BR_TEMPLATE_HEAD_ROW + 1}:${ws.getColumn(to).letter}${lastRow}`, {
+      type: 'decimal', operator: 'greaterThanOrEqual', formulae: [0], allowBlank: true, showErrorMessage: true, errorTitle: 'Number', error: 'Type a number, 0 or more.' });
+  }
   const how = workbook.addWorksheet(BR_TEMPLATE_HOW_SHEET);
   how.getColumn(1).width = 34; how.getColumn(2).width = 100;
   HOW.forEach(([a, b], i) => { how.getCell(i + 1, 1).value = a; how.getCell(i + 1, 1).font = { bold: true }; how.getCell(i + 1, 2).value = b; });

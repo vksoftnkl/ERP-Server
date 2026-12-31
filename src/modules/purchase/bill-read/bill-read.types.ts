@@ -23,6 +23,11 @@ export const BR_LINE_KEYS = ['name', 'code', 'barcode', 'hsn', 'qty', 'free', 'u
 export type BrLineKey = (typeof BR_LINE_KEYS)[number];
 /** What a table column can mean: the line cells, the serial number, and columns we know but do not return. */
 export type BrMeaning = BrLineKey | 'sl' | 'other';
+/**
+ * What a column of our own Excel template can mean besides: the rate with GST, and `sch`, the scheme discount. `sch` is no BrLineKey on
+ * purpose: a PDF answer, a saved layout, Teach and Save as Excel do not know it.
+ */
+export type BrTemplateMeaning = BrLineKey | 'rateGst' | 'sch' | 'other';
 export const BR_HEADER_KEYS = ['billNo', 'billDate', 'total', 'taxable', 'tax', 'roundOff', 'irn', 'ackNo'] as const;
 export type BrHeaderKey = (typeof BR_HEADER_KEYS)[number];
 

@@ -448,7 +448,7 @@ export class PurchaseBillReadService {
         const got = itemOfSheetLine(l as BrSheetLine, { barcode: byBarcode, code: byCode, name: byName }, known?.itemId ?? null, sheet, checks);
         if (got) { if (got.look) looks.add(l.lineNo); return { ...none, itemId: got.itemId, uomId: got.how === 'LEARNED' ? known?.uomId ?? null : null, how: got.how }; }
         // our template asks for the exact name: a similar one is only offered
-        if (sheet.template && nm) return { ...none, candidates: index.rank({ name: nm, hsn: null, gstPct: number(l, 'gst'), mrp: number(l, 'mrp') }).candidates };
+        if (sheet.template && nm) return { ...none, candidates: index.rank({ name: nm, hsn: text(l, 'hsn'), gstPct: number(l, 'gst'), mrp: number(l, 'mrp') }).candidates };
       }
       const hit = sheet ? null : (bc ? one(byBarcode.get(bc), 'BARCODE', `barcode ${bc}`) : null) ?? (cd ? one(byCode.get(norm(cd)), 'CODE', `the supplier's code ${cd}`) : null);
       if (hit) return hit;
