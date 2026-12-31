@@ -15,6 +15,7 @@ import {
   ApiBody,
   ApiBadRequestResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -23,6 +24,9 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { HttpErrorResponseDto } from '../../common/dto/http-error-response.dto';
+import { assertMenuRight } from '../../common/posting/rights';
+import { RequestContextService } from '../../common/request-context/request-context.service';
+import { PrismaService } from '../../database/prisma/prisma.service';
 import { ListGridDetailQueryDto } from './dto/list-grid-detail-query.dto';
 import {
   GridDetailErrorResponseDto,
@@ -44,6 +48,8 @@ import {
   GridDetailSuccessResponse,
 } from './types/grid-detail-api.types';
 import { API_VERSION } from '../../common/constants/api-version';
+/** fixed.menu_master 73 "Grids". */
+export const GRID_DESIGNER_MENU_ID = 73;
 const gridDetailsCreateExample = {
   grid_id: '17',
   grid_name: 'Item Master Grid',
@@ -82,7 +88,21 @@ const gridDetailsCreateExample = {
 @Controller('grid-details')
 @UseFilters(GridDetailExceptionFilter)
 export class GridDetailsController {
-  constructor(private readonly gridDetailsService: GridDetailsService) {}
+  constructor(
+    private readonly gridDetailsService: GridDetailsService,
+    private readonly prisma: PrismaService,
+    private readonly ctx: RequestContextService,
+  ) {}
+  /** 403 MENU_RIGHT_<RIGHT> unless the caller holds `right` on menu 73: what is saved here is SQL the server runs. */
+  private async assertRight(right: 'create' | 'edit' | 'delete', action: string): Promise<void> {
+    await assertMenuRight(this.prisma, {
+      userId: this.ctx.getUserId(),
+      menuId: GRID_DESIGNER_MENU_ID,
+      right,
+      codePrefix: 'MENU',
+      action,
+    });
+  }
   @Post('create')
   @Version(API_VERSION)
   @ApiOperation({
@@ -100,11 +120,15 @@ export class GridDetailsController {
     },
   })
   @ApiCreatedResponse({ type: GridDetailSuccessSingleDto })
+  @ApiForbiddenResponse({ type: GridDetailErrorResponseDto })
   @ApiBadRequestResponse({ type: GridDetailErrorResponseDto })
   @ApiNotFoundResponse({ type: GridDetailErrorResponseDto })
   async save(
     @Body() saveGridDetailDto: SaveGridDetailDto,
   ): Promise<GridDetailSuccessResponse<GridDetailPayload>> {
+    await (saveGridDetailDto.grid_id
+      ? this.assertRight('edit', 'change grids')
+      : this.assertRight('create', 'make new grids'));
     const data = await this.gridDetailsService.save(saveGridDetailDto);
     return {
       success: true,
@@ -170,11 +194,13 @@ export class GridDetailsController {
   @ApiOperation({ summary: 'Soft delete a grid column by id' })
   @ApiQuery({ name: 'grid_column_id', description: 'UUID grid column id' })
   @ApiOkResponse({ type: GridDetailSuccessColumnDeleteDto })
+  @ApiForbiddenResponse({ type: GridDetailErrorResponseDto })
   @ApiBadRequestResponse({ type: GridDetailErrorResponseDto })
   @ApiNotFoundResponse({ type: GridDetailErrorResponseDto })
   async removeColumn(
     @Query('grid_column_id') gridColumnId?: string,
   ): Promise<GridDetailSuccessResponse<{ grid_column_id: string; deleted: true }>> {
+    await this.assertRight('edit', 'change grids');
     const data = await this.gridDetailsService.softDeleteColumn(gridColumnId ?? '');
     return { success: true, message: 'Grid column deleted successfully', data };
   }
@@ -183,11 +209,13 @@ export class GridDetailsController {
   @ApiOperation({ summary: 'Soft delete grid details by id' })
   @ApiQuery({ name: 'grid_id', description: 'Numeric grid id' })
   @ApiOkResponse({ type: GridDetailSuccessDeleteDto })
+  @ApiForbiddenResponse({ type: GridDetailErrorResponseDto })
   @ApiBadRequestResponse({ type: GridDetailErrorResponseDto })
   @ApiNotFoundResponse({ type: GridDetailErrorResponseDto })
   async remove(
     @Query('grid_id') gridId?: string,
   ): Promise<GridDetailSuccessResponse<{ grid_id: string; deleted: true }>> {
+    await this.assertRight('delete', 'delete grids');
     const data = await this.gridDetailsService.softDelete(gridId ?? '');
     return { success: true, message: 'Grid details deleted successfully', data };
   }

@@ -1,3 +1,5 @@
+import { RequestContextService } from '../../common/request-context/request-context.service';
+import { PrismaService } from '../../database/prisma/prisma.service';
 import { DropdownDetailsController } from './dropdown-details.controller';
 import { DropdownDetailsService } from './dropdown-details.service';
 import { DropdownDetailPayload } from './types/dropdown-detail-api.types';
@@ -37,7 +39,18 @@ describe('DropdownDetailsController', () => {
       delete: jest.fn().mockResolvedValue({ dropdown_id: '7', deleted: true }),
       deleteColumn: jest.fn().mockResolvedValue({ dropdown_columns_id: COLUMN_ID, deleted: true }),
     };
-    controller = new DropdownDetailsController(service as unknown as DropdownDetailsService);
+    // what the rights themselves do: ../grid-details/designer-rights.spec.ts
+    const allRights = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        { um_can_create: true, um_can_edit: true, um_can_delete: true },
+      ]),
+    } as unknown as PrismaService;
+    const ctx = { getUserId: () => '01963d86-caf0-7b26-89f0-58ac380a2d60' } as unknown as RequestContextService;
+    controller = new DropdownDetailsController(
+      service as unknown as DropdownDetailsService,
+      allRights,
+      ctx,
+    );
   });
 
   it('words a body without dropdown_id as a create', async () => {

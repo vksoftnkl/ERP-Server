@@ -20,6 +20,7 @@ type PrismaMock = {
     findFirst: jest.Mock;
     create: jest.Mock;
     update: jest.Mock;
+    updateMany: jest.Mock;
     delete: jest.Mock;
     deleteMany: jest.Mock;
   };
@@ -122,6 +123,7 @@ describe('DropdownDetailsService', () => {
         findFirst: jest.fn().mockResolvedValue({ dropdownColumnsId: COLUMN_ID }),
         create: jest.fn().mockResolvedValue({}),
         update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         delete: jest.fn().mockResolvedValue({}),
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
@@ -270,7 +272,7 @@ describe('DropdownDetailsService', () => {
       });
 
       expect(prisma.dropdownColumns.create).not.toHaveBeenCalled();
-      expect(prisma.dropdownColumns.update).not.toHaveBeenCalled();
+      expect(prisma.dropdownColumns.updateMany).not.toHaveBeenCalled();
     });
 
     it('writes the optional column fields the body carried', async () => {
@@ -418,7 +420,7 @@ describe('DropdownDetailsService', () => {
 
       expect(prisma.dropdownColumns.deleteMany).not.toHaveBeenCalled();
       expect(prisma.dropdownColumns.create).not.toHaveBeenCalled();
-      expect(prisma.dropdownColumns.update).not.toHaveBeenCalled();
+      expect(prisma.dropdownColumns.updateMany).not.toHaveBeenCalled();
     });
 
     it('updates a column sent with an id and creates one sent without', async () => {
@@ -444,11 +446,10 @@ describe('DropdownDetailsService', () => {
         ],
       });
 
-      expect(prisma.dropdownColumns.update).toHaveBeenCalledWith({
-        where: { dropdownColumnsId: COLUMN_ID },
+      expect(prisma.dropdownColumns.updateMany).toHaveBeenCalledWith({
+        where: { dropdownColumnsId: COLUMN_ID, dropdownColumnsDropdownId: 7 },
         data: {
           dropdownColumnsName: 'item_name',
-          dropdownColumnsDropdownId: 7,
           dropdownColumnsNo: 1,
           dropdownColumnsDataType: 'string',
           dropdownColumnsModifiedBy: USER_ID,
@@ -486,7 +487,41 @@ describe('DropdownDetailsService', () => {
 
       expect(error.getStatus()).toBe(400);
       expect(codeOf(error)).toBe(DropdownDetailErrorCode.COLUMN_ID_INVALID);
-      expect(prisma.dropdownColumns.update).not.toHaveBeenCalled();
+      expect(prisma.dropdownColumns.updateMany).not.toHaveBeenCalled();
+    });
+
+    // A column id of another dropdown used to move that column here, out of the other dropdown.
+    it.each([
+      ['a new dropdown', undefined],
+      ['an edit', '7'],
+    ])("%s refuses another dropdown's column id and stops the save", async (_name, dropdown_id) => {
+      prisma.dropdownDetails.create.mockResolvedValueOnce(makeDropdown());
+      prisma.dropdownDetails.findFirst.mockResolvedValueOnce(makeDropdown());
+      prisma.dropdownColumns.updateMany.mockResolvedValueOnce({ count: 0 });
+      const column = {
+        dropdown_columns_no: 1,
+        dropdown_columns_data_type: 'string',
+        dropdown_columns_name: 'item_name',
+      };
+
+      const error = await refusalOf(
+        service.save({
+          dropdown_id,
+          dropdown_name: 'Item Master Dropdown',
+          dropdown_sql: SQL,
+          dropdown_columns: [{ ...column, dropdown_columns_id: COLUMN_ID }, column],
+        }),
+      );
+
+      expect(error.getStatus()).toBe(404);
+      expect(codeOf(error)).toBe(DropdownDetailErrorCode.COLUMN_NOT_FOUND);
+      expect(prisma.dropdownColumns.updateMany.mock.calls[0][0].where).toEqual({
+        dropdownColumnsId: COLUMN_ID,
+        dropdownColumnsDropdownId: 7,
+      });
+      // Thrown inside the transaction, before anything after it is written: it rolls back.
+      expect(prisma.dropdownColumns.create).not.toHaveBeenCalled();
+      expect(prisma.dropdownDetails.findFirstOrThrow).not.toHaveBeenCalled();
     });
 
     // ── replace_columns ─────────────────────────────────────────────────────
@@ -523,7 +558,7 @@ describe('DropdownDetailsService', () => {
         },
       });
       const pruneOrder = prisma.dropdownColumns.deleteMany.mock.invocationCallOrder[0];
-      expect(pruneOrder).toBeLessThan(prisma.dropdownColumns.update.mock.invocationCallOrder[0]);
+      expect(pruneOrder).toBeLessThan(prisma.dropdownColumns.updateMany.mock.invocationCallOrder[0]);
       expect(pruneOrder).toBeLessThan(prisma.dropdownColumns.create.mock.invocationCallOrder[0]);
     });
 
@@ -878,6 +913,23 @@ describe('DropdownDetailsService', () => {
         ],
       });
       expect(gridSql.validateBaseSql).not.toHaveBeenCalled();
+    });
+
+    // The value scan does not know comments: a quote in one would shift what it takes for a string.
+    it.each([
+      ['a line comment', "SELECT item_id FROM item_master -- don't\n WHERE c = 'icompany_id'"],
+      ['a block comment', "SELECT item_id /* don't */ FROM item_master WHERE c = 'icompany_id'"],
+    ])('refuses stored SQL with %s before a value is put in', async (_name, dropdownSql) => {
+      prisma.dropdownDetails.findFirst.mockReset().mockResolvedValueOnce(makeDropdown({ dropdownSql }));
+      const real = new ConfiguredGridSqlService(null as never, null as never);
+      gridSql.extractTopLevelFromTableName.mockReturnValueOnce('item_master');
+      gridSql.validateBaseSql.mockImplementationOnce((options: { sql: string }) => real.validateBaseSql(options));
+
+      const error = await refusalOf(service.run({ dropdown_id: '7', dropdown_param: '{"icompany_id":"x"}' }));
+
+      expect(codeOf(error)).toBe(DropdownDetailErrorCode.SQL_INVALID);
+      expect(gridSql.substituteGridPrm).not.toHaveBeenCalled();
+      expect(gridSql.runPagedQuery).not.toHaveBeenCalled();
     });
 
     it('refuses SQL the read-only validator rejects, with its reason', async () => {

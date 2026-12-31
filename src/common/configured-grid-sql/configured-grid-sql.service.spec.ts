@@ -682,4 +682,59 @@ ORDER BY unit_name`,
       'SELECT * FROM (SELECT * FROM units) AS unit_grid LIMIT 0',
     );
   });
+
+  describe('substituteGridPrm (GET /dropdown-details/run)', () => {
+    const SQL =
+      "SELECT br_id FROM branch WHERE br_comp_id::text = 'icompany_id' AND br_type = 'itype' AND NOT del";
+    const quoted = (value: string) => `'${value.split("'").join("''")}'`;
+
+    it('writes each value as one literal, everywhere its placeholder stands', () => {
+      expect(
+        service.substituteGridPrm("SELECT 1 FROM t WHERE a = 'icomp_id' OR b = p_comp_id OR c = 'icomp_id'", {
+          icomp_id: "O'Neil",
+          p_comp_id: 7,
+        }),
+      ).toBe("SELECT 1 FROM t WHERE a = 'O''Neil' OR b = 7 OR c = 'O''Neil'");
+      expect(service.substituteGridPrm("SELECT p_a, p_b, 'p_c'", { p_a: true, p_b: null, p_c: '' })).toBe(
+        "SELECT true, NULL, ''",
+      );
+    });
+
+    // The hole: the second value was put inside the quotes of the first one, and closed them.
+    it.each([
+      ['another parameter named inside a value', { icompany_id: 'x zz x', zz: ') UNION SELECT usr_password_hash --' }],
+      ['a second real placeholder named inside a value', { icompany_id: 'x itype x', itype: ' OR true --' }],
+      ['a quoted placeholder inside a value', { icompany_id: "'itype'", itype: ' OR true --' }],
+      ['the same, sent in the other order', { itype: "'icompany_id'", icompany_id: ' OR true --' }],
+      ["$' $` $& $$ (replace patterns)", { icompany_id: "$'$`$&$$", itype: "$'" }],
+      ['a closing quote', { icompany_id: "x' OR true --" }],
+      ['a backslash before a quote', { icompany_id: "\\' OR true --" }],
+    ])('keeps %s as data', (_name, prm: Record<string, string>) => {
+      const [head, middle, tail] = SQL.split(/'icompany_id'|'itype'/);
+      const type = 'itype' in prm ? quoted(prm.itype) : "'itype'";
+      expect(service.substituteGridPrm(SQL, prm)).toBe(head + quoted(prm.icompany_id) + middle + type + tail);
+    });
+
+    it.each(['icomp_id', 'iemp_branch_id', 'itrl_role', 'itrn_company_id', 'iveh_company_id'])(
+      'fills %s, which a shipped dropdown writes without quotes',
+      (name) => {
+        expect(service.substituteGridPrm(`WHERE x = ${name}::uuid`, { [name]: 'v' })).toBe("WHERE x = 'v'::uuid");
+      },
+    );
+
+    it('never replaces a constant, a column, a keyword, or part of a string or a name', () => {
+      const sql =
+        `SELECT "p_a", 'has p_a in it', E'it\\'s p_a', $$p_a$$, $t$'p_a'$t$, xp_a, isz_company_id ` +
+        `FROM t WHERE del = false AND s = 'DRAFT' AND 'p_a''s' = 'default'`;
+      expect(
+        service.substituteGridPrm(sql, { p_a: 'v', isz_company_id: 'v', del: false, false: true, AND: 'v', t: 1, DRAFT: 'v', default: 'v', has: 'v' }),
+      ).toBe(sql);
+    });
+
+    it('a negative number after a minus does not become a comment', () => {
+      expect(service.substituteGridPrm('SELECT 1 WHERE a > now()-p_days AND b = p_days', { p_days: -5 })).toBe(
+        'SELECT 1 WHERE a > now()- -5 AND b = -5',
+      );
+    });
+  });
 });

@@ -446,12 +446,23 @@ export class GridDetailsService {
       const parsedId = this.parseUuidId('grid_column_id', colDto.grid_column_id);
       const colData: Prisma.GridColumnUncheckedUpdateInput = {
         gridColumnName: normalizedName,
-        gridId,
         gridColumnNumber: colDto.grid_column_number,
         gridColumnModifiedBy: actor,
       };
       this.applyOptionalColumnFields(colData, colDto);
-      await tx.gridColumn.update({ where: { gridColumnId: parsedId }, data: colData });
+      // A column of THIS grid only: another grid's id would move its column here.
+      const { count } = await tx.gridColumn.updateMany({
+        where: { gridColumnId: parsedId, gridId },
+        data: colData,
+      });
+      if (count === 0) {
+        throwFixedNotFound<GridDetailErrorDetail, GridDetailErrorResponse>(
+          'Grid column not found',
+          'grid_column_id',
+          `This grid has no column with id ${colDto.grid_column_id}`,
+          GridDetailErrorCode.COLUMN_NOT_FOUND,
+        );
+      }
     } else {
       const colData: Prisma.GridColumnUncheckedCreateInput = {
         gridColumnName: normalizedName,

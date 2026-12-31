@@ -15,6 +15,7 @@ import {
   ApiBody,
   ApiBadRequestResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -23,6 +24,9 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { HttpErrorResponseDto } from '../../common/dto/http-error-response.dto';
+import { assertMenuRight } from '../../common/posting/rights';
+import { RequestContextService } from '../../common/request-context/request-context.service';
+import { PrismaService } from '../../database/prisma/prisma.service';
 import { ListDropdownDetailQueryDto } from './dto/list-dropdown-detail-query.dto';
 import { RunDropdownQueryDto } from './dto/run-dropdown-query.dto';
 import { DropdownRunResponseDto } from './dto/dropdown-run-response.dto';
@@ -46,6 +50,8 @@ import {
   DropdownDetailSuccessResponse,
 } from './types/dropdown-detail-api.types';
 import { API_VERSION } from '../../common/constants/api-version';
+/** fixed.menu_master 77 "Dropdowns". */
+export const DROPDOWN_DESIGNER_MENU_ID = 77;
 const dropdownDetailsCreateExample = {
   dropdown_id: '1',
   dropdown_name: 'Item Master Dropdown',
@@ -80,7 +86,21 @@ const dropdownDetailsCreateExample = {
 @Controller('dropdown-details')
 @UseFilters(DropdownDetailExceptionFilter)
 export class DropdownDetailsController {
-  constructor(private readonly dropdownDetailsService: DropdownDetailsService) {}
+  constructor(
+    private readonly dropdownDetailsService: DropdownDetailsService,
+    private readonly prisma: PrismaService,
+    private readonly ctx: RequestContextService,
+  ) {}
+  /** 403 MENU_RIGHT_<RIGHT> unless the caller holds `right` on menu 77: what is saved here is SQL the server runs. */
+  private async assertRight(right: 'create' | 'edit' | 'delete', action: string): Promise<void> {
+    await assertMenuRight(this.prisma, {
+      userId: this.ctx.getUserId(),
+      menuId: DROPDOWN_DESIGNER_MENU_ID,
+      right,
+      codePrefix: 'MENU',
+      action,
+    });
+  }
   @Post('create')
   @Version(API_VERSION)
   @ApiOperation({
@@ -98,11 +118,15 @@ export class DropdownDetailsController {
     },
   })
   @ApiCreatedResponse({ type: DropdownDetailSuccessSingleDto })
+  @ApiForbiddenResponse({ type: DropdownDetailErrorResponseDto })
   @ApiBadRequestResponse({ type: DropdownDetailErrorResponseDto })
   @ApiNotFoundResponse({ type: DropdownDetailErrorResponseDto })
   async save(
     @Body() saveDropdownDetailDto: SaveDropdownDetailDto,
   ): Promise<DropdownDetailSuccessResponse<DropdownDetailPayload>> {
+    await (saveDropdownDetailDto.dropdown_id
+      ? this.assertRight('edit', 'change dropdowns')
+      : this.assertRight('create', 'make new dropdowns'));
     const data = await this.dropdownDetailsService.save(saveDropdownDetailDto);
     return {
       success: true,
@@ -182,11 +206,13 @@ export class DropdownDetailsController {
   @ApiOperation({ summary: 'Delete a dropdown column by id' })
   @ApiQuery({ name: 'dropdown_columns_id', description: 'UUID dropdown column id' })
   @ApiOkResponse({ type: DropdownDetailSuccessColumnDeleteDto })
+  @ApiForbiddenResponse({ type: DropdownDetailErrorResponseDto })
   @ApiBadRequestResponse({ type: DropdownDetailErrorResponseDto })
   @ApiNotFoundResponse({ type: DropdownDetailErrorResponseDto })
   async removeColumn(
     @Query('dropdown_columns_id') dropdownColumnsId?: string,
   ): Promise<DropdownDetailSuccessResponse<{ dropdown_columns_id: string; deleted: true }>> {
+    await this.assertRight('edit', 'change dropdowns');
     const data = await this.dropdownDetailsService.deleteColumn(dropdownColumnsId ?? '');
     return { success: true, message: 'Dropdown column deleted successfully', data };
   }
@@ -195,11 +221,13 @@ export class DropdownDetailsController {
   @ApiOperation({ summary: 'Delete dropdown details by id' })
   @ApiQuery({ name: 'dropdown_id', description: 'Numeric dropdown id' })
   @ApiOkResponse({ type: DropdownDetailSuccessDeleteDto })
+  @ApiForbiddenResponse({ type: DropdownDetailErrorResponseDto })
   @ApiBadRequestResponse({ type: DropdownDetailErrorResponseDto })
   @ApiNotFoundResponse({ type: DropdownDetailErrorResponseDto })
   async remove(
     @Query('dropdown_id') dropdownId?: string,
   ): Promise<DropdownDetailSuccessResponse<{ dropdown_id: string; deleted: true }>> {
+    await this.assertRight('delete', 'delete dropdowns');
     const data = await this.dropdownDetailsService.delete(dropdownId ?? '');
     return { success: true, message: 'Dropdown details deleted successfully', data };
   }

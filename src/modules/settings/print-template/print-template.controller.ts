@@ -5,6 +5,7 @@ import {
   ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -13,6 +14,9 @@ import {
 } from '@nestjs/swagger';
 import { API_VERSION } from '../../../common/constants/api-version';
 import { HttpErrorResponseDto } from '../../../common/dto/http-error-response.dto';
+import { assertMenuRight } from '../../../common/posting/rights';
+import { RequestContextService } from '../../../common/request-context/request-context.service';
+import { PrismaService } from '../../../database/prisma/prisma.service';
 import { ListPrintTemplateQueryDto } from './dto/list-print-template-query.dto';
 import {
   DeletePrintTemplateQueryDto,
@@ -33,6 +37,9 @@ import {
   PrintTemplateSuccessResponse,
 } from './types/print-template-api.types';
 
+/** fixed.menu_master 62 "Print Templates". */
+export const PRINT_TEMPLATE_MENU_ID = 62;
+
 /**
  * Three tables, one URL.
  *
@@ -50,7 +57,22 @@ import {
 @Controller('print-templates')
 @UseFilters(PrintTemplateExceptionFilter)
 export class PrintTemplateController {
-  constructor(private readonly printTemplateService: PrintTemplateService) {}
+  constructor(
+    private readonly printTemplateService: PrintTemplateService,
+    private readonly prisma: PrismaService,
+    private readonly ctx: RequestContextService,
+  ) {}
+
+  /** 403 MENU_RIGHT_<RIGHT> unless the caller holds `right` on menu 62: what is saved here is SQL the server runs. */
+  private async assertRight(right: 'create' | 'edit' | 'delete', action: string): Promise<void> {
+    await assertMenuRight(this.prisma, {
+      userId: this.ctx.getUserId(),
+      menuId: PRINT_TEMPLATE_MENU_ID,
+      right,
+      codePrefix: 'MENU',
+      action,
+    });
+  }
 
   @Post('create')
   @Version(API_VERSION)
@@ -81,12 +103,16 @@ export class PrintTemplateController {
       'revision. One per request — the template has one pointer.',
   })
   @ApiCreatedResponse({ type: PrintTemplateSuccessSingleDto })
+  @ApiForbiddenResponse({ type: PrintTemplateErrorResponseDto })
   @ApiBadRequestResponse({ type: PrintTemplateErrorResponseDto })
   @ApiConflictResponse({ type: PrintTemplateErrorResponseDto })
   @ApiNotFoundResponse({ type: PrintTemplateErrorResponseDto })
   async saveTemplate(
     @Body() dto: SavePrintTemplateDto,
   ): Promise<PrintTemplateSuccessResponse<PrintTemplatePayload>> {
+    await (dto.ptlId
+      ? this.assertRight('edit', 'change print templates')
+      : this.assertRight('create', 'make new print templates'));
     const data = await this.printTemplateService.saveTemplate(dto);
     return {
       success: true,
@@ -161,12 +187,14 @@ export class PrintTemplateController {
       'otherwise resolve to a design that is gone.',
   })
   @ApiOkResponse({ type: PrintTemplateSuccessDeleteDto })
+  @ApiForbiddenResponse({ type: PrintTemplateErrorResponseDto })
   @ApiBadRequestResponse({ type: PrintTemplateErrorResponseDto })
   @ApiConflictResponse({ type: PrintTemplateErrorResponseDto })
   @ApiNotFoundResponse({ type: PrintTemplateErrorResponseDto })
   async deleteTemplate(
     @Query() query: DeletePrintTemplateQueryDto,
   ): Promise<PrintTemplateSuccessResponse<PrintTemplateDeleteResult>> {
+    await this.assertRight('delete', 'delete print templates');
     const data = await this.printTemplateService.softDeleteTemplate(
       query.ptlId,
       query.ptlModifiedBy,

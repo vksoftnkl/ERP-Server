@@ -515,13 +515,24 @@ export class DropdownDetailsService {
       const parsedId = this.parseUuidId('dropdown_columns_id', colDto.dropdown_columns_id);
       const colData: Prisma.DropdownColumnsUncheckedUpdateInput = {
         dropdownColumnsName: normalizedName,
-        dropdownColumnsDropdownId: dropdownId,
         dropdownColumnsNo: colDto.dropdown_columns_no,
         dropdownColumnsDataType: normalizedDataType,
         dropdownColumnsModifiedBy: actor,
       };
       this.applyOptionalColumnFields(colData, colDto);
-      await tx.dropdownColumns.update({ where: { dropdownColumnsId: parsedId }, data: colData });
+      // A column of THIS dropdown only: another dropdown's id would move its column here.
+      const { count } = await tx.dropdownColumns.updateMany({
+        where: { dropdownColumnsId: parsedId, dropdownColumnsDropdownId: dropdownId },
+        data: colData,
+      });
+      if (count === 0) {
+        throwFixedNotFound<DropdownDetailErrorDetail, DropdownDetailErrorResponse>(
+          'Dropdown column not found',
+          'dropdown_columns_id',
+          `This dropdown has no column with id ${colDto.dropdown_columns_id}`,
+          DropdownDetailErrorCode.COLUMN_NOT_FOUND,
+        );
+      }
     } else {
       const colData: Prisma.DropdownColumnsUncheckedCreateInput = {
         dropdownColumnsName: normalizedName,

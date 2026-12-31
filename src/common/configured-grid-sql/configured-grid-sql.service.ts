@@ -18,6 +18,27 @@ export type { ConfiguredGridListResult } from './types/configured-grid-sql.types
 const GRID_SQL_FORBIDDEN_TOKENS =
   /\b(insert|update|delete|drop|alter|truncate|create|grant|revoke)\b/i;
 const GRID_SQL_COMMENT_PATTERN = /(--|\/\*)/;
+/**
+ * The names the shipped dropdowns 38, 51, 55, 56 and 57 write without quotes. Named one by one: real
+ * columns start with an i as well (isz_company_id, item_code). A new dropdown quotes its placeholder.
+ */
+const BARE_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  'icomp_id',
+  'iemp_branch_id',
+  'itrl_role',
+  'itrn_company_id',
+  'iveh_company_id',
+]);
+/** How the stored SQL names a parameter: `i…` (icompany_id) or `p_…` (p_comp_id), lower case. */
+const PLACEHOLDER_NAME_PATTERN = /^(?:i|p_)[a-z0-9_]+$/;
+/**
+ * The pieces of a stored query a parameter is looked for in: E'…' and $tag$…$tag$ strings and "names"
+ * (never a placeholder), then '…' strings, then words (whole: a word is never entered half-way).
+ * Comments are not supported: a quote inside one would throw the scan off. validateBaseSql refuses SQL
+ * with comments, so it must run first, as DropdownDetailsService.run does.
+ */
+const PARAM_SCAN_PATTERN =
+  /\b[eE]'(?:[^'\\]|\\[\s\S]|'')*'|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?\1|"(?:[^"]|"")*"|'(?:[^']|'')*'|\w[\w$]*/g;
 const POSITIONAL_PARAMETER_PATTERN = /\$[1-9][0-9]*/;
 const MIN_CONFIDENT_COLUMN_MATCH_SCORE = 2;
 interface SqlRelationReference {
@@ -1060,17 +1081,31 @@ export class ConfiguredGridSqlService {
     }
     return null;
   }
+  /**
+   * Put dropdown_param values into a stored dropdown_sql as SQL literals (GET /dropdown-details/run).
+   * One pass over the SQL as stored, token by token, so nothing a caller sends is ever read again: a
+   * value that holds another parameter's name, or `$'`, stays data. (One parameter after the other let
+   * the second value land inside the quotes of the first and become SQL.)
+   *
+   * Placeholders, as the stored SQL writes them: the whole of a quoted string ('icompany_id'), a bare
+   * name starting with p_, and the names in BARE_PLACEHOLDERS. Any other bare word is a column or a
+   * keyword and is left alone, so a caller cannot replace part of the query by sending its name.
+   */
   substituteGridPrm(sql: string, prm: Record<string, unknown>): string {
-    let result = sql;
-    for (const [key, value] of Object.entries(prm)) {
-      const literal = this.formatSqlLiteral(value);
-      const escapedKey = this.escapeRegex(key);
-      // Replace 'paramname' occurrences (param embedded inside single quotes in SQL)
-      result = result.replace(new RegExp(`'${escapedKey}'`, 'g'), literal);
-      // Replace bare paramname occurrences (whole-word, unquoted)
-      result = result.replace(new RegExp(`\\b${escapedKey}\\b`, 'g'), literal);
-    }
-    return result;
+    const values = new Map(Object.entries(prm));
+    return sql.replace(
+      PARAM_SCAN_PATTERN,
+      (token: string, _dollarTag: string | undefined, offset: number) => {
+        const isBare = token.startsWith('p_') || BARE_PLACEHOLDERS.has(token);
+        const name = token.startsWith("'") ? token.slice(1, -1) : isBare ? token : '';
+        if (!PLACEHOLDER_NAME_PATTERN.test(name) || !values.has(name)) {
+          return token;
+        }
+        const literal = this.formatSqlLiteral(values.get(name));
+        // `-p_days` with -5 must not become `--5`, a comment.
+        return literal.startsWith('-') && sql[offset - 1] === '-' ? ` ${literal}` : literal;
+      },
+    );
   }
   private formatSqlLiteral(value: unknown): string {
     if (value === null || value === undefined) return 'NULL';

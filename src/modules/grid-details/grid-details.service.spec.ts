@@ -1,9 +1,11 @@
+import { NotFoundException } from '@nestjs/common';
 import { GridDetails } from '@prisma/client';
+import { DEFAULT_ACTOR } from 'src/common/utils/module-service.utils';
 import { ConfiguredGridSqlService } from '../../common/configured-grid-sql/configured-grid-sql.service';
 import { PrismaService } from '../../database/prisma/prisma.service';
 import { PgService } from '../../database/pg/pg.service';
 import { GridDetailsService } from './grid-details.service';
-import { gridDeviceTypeEnum } from './types/grid-detail-enum';
+import { GridDetailErrorCode, gridDeviceTypeEnum } from './types/grid-detail-enum';
 
 type PrismaMock = {
   gridDetails: {
@@ -69,7 +71,7 @@ describe('GridDetailsService', () => {
         update: jest.fn(),
       },
       gridColumn: {
-        updateMany: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findFirst: jest.fn().mockResolvedValue({ gridColumnId: COLUMN_ID }),
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn().mockResolvedValue({}),
@@ -286,9 +288,46 @@ describe('GridDetailsService', () => {
       ],
     });
 
-    expect(prisma.gridColumn.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { gridColumnId: COLUMN_ID } }),
-    );
-    expect(prisma.gridColumn.updateMany).not.toHaveBeenCalled();
+    // The one updateMany is the column itself, matched by its id AND its grid; soft-deleted or not.
+    expect(prisma.gridColumn.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.gridColumn.updateMany).toHaveBeenCalledWith({
+      where: { gridColumnId: COLUMN_ID, gridId: 7n },
+      data: { gridColumnName: 'Code', gridColumnNumber: 1, gridColumnModifiedBy: DEFAULT_ACTOR },
+    });
+  });
+
+  // A column id of another grid used to move that column here, out of the other grid.
+  it.each([
+    ['a new grid', undefined],
+    ['an edit', '7'],
+  ])("%s refuses another grid's column id and stops the save", async (_name, grid_id) => {
+    const record = makeRecord();
+    prisma.gridDetails.create.mockResolvedValueOnce(record);
+    prisma.gridDetails.findFirst.mockResolvedValueOnce(record);
+    prisma.gridColumn.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const error: unknown = await service
+      .save({
+        grid_id,
+        grid_name: 'Item Brand Master',
+        grid_device_type: gridDeviceTypeEnum.DESKTOP,
+        grid_columns: [
+          { grid_column_id: COLUMN_ID, grid_column_number: 1, grid_column_name: 'Code' },
+          { grid_column_number: 2, grid_column_name: 'Name' },
+        ],
+      })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(NotFoundException);
+    expect((error as NotFoundException).getResponse()).toMatchObject({
+      errors: [{ field: 'grid_column_id', code: GridDetailErrorCode.COLUMN_NOT_FOUND }],
+    });
+    expect(prisma.gridColumn.updateMany.mock.calls[0][0].where).toEqual({
+      gridColumnId: COLUMN_ID,
+      gridId: 7n,
+    });
+    // Thrown inside the transaction, before anything after it is written: it rolls back.
+    expect(prisma.gridColumn.create).not.toHaveBeenCalled();
+    expect(prisma.gridDetails.findFirstOrThrow).not.toHaveBeenCalled();
   });
 });

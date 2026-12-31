@@ -1,3 +1,5 @@
+import { RequestContextService } from '../../../common/request-context/request-context.service';
+import { PrismaService } from '../../../database/prisma/prisma.service';
 import { PrintTemplateController } from './print-template.controller';
 import { PrintTemplateService } from './print-template.service';
 import { PrintTemplatePayload } from './types/print-template-api.types';
@@ -25,7 +27,18 @@ describe('PrintTemplateController', () => {
         .mockResolvedValue({ items: [PAYLOAD], page: 2, limit: 10, total: 11, total_pages: 2 }),
       softDeleteTemplate: jest.fn().mockResolvedValue({ deleted: true, ptlId: TEMPLATE_ID }),
     };
-    controller = new PrintTemplateController(service as unknown as PrintTemplateService);
+    // what the rights themselves do: ../../grid-details/designer-rights.spec.ts
+    const allRights = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        { um_can_create: true, um_can_edit: true, um_can_delete: true },
+      ]),
+    } as unknown as PrismaService;
+    const ctx = { getUserId: () => '01963d86-caf0-7b26-89f0-58ac380a2d60' } as unknown as RequestContextService;
+    controller = new PrintTemplateController(
+      service as unknown as PrintTemplateService,
+      allRights,
+      ctx,
+    );
   });
 
   it('words a save without ptlId as a create', async () => {
