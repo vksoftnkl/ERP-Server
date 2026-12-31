@@ -11,6 +11,8 @@
 //                       Home company: the only live company if there is exactly one, else none
 //                       (a new database has none: create the company in the app, then set it on
 //                       this user in User Administration).
+//                       "Allow rate / discount change" is on for this user only; every user made
+//                       later starts with it off, and the admin decides.
 //   public.user_menus   one row per menu with every right switched on.
 // It refuses to run when the database already has a live user: use User Administration then.
 'use strict';
@@ -118,8 +120,9 @@ async function main() {
     const user = await client.query(
       `INSERT INTO public.user_master
               (usr_company_id, usr_branch_id, usr_login_name, usr_display_name, usr_full_name,
-               usr_password_hash, usr_type, usr_desktop_login, usr_web_login, usr_is_active)
-       VALUES ($1, $2, $3, $4, $4, $5, 'SUPER ADMIN', true, true, true)
+               usr_password_hash, usr_type, usr_desktop_login, usr_web_login, usr_is_active,
+               usr_edit_rate)
+       VALUES ($1, $2, $3, $4, $4, $5, 'SUPER ADMIN', true, true, true, true)
        RETURNING usr_id`,
       [companyId, branchId, loginName, displayName, await hashPassword(password)],
     );
