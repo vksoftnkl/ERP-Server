@@ -55,6 +55,8 @@ export interface CouponLineInput {
   gstPerc: Amount;
   cessPerc: Amount;
   cessPerUnit: Amount;
+  /** sbi_cgst_amt + sbi_sgst_amt; null on an IGST line. */
+  localGst: Amount | null;
   /** sbi_cost_pre_tax */
   cost: Amount | null;
 }
@@ -70,6 +72,8 @@ export interface CouponBillInput extends CouponBillKeys {
   roundOffStep: Amount;
   /** The charges' own GST + TCS - cash discount: in the bill total, on no line. */
   extra: Amount;
+  /** The part of `extra` that is in no CGST or SGST of the charges. */
+  extraOdd: Amount;
   /** Null = no payment in the request yet. */
   paid: CouponBill['paid'];
   roundOff: Amount;
@@ -373,6 +377,7 @@ export class CouponUseService {
       time: await this.reader.clock(client),
       roundOffStep: dec(input.roundOffStep),
       extra: dec(input.extra),
+      extraOdd: dec(input.extraOdd),
       paid: input.paid,
       lines: input.lines.map((l): CouponLine => {
         const item = facts.get(l.itemId);
@@ -402,6 +407,8 @@ export class CouponUseService {
           gstPerc: dec(l.gstPerc),
           cessPerc: dec(l.cessPerc),
           cessPerUnit: dec(l.cessPerUnit),
+          // Two places drop the noise of two doubles added.
+          localGst: l.localGst === null ? null : dec(l.localGst).toDecimalPlaces(2),
           hasOffer: l.schemeId !== null || offer.gte(PAISA),
           hasTypedDisc: dec(l.typedDisc).gt(0),
           cost: l.cost === null ? null : dec(l.cost),

@@ -115,6 +115,7 @@ const line = (over: Partial<CouponLineInput> = {}): CouponLineInput => ({
   gstPerc: 18,
   cessPerc: 0,
   cessPerUnit: 0,
+  localGst: null,
   cost: null,
   ...over,
 });
@@ -130,6 +131,7 @@ const input = (over: Partial<CouponBillInput> = {}): CouponBillInput => ({
   day: '2027-01-12',
   roundOffStep: 1,
   extra: 0,
+  extraOdd: 0,
   paid: null,
   roundOff: 0,
   billAmt: 2360,

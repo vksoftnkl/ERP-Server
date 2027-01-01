@@ -21,6 +21,12 @@ import { Prisma } from '@prisma/client';
  * return that EMPTIES the line takes exactly what is left, so every return of
  * the line adds up to the bill line to the paisa. The return that empties the
  * whole bill takes the bill's remaining round off too.
+ *
+ * ── The odd paisa (01-01-2027) ───────────────────────────────────────────
+ * A bill with equal CGST and SGST keeps a paisa of some lines in its round
+ * off (`oddTaxOf`): 55.50 is stored as 55.49 + 0.01. A return takes its share
+ * of that paisa into ITS round off, so the note is worked out on the price
+ * that was paid: 55.50 gives 56, not 55. The halves go back as they stand.
  */
 
 export type Dec = Prisma.Decimal;
@@ -178,6 +184,8 @@ export interface BillLineFacts {
   /** Resolved (D68). */
   factor: Dec;
   parts: LineParts;
+  /** What the line's price has over its parts (oddTaxOf); absent = 0. */
+  oddTax?: Dec;
   perUnit: Record<PerUnitKey, Dec | null>;
   percent: Record<PercentKey, Dec>;
   copy: BillLineCopy;
@@ -251,6 +259,8 @@ export interface LineMoney {
   taxAmt: Dec;
   /** Taxable + tax: the goods value of the line. After-tax charges are carried rows, not in here. */
   netAmt: Dec;
+  /** This return's share of the odd paisa: in the round off, never in `netAmt`. Absent = 0. */
+  oddTax?: Dec;
   /** The bill line's COGS per base unit; null when the bill had none (D69) or there is no bill line. */
   costPerBase: Dec | null;
   /** Empties its bill line: took the remainder (D45). */
@@ -340,6 +350,27 @@ function lineTotals(parts: LineParts): { discAmt: Dec; taxAmt: Dec; netAmt: Dec 
   return { discAmt, taxAmt, netAmt: parts.taxableAmt.plus(taxAmt) };
 }
 
+/**
+ * What `parts` leaves out of the price paid, for the part of a bill line or charge from `from` to `to` of `whole`:
+ * the price (`net`) is shared over the whole and each step takes the difference, so all the steps make the price.
+ */
+function oddShare(net: Dec, whole: Dec, from: Dec, to: Dec, parts: Dec): Dec {
+  if (whole.lte(0)) {
+    return ZERO;
+  }
+  const upTo = (at: Dec): Dec => r2(net.times(at).dividedBy(whole));
+  return upTo(to).minus(upTo(from)).minus(parts);
+}
+
+/** The odd paisa of a return line; 0 when its bill line has none. */
+function lineOdd(bl: BillLineFacts, backBefore: Dec, takeBase: Dec, netAmt: Dec): Dec {
+  if (!bl.oddTax || bl.oddTax.isZero() || takeBase.lte(0)) {
+    return ZERO;
+  }
+  const net = lineTotals(bl.parts).netAmt.plus(bl.oddTax);
+  return oddShare(net, baseOf(bl), backBefore, backBefore.plus(takeBase), netAmt);
+}
+
 const NO_PER_UNIT = (): Record<PerUnitKey, Dec | null> =>
   Object.fromEntries(PER_UNIT_FIGURES.map((k) => [k, null])) as Record<PerUnitKey, Dec | null>;
 const NO_PERCENT = (): Record<PercentKey, Dec> =>
@@ -401,6 +432,7 @@ export function mirrorBilledLines(
       percent: { ...bl.percent },
       copy: { ...bl.copy },
       ...totals,
+      oddTax: overQty ? ZERO : lineOdd(bl, billBase.minus(leftBase), askBase, totals.netAmt),
       costPerBase:
         bl.parts.cogsAmt.gt(0) && billBase.gt(0) ? bl.parts.cogsAmt.dividedBy(billBase) : null,
       takesRemainder: empties,
@@ -538,6 +570,8 @@ export function lastSaleLine(
       freeType: null,
     },
     ...totals,
+    // Split again for the other supply nature, the tax is rounded once: nothing is odd.
+    oddTax: parts.igstAmt.isZero() ? lineOdd(source, ZERO, askBase, totals.netAmt) : ZERO,
     costPerBase: null,
     takesRemainder: false,
     rateSource: {
@@ -653,6 +687,10 @@ export const zeroFigures = (): ChargeFigures => ({
   cess: ZERO,
 });
 
+/** Amount + its own GST. */
+export const figuresNet = (f: ChargeFigures): Dec =>
+  f.amount.plus(f.cgst).plus(f.sgst).plus(f.igst).plus(f.cess);
+
 /** One bill charge row. Figures are MAGNITUDES (the client stores a DEDUCT row positive). */
 export interface BillChargeFacts {
   cdId: string;
@@ -677,6 +715,8 @@ export interface BillChargeFacts {
   igstPerc: Dec;
   cessPerc: Dec;
   onBill: ChargeFigures;
+  /** What its net has over amount + GST (oddTaxOf), a magnitude as the rest; absent = 0. */
+  oddTax?: Dec;
   /** Σ what posted returns (other than this one) gave back, magnitudes. */
   backBefore: ChargeFigures;
 }
@@ -704,6 +744,8 @@ export interface ChargeBack {
   proposed: Dec;
   /** What this return gives back (magnitude). 0 when an addition is unticked. */
   back: ChargeFigures;
+  /** This return's share of the odd paisa: in the round off, in no charge row. */
+  oddTax?: Dec;
   takesRemainder: boolean;
   /** A typed figure over the cap (SALES_CHARGE_OVER_CARRY). */
   overCap: boolean;
@@ -819,6 +861,16 @@ export function mirrorCharges(input: {
       cap,
       proposed,
       back,
+      oddTax:
+        c.oddTax && !c.oddTax.isZero() && amount.gt(0)
+          ? oddShare(
+              figuresNet(c.onBill).plus(c.oddTax),
+              c.onBill.amount,
+              c.backBefore.amount,
+              c.backBefore.amount.plus(amount),
+              figuresNet(back),
+            )
+          : ZERO,
       takesRemainder: input.emptiesBill && full,
       overCap,
       typed: typed !== null && giveBack,
@@ -898,12 +950,8 @@ export function totalsOf(input: {
   const cess = sum((l) => l.parts.cessAmt).plus(csum((c) => signed(c, c.back.cess)));
   const acess = sum((l) => l.parts.acessAmt);
   const goods = sum((l) => l.netAmt);
-  const chargesNet = csum((c) =>
-    signed(
-      c,
-      c.back.amount.plus(c.back.cgst).plus(c.back.sgst).plus(c.back.igst).plus(c.back.cess),
-    ),
-  );
+  const chargesNet = csum((c) => signed(c, figuresNet(c.back)));
+  const odd = sum((l) => l.oddTax ?? ZERO).plus(csum((c) => signed(c, c.oddTax ?? ZERO)));
   const byRole = (role: string) =>
     csum((c) => ((c.bill.role ?? '').toUpperCase() === role ? signed(c, c.back.amount) : ZERO));
   const subtotal = goods.plus(chargesNet).minus(input.cashDisc);
@@ -914,7 +962,7 @@ export function totalsOf(input: {
   const takesBillRoundOff = input.billRoundOffLeft !== null && !subtotal.isZero();
   const roundOff = takesBillRoundOff
     ? input.billRoundOffLeft!
-    : roundOffFor(subtotal, input.roundOffStep);
+    : odd.plus(roundOffFor(subtotal.plus(odd), input.roundOffStep));
   const itemDisc = sum((l) => l.parts.itemDiscAmt);
   const splDisc = sum((l) => l.parts.splDiscAmt);
   const schDisc = sum((l) => l.parts.schDiscAmt);

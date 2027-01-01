@@ -15,6 +15,7 @@ import {
   signedCharge,
   splitRegisterCharges,
 } from '../posting/sales-leg.sources';
+import { oddTaxOf } from '../posting/sales-odd-tax';
 import type { ChargeLegInput } from '../posting/types/sales-leg.types';
 import type { CouponUse } from '../coupon/coupon-use.service';
 import { type BillCouponRef, readDraftCoupons } from './bill-draft-coupons';
@@ -122,6 +123,8 @@ export interface BillSnapshotCharge {
   sgst: number;
   igst: number;
   cess: number;
+  /** Its GST rounded once (in cd_net_amt) less its CGST + SGST: a paisa at most, signed (oddTaxOf). */
+  oddTax?: number;
   srcChargeId: string | null;
   srcAccYear: string | null;
   carryBasis: string | null;
@@ -354,6 +357,7 @@ export function snapshotFromRows(
       name: c.cdChgName,
       type: chargeTypeOf(c.cdType),
       ...signedCharge(c),
+      oddTax: chargeOddTaxOf(c),
       separatelyPosted: chargePostsSeparately(c),
       beforeTax: c.cdBeforeTax,
       taxApl: c.cdTaxApl,
@@ -420,6 +424,20 @@ export type ChargeTypeMap = Map<string, string>;
 
 function chargeTypeOf(v: string | null | undefined): 'ADD' | 'DEDUCT' {
   return v === 'DEDUCT' ? 'DEDUCT' : 'ADD';
+}
+
+/** The odd paisa of a charge's own GST, with the sign of the charge. */
+function chargeOddTaxOf(
+  c: Parameters<typeof signedCharge>[0] & { cdNetAmt?: string | number | null },
+): number {
+  const s = signedCharge(c);
+  const parts = [s.amount, s.cgst, s.sgst, s.igst, s.cess].reduce(
+    (t, v) => t.plus(v),
+    new Prisma.Decimal(0),
+  );
+  const net = c.cdNetAmt ?? null;
+  const signedNet = net !== null && c.cdType === 'DEDUCT' ? -Math.abs(num(net)) : net;
+  return oddTaxOf(signedNet, parts, s.igst).toNumber();
 }
 
 export function snapshotFromDto(
@@ -566,6 +584,7 @@ export function snapshotFromDto(
         name: c.cdChgName ?? null,
         type,
         ...signedCharge({ ...c, cdType: type }),
+        oddTax: chargeOddTaxOf({ ...c, cdType: type }),
         separatelyPosted: chargePostsSeparately(c),
         beforeTax: c.cdBeforeTax ?? false,
         taxApl: c.cdTaxApl ?? false,

@@ -51,6 +51,8 @@ export interface CouponLine {
   gstPerc: Decimal;
   cessPerc: Decimal;
   cessPerUnit: Decimal;
+  /** CGST + SGST as the bill sends them; null on an IGST line. */
+  localGst: Decimal | null;
   /** An item offer or a bill offer already lowered this line. */
   hasOffer: boolean;
   hasTypedDisc: boolean;
@@ -71,6 +73,8 @@ export interface CouponBill {
   roundOffStep: Decimal;
   /** In the bill total but on no line: the charges' own GST, TCS, less cash discount. */
   extra: Decimal;
+  /** The part of `extra` the charges' CGST + SGST do not show: their GST rounded once less the two halves. */
+  extraOdd: Decimal;
   /** Null = not known yet. `other`: a part is on account, or paid by a note or an advance. */
   paid: { tenderTypes: number[]; other: boolean } | null;
   lines: CouponLine[];
@@ -161,6 +165,7 @@ export interface CouponTotals {
   couponDisc: Decimal;
   /** What the customer pays less. */
   couponWithGst: Decimal;
+  /** With the GST of each line rounded once, as a desktop from before the equal halves (01-01-2027) adds it up. */
   roundOff: Decimal;
   billAmt: Decimal;
 }
@@ -355,15 +360,31 @@ export function roundToStep(amount: Decimal, step: Decimal): Decimal {
 
 const taxFactor = (l: CouponLine): Decimal => l.gstPerc.plus(l.cessPerc).div(100).plus(1);
 
-/**
- * What a line adds to the bill, worked out as the Sales Bill screen does: GST on the taxable amount is rounded once,
- * then split into CGST and SGST.
- */
+const taxableOf = (l: CouponLine, coupon: Decimal): Decimal =>
+  round2(l.value.minus(coupon).plus(l.chargeBefore));
+const gstOnce = (l: CouponLine, taxable: Decimal): Decimal =>
+  round2(taxable.times(l.gstPerc).div(100));
+
+/** What a line adds to the bill, worked out as the Sales Bill screen does: GST on the taxable amount is rounded once. */
 function lineTotal(l: CouponLine, coupon: Decimal): Decimal {
-  const taxable = round2(l.value.minus(coupon).plus(l.chargeBefore));
-  const gst = round2(taxable.times(l.gstPerc).div(100));
+  const taxable = taxableOf(l, coupon);
+  const gst = gstOnce(l, taxable);
   const cess = round2(taxable.times(l.cessPerc).div(100).plus(l.netQty.times(l.cessPerUnit)));
   return taxable.plus(gst).plus(cess).plus(l.chargeAfter);
+}
+
+/**
+ * The odd paisa of a line with CGST + SGST: its GST rounded once less the two halves, each rounded by itself. The bill
+ * adds up the halves, so its round off carries this. A desktop or a stored bill from before the equal halves splits the
+ * GST rounded once and has none. The GST of the line says which of the two it is; no other figure is ever let through.
+ */
+function oddPaisa(l: CouponLine, coupon: Decimal): Decimal {
+  if (!l.localGst) return D0;
+  const taxable = taxableOf(l, coupon);
+  const once = gstOnce(l, taxable);
+  const halves = round2(taxable.times(l.gstPerc).div(200)).times(2);
+  const isSplit = l.localGst.minus(once).abs().lt(l.localGst.minus(halves).abs());
+  return isSplit ? D0 : once.minus(halves);
 }
 
 /**
@@ -769,9 +790,10 @@ export function figuresChanged(
   bill: CouponBill,
 ): boolean {
   const lineNos = new Set([...sent.lineAmt.keys(), ...r.lineAmt.keys()]);
+  const odd = sum(bill.lines.map((l) => oddPaisa(l, r.lineAmt.get(l.lineNo) ?? D0)));
   return (
     differs(r.totals.billAmt, sent.billAmt) ||
-    differs(r.totals.roundOff, sent.roundOff) ||
+    differs(r.totals.roundOff.plus(odd).plus(bill.extraOdd), sent.roundOff) ||
     [...lineNos].some((no) => differs(r.lineAmt.get(no) ?? D0, sent.lineAmt.get(no) ?? D0)) ||
     r.coupons.some((v) => {
       // A free item takes nothing off; its line is compared below.

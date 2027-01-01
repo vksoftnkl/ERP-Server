@@ -10,6 +10,7 @@ import {
   setOffAmtOf,
   settledByTenders,
 } from './bill-snapshot';
+import { round2 } from '../posting/sales-doc.utils';
 import type { SalesWarning } from '../posting/types/posting.types';
 
 export const givingKeysOf = (
@@ -95,6 +96,7 @@ export function couponInputOf(
     day: o.day,
     roundOffStep: snap.roundOffStep ?? o.roundOffStep,
     extra: offLineAmt(snap),
+    extraOdd: chargeOddOf(snap),
     paid: paidOf(snap, o.dryRun),
     roundOff: snap.roundOff,
     billAmt: snap.billAmt,
@@ -123,6 +125,7 @@ export function couponInputOf(
         // A bill without GST keeps the item's rate in sbi_tax_perc and leaves the split at 0.
         gstPerc: i.cgstPerc + i.sgstPerc + i.igstPerc > 0 ? i.taxPerc : 0,
         cessPerc: i.cessPerc + (i.acessPerc ?? 0),
+        localGst: i.igstAmt ? null : i.cgstAmt + i.sgstAmt,
         cessPerUnit: (i.cessPerUnit ?? 0) + (i.acessPerUnit ?? 0),
         cost: i.costPreTax ?? null,
       };
@@ -130,7 +133,7 @@ export function couponInputOf(
   };
 }
 
-/** In the bill total but on no line: the charges' own GST and TCS, less the cash discount. */
+/** In the bill total but on no line: the charges' own GST rounded once and TCS, less the cash discount. */
 function offLineAmt(snap: BillSnapshot): number {
   // The desktop spreads an after-tax charge over the lines; another client may leave it on its own row.
   const spread = snap.items.some((i) => (i.chargeAfter ?? 0) !== 0);
@@ -139,8 +142,13 @@ function offLineAmt(snap: BillSnapshot): number {
     : snap.charges
         .filter((c) => c.separatelyPosted && !c.beforeTax)
         .reduce((sum, c) => sum + c.amount, 0);
-  return chargeTaxOf(snap) + unspread + snap.tcsAmt - snap.cashDisc;
+  return chargeTaxOf(snap) + chargeOddOf(snap) + unspread + snap.tcsAmt - snap.cashDisc;
 }
+
+const chargeOddOf = (snap: BillSnapshot): number =>
+  round2(
+    snap.charges.filter((c) => c.separatelyPosted).reduce((sum, c) => sum + (c.oddTax ?? 0), 0),
+  );
 
 function paidOf(snap: BillSnapshot, dryRun: boolean): CouponBillInput['paid'] {
   const tenders = snap.tenders.filter((t) => t.amount > 0);

@@ -7,9 +7,11 @@ import {
   bucketKeyFor,
   readBucketTrackFlags,
 } from '../../stocks/stock-voucher/stock-voucher-posting.helper';
+import { oddTaxOf } from '../posting/sales-odd-tax';
 import {
   D,
   ZERO,
+  figuresNet,
   resolveFactor,
   zeroParts,
   type BillChargeFacts,
@@ -314,6 +316,13 @@ export function lineFactsOf(r: LineRow): BillLineFacts {
   parts.loyaltyPv = dec(r.sbi_loyalty_pv);
   parts.loyaltyPoints = dec(r.sbi_loyalty_points);
   parts.weightQty = dec(r.sbi_weight_qty);
+  const priceParts = parts.taxableAmt
+    .plus(parts.cgstAmt)
+    .plus(parts.sgstAmt)
+    .plus(parts.igstAmt)
+    .plus(parts.cessAmt)
+    .plus(parts.acessAmt)
+    .plus(dec(r.sbi_chrg_after_tax));
   return {
     billItemId: String(r.sbi_id),
     accYear: String(r.sbi_acc_year).trim(),
@@ -323,6 +332,7 @@ export function lineFactsOf(r: LineRow): BillLineFacts {
     qty: dec(r.sbi_bill_qty),
     factor: resolveFactor(dec(r.sbi_to_base_factor), dec(r.unit_factor)),
     parts,
+    oddTax: oddTaxOf(decOrNull(r.sbi_net_amt), priceParts, parts.igstAmt),
     perUnit: {
       rate: decOrNull(r.sbi_rate),
       ratePreTax: decOrNull(r.sbi_rate_pre_tax),
@@ -680,7 +690,7 @@ export class SaleReturnBillReader {
              cd.cd_igst_perc, cd.cd_cess_perc,
              ABS(COALESCE(cd.cd_amount, 0)) AS amount, ABS(COALESCE(cd.cd_cgst_amt, 0)) AS cgst,
              ABS(COALESCE(cd.cd_sgst_amt, 0)) AS sgst, ABS(COALESCE(cd.cd_igst_amt, 0)) AS igst,
-             ABS(COALESCE(cd.cd_cess_amt, 0)) AS cess,
+             ABS(COALESCE(cd.cd_cess_amt, 0)) AS cess, ABS(cd.cd_net_amt) AS net,
              COALESCE(b.amount, 0) AS b_amount, COALESCE(b.cgst, 0) AS b_cgst, COALESCE(b.sgst, 0) AS b_sgst,
              COALESCE(b.igst, 0) AS b_igst, COALESCE(b.cess, 0) AS b_cess
         FROM public.txn_charge_detail cd
@@ -705,6 +715,7 @@ export class SaleReturnBillReader {
         igst: dec(r[`${p}igst`]),
         cess: dec(r[`${p}cess`]),
       });
+      const onBill = fig('');
       return {
         cdId: String(r.cd_id),
         accYear: String(r.cd_acc_year).trim(),
@@ -727,7 +738,8 @@ export class SaleReturnBillReader {
         sgstPerc: dec(r.cd_sgst_perc),
         igstPerc: dec(r.cd_igst_perc),
         cessPerc: dec(r.cd_cess_perc),
-        onBill: fig(''),
+        onBill,
+        oddTax: oddTaxOf(decOrNull(r.net), figuresNet(onBill), onBill.igst),
         backBefore: fig('b_'),
       } satisfies BillChargeFacts;
     });
