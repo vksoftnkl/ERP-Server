@@ -38,7 +38,7 @@
  *    lockForCount → closeIn (428 while PENDING_APPROVAL; TILL_NOT_COUNTED with no final count or
  *    an undecided drawer gap → postVariance for each CLOSE-stage TVar → postMovement
  *    CLOSE_HANDOVER (TDrp; to Till cash awaiting receipt under till.handover_receipt REQUIRED) →
- *    frozenTotals → the counter's Z → CLOSED, SESSION_CLOSE).
+ *    countTotals → the counter's Z → CLOSED, SESSION_CLOSE).
  *  · decide-variance (notes 105 A): with tcmId → decideReceive (a received bag's RECEIVE gap:
  *    APPROVE only, the TVar at once against the awaiting ledger); on a CLOSED session →
  *    decideAfterClose (notes 124 §1: APPROVE only, the TVar at once); else assertPendingApproval
@@ -169,6 +169,18 @@ export interface DecideVarianceInput {
   /** Notes 113: a received bag's RECEIVE-stage difference instead of the close's. */
   tcmId?: string | null;
 }
+
+/** The session's document counts and net sales (§5): counted live, frozen on the row at close. */
+type SessionTotals = Pick<
+  TillSession,
+  | 'tssBillCount'
+  | 'tssReturnCount'
+  | 'tssReceiptCount'
+  | 'tssPaymentCount'
+  | 'tssExpenseCount'
+  | 'tssNoSaleCount'
+  | 'tssNetSales'
+>;
 
 /**
  * countedByTender's row: what the count's lines add up to for one tender — the one drawer for
@@ -1369,7 +1381,7 @@ export class TillSessionService {
     }
 
     // ── frozen totals, Z, CLOSED ─────────────────────────────────────
-    const totals = await this.frozenTotals(tx, session);
+    const totals = await this.countTotals(tx, session);
     // A reopened session (notes 117) closes again under the Z it had.
     const zNo = session.tssZNo ?? counter.tcnZLastNo + 1;
     if (session.tssZNo === null) {
@@ -4619,9 +4631,12 @@ export class TillSessionService {
     return count;
   }
 
-  /** The counts §5 freezes at close, from the session's own documents. */
-  private async frozenTotals(tx: Tx, session: TillSession): Promise<Prisma.TillSessionUpdateInput> {
-    const [docs] = await tx.$queryRaw<
+  /**
+   * The counts of §5 from the session's own documents as they stand: close() freezes them on the
+   * row, and toPayload shows them while the session is not closed.
+   */
+  private async countTotals(client: Client, session: TillSession): Promise<SessionTotals> {
+    const [docs] = await client.$queryRaw<
       { bills: number; bill_amt: Prisma.Decimal; returns: number; return_amt: Prisma.Decimal }[]
     >`
       SELECT (SELECT count(*)::int FROM sales.sale_bill
@@ -4636,7 +4651,9 @@ export class TillSessionService {
              (SELECT COALESCE(sum(sr_return_amt), 0) FROM sales.sale_return
                WHERE sr_session_id = ${session.tssId}::uuid AND sr_acc_year = ${session.tssAccYear}::char(9)
                  AND sr_status = 'POSTED') AS return_amt`;
-    const [money] = await tx.$queryRaw<{ receipts: number; payments: number; expenses: number }[]>`
+    const [money] = await client.$queryRaw<
+      { receipts: number; payments: number; expenses: number }[]
+    >`
       SELECT count(DISTINCT t.td_voucher_id) FILTER (WHERE t.td_src_doc_type = 'RECEIPT')::int AS receipts,
              count(DISTINCT t.td_voucher_id) FILTER (WHERE t.td_src_doc_type = 'PAYMENT')::int AS payments,
              count(DISTINCT t.td_voucher_id) FILTER (WHERE t.td_src_doc_type = 'EXPENSE')::int AS expenses
@@ -4646,7 +4663,7 @@ export class TillSessionService {
          AND t.td_acc_year = ${session.tssAccYear}::char(9)
          AND t.td_is_deleted = false
          AND h.avh_voucher_status = 'POSTED'`;
-    const [noSale] = await tx.$queryRaw<{ n: number }[]>`
+    const [noSale] = await client.$queryRaw<{ n: number }[]>`
       SELECT count(*)::int AS n FROM accounts.till_event
        WHERE tev_session_id = ${session.tssId}::uuid
          AND tev_acc_year = ${session.tssAccYear}::char(9)
@@ -4715,8 +4732,9 @@ export class TillSessionService {
    * session no longer live, the figures frozen in its CLOSE-stage till_variance rows — and what
    * the final count's lines add up to; `visible` false nulls every expected / variance figure
    * (expectedVisible). Plus the counter, the cashier, the drop safe (dropSafeFor, notes 110 §3),
-   * the frozen totals, the cash gauge while billing (cashState — shown blind too), the
-   * movements, the variances (only when visible) and the receipt state (receiptOf, notes 114).
+   * the counts and net sales (frozen on a CLOSED / VOIDED session, else countTotals), the cash
+   * gauge while billing (cashState — shown blind too), the movements, the variances (only when
+   * visible) and the receipt state (receiptOf, notes 114).
    */
   private async toPayload(
     session: TillSession & {
@@ -4808,6 +4826,12 @@ export class TillSessionService {
     });
 
     const hide = (v: Prisma.Decimal | null): number | null => (visible ? num(v ?? ZERO) : null);
+    // The tss_*_count columns are written only by close(): until then (a reopened session
+    // included, whose columns still hold its first close) the documents are counted.
+    const ended = [TillSessionStatus.CLOSED, TillSessionStatus.VOIDED].includes(
+      session.tssStatus as TillSessionStatus,
+    );
+    const totals: SessionTotals = ended ? session : await this.countTotals(this.prisma, session);
     return {
       tssId: session.tssId,
       tssAccYear: session.tssAccYear,
@@ -4847,12 +4871,12 @@ export class TillSessionService {
       tssPrintCount: session.tssPrintCount,
       tssVarianceStatus: session.tssVarianceStatus as TillSessionVarianceStatus,
       totals: {
-        billCount: session.tssBillCount,
-        returnCount: session.tssReturnCount,
-        receiptCount: session.tssReceiptCount,
-        paymentCount: session.tssPaymentCount,
-        expenseCount: session.tssExpenseCount,
-        netSales: hide(session.tssNetSales),
+        billCount: totals.tssBillCount,
+        returnCount: totals.tssReturnCount,
+        receiptCount: totals.tssReceiptCount,
+        paymentCount: totals.tssPaymentCount,
+        expenseCount: totals.tssExpenseCount,
+        netSales: hide(totals.tssNetSales),
         cashExpected: hide(session.tssCashExpected),
         cashCounted: hide(session.tssCashCounted),
         cashVariance: hide(dec(session.tssCashCounted).minus(dec(session.tssCashExpected))),

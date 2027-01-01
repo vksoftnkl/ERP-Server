@@ -367,7 +367,11 @@ export interface TillSessionPayload {
   tssReopenCount: number;
   tssPrintCount: number;
   tssVarianceStatus: TillSessionVarianceStatus;
-  /** Frozen at close; zero before it. Cash / non-cash figures are null when hidden. */
+  /**
+   * The counts and netSales are live until the session is CLOSED / VOIDED, then as frozen at
+   * close; the cash / non-cash figures are the last count's. netSales, cash and non-cash are
+   * null when hidden.
+   */
   totals: {
     billCount: number;
     returnCount: number;
