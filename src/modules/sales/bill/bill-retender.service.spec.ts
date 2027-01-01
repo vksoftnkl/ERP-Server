@@ -140,7 +140,7 @@ describe('BillRetenderService', () => {
   let loyalty: { reverseRedeemForTender: jest.Mock };
   let audit: { logEntityChange: jest.Mock };
   let recompute: { recomputeBills: jest.Mock };
-  let till: { resolveForMoney: jest.Mock; logMoneyDoc: jest.Mock };
+  let till: { resolveForMoney: jest.Mock; logMoneyDoc: jest.Mock; assertCashNotKept: jest.Mock };
   let service: BillRetenderService;
   let coupons: { paymentReason: jest.Mock };
 
@@ -155,7 +155,9 @@ describe('BillRetenderService', () => {
     lockRows = [lockedRow()];
     priorRetenders = 1n;
     ablRows = [{ abl_id: ABL_ID, abl_acc_year: ACC_YEAR }];
-    liveTotals = [{ tendered: new Prisma.Decimal('1000.00'), settled: new Prisma.Decimal('1000.00') }];
+    liveTotals = [
+      { tendered: new Prisma.Decimal('1000.00'), settled: new Prisma.Decimal('1000.00') },
+    ];
     tx = {
       // Routed on the SQL text; the voucher count is matched first because its
       // sub-select names acc_tender_detail too.
@@ -185,15 +187,19 @@ describe('BillRetenderService', () => {
       resolve: jest.fn(async () => ({ actor: USER_ID, actorName: 'ravi', rights: ctxRights })),
     };
     tenders = {
-      getByDocument: jest.fn().mockResolvedValue([
-        tenderPayload({ tdId: CASH_ROW, tdRowNo: 1 }),
-        tenderPayload({ tdId: UPI_ROW, tdRowNo: 2, tdTenderTypeId: TENDER_TYPE.UPI }),
-      ]),
-      syncDocumentTenders: jest.fn().mockResolvedValue([
-        tenderPayload({ tdId: CASH_ROW, tdRowNo: 1 }),
-        tenderPayload({ tdId: UPI_ROW, tdRowNo: 2, tdTenderTypeId: TENDER_TYPE.UPI }),
-        tenderPayload(),
-      ]),
+      getByDocument: jest
+        .fn()
+        .mockResolvedValue([
+          tenderPayload({ tdId: CASH_ROW, tdRowNo: 1 }),
+          tenderPayload({ tdId: UPI_ROW, tdRowNo: 2, tdTenderTypeId: TENDER_TYPE.UPI }),
+        ]),
+      syncDocumentTenders: jest
+        .fn()
+        .mockResolvedValue([
+          tenderPayload({ tdId: CASH_ROW, tdRowNo: 1 }),
+          tenderPayload({ tdId: UPI_ROW, tdRowNo: 2, tdTenderTypeId: TENDER_TYPE.UPI }),
+          tenderPayload(),
+        ]),
     };
     legs = { postLegs: jest.fn().mockResolvedValue({ voucherId: CONTRA_VOUCHER }) };
     loyalty = { reverseRedeemForTender: jest.fn().mockResolvedValue(undefined) };
@@ -202,6 +208,7 @@ describe('BillRetenderService', () => {
     till = {
       resolveForMoney: jest.fn().mockResolvedValue(null),
       logMoneyDoc: jest.fn().mockResolvedValue(undefined),
+      assertCashNotKept: jest.fn().mockResolvedValue(undefined),
     };
     coupons = { paymentReason: jest.fn().mockResolvedValue(null) };
     service = new BillRetenderService(
@@ -374,6 +381,62 @@ describe('BillRetenderService', () => {
     });
   });
 
+  describe('cash that stays cash', () => {
+    const cashRow = () =>
+      lockedRow({
+        td_id: CASH_ROW,
+        td_tender_type_id: TENDER_TYPE.CASH,
+        td_session_id: BILL_SESSION,
+      });
+    const split = (types: number[]) =>
+      dto({
+        voids: [{ tdId: CASH_ROW, reason: 'OTHER' }] as never,
+        tenders: types.map((t) => ({ tdTenderTypeId: t, tdAmount: 500 / types.length })) as never,
+      });
+
+    it('asks the till before writing anything, by the session the cash was taken in', async () => {
+      lockRows = [cashRow()];
+      till.assertCashNotKept.mockRejectedValue(new HttpException('counted', 409));
+
+      const refusal = await refusalOf(service.retender(split([TENDER_TYPE.CASH, TENDER_TYPE.UPI])));
+
+      expect(refusal.status).toBe(409);
+      expect(till.assertCashNotKept).toHaveBeenCalledWith(tx, BILL_SESSION, 'tenders');
+      expect(tx.$executeRaw).not.toHaveBeenCalled();
+      expect(tenders.syncDocumentTenders).not.toHaveBeenCalled();
+    });
+
+    it('knows cash by the tender master when the row names another type', async () => {
+      lockRows = [cashRow()];
+      tx.accTenderMaster.findMany.mockResolvedValue([
+        { tndId: CASH_TENDER, tndTypeId: TENDER_TYPE.CASH },
+      ]);
+      await service.retender(
+        dto({
+          voids: [{ tdId: CASH_ROW, reason: 'OTHER' }] as never,
+          tenders: [
+            { tdTenderId: CASH_TENDER, tdTenderTypeId: TENDER_TYPE.UPI, tdAmount: 500 },
+          ] as never,
+        }),
+      );
+      expect(till.assertCashNotKept).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets all the cash become another tender', async () => {
+      lockRows = [cashRow()];
+      await service.retender(split([TENDER_TYPE.UPI]));
+      expect(till.assertCashNotKept).not.toHaveBeenCalled();
+    });
+
+    it('does not ask when no cash was taken, or on a DRAFT', async () => {
+      await service.retender(dto());
+      lockRows = [cashRow()];
+      bills.lockHeader.mockResolvedValue(billOf({ sbStatus: 'DRAFT' }));
+      await service.retender(split([TENDER_TYPE.CASH, TENDER_TYPE.UPI]));
+      expect(till.assertCashNotKept).not.toHaveBeenCalled();
+    });
+  });
+
   describe('a POSTED bill', () => {
     it('voids the row in place and adds the new one in the money session', async () => {
       till.resolveForMoney.mockResolvedValue({ tssId: LIVE_SESSION });
@@ -497,7 +560,10 @@ describe('BillRetenderService', () => {
         partyId: string;
         voucherFor: (tdId: string) => unknown;
       };
-      expect(args).toMatchObject({ abl: { ablId: ABL_ID, ablAccYear: ACC_YEAR }, partyId: CUST_ID });
+      expect(args).toMatchObject({
+        abl: { ablId: ABL_ID, ablAccYear: ACC_YEAR },
+        partyId: CUST_ID,
+      });
       expect(args.voucherFor(NEW_ROW)).toEqual({ voucherId: CONTRA_VOUCHER, accYear: ACC_YEAR });
       expect(args.voucherFor(CASH_ROW)).toEqual({ voucherId: BILL_VOUCHER, accYear: ACC_YEAR });
       expect(recompute.recomputeBills).toHaveBeenCalledWith(tx, [
@@ -560,7 +626,10 @@ describe('BillRetenderService', () => {
 
       await service.retender(dto());
 
-      expect(headerUpdate()).toMatchObject({ sbPaidAmt: new Prisma.Decimal('0.00'), sbPayStatus: 'UNPAID' });
+      expect(headerUpdate()).toMatchObject({
+        sbPaidAmt: new Prisma.Decimal('0.00'),
+        sbPayStatus: 'UNPAID',
+      });
     });
 
     it('files RETENDERED, the till journal, the audit and the trial check', async () => {
@@ -671,8 +740,7 @@ describe('BillRetenderService', () => {
         event: 'CANCELLED',
         fromStatus: 'OPEN',
         toStatus: 'CANCELLED',
-        remarks:
-          'Tender voided: UPI_FAILED — UPI failed at the counter — balance 500.00 cleared',
+        remarks: 'Tender voided: UPI_FAILED — UPI failed at the counter — balance 500.00 cleared',
       });
       expect(loyalty.reverseRedeemForTender).not.toHaveBeenCalled();
     });

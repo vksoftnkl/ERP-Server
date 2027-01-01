@@ -69,6 +69,7 @@ interface TenderRow {
   td_is_pdc: boolean;
   td_settle_status: string | null;
   td_is_voided: boolean;
+  td_session_id: string | null;
   tnd_name: string | null;
   // The cheque register row's status, when the tender is a registered cheque
   // (notes 46). Anything but HELD means the bank has it.
@@ -122,6 +123,23 @@ export class BillRetenderService {
     return { tenderTypes: settled.map((t) => t.type), other: total + 0.005 < num(bill.sbBillAmt) };
   }
 
+  /** Whether a new row is cash, by its tender master (the row's own type is only a fallback). */
+  private async addsCash(
+    tx: Prisma.TransactionClient,
+    added: SaveTenderDetailDto[],
+  ): Promise<boolean> {
+    const masters = await tx.accTenderMaster.findMany({
+      where: { tndId: { in: added.flatMap((t) => t.tdTenderId ?? []) } },
+      select: { tndId: true, tndTypeId: true },
+    });
+    const typeOf = new Map(masters.map((m) => [m.tndId, Number(m.tndTypeId)]));
+    return added.some(
+      (t) =>
+        num(t.tdAmount) > 0 &&
+        Number(typeOf.get(t.tdTenderId ?? '') ?? t.tdTenderTypeId) === TENDER_TYPE.CASH,
+    );
+  }
+
   async retender(dto: RetenderBillDto): Promise<BillPayload> {
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
@@ -169,7 +187,7 @@ export class BillRetenderService {
       }
       const rows = await tx.$queryRaw<TenderRow[]>`
         SELECT t.td_id, t.td_tender_id, t.td_tender_type_id, t.td_tender_ledger_id, t.td_amount, t.td_is_pdc,
-               t.td_settle_status, t.td_is_voided, m.tnd_name,
+               t.td_settle_status, t.td_is_voided, t.td_session_id, m.tnd_name,
                (SELECT p.apd_status FROM accounts.acc_pdc_register p
                  WHERE p.apd_tender_id = t.td_id AND p.apd_is_deleted = false
                    AND p.apd_status <> 'CANCELLED'
@@ -216,6 +234,13 @@ export class BillRetenderService {
           SALES_ERROR_CODES.RETENDER_AMOUNT_MISMATCH,
           'tenders',
         );
+      }
+
+      // Cash that stays cash was counted with its own till: the live one must not expect it too.
+      if (bill.sbStatus === 'POSTED' && (await this.addsCash(tx, dto.tenders))) {
+        for (const r of rows.filter((x) => x.td_tender_type_id === TENDER_TYPE.CASH)) {
+          await this.till.assertCashNotKept(tx, r.td_session_id ?? bill.sbSessionId, 'tenders');
+        }
       }
 
       // A draft has not used its coupon yet: its post checks the payment.

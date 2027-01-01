@@ -3498,22 +3498,8 @@ export class TillSessionService {
       field: string;
     },
   ): Promise<void> {
-    if (!doc.sessionId || !isUuidLike(doc.sessionId)) {
-      return;
-    }
-    const session = await client.tillSession.findFirst({
-      where: { tssId: doc.sessionId, tssIsDeleted: false },
-      select: { tssSessionNo: true, tssStatus: true },
-    });
+    const session = await this.countedSession(client, doc.sessionId);
     if (!session) {
-      return;
-    }
-    const counted = [
-      TillSessionStatus.COUNTING,
-      TillSessionStatus.PENDING_APPROVAL,
-      TillSessionStatus.CLOSED,
-    ].includes(session.tssStatus as TillSessionStatus);
-    if (!counted) {
       return;
     }
     const [cash] = await client.$queryRaw<{ n: number }[]>`
@@ -3533,6 +3519,48 @@ export class TillSessionService {
         { sessionNo: session.tssSessionNo, status: session.tssStatus },
       );
     }
+  }
+
+  /**
+   * A re-tender books its new rows in TODAY's drawer. Cash kept from a counted session went
+   * out with that session's count, so booking it again makes the live drawer expect money it
+   * never took. Changing ALL of that cash to another tender stays allowed.
+   */
+  async assertCashNotKept(
+    client: Tx | PrismaService,
+    sessionId: string | null,
+    field: string,
+  ): Promise<void> {
+    const session = await this.countedSession(client, sessionId);
+    if (session) {
+      throwTill(
+        TillErrorCode.SESSION_CLOSED_USE_RETURN,
+        `This bill took cash in till session ${session.tssSessionNo}, which is ${session.tssStatus}: ` +
+          'part of it cannot stay as cash. Change the whole cash amount, or do a sale return',
+        field,
+        { sessionNo: session.tssSessionNo, status: session.tssStatus },
+      );
+    }
+  }
+
+  /** The session, when its drawer has been counted (or is being counted); null otherwise. */
+  private async countedSession(
+    client: Tx | PrismaService,
+    sessionId: string | null,
+  ): Promise<{ tssSessionNo: string; tssStatus: string } | null> {
+    if (!sessionId || !isUuidLike(sessionId)) {
+      return null;
+    }
+    const session = await client.tillSession.findFirst({
+      where: { tssId: sessionId, tssIsDeleted: false },
+      select: { tssSessionNo: true, tssStatus: true },
+    });
+    const counted = [
+      TillSessionStatus.COUNTING,
+      TillSessionStatus.PENDING_APPROVAL,
+      TillSessionStatus.CLOSED,
+    ].includes(session?.tssStatus as TillSessionStatus);
+    return counted ? session : null;
   }
 
   /** A late arrival's check: this branch, this device, this cashier — whatever the status. */
