@@ -3667,7 +3667,7 @@ export class BillLifecycleService {
       a.baseAmount = round2(a.baseAmount + i.taxableAmt);
       a.baseQty += i.qty;
       a.benefitAmt = round2(a.benefitAmt + i.schDiscAmt + i.billSchAmt - (i.couponAmt ?? 0));
-      if (i.isFree && i.freeType === 'SCHEME') {
+      if (i.isFree && (i.freeType ?? 'SCHEME') === 'SCHEME') {
         a.freeQty += i.qty;
       }
       a.lineCount += 1;
