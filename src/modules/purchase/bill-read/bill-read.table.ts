@@ -125,9 +125,10 @@ export const BR_TABLE_COLUMNS = 80;
 const headScore = (cols: BrHeadCol[]): number => new Set(cols.map((c) => c.meaning).filter((m) => m && m !== 'other')).size;
 
 /** The head row of a page: the row naming the most kinds of column (3 or more, one of them name / qty / rate / amount). */
-export function findHead(pr: BrPageRows, fromRow = 0): { index: number; cols: BrHeadCol[] } | null {
+export function* findHead(pr: BrPageRows, fromRow = 0): Generator<void, { index: number; cols: BrHeadCol[] } | null> {
   let best: { index: number; cols: BrHeadCol[]; score: number } | null = null;
   for (let i = fromRow; i < pr.rows.length; i++) {
+    if (i % 50 === 49) yield;
     const cols = readHeadRow(pr.rows[i], pr.source === 'OCR');
     const score = headScore(cols);
     if (score < 3 || cols.length > BR_TABLE_COLUMNS || !cols.some((c) => c.meaning === 'name' || c.meaning === 'qty' || c.meaning === 'rate' || c.meaning === 'amount')) continue;
@@ -762,9 +763,10 @@ export function splitQtyUnit(line: BrRawLine): boolean {
 export interface BrPageTable { page: number; headIndex: number; cols: BrCol[]; lines: BrRawLine[]; stop: BrStop | null; stopIndex: number; bodyRows: BrRow[]; headRow: BrRow | null }
 
 /** The rows from `from` down to the row that ends the table. */
-function bodyOf(pr: BrPageRows, from: number): { body: BrRow[]; stop: BrStop | null; stopIndex: number } {
+function* bodyOf(pr: BrPageRows, from: number): Generator<void, { body: BrRow[]; stop: BrStop | null; stopIndex: number }> {
   const fuzzy = pr.source === 'OCR';
   for (let i = from; i < pr.rows.length; i++) {
+    if (i % 50 === 49) yield;
     const s = stopKind(pr.rows[i], fuzzy);
     if (s) return { body: pr.rows.slice(from, i), stop: s, stopIndex: i };
   }
@@ -809,12 +811,12 @@ export function headMore(pr: BrPageRows, head: { index: number; cols: BrHeadCol[
 
 /** The table of a page by the general reading. `carry` = the columns of the page before, for a page that repeats no head. */
 export function* readPageTable(pr: BrPageRows, carry: BrCol[] | null): Generator<void, BrPageTable | null> {
-  const found = findHead(pr);
+  const found = yield* findHead(pr);
   yield;
   if (found) {
     const more = headMore(pr, found);
     const head = { index: found.index, cols: more.cols };
-    const { body, stop, stopIndex } = bodyOf(pr, more.next);
+    const { body, stop, stopIndex } = yield* bodyOf(pr, more.next);
     const heads = splitUnitPrice(joinPriceUnit(head.cols, body, pr), body, pr);
     const seen = readRupeeSigns(body, heads, pr);
     const cols = buildColumns(heads, seen, pr);
@@ -827,7 +829,7 @@ export function* readPageTable(pr: BrPageRows, carry: BrCol[] | null): Generator
     return { page: pr.page, headIndex: head.index, cols, lines: assembleLines(cols, markMinus(cols, keepWords(cols, filled), pr), pr), stop, stopIndex, bodyRows: body, headRow: pr.rows[head.index] };
   }
   if (!carry) return null;
-  const { body, stop, stopIndex } = bodyOf(pr, 0);
+  const { body, stop, stopIndex } = yield* bodyOf(pr, 0);
   const cols = carry.map((c) => ({ ...c }));
   const lines = assembleLines(cols, fillBody(cols, body, pr), pr, { headless: true });
   return lines.length ? { page: pr.page, headIndex: -1, cols, lines, stop, stopIndex, bodyRows: body, headRow: null } : null;
@@ -850,7 +852,7 @@ export function* readPageTableByLayout(pr: BrPageRows, layout: BrLayout): Genera
   let from: number;
   if (headIndex >= 0) from = headIndex + 1;
   else { const top = layout.table.y0 * pr.height; from = pr.rows.findIndex((r) => r.y >= top); if (from < 0) return null; }
-  const { body: toStop, stop, stopIndex } = bodyOf(pr, from);
+  const { body: toStop, stop, stopIndex } = yield* bodyOf(pr, from);
   const bottom = layout.table.y1 * pr.height;
   const main = headIndex >= 0 || !(bottom > 0) ? toStop : toStop.filter((r) => r.y <= bottom);
   const base: BrCol[] = layout.columns.map((c) => ({ meaning: c.meaning, x0: c.x0 * pr.width, x1: c.x1 * pr.width, head: null, pct: false, byHead: true, taught: true })).sort((a, b) => a.x0 - b.x0);
