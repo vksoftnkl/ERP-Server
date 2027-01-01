@@ -16,6 +16,8 @@ import {
 } from './types/posting.types';
 import { throwSalesLocked, throwSalesRefused, throwSalesRight } from './sales.errors';
 import type { SalesSettings } from './sales.settings';
+import { readGstDocLocks, type GstDocLocks } from '../../../common/posting/gst-doc-locks';
+import { istDayText } from '../../../common/posting/ist-text';
 
 /**
  * §3.7 — flow §9's list, in order, as functions.
@@ -744,23 +746,36 @@ export function assertTenderTotal(
  * just as an e-way bill does, because the IRN payload carries `ShipDtls` /
  * `DispDtls` — it has already been declared either way.
  *
- * Computed from `gde_status` / `gdw_status` every time. A `ttd_is_locked`
- * column would be a second source of truth that drifts, which is the trap the
- * transition stamps already were.
+ * Computed from `gde_status` / `gdw_status` every time (common/posting/gst-doc-locks.ts,
+ * which also LOCKS the two rows). A `ttd_is_locked` column would be a second
+ * source of truth that drifts, which is the trap the transition stamps already were.
+ *
+ * Two states stop EVERY verb, so they are refused here for all callers: the bill
+ * is in a JSON file (GST_IN_FILE), or it is being sent this minute
+ * (GST_BEING_SENT). An e-way bill whose time is over is not `ewbLive`: it stops
+ * an edit and a transport change (`ewbEnded`), no longer a cancel.
  */
 export async function loadDeclaredLocks(
   client: SalesWriteClient,
   gdrId: string | null,
-): Promise<{ irnLive: boolean; ewbLive: boolean }> {
-  if (!gdrId) {
-    return { irnLive: false, ewbLive: false };
+  accYear?: string | null,
+): Promise<GstDocLocks> {
+  const locks = await readGstDocLocks(client, gdrId, accYear);
+  if (locks.beingSent) {
+    throwSalesLocked(
+      'The e-invoice or e-way bill of this document is being sent now — try again in a minute',
+      SALES_ERROR_CODES.GST_BEING_SENT,
+      'document',
+    );
   }
-  const [row] = await client.$queryRaw<{ irn_live: boolean; ewb_live: boolean }[]>`
-    SELECT EXISTS (SELECT 1 FROM accounts.acc_voucher_doc_einvoice
-                    WHERE gde_gdr_id = ${gdrId}::uuid AND gde_status = 'GENERATED') AS irn_live,
-           EXISTS (SELECT 1 FROM accounts.acc_voucher_doc_ewaybill
-                    WHERE gdw_gdr_id = ${gdrId}::uuid AND gdw_status = 'GENERATED') AS ewb_live`;
-  return { irnLive: row?.irn_live ?? false, ewbLive: row?.ewb_live ?? false };
+  if (locks.inFile) {
+    throwSalesLocked(
+      'This document is in a JSON file for the GST portal — bring the result back, or take it out of the file',
+      SALES_ERROR_CODES.GST_IN_FILE,
+      'document',
+    );
+  }
+  return locks;
 }
 
 /**
@@ -771,39 +786,76 @@ export async function loadDeclaredLocks(
  * CANCELLING it inside the portal's own window and raising a fresh one; past
  * that window a sale bill is corrected by a credit note, never by an
  * amendment. That is GST's rule, not ours.
+ *
+ * Refused too (picture 16): its e-invoice was cancelled on the portal, it is left
+ * out (put it back first), or a send of it has no answer yet.
  */
 export async function assertAmendable(
   client: SalesWriteClient,
   gdrId: string | null,
+  accYear?: string | null,
 ): Promise<void> {
-  const { irnLive, ewbLive } = await loadDeclaredLocks(client, gdrId);
-  if (irnLive) {
+  assertGstEditable(await loadDeclaredLocks(client, gdrId, accYear), 'sbId');
+}
+
+/** The judgement behind `assertAmendable`, for a caller that already read the locks. */
+export function assertGstEditable(locks: GstDocLocks, field: string): void {
+  if (locks.irnLive) {
     throwSalesLocked(
       'This document has a live IRN and cannot be amended — cancel it at the portal and raise a fresh one, or issue a credit note',
       SALES_ERROR_CODES.IRN_LIVE,
-      'sbId',
+      field,
     );
   }
-  if (ewbLive) {
+  if (locks.ewbLive || locks.ewbEnded) {
     throwSalesLocked(
       'This document has a live e-way bill and cannot be amended — cancel it at the portal and raise a fresh one',
       SALES_ERROR_CODES.EWB_LIVE,
-      'sbId',
+      field,
     );
   }
+  assertGstNotHeld(locks, field);
 }
 
 /** Any write to the transport band once anything has been declared. */
 export async function assertBandWritable(
   client: SalesWriteClient,
   gdrId: string | null,
+  accYear?: string | null,
 ): Promise<void> {
-  const { irnLive, ewbLive } = await loadDeclaredLocks(client, gdrId);
-  if (irnLive || ewbLive) {
+  const locks = await loadDeclaredLocks(client, gdrId, accYear);
+  if (locks.irnLive || locks.ewbLive || locks.ewbEnded) {
     throwSalesLocked(
       'The transport details have already been declared and cannot be edited — a later vehicle change is a portal operation (POST /gst/ewaybill/vehicle)',
       SALES_ERROR_CODES.DECLARED_LOCKED,
       'transport',
+    );
+  }
+  assertGstNotHeld(locks, 'transport');
+}
+
+/** The states with no live number that still hold an edit. */
+function assertGstNotHeld(locks: GstDocLocks, field: string): void {
+  if (locks.irnCancelled) {
+    throwSalesLocked(
+      'The e-invoice of this document was cancelled on the portal, which never takes the same number again — cancel the document here too',
+      SALES_ERROR_CODES.GST_CANCELLED_ON_PORTAL,
+      field,
+      { params: { date: istDayText(locks.irnCancelledOn) } },
+    );
+  }
+  if (locks.leftOut) {
+    throwSalesLocked(
+      'The e-invoice or e-way bill of this document is left out — put it back first',
+      SALES_ERROR_CODES.GST_LEFT_OUT,
+      field,
+    );
+  }
+  if (locks.waiting) {
+    throwSalesLocked(
+      'The portal has not answered for this document yet — it cannot be changed until it does',
+      SALES_ERROR_CODES.GST_BEING_SENT,
+      field,
     );
   }
 }

@@ -8,8 +8,8 @@ const VOUCHER_ID = '019c6f6c-be87-7a11-8905-36092c46ad03';
 const GDR_ID = '019c6f6c-be87-7a11-8905-36092c46ad04';
 const ACK_ON = new Date('2026-10-19T05:00:00.000Z');
 const EWB_ON = new Date('2026-10-19T06:00:00.000Z');
-const EWB_UPTO = new Date('2026-10-20T18:29:59.000Z');
-const EWB_EXTENDED = new Date('2026-10-22T18:29:59.000Z');
+const EWB_UPTO = new Date('2099-10-20T18:29:59.000Z');
+const EWB_EXTENDED = new Date('2099-10-22T18:29:59.000Z');
 const POSTED_ON = new Date('2026-10-19T04:45:00.000Z');
 
 const facts = (overrides: Partial<DocPostingFacts> = {}): DocPostingFacts => ({
@@ -227,6 +227,48 @@ describe('SalesDocBlocksService', () => {
     expect(statutory.withinCancelWindow).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      'its time is over',
+      { gdw_status: 'GENERATED', gdw_valid_upto: new Date('2026-01-01T00:00:00Z') },
+    ],
+    [
+      'it is marked EXPIRED',
+      { gdw_status: 'EXPIRED', gdw_valid_upto: new Date('2026-01-01T00:00:00Z') },
+    ],
+  ])(
+    'an e-way bill is not alive when %s: a cancel is free, the band stays closed',
+    async (_why, row) => {
+      const { locks } = await serviceOn(
+        clientFor({ gst: gstRow({ ...row, gdw_no: 'EWB-9' }) }),
+      ).build(facts());
+
+      expect(locks).toMatchObject({
+        irnLive: false,
+        ewbLive: false,
+        editable: { transportBand: false },
+      });
+    },
+  );
+
+  it('says CANCELLED for the CANCELED the database writes, and closes the band', async () => {
+    const { posting, locks } = await serviceOn(
+      clientFor({ gst: gstRow({ gde_status: 'CANCELED' }) }),
+    ).build(facts());
+
+    expect(posting.irn.status).toBe('CANCELLED');
+    expect(locks).toMatchObject({ irnLive: false, editable: { transportBand: false } });
+  });
+
+  it.each(['IN_FILE', 'LEFT_OUT'] as const)('passes %s on and closes the band', async (status) => {
+    const { posting, locks } = await serviceOn(
+      clientFor({ gst: gstRow({ gde_status: status }) }),
+    ).build(facts());
+
+    expect(posting.irn.status).toBe(status);
+    expect(locks.editable.transportBand).toBe(false);
+  });
+
   it('falls back to the original validity when the e-way bill was never extended', async () => {
     const client = clientFor({
       gst: gstRow({ gdw_status: 'GENERATED', gdw_valid_upto: EWB_UPTO }),
@@ -303,7 +345,10 @@ describe('SalesDocBlocksService', () => {
   it('builds through the transaction client when given one', async () => {
     const tx = clientFor({ gst: gstRow() });
     const prisma = clientFor({});
-    const service = new SalesDocBlocksService(prisma as unknown as PrismaService, statutory as never);
+    const service = new SalesDocBlocksService(
+      prisma as unknown as PrismaService,
+      statutory as never,
+    );
 
     await service.build(facts(), tx as unknown as Prisma.TransactionClient);
 

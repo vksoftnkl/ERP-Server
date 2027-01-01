@@ -1,0 +1,35 @@
+/// Which server may send the e-invoices and e-way bills of a branch (20261231141000_gst_documents_p1).
+///
+/// One living row per branch and environment. Another server, a restored copy
+/// or a test database has another key and refuses to send. Owned by the shop's
+/// own server; goes shop to live only (kind SETTING).
+model GstSender {
+  gsdId            String    @id(map: "pk_gst_sender") @default(dbgenerated("uuidv7()")) @db.Uuid @map("gsd_id")
+  gsdCompanyId     String    @db.Uuid                             @map("gsd_company_id")
+  gsdBranchId      String    @db.Uuid                             @map("gsd_branch_id")
+  gsdTenantId      String?   @db.Uuid                             @map("gsd_tenant_id")
+  /// SANDBOX | PRODUCTION
+  gsdEnvironment   String    @db.VarChar(10)                      @map("gsd_environment")
+  /// A hash of the machine and the database it uses; made by the server.
+  gsdServerKey     String    @db.VarChar(64)                      @map("gsd_server_key")
+  gsdServerName    String?   @db.VarChar(100)                     @map("gsd_server_name")
+  gsdTakenOn       DateTime  @db.Timestamptz(6)                   @map("gsd_taken_on")
+  gsdTakenBy       String    @db.VarChar(50)                      @map("gsd_taken_by")
+
+  gsdIsActive      Boolean   @default(true)                       @map("gsd_is_active")
+  gsdIsDeleted     Boolean   @default(false)                      @map("gsd_is_deleted")
+  gsdSyncDate      DateTime? @db.Timestamptz(6)                   @map("gsd_sync_date")
+  gsdCreatedOn     DateTime  @default(now()) @db.Timestamptz(6)   @map("gsd_created_on")
+  gsdCreatedBy     String    @db.VarChar(50)                      @map("gsd_created_by")
+  gsdModifiedOn    DateTime? @db.Timestamptz(6)                   @map("gsd_modified_on")
+  gsdModifiedBy    String?   @db.VarChar(50)                      @map("gsd_modified_by")
+
+  company          Company      @relation("GstSenderCompany", fields: [gsdCompanyId], references: [compId], onUpdate: Cascade, onDelete: Restrict, map: "fk_gsd_company")
+  branch           BranchMaster @relation("GstSenderBranch",  fields: [gsdBranchId],  references: [brId],   onUpdate: Cascade, onDelete: Restrict, map: "fk_gsd_branch")
+
+  // DB-only: ux_gsd_branch_env UNIQUE (gsd_branch_id, gsd_environment) WHERE not deleted, ix_gsd_company,
+  // ck_gsd_environment, ck_gsd_server_key.
+
+  @@map("gst_sender")
+  @@schema("public")
+}

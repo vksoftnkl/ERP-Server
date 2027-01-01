@@ -115,10 +115,10 @@ describe('GST providers & credentials (e2e — one rolled-back transaction)', ()
     userId = user.usr_id;
     const menuRows = await tx.$queryRaw<Array<{ menu_id: number; menu_name: string }>>`
       SELECT menu_id, menu_name FROM fixed.menu_master
-       WHERE menu_parent = 60 AND menu_name IN ('GST Providers', 'GST Credentials')`;
+       WHERE menu_parent = 60 AND (menu_name = 'GST Providers' OR menu_id = 270)`;
     menus = {
       providers: menuRows.find((m) => m.menu_name === 'GST Providers')!.menu_id,
-      credentials: menuRows.find((m) => m.menu_name === 'GST Credentials')!.menu_id,
+      credentials: 270,
     };
     const [company] = await tx.$queryRaw<Array<{ comp_id: string; comp_gstin_no: string }>>`
       SELECT comp_id, comp_gstin_no FROM public.companys

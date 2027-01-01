@@ -150,6 +150,7 @@ export class PgService implements OnModuleDestroy {
     text: string,
     params: readonly unknown[] | undefined,
     timeoutMs: number,
+    opts: { jit?: boolean } = {},
   ): Promise<QueryResult<T>> {
     const client = await this.readOnlyPool.connect();
     try {
@@ -157,6 +158,10 @@ export class PgService implements OnModuleDestroy {
       // Bound as a literal because SET does not take parameters. The value is an
       // integer this service computed, never caller text.
       await client.query(`SET LOCAL statement_timeout = ${Math.trunc(timeoutMs)}`);
+      // A wide list over a year of bills: compiling the plan costs more than running it.
+      if (opts.jit === false) {
+        await client.query('SET LOCAL jit = off');
+      }
       const result = await client.query<T>(text, params as unknown[] | undefined);
       await client.query('COMMIT');
       return result;

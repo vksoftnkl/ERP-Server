@@ -136,6 +136,11 @@ export interface RegisterDoc {
   placeOfSupplyName?: string | null;
   isReverseCharge?: boolean;
   igstOnIntra?: boolean;
+  /**
+   * Every goods line of a sales bill left the shop on a delivery challan, so the bill needs no
+   * e-way bill of its own. Only the sales bill sets it; absent = the value limit decides.
+   */
+  goodsAlreadyMoved?: boolean;
 
   /** Defaults to CUSTOMER; a Purchase (Accounting) voucher writes VENDOR. */
   partyType?: RegisterPartyType;

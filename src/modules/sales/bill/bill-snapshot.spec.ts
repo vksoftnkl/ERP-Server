@@ -1,6 +1,8 @@
 import {
   chargeLegsOf,
   docTaxOf,
+  goodsAlreadyMoved,
+  movesGoods,
   partyDebitOf,
   registerChargesOf,
   salesAmountOf,
@@ -489,5 +491,35 @@ describe('P0 charge matrix — a bill Qt built validates, posts balanced and fil
       bill: 1203.6,
     });
     expect(guardMoney(snap).amountOk).toBe(false);
+  });
+});
+
+// Owner 01-01-2027: a bill whose goods all went out on delivery challans needs no e-way bill.
+describe('goodsAlreadyMoved', () => {
+  const challan = { isService: false, qty: 2, srcDocType: 'DELIVERY_CHALLAN' };
+  const direct = { isService: false, qty: 1, srcDocType: null };
+  const ordered = { ...direct, srcDocType: 'SALES_ORDER' };
+  const service = { isService: true, qty: 1, srcDocType: null };
+  const nothing = { ...direct, qty: 0 };
+
+  it.each([
+    ['every line from a challan', [challan, challan], true],
+    ['a service beside them', [challan, service], true],
+    ['a line of quantity 0 beside them', [challan, nothing], true],
+    ['one direct goods line', [challan, direct], false],
+    ['one line from a sales order', [challan, ordered], false],
+    ['no challan at all', [direct], false],
+    ['only services', [service], false],
+    ['only a challan line of quantity 0', [{ ...challan, qty: 0 }], false],
+    ['no lines', [], false],
+  ])('%s', (_label, lines, moved) => {
+    expect(goodsAlreadyMoved(lines)).toBe(moved);
+  });
+
+  it('a bill takes off the shelf only the goods lines that no challan delivered', () => {
+    expect([challan, direct, ordered, service, nothing].filter(movesGoods)).toEqual([
+      direct,
+      ordered,
+    ]);
   });
 });

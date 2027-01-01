@@ -97,13 +97,14 @@ const doc = (overrides: Partial<RegisterDoc> = {}): RegisterDoc => ({
 });
 
 describe('DocRegisterService', () => {
-  let statutory: { einvoiceApplicable: jest.Mock; ewayApplicable: jest.Mock };
+  const GSTIN = '33ABCDE1234F1Z5';
+  let statutory: { ewayApplicable: jest.Mock; limit: jest.Mock };
   let tx: { $queryRaw: jest.Mock; $executeRaw: jest.Mock };
   let service: DocRegisterService;
 
   beforeEach(() => {
     statutory = {
-      einvoiceApplicable: jest.fn(async () => ({ applicable: true })),
+      limit: jest.fn(async () => null),
       ewayApplicable: jest.fn(async () => ({ applicable: false })),
     };
     tx = {
@@ -121,15 +122,9 @@ describe('DocRegisterService', () => {
   const detailSql = () => renderCall(tx.$executeRaw.mock.calls[0]);
 
   describe('write', () => {
-    it("asks the statutory rules on the document's own date, inside the transaction", async () => {
-      await service.write(client(), doc(), { companyEinvoiceFlag: true, aatoAmount: 6e7 });
+    it("asks the e-way limit on the document's own date, inside the transaction", async () => {
+      await service.write(client(), doc());
 
-      expect(statutory.einvoiceApplicable).toHaveBeenCalledWith(
-        COMPANY_ID,
-        '2026-10-23',
-        { aatoAmount: 6e7, companyFlag: true },
-        tx,
-      );
       expect(statutory.ewayApplicable).toHaveBeenCalledWith(
         COMPANY_ID,
         118,
@@ -153,15 +148,6 @@ describe('DocRegisterService', () => {
       ]);
     });
 
-    it('defaults the turnover to null and the company flag to off', async () => {
-      await service.write(client(), doc());
-
-      expect(statutory.einvoiceApplicable.mock.calls[0][2]).toEqual({
-        aatoAmount: null,
-        companyFlag: false,
-      });
-    });
-
     it('reads inter-state from the supply nature unless the caller says otherwise', async () => {
       await service.write(client(), doc({ supplyNature: 'INTER_STATE' }));
       await service.write(client(), doc({ supplyNature: 'INTER_STATE' }), { interState: false });
@@ -177,7 +163,7 @@ describe('DocRegisterService', () => {
         service.write(client(), doc({ lines: [line(), line({ rowNo: 2 })] })),
       ).resolves.toEqual({
         gdrId: GDR_ID,
-        einvoiceApplicable: true,
+        einvoiceApplicable: false,
         ewaybillApplicable: false,
         lineCount: 1,
       });
@@ -188,7 +174,7 @@ describe('DocRegisterService', () => {
       async (docType) => {
         statutory.ewayApplicable.mockResolvedValue({ applicable: true });
 
-        const result = await service.write(client(), doc({ docType }));
+        const result = await service.write(client(), doc({ docType, partyGstin: GSTIN }));
 
         expect(result).toMatchObject({ einvoiceApplicable: false, ewaybillApplicable: true });
         expect(insertSql()).toContain(`false, false, true,`);
@@ -219,8 +205,10 @@ describe('DocRegisterService', () => {
         doc({ partyName: 'Walk-in', partyGstin: '33ABCDE1234F1Z5', partyStateCode: '33' }),
       );
 
-      expect(insertSql()).toContain(`'Walk-in'`);
-      expect(insertSql()).toContain(`'33ABCDE1234F1Z5'`);
+      // calls[0] asks the company's e-invoice tick: this party has a GST number.
+      const sql = renderCall(tx.$queryRaw.mock.calls[1]);
+      expect(sql).toContain(`'Walk-in'`);
+      expect(sql).toContain(`'33ABCDE1234F1Z5'`);
     });
 
     it('sends every money figure as text rounded to the paisa', async () => {
@@ -241,6 +229,113 @@ describe('DocRegisterService', () => {
       await service.write(client(), doc({ createdBy }));
 
       expect(insertSql()).toMatch(new RegExp(`${expected.replace(/[()]/g, '\\$&')}\\s*\\)\\s*RETURNING`));
+    });
+
+    // plan-einvoice-ewaybill-2026-12-31 E1 / E5: the need, and the row the list works from.
+    describe('the e-invoice and e-way rows', () => {
+      const company = (on: boolean, startDate: string | null = null) =>
+        tx.$queryRaw.mockResolvedValueOnce([{ on, startDate }]);
+      const execs = () => tx.$executeRaw.mock.calls.map((c) => renderCall(c));
+
+      it('asks the database nothing more for a bill to a customer without a GST number', async () => {
+        const result = await service.write(client(), doc());
+
+        expect(result.einvoiceApplicable).toBe(false);
+        expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+        expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      });
+
+      it('makes a PENDING e-invoice row under a savepoint for a bill to a GST customer', async () => {
+        company(true, '2026-04-01');
+
+        const result = await service.write(client(), doc({ partyGstin: GSTIN }));
+
+        expect(result).toMatchObject({ einvoiceApplicable: true, ewaybillApplicable: false });
+        const sql = execs();
+        expect(sql[1]).toContain('SAVEPOINT gst_pending');
+        expect(sql[2]).toContain('INSERT INTO accounts.acc_voucher_doc_einvoice');
+        expect(sql[2]).toContain(`'PENDING'::accounts."GdeStatus"`);
+        expect(sql[3]).toContain('RELEASE SAVEPOINT gst_pending');
+        expect(sql).toHaveLength(4);
+      });
+
+      it.each([
+        ['the company tick is off', false, null],
+        ['the bill is older than the start date', true, '2026-10-24'],
+      ])('needs none when %s', async (_why, on, start) => {
+        company(on, start);
+
+        await expect(service.write(client(), doc({ partyGstin: GSTIN }))).resolves.toMatchObject({
+          einvoiceApplicable: false,
+        });
+        expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      });
+
+      it('makes the e-way row above the limit, for goods going out and for goods sent back to us', async () => {
+        statutory.ewayApplicable.mockResolvedValue({ applicable: true });
+        await service.write(client(), doc());
+        await service.write(client(), doc({ docType: 'CHALLAN', docFlow: 'INWARD' }));
+
+        expect(execs().filter((s) => s.includes('INSERT INTO accounts.acc_voucher_doc_ewaybill'))).toHaveLength(2);
+      });
+
+      it('does not ask the e-way limit for a purchase coming in', async () => {
+        await service.write(client(), doc({ docFlow: 'INWARD', sourceModule: 'PURCHASE' }));
+
+        expect(statutory.ewayApplicable).not.toHaveBeenCalled();
+      });
+
+      it('makes the e-invoice row and no e-way row for a bill whose goods went out on challans', async () => {
+        statutory.ewayApplicable.mockResolvedValue({ applicable: true });
+        company(true);
+
+        await expect(
+          service.write(
+            client(),
+            doc({ goodsAlreadyMoved: true, partyGstin: GSTIN, billValue: 900_000 }),
+          ),
+        ).resolves.toMatchObject({ einvoiceApplicable: true, ewaybillApplicable: false });
+
+        expect(statutory.ewayApplicable).not.toHaveBeenCalled();
+        expect(execs().some((s) => s.includes('acc_voucher_doc_ewaybill'))).toBe(false);
+      });
+
+      it('makes the e-invoice row of an accounts sale above the limit, and never an e-way row', async () => {
+        statutory.ewayApplicable.mockResolvedValue({ applicable: true });
+        company(true);
+
+        await expect(
+          service.write(
+            client(),
+            doc({ sourceModule: 'ACCOUNTS', partyGstin: GSTIN, billValue: 900_000 }),
+          ),
+        ).resolves.toMatchObject({ einvoiceApplicable: true, ewaybillApplicable: false });
+
+        expect(statutory.ewayApplicable).not.toHaveBeenCalled();
+        expect(execs().some((s) => s.includes('acc_voucher_doc_ewaybill'))).toBe(false);
+      });
+
+      it('needs an e-invoice for a self-invoice only while the law row is in force', async () => {
+        const self = doc({ docFlow: 'INWARD', sourceModule: 'ACCOUNTS', isReverseCharge: true });
+        company(true);
+        await expect(service.write(client(), self)).resolves.toMatchObject({ einvoiceApplicable: false });
+        company(true);
+        statutory.limit.mockResolvedValue({ value: 1 });
+        await expect(service.write(client(), self)).resolves.toMatchObject({ einvoiceApplicable: true });
+      });
+
+      it('saves the document when the row cannot be made', async () => {
+        company(true);
+        tx.$executeRaw.mockImplementation(async (...args: unknown[]) => {
+          if (renderCall(args).includes('INSERT INTO accounts.acc_voucher_doc_einvoice')) {
+            throw new Error('no partition');
+          }
+          return 1;
+        });
+
+        await expect(service.write(client(), doc({ partyGstin: GSTIN }))).resolves.toMatchObject({ gdrId: GDR_ID });
+        expect(execs().at(-1)).toContain('ROLLBACK TO SAVEPOINT gst_pending');
+      });
     });
 
     describe('detail lines', () => {

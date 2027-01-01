@@ -98,16 +98,13 @@ describe('GstConfigSupport', () => {
       expect(rightsReadArgs()).toEqual([USER_ID, PROVIDERS_MENU_ID]);
     });
 
-    it('reads the GST Credentials menu by its own name', async () => {
+    it('knows the GST Login menu by its id, whatever its name', async () => {
       prisma.$queryRaw.mockResolvedValue(grant('post'));
 
       await support.requireRight(GST_CREDENTIALS_MENU, 'post', 'verify GST credentials');
 
-      expect(prisma.menu.findFirst).toHaveBeenCalledWith({
-        where: { menuParentId: 60, menuName: 'GST Credentials' },
-        select: { menuId: true },
-      });
-      expect(rightsReadArgs()).toEqual([USER_ID, CREDENTIALS_MENU_ID]);
+      expect(prisma.menu.findFirst).not.toHaveBeenCalled();
+      expect(rightsReadArgs()).toEqual([USER_ID, 270]);
     });
 
     it('refuses with a 403 that names the action, the menu and the column to grant', async () => {

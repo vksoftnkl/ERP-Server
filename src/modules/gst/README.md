@@ -1,6 +1,6 @@
 # GST — the GSP layer (first slice: config)
 
-The routes the **GST Providers** and **GST Credentials** screens call (notes 79, R1–R9), on the
+The routes the **GST Providers** and **GST Login** screens call (notes 79, R1–R9), on the
 `public.gst_*` tables of migration `20260921120000`. The full design is the share's
 `gst/plan-backend-gsp.md`. Document routes (IRN / EWB), the worker and the payload builders come
 in later phases. `/gst/search` (GSTIN lookup) is a separate module (`settings/gstinLookup`).
@@ -15,9 +15,9 @@ in later phases. `/gst/search` (GSTIN lookup) is a separate module (`settings/gs
 | R4 | `POST provider-field-maps/create` · `POST provider-field-maps/delete` | GST Providers |
 | R5 | `POST provider-error-maps/create` · `POST provider-error-maps/delete` | GST Providers |
 | R6 | `POST provider-accounts/create` · `GET provider-accounts/get?gpaId=` · `POST provider-accounts/delete` | GST Providers |
-| R7 | `POST company-credentials/create` · `GET …/get?gccId=` · `POST …/delete` · `POST …/restore` | GST Credentials |
-| R8 | `POST company-credentials/verify { gccId }` | GST Credentials, **post** |
-| R9 | `GET company-credentials/status?gccId=` | GST Credentials, view |
+| R7 | `POST company-credentials/create` · `GET …/get?gccId=` · `POST …/delete` · `POST …/restore` | GST Login |
+| R8 | `POST company-credentials/verify { gccId }` | GST Login, **post** |
+| R9 | `GET company-credentials/status?gccId=` | GST Login, view |
 
 House rules: `create` is an upsert by id; `get` returns deleted rows too (for Restore); no
 `/list` — the lists are grids (the credential grid reads `vw_gst_credential`); deletes are

@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { DocRegisterService } from 'src/common/posting/doc-register.service';
+import { readGstDocLocks } from 'src/common/posting/gst-doc-locks';
 import type { RegisterDetailLine, RegisterDoc } from 'src/common/posting/doc-register.types';
 import { VoucherPostingService } from 'src/common/posting/voucher-posting.service';
 import {
@@ -44,6 +45,7 @@ import {
   type VoucherErrorDetail,
   type VoucherGuardContext,
 } from '../vouchers/vouchers.errors';
+import { assertNoLiveGstNumber } from '../vouchers/voucher-gst.guard';
 import { checkCashPaymentLimit, type CashPaymentLimitFinding } from '../payment/cash-payment-limit';
 import { normalisePaymentTenders, type PaymentTenderInput } from '../payment/payment-lines';
 import {
@@ -687,6 +689,12 @@ export class ExpenseService {
         sessionId: header.avhSessionId,
         field: 'voucherId',
       });
+      // A self-invoice (reverse charge) that is alive on the portal goes first.
+      const gdrId = await this.register.registerIdOfVoucher(tx, key.voucherId, key.accYear);
+      assertNoLiveGstNumber(
+        await readGstDocLocks(tx, gdrId, key.accYear),
+        header.avhVoucherRefno ?? 'This voucher',
+      );
       const actorName = await this.actorName(tx, actor);
       const mirror = await this.posting.reverseLegs(
         tx,
@@ -713,7 +721,6 @@ export class ExpenseService {
         },
         data: { tdIsDeleted: true, tdModifiedOn: new Date(), tdModifiedBy: actor },
       });
-      const gdrId = await this.register.registerIdOfVoucher(tx, key.voucherId, key.accYear);
       if (gdrId) {
         await this.register.cancel(tx, gdrId, key.accYear, key.reason, actorName);
       }

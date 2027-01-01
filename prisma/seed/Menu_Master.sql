@@ -88,6 +88,8 @@ VALUES
     ,( 304,    1, 'Pending Deliveries'                   , NULL                  , true ,  40.00, NULL, NULL, NULL, true , false)
     ,( 305,    1, 'Delivery Note'                        , NULL                  , true ,  41.00, NULL, NULL, NULL, true , false)
     ,( 251,    1, 'Challan Return'                       , NULL                  , true ,  43.00, NULL, NULL, NULL, true , false)
+    -- 335 E-invoice and E-way Bills (20261231141000_gst_documents_p1), the list of both papers, right after 251. Verbs below.
+    ,( 335,    1, 'E-invoice and E-way Bills'            , NULL                  , true ,  44.00, NULL, NULL, NULL, true , false)
     ,( 247,   66, 'Promotion Schemes'                    , NULL                  , true ,  10.00, NULL, NULL, NULL, true , false)
     ,( 257,    1, 'Temp Credits'                         , NULL                  , true ,  50.00, NULL, NULL, NULL, true , true)
     -- 299 (20261110180000_sale_order_desk): Sales Order Management, the order desk
@@ -304,7 +306,7 @@ VALUES
     ,( 250,   60, 'Ledger Mapping'                       , NULL                  , true ,  40.00, NULL, NULL, NULL, true , true )
     ,( 266,   60, 'App Themes'                           , NULL                  , true ,  90.00, NULL, NULL, NULL, true , false)
     ,( 269,   60, 'GST Providers'                        , NULL                  , true ,  50.00, NULL, NULL, NULL, true , false)
-    ,( 270,   60, 'GST Credentials'                      , NULL                  , true ,  60.00, NULL, NULL, NULL, true , true )
+    ,( 270,   60, 'GST Login'                            , NULL                  , true ,  60.00, NULL, NULL, NULL, true , true )
     ,( 295,   26, 'Supplier–Item Map'                    , NULL                  , true ,   5.00, NULL, NULL, NULL, true , false)
     -- 318 Supplier Bill Layouts (20261223130000_purchase_bill_read, plan-purchase-bill-ocr-2026-12-23 §5.1): the
     -- layouts master of Read bill, between 295 Supplier–Item Map and 27 Supplier Groups. Verbs below.
@@ -587,13 +589,13 @@ UPDATE fixed.menu_master m
 
 -- 182 Delivery Challan posts, cancels and amends its challans (OVERRIDE: a ticked WARN, as on
 -- 12); 251 Challan Return (20261118100000_dc_dc_return, plan-dc-dc-return Q3 / decision 34)
--- posts and cancels, with no AMEND (a posted return is cancelled and keyed again) and no
--- OVERRIDE. 182 already has its list on any database 20260922170000 found it on; this catches a
+-- posts and cancels, with no AMEND (a posted return is cancelled and keyed again). OVERRIDE since
+-- 20261231141000_gst_documents_p1: by hand and Leave out of its e-way bill. 182 already has its list on any database 20260922170000 found it on; this catches a
 -- fresh one. Same guard as above.
 UPDATE fixed.menu_master m
    SET menu_verbs = v.verbs::text[]
   FROM (VALUES (182, '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,CANCEL,AMEND,OVERRIDE}'),
-               (251, '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,CANCEL}')
+               (251, '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT,POST,CANCEL,OVERRIDE}')
        ) AS v(id, verbs)
  WHERE m.menu_id = v.id
    AND m.menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
@@ -762,6 +764,12 @@ UPDATE fixed.menu_master
 UPDATE fixed.menu_master
    SET menu_verbs = '{VIEW,PRINT,EXPORT,POST,OVERRIDE,CREATE,CANCEL}'
  WHERE menu_id = 333
+   AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
+-- 335 E-invoice and E-way Bills (20261231141000_gst_documents_p1): a list. Its buttons ask the right on the bill's own menu.
+-- No user_menus rows: the admin ticks them. Same guard as above.
+UPDATE fixed.menu_master
+   SET menu_verbs = '{VIEW,EXPORT}'
+ WHERE menu_id = 335
    AND menu_verbs = '{VIEW,CREATE,EDIT,DELETE,PRINT,EXPORT}';
 
 -- Keep the identity sequence ahead of the seeded ids, otherwise the first menu

@@ -91,6 +91,17 @@ export const STATUTORY_CODES = {
   EINV_CANCEL_HOURS: 'EINV_CANCEL_HOURS',
   EINV_AATO_THRESHOLD: 'EINV_AATO_THRESHOLD',
   EINV_REPORT_DAYS: 'EINV_REPORT_DAYS',
+  // Seeded by 20261231141000_gst_documents_p1.
+  /** An e-way bill is extended from this many hours before its end to as many after it. */
+  EWAY_EXTEND_HOURS: 'EWAY_EXTEND_HOURS',
+  /** The oldest document (days) the portal makes an e-way bill for. */
+  EWAY_DOC_AGE_DAYS: 'EWAY_DOC_AGE_DAYS',
+  /** An e-way bill is never extended past this many days from the day it was made. */
+  EWAY_EXTEND_CAP_DAYS: 'EWAY_EXTEND_CAP_DAYS',
+  /** Days to make a self-invoice (rule 47A). */
+  SELF_INVOICE_DAYS: 'SELF_INVOICE_DAYS',
+  /** 1 = a self-invoice under reverse charge needs an e-invoice (from 01-01-2027). */
+  EINV_RCM_SELF: 'EINV_RCM_SELF',
   HSN_DIGITS: 'HSN_DIGITS',
   CREDIT_NOTE_CUTOFF: 'CREDIT_NOTE_CUTOFF',
   DC_RETURN_WINDOW_DAYS: 'DC_RETURN_WINDOW_DAYS',

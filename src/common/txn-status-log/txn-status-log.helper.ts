@@ -71,6 +71,8 @@ export enum TxnStatusDocType {
   // Kit phase 1 B1 (20261130100000, ck_tsl_src_doc_type): a Stock Conversion Make / Break
   // (stock.stock_conversion, menu 43) — CREATED, POSTED, CANCELLED; module INVENTORY.
   STOCK_CONVERSION = 'STOCK_CONVERSION',
+  // Vehicle Load (menu 336), phase 8 of the e-invoice plan: 20261231141000 opened the CHECK for it.
+  VEHICLE_LOAD = 'VEHICLE_LOAD',
   OTHER = 'OTHER',
 }
 // tsl_event has no value CHECK of its own — ck_tsl_event_shape only demands a
@@ -157,6 +159,20 @@ export enum TxnStatusEvent {
   // re-pointed to the real supplier by the post of the bill that took it. from = to = POSTED; remarks =
   // "SUPPLIER NOT KNOWN → {supplier} by bill {PUR refno}". A later cancel of that bill does not undo it.
   SUPPLIER_SET = 'SUPPLIER_SET',
+  // E-invoice and e-way bill (plan-einvoice-ewaybill-2026-12-31 E5), on the trail of the bill, return, challan
+  // or voucher itself. from = to = the document's own status; remarks = the number, or the reason.
+  EINV_MADE = 'EINV_MADE',
+  EINV_FAILED = 'EINV_FAILED',
+  EINV_BY_HAND = 'EINV_BY_HAND',
+  EINV_CANCELED = 'EINV_CANCELED',
+  EINV_LEFT_OUT = 'EINV_LEFT_OUT',
+  EINV_PUT_BACK = 'EINV_PUT_BACK',
+  EWB_MADE = 'EWB_MADE',
+  EWB_FAILED = 'EWB_FAILED',
+  EWB_BY_HAND = 'EWB_BY_HAND',
+  EWB_CANCELED = 'EWB_CANCELED',
+  EWB_LEFT_OUT = 'EWB_LEFT_OUT',
+  EWB_PUT_BACK = 'EWB_PUT_BACK',
 }
 // ck_tsl_notify_channel.
 export enum TxnStatusNotifyChannel {

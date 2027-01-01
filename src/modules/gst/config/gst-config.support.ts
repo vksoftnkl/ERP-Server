@@ -15,6 +15,7 @@ import {
   violatedConstraintOf,
 } from 'src/common/utils/module-service.utils';
 import { GST_CODES, type GstMenu } from './gst-config.constants';
+import { GST_DOC_CODES, gstRefuse } from '../gst-refuse';
 import { GstCryptoService } from './gst-crypto.service';
 import type { GstErrorDetail } from '../types/gst-config.types';
 
@@ -106,6 +107,13 @@ export class GstConfigSupport {
       codePrefix: 'GST',
       action,
     });
+  }
+
+  /** 403 AUTH_COMPANY_NOT_ALLOWED for another company than the login's. */
+  assertCompany(companyId: string): void {
+    if (companyId.toLowerCase() !== this.requestContext.getCompanyId()?.toLowerCase()) {
+      gstRefuse(GST_DOC_CODES.COMPANY_NOT_ALLOWED, 'This login does not work in the company asked for', 'companyId');
+    }
   }
 
   actor(): string {
@@ -274,6 +282,9 @@ export class GstConfigSupport {
   }
 
   private async menuIdOf(menu: GstMenu): Promise<number> {
+    if ('id' in menu) {
+      return menu.id;
+    }
     const cached = this.menuIds.get(menu.name);
     if (cached !== undefined) {
       return cached;

@@ -631,6 +631,23 @@ export function snapshotFromDto(
 export const BILL_SRC_DELIVERY_CHALLAN = 'DELIVERY_CHALLAN';
 export const BILL_SRC_SALES_ORDER = 'SALES_ORDER';
 
+const isGoods = (line: Pick<BillSnapshotItem, 'isService' | 'qty'>): boolean =>
+  !line.isService && line.qty > 0;
+
+/** A goods line this bill itself takes off the shelf: not a service, and not delivered on a challan. */
+export function movesGoods(
+  line: Pick<BillSnapshotItem, 'isService' | 'qty' | 'srcDocType'>,
+): boolean {
+  return isGoods(line) && line.srcDocType !== BILL_SRC_DELIVERY_CHALLAN;
+}
+
+/** The bill has goods and every one of them went out on a challan: no e-way bill of its own. */
+export function goodsAlreadyMoved(
+  lines: readonly Pick<BillSnapshotItem, 'isService' | 'qty' | 'srcDocType'>[],
+): boolean {
+  return lines.some(isGoods) && !lines.some(movesGoods);
+}
+
 /**
  * How many distinct challans the lines name (by sbi_src_doc_id + its year).
  * A challan line that does not name its challan is not counted.

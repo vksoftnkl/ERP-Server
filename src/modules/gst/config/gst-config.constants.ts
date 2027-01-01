@@ -61,6 +61,8 @@ export const GST_ACTIONS = [
   'GSTR_STATUS',
   'GET_API_BALANCE',
   'GET_ERROR_LIST',
+  'GET_EWB_BY_DOC',
+  'GET_EWB_BY_IRN',
   'HEALTH',
 ] as const;
 
@@ -112,6 +114,17 @@ export const GST_OUR_ERROR_CODES = [
   'TIMEOUT',
   'CREDIT_EXHAUSTED',
   'ENV_MISMATCH',
+  /** An e-invoice cannot be cancelled while its e-way bill is alive. */
+  'EWB_ALIVE',
+  /** The document is older than the portal takes. */
+  'TOO_OLD',
+  'ALREADY_CANCELED',
+  /** An officer checked the e-way bill on the road: it cannot be cancelled. */
+  'CHECKED_ON_ROAD',
+  /** The number exists on the portal, but it was cancelled there. */
+  'NUMBER_CANCELED',
+  /** The consolidated e-way bill (vehicle sheet) was refused. */
+  'SHEET_REFUSED',
   'UNKNOWN',
 ] as const;
 /** ck_gem_treat_as */
@@ -136,23 +149,24 @@ export const GST_BASE_URL_PATTERN = /^https?:\/\/\S+[^/]$/;
 export const GST_JSON_PATH_PATTERN = /^\$/;
 
 /**
- * The two menus whose `user_menus` rows gate these routes (notes 79 §2, menu
- * file 46_gst_menus.sql / migration 20261002150000_gst_menus). Found by name
- * under Configuration (60), not pinned: their ids come from the sequence (267 /
- * 268 on the dry run, not the 255 / 256 the old plan reserved).
+ * The two menus whose `user_menus` rows gate these routes (notes 79 §2).
  *
- *   GST Providers   — providers, services, endpoints, field / error maps, accounts
- *   GST Credentials — company credentials; POST is Verify (it signs in to an
- *                     outside system, so it is a right of its own)
+ *   GST Providers — providers, services, endpoints, field / error maps, accounts.
+ *                   Its id came from the sequence, so it is found by name under
+ *                   Configuration (60).
+ *   GST Login     — menu 270, company credentials and "Send from this server"; POST is
+ *                   Verify and Send from this server. Pinned by id (seed Menu_Master.sql):
+ *                   its name was changed from "GST Credentials" and a name lookup
+ *                   would have refused every user on the day of the rename.
  */
 export const GST_PROVIDERS_MENU = { parent: 60, name: 'GST Providers' } as const;
-export const GST_CREDENTIALS_MENU = { parent: 60, name: 'GST Credentials' } as const;
+export const GST_CREDENTIALS_MENU = { id: 270 } as const;
 export type GstMenu = typeof GST_PROVIDERS_MENU | typeof GST_CREDENTIALS_MENU;
 
 /**
  * The `code` on each refusal these routes raise, for the client to branch on
  * (notes 119: the client words its box by this alone). The module's one code
- * set — /gst/* and the GST Providers / GST Credentials screens.
+ * set — /gst/* and the GST Providers / GST Login screens.
  */
 export const GST_CODES = {
   /** Another provider (live, or deleted: restore it instead) already has that gpvCode. */

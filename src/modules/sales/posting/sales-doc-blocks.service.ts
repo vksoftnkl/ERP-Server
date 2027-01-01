@@ -61,7 +61,14 @@ export class SalesDocBlocksService {
     ]);
 
     const irnLive = gst.irn.status === 'GENERATED';
-    const ewbLive = gst.ewb.status === 'GENERATED';
+    // An e-way bill whose time is over is not alive: it no longer stops a cancel
+    // (loadDeclaredLocks says the same). It still keeps the band and the edit closed.
+    const ewbEnded =
+      gst.ewb.status === 'EXPIRED' ||
+      (gst.ewb.status === 'GENERATED' &&
+        !!gst.ewbValidUpto &&
+        gst.ewbValidUpto.getTime() < Date.now());
+    const ewbLive = gst.ewb.status === 'GENERATED' && !ewbEnded;
 
     let irnCancelWindowUntil: string | null = null;
     if (irnLive && gst.irnGeneratedOn) {
@@ -80,7 +87,14 @@ export class SalesDocBlocksService {
     }
 
     const posted = facts.status === 'POSTED';
-    const declared = irnLive || ewbLive;
+    const held: readonly GstDocStatus[] = ['IN_FILE', 'LEFT_OUT'];
+    const declared =
+      irnLive ||
+      ewbLive ||
+      ewbEnded ||
+      gst.irn.status === 'CANCELLED' ||
+      held.includes(gst.irn.status) ||
+      held.includes(gst.ewb.status);
 
     return {
       posting: {
@@ -215,9 +229,13 @@ const GST_STATUSES: readonly GstDocStatus[] = [
   'CANCELLED',
   'EXPIRED',
   'REJECTED',
+  'IN_FILE',
+  'LEFT_OUT',
 ];
 
+/** The database spells it CANCELED (GdeStatus / GdwStatus); this API says CANCELLED, as for every document. */
 function gstStatus(v: string | null): GstDocStatus {
-  const u = (v ?? 'NA').toUpperCase();
+  const stored = (v ?? 'NA').toUpperCase();
+  const u = stored === 'CANCELED' ? 'CANCELLED' : stored;
   return (GST_STATUSES as readonly string[]).includes(u) ? (u as GstDocStatus) : 'NA';
 }

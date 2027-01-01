@@ -1,7 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma/prisma.service';
+import {
+  einvoiceKindOf,
+  einvoiceOnFor,
+  ewayPossible,
+  type EinvoiceCompany,
+} from '../../modules/gst/gst-need.rule';
 import { StatutoryService } from './statutory.service';
+import { STATUTORY_CODES } from './statutory.types';
 import type { RegisterDetailLine, RegisterDoc, RegisterWriteResult } from './doc-register.types';
 
 /**
@@ -16,10 +23,17 @@ import type { RegisterDetailLine, RegisterDoc, RegisterWriteResult } from './doc
  *
  * ── The two applicability flags are the SERVER's to decide ─────────────────
  *
- * `gdr_is_einvoice_applicable` and `gdr_is_ewaybill_applicable` come from
- * `StatutoryService` on the DOCUMENT's date, never from the client. The till
- * computes them too, offline, from the same law pack — but what gets filed is
- * what the server decided.
+ * `gdr_is_einvoice_applicable` and `gdr_is_ewaybill_applicable` come from the
+ * need rule (`modules/gst/gst-need.rule.ts`) and `StatutoryService` on the
+ * DOCUMENT's date, never from the client. The till computes them too, offline,
+ * from the same law pack — but what gets filed is what the server decided.
+ *
+ * ── A needed e-invoice / e-way bill has its row from the first moment ───────
+ *
+ * `write()` makes the PENDING `acc_voucher_doc_einvoice` / `_ewaybill` row, so
+ * the document is in the list E-invoice and E-way Bills at once; `cancel()` puts
+ * an unmade one to NA and `retire()` deletes it with its register row. A fault
+ * in that part is logged and never stops the document itself.
  *
  * ── A cancel CANCELS; an amend REISSUES ────────────────────────────────────
  *
@@ -31,6 +45,8 @@ import type { RegisterDetailLine, RegisterDoc, RegisterWriteResult } from './doc
  */
 @Injectable()
 export class DocRegisterService {
+  private readonly logger = new Logger(DocRegisterService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly statutory: StatutoryService,
@@ -41,8 +57,8 @@ export class DocRegisterService {
     tx: Prisma.TransactionClient,
     doc: RegisterDoc,
     opts: {
+      /** No longer read: the need rule asks the company itself, with its start date. */
       companyEinvoiceFlag?: boolean;
-      aatoAmount?: number | null;
       interState?: boolean;
       /**
        * The state whose intra-state e-way floor applies, when it is not the
@@ -55,38 +71,24 @@ export class DocRegisterService {
   ): Promise<RegisterWriteResult> {
     const interState = opts.interState ?? doc.supplyNature === 'INTER_STATE';
 
-    const [einv, eway] = await Promise.all([
-      this.statutory.einvoiceApplicable(
-        doc.companyId,
-        doc.docDate,
-        {
-          aatoAmount: opts.aatoAmount ?? null,
-          companyFlag: opts.companyEinvoiceFlag ?? false,
-        },
-        tx,
-      ),
-      this.statutory.ewayApplicable(
-        doc.companyId,
-        doc.billValue,
-        doc.docDate,
-        {
-          interState,
-          stateCode:
-            opts.ewayStateCode !== undefined ? opts.ewayStateCode : (doc.placeOfSupplyCode ?? null),
-        },
-        tx,
-      ),
+    const [einvoiceApplicable, eway] = await Promise.all([
+      this.einvoiceNeeded(tx, doc),
+      ewayPossible(doc)
+        ? this.statutory.ewayApplicable(
+            doc.companyId,
+            doc.billValue,
+            doc.docDate,
+            {
+              interState,
+              stateCode:
+                opts.ewayStateCode !== undefined
+                  ? opts.ewayStateCode
+                  : (doc.placeOfSupplyCode ?? null),
+            },
+            tx,
+          )
+        : { applicable: false },
     ]);
-
-    // A BILL_OF_SUPPLY is never an e-invoice: it is raised precisely because
-    // the supply carries no tax to report. Nor is a challan (Q8): it moves
-    // goods and raises no debt, so only the e-way bill applies to it.
-    const einvoiceApplicable =
-      doc.docType === 'BILL_OF_SUPPLY' ||
-      doc.docType === 'DELIVERY_CHALLAN' ||
-      doc.docType === 'CHALLAN'
-        ? false
-        : einv.applicable;
 
     const [row] = await tx.$queryRaw<{ gdr_id: string }[]>`
       INSERT INTO accounts.acc_voucher_doc_register (
@@ -144,6 +146,9 @@ export class DocRegisterService {
 
     const gdrId = row.gdr_id;
     const lineCount = await this.writeDetails(tx, doc, gdrId);
+    if (einvoiceApplicable || eway.applicable) {
+      await this.writePending(tx, doc, gdrId, einvoiceApplicable, eway.applicable);
+    }
 
     return {
       gdrId,
@@ -151,6 +156,73 @@ export class DocRegisterService {
       ewaybillApplicable: eway.applicable,
       lineCount,
     };
+  }
+
+  /** E1. A document that cannot need one (every bill to a customer without a GST number) asks the database nothing. */
+  private async einvoiceNeeded(tx: Prisma.TransactionClient, doc: RegisterDoc): Promise<boolean> {
+    const kind = einvoiceKindOf(doc);
+    if (kind === 'NONE') {
+      return false;
+    }
+    const [company] = await tx.$queryRaw<EinvoiceCompany[]>`
+      SELECT comp_einvoice_applicable AS "on", to_char(comp_einvoice_date, 'YYYY-MM-DD') AS "startDate"
+        FROM public.companys WHERE comp_id = ${doc.companyId}::uuid`;
+    if (!einvoiceOnFor(company ?? null, doc.docDate)) {
+      return false;
+    }
+    if (kind === 'SALE') {
+      return true;
+    }
+    const law = await this.statutory.limit(
+      doc.companyId,
+      STATUTORY_CODES.EINV_RCM_SELF,
+      doc.docDate,
+      'ALL',
+      null,
+      tx,
+    );
+    return law?.value === 1;
+  }
+
+  /**
+   * The rows the list and the sender work from. PENDING with no next try: Not made, and
+   * nothing sends it by itself. In a SAVEPOINT, because a sale is never lost over its GST
+   * paperwork: a fault is logged with the document, which is saved without the rows
+   * (phase-1/sql/fill-again.sql of the plan puts missing rows back; its `since` is then a
+   * moment before the first such line in the log).
+   */
+  private async writePending(
+    tx: Prisma.TransactionClient,
+    doc: RegisterDoc,
+    gdrId: string,
+    einvoice: boolean,
+    ewaybill: boolean,
+  ): Promise<void> {
+    const by = uuidOrNull(doc.createdBy);
+    await tx.$executeRaw`SAVEPOINT gst_pending`;
+    try {
+      if (einvoice) {
+        await tx.$executeRaw`
+          INSERT INTO accounts.acc_voucher_doc_einvoice
+                 (gde_gdr_id, gde_voucher_id, gde_acc_year, gde_company_id, gde_branch_id, gde_status, gde_created_by)
+          VALUES (${gdrId}::uuid, ${doc.voucherId}::uuid, ${doc.accYear}::char(9), ${doc.companyId}::uuid,
+                  ${doc.branchId}::uuid, 'PENDING'::accounts."GdeStatus", ${by}::uuid)`;
+      }
+      if (ewaybill) {
+        await tx.$executeRaw`
+          INSERT INTO accounts.acc_voucher_doc_ewaybill
+                 (gdw_gdr_id, gdw_voucher_id, gdw_acc_year, gdw_company_id, gdw_branch_id, gdw_status, gdw_created_by)
+          VALUES (${gdrId}::uuid, ${doc.voucherId}::uuid, ${doc.accYear}::char(9), ${doc.companyId}::uuid,
+                  ${doc.branchId}::uuid, 'PENDING'::accounts."GdwStatus", ${by}::uuid)`;
+      }
+      await tx.$executeRaw`RELEASE SAVEPOINT gst_pending`;
+    } catch (error) {
+      await tx.$executeRaw`ROLLBACK TO SAVEPOINT gst_pending`;
+      this.logger.error(
+        `The e-invoice / e-way rows of ${doc.docNo} (register ${gdrId}, ${doc.accYear}) were not made; ` +
+          `the document is saved. ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /**
@@ -231,6 +303,9 @@ export class DocRegisterService {
   /**
    * Cancel the register row. `chk_gdr_doc_cancel_date` makes the date
    * mandatory, so nothing here may leave it out.
+   *
+   * An e-invoice or e-way bill not made yet is no longer needed: NA, in the same
+   * statement. A made or cancelled number stays as it is: it really existed.
    */
   async cancel(
     tx: Prisma.TransactionClient,
@@ -239,13 +314,27 @@ export class DocRegisterService {
     reason: string,
     actor = 'SYSTEM',
   ): Promise<number> {
+    const by = uuidOrNull(actor);
     return tx.$executeRaw`
+      WITH e AS (
+        UPDATE accounts.acc_voucher_doc_einvoice
+           SET gde_status = 'NA'::accounts."GdeStatus", gde_next_attempt_on = NULL,
+               gde_modified_on = now(), gde_modified_by = ${by}::uuid
+         WHERE gde_gdr_id = ${gdrId}::uuid AND gde_acc_year = ${accYear}::char(9)
+           AND gde_is_deleted = false AND gde_status IN ('PENDING', 'FAILED')
+      ), w AS (
+        UPDATE accounts.acc_voucher_doc_ewaybill
+           SET gdw_status = 'NA'::accounts."GdwStatus", gdw_next_attempt_on = NULL,
+               gdw_modified_on = now(), gdw_modified_by = ${by}::uuid
+         WHERE gdw_gdr_id = ${gdrId}::uuid AND gdw_acc_year = ${accYear}::char(9)
+           AND gdw_is_deleted = false AND gdw_status IN ('PENDING', 'FAILED')
+      )
       UPDATE accounts.acc_voucher_doc_register
          SET gdr_doc_status        = 'CANCELED'::accounts."GdrDocStatus",
              gdr_doc_cancel_reason = ${reason},
              gdr_doc_canceled_on   = now(),
              gdr_updated_on        = now(),
-             gdr_updated_by        = ${uuidOrNull(actor)}::uuid
+             gdr_updated_by        = ${by}::uuid
        WHERE gdr_id       = ${gdrId}::uuid
          AND gdr_acc_year = ${accYear}::char(9)
          AND gdr_doc_status <> 'CANCELED'::accounts."GdrDocStatus"`;
@@ -265,6 +354,9 @@ export class DocRegisterService {
    * invoice was cancelled, and an amended one was not. There is no IRN or
    * e-way bill history to keep here — `assertAmendable` refuses the amend of a
    * declared document before anything is unwound; that case is `reissue()`.
+   *
+   * The unmade e-invoice / e-way rows go with it, in the same statement; the
+   * re-post's `write()` makes the new ones.
    */
   async retire(
     tx: Prisma.TransactionClient,
@@ -272,11 +364,21 @@ export class DocRegisterService {
     accYear: string,
     actor = 'SYSTEM',
   ): Promise<number> {
+    const by = uuidOrNull(actor);
     return tx.$executeRaw`
+      WITH e AS (
+        UPDATE accounts.acc_voucher_doc_einvoice
+           SET gde_is_deleted = true, gde_next_attempt_on = NULL, gde_modified_on = now(), gde_modified_by = ${by}::uuid
+         WHERE gde_gdr_id = ${gdrId}::uuid AND gde_acc_year = ${accYear}::char(9) AND gde_is_deleted = false
+      ), w AS (
+        UPDATE accounts.acc_voucher_doc_ewaybill
+           SET gdw_is_deleted = true, gdw_next_attempt_on = NULL, gdw_modified_on = now(), gdw_modified_by = ${by}::uuid
+         WHERE gdw_gdr_id = ${gdrId}::uuid AND gdw_acc_year = ${accYear}::char(9) AND gdw_is_deleted = false
+      )
       UPDATE accounts.acc_voucher_doc_register
          SET gdr_is_deleted = true,
              gdr_updated_on = now(),
-             gdr_updated_by = ${uuidOrNull(actor)}::uuid
+             gdr_updated_by = ${by}::uuid
        WHERE gdr_id         = ${gdrId}::uuid
          AND gdr_acc_year   = ${accYear}::char(9)
          AND gdr_is_deleted = false`;
@@ -298,7 +400,6 @@ export class DocRegisterService {
       reason?: string;
       actor?: string;
       companyEinvoiceFlag?: boolean;
-      aatoAmount?: number | null;
       interState?: boolean;
     } = {},
   ): Promise<RegisterWriteResult> {

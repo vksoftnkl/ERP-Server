@@ -28,6 +28,7 @@
 -- 110-113: Salesman Commission Schemes (menu 332) entry tables (migration 20261226180000_salesman_comm_scheme).
 -- 114-118: Salesman Commission (menu 333), the statement and its windows (migration 20261227120000_salesman_comm_month).
 -- 119: Test Average (menu 334) day lines (migration 20261228110000_test_average_report).
+-- 120-121: E-invoice and E-way Bills (menu 335), the list and Check before sending (migration 20261231141000_gst_documents_p1).
 -- 2026-12-03: 51-55, 60, 61, 63, 64 (registered through the API) are carried now, so a new
 -- database gets every item grid the client asks for.
 --
@@ -161,6 +162,8 @@ VALUES
     ,(117, 'SALESMAN COMMISSION - LEFT OUT', false, 'Desktop', true , false, 'system')
     ,(118, 'SALESMAN COMMISSION - SHOPS', false, 'Desktop', true , false, 'system')
     ,(119, 'TEST AVERAGE REPORT'               , false, 'Desktop', true , false, 'system')
+    ,(120, 'E-INVOICE AND E-WAY BILLS - LIST', false, 'Desktop', true , false, 'system')
+    ,(121, 'E-INVOICE AND E-WAY BILLS - CHECK BEFORE SENDING', false, 'Desktop', true , false, 'system')
 ON CONFLICT (ui_tbl_id) DO NOTHING;
 
 -- Keep the identity sequence ahead of the seeded ids, so the next row created from

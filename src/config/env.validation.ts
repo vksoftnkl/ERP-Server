@@ -129,6 +129,9 @@ export const envValidationSchema = Joi.object({
   // Txn date rule P0 (src/modules/clock). Plain strings on purpose: a bad value must not stop
   // the boot (SERVER_ROLE: anything but SITE / LIVE runs as SITE with a warning, decision 58).
   SERVER_ROLE: Joi.string().allow('').optional(),
+  // Which server sends the e-invoices of a branch is told by the machine's own id with its database
+  // (modules/gst/gst-sender.service.ts). This replaces it, on a machine whose id is not its own.
+  GST_SERVER_KEY: Joi.string().allow('').optional(),
   CLOCK_INTERNET_URL: Joi.string().allow('').optional(),
   // Ask NexERP — all optional; no key = asking is "not set up".
   ANTHROPIC_API_KEY: Joi.string().allow('').optional(),

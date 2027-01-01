@@ -22,7 +22,7 @@ function thrownBy(call: () => unknown): { status: number; body: unknown } {
   throw new Error('expected the call to throw');
 }
 
-describe('GstGatewayService — no gateway wired yet', () => {
+describe('GstGatewayService — nothing is sent yet', () => {
   let service: GstGatewayService;
   let log: jest.SpyInstance;
 
@@ -38,17 +38,17 @@ describe('GstGatewayService — no gateway wired yet', () => {
     expect(service.configured).toBe(false);
   });
 
-  it('refuses an IRN cancel honestly instead of faking it', () => {
+  it('refuses while an e-invoice is alive: the numbers are cancelled first', () => {
     expect(thrownBy(() => service.cancelIrn(REQUEST))).toMatchObject({
       status: 409,
-      body: { errors: [{ field: 'posting.irn', code: SALES_ERROR_CODES.IRN_CANCEL_FAILED }] },
+      body: { errors: [{ field: 'posting.irn', code: SALES_ERROR_CODES.GST_CANCEL_FIRST }] },
     });
   });
 
   it('refuses an e-way bill cancel with a 409 on posting.ewb', () => {
     expect(thrownBy(() => service.cancelEwb(REQUEST))).toMatchObject({
       status: 409,
-      body: { errors: [{ field: 'posting.ewb' }] },
+      body: { errors: [{ field: 'posting.ewb', code: SALES_ERROR_CODES.GST_CANCEL_FIRST }] },
     });
   });
 

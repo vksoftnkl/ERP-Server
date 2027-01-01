@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
 import { DocRegisterService } from '../../../common/posting/doc-register.service';
+import { readGstDocLocks } from '../../../common/posting/gst-doc-locks';
 import { VoucherPostingService } from '../../../common/posting/voucher-posting.service';
 import {
   appendTxnStatusLog,
@@ -21,6 +22,7 @@ import type { CancelPayload } from './types/vouchers-api.types';
 import type { CancelVoucherDto } from './dto/voucher-payload.dto';
 import { otherVoucherOnRaisedBills, reverseVoucherAllocations } from './voucher-billwise.helper';
 import { assertVoucherBooksReconcile } from './voucher-books.helper';
+import { assertNoLiveGstNumber } from './voucher-gst.guard';
 import { statusDocType, VoucherRegisterService } from './voucher-register.service';
 import { VoucherTypesService } from './voucher-types.service';
 import { throwMissing, throwRefused, throwRight, throwState, VCH } from './vouchers.errors';
@@ -219,27 +221,16 @@ export class VoucherCancelService {
         );
       }
 
-      // the GST document: an IRN on it is the e-invoice screen's to cancel
+      // the GST document: a number on it that is alive on the portal goes first
       const gdrId = await this.docRegister.registerIdOfVoucher(
         tx,
         stored.avh_voucher_id,
         stored.avh_acc_year,
       );
-      if (gdrId) {
-        const [irn] = await tx.$queryRaw<{ gde_irn: string | null; gde_status: string }[]>`
-          SELECT gde_irn, gde_status::text AS gde_status FROM accounts.acc_voucher_doc_einvoice
-           WHERE gde_gdr_id = ${gdrId}::uuid AND gde_acc_year = ${stored.avh_acc_year}::char(9)
-           LIMIT 1`;
-        if (
-          irn?.gde_irn &&
-          !['CANCELLED', 'CANCELED', 'NA'].includes(irn.gde_status.toUpperCase())
-        ) {
-          throwState(
-            `${stored.avh_voucher_refno} carries IRN ${irn.gde_irn} — cancel it on the e-invoice screen first`,
-            VCH.IRN_LIVE,
-          );
-        }
-      }
+      assertNoLiveGstNumber(
+        await readGstDocLocks(tx, gdrId, stored.avh_acc_year),
+        stored.avh_voucher_refno ?? 'This voucher',
+      );
 
       // 3b · 48 §2.3: money moved in a till session stays moved once that
       //      drawer stops taking money — correct it with a new document.

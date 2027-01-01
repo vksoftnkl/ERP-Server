@@ -164,6 +164,7 @@ model Company {
   // comp_gstin_no is UNIQUE, so a company row IS a GSTIN registration: the
   // credential hangs off it rather than carrying a second copy of the number.
   gstCredentials        GstCompanyCredential[]    @relation("GstCredentialCompany")
+  gstSenders            GstSender[]               @relation("GstSenderCompany")
 
   // ── Loyalty points engine (20260921140000) ─────────────────────────────
   loyaltyMembers        LoyaltyMember[]           @relation("LoyaltyMemberCompany")

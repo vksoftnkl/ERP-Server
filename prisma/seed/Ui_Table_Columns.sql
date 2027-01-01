@@ -195,6 +195,7 @@
 -- 110-113 SALESMAN COMMISSION SCHEME (ids 3137-3160) as 20261226180000_salesman_comm_scheme creates them: the Item title follows Based on.
 -- 114-118 SALESMAN COMMISSION (ids 3162-3215) as 20261227120000_salesman_comm_month creates them: Cost and Profit of 116 are hidden, the screen shows them with the Override right.
 -- 119 TEST AVERAGE REPORT (ids 3216-3223) as 20261228110000_test_average_report creates it.
+-- 120 / 121 E-INVOICE AND E-WAY BILLS - LIST / CHECK BEFORE SENDING (ids 3224-3250 / 3251-3259) as 20261231141000_gst_documents_p1 creates them.
 -- 2026-12-03: 51-55, 60, 61, 63, 64 are carried now, and the layouts later migrations and
 -- saved layouts changed are written as the reference database holds them.
 --
@@ -3099,6 +3100,43 @@ SELECT v.* FROM (VALUES
     ,(3221, 119 , 5  , 'Day %'                 , 7.99             , true , false, 5  , false, NULL, NULL, true , false, 'system')
     ,(3222, 119 , 6  , 'Difference'            , 9.08             , true , false, 6  , false, NULL, NULL, true , false, 'system')
     ,(3223, 119 , 7  , 'Employee'              , 26.92            , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    -- ============ E-INVOICE AND E-WAY BILLS (id 120, 121) ============
+    ,(3224, 120 , 0  , '✓'                     , 2.25             , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3225, 120 , 1  , 'Date'                  , 3.90             , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3226, 120 , 2  , 'Bill type'             , 11.71            , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3227, 120 , 3  , 'Number'                , 6.16             , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3228, 120 , 4  , 'Party'                 , 10.96            , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3229, 120 , 5  , 'Value'                 , 7.36             , true , false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3230, 120 , 6  , 'E-invoice'             , 6.76             , true , false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3231, 120 , 7  , 'Last day'              , 8.71             , true , false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(3232, 120 , 8  , 'E-way bill'            , 7.06             , true , false, 8  , false, NULL, NULL, true , false, 'system')
+    ,(3233, 120 , 9  , 'Valid until'           , 8.56             , true , false, 9  , false, NULL, NULL, true , false, 'system')
+    ,(3234, 120 , 10 , 'What is wrong, what to do', 19.67            , true , false, 10 , false, NULL, NULL, true , false, 'system')
+    ,(3235, 120 , 11 , 'Branch'                , 6.90             , true , false, 11 , false, NULL, NULL, true , false, 'system')
+    ,(3236, 120 , 12 , 'GdrId'                 , 0.00             , false, false, 12 , false, NULL, NULL, true , false, 'system')
+    ,(3237, 120 , 13 , 'AccYear'               , 0.00             , false, false, 13 , false, NULL, NULL, true , false, 'system')
+    ,(3238, 120 , 14 , 'CompanyId'             , 0.00             , false, false, 14 , false, NULL, NULL, true , false, 'system')
+    ,(3239, 120 , 15 , 'BranchId'              , 0.00             , false, false, 15 , false, NULL, NULL, true , false, 'system')
+    ,(3240, 120 , 16 , 'MenuId'                , 0.00             , false, false, 16 , false, NULL, NULL, true , false, 'system')
+    ,(3241, 120 , 17 , 'SourceDocId'           , 0.00             , false, false, 17 , false, NULL, NULL, true , false, 'system')
+    ,(3242, 120 , 18 , 'VoucherId'             , 0.00             , false, false, 18 , false, NULL, NULL, true , false, 'system')
+    ,(3243, 120 , 19 , 'PartyId'               , 0.00             , false, false, 19 , false, NULL, NULL, true , false, 'system')
+    ,(3244, 120 , 20 , 'PartyGstin'            , 0.00             , false, false, 20 , false, NULL, NULL, true , false, 'system')
+    ,(3245, 120 , 21 , 'Irn'                   , 0.00             , false, false, 21 , false, NULL, NULL, true , false, 'system')
+    ,(3246, 120 , 22 , 'EwayNo'                , 0.00             , false, false, 22 , false, NULL, NULL, true , false, 'system')
+    ,(3247, 120 , 23 , 'LastDayDate'           , 0.00             , false, false, 23 , false, NULL, NULL, true , false, 'system')
+    ,(3248, 120 , 24 , 'DaysLeft'              , 0.00             , false, false, 24 , false, NULL, NULL, true , false, 'system')
+    ,(3249, 120 , 25 , 'IsTodo'                , 0.00             , false, false, 25 , false, NULL, NULL, true , false, 'system')
+    ,(3250, 120 , 26 , 'BillCancelled'         , 0.00             , false, false, 26 , false, NULL, NULL, true , false, 'system')
+    ,(3251, 121 , 0  , 'What is wrong'         , 26.64            , true , false, 0  , false, NULL, NULL, true , false, 'system')
+    ,(3252, 121 , 1  , 'Customer or item'      , 16.87            , true , false, 1  , false, NULL, NULL, true , false, 'system')
+    ,(3253, 121 , 2  , 'Bills'                 , 4.44             , true , false, 2  , false, NULL, NULL, true , false, 'system')
+    ,(3254, 121 , 3  , 'Bill numbers'          , 23.09            , true , false, 3  , false, NULL, NULL, true , false, 'system')
+    ,(3255, 121 , 4  , 'How to put it right'   , 28.96            , true , false, 4  , false, NULL, NULL, true , false, 'system')
+    ,(3256, 121 , 5  , 'FaultCode'             , 0.00             , false, false, 5  , false, NULL, NULL, true , false, 'system')
+    ,(3257, 121 , 6  , 'FixKind'               , 0.00             , false, false, 6  , false, NULL, NULL, true , false, 'system')
+    ,(3258, 121 , 7  , 'FixId'                 , 0.00             , false, false, 7  , false, NULL, NULL, true , false, 'system')
+    ,(3259, 121 , 8  , 'Docs'                  , 0.00             , false, false, 8  , false, NULL, NULL, true , false, 'system')
     -- ============ (unnamed) (id null) ============
     ,(879 , NULL, 0  , '#'                     , 48               , false, false, 0  , false, NULL, NULL, true , false, 'system')
     ,(1   , NULL, 1  , 'Unit'                  , 325              , true , false, 1  , false, NULL, NULL, true , false, 'system')

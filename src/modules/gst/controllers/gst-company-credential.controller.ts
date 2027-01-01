@@ -28,13 +28,13 @@ import type {
 
 /**
  * Notes 79 R7–R9 — the taxpayer's portal login per company / branch ×
- * service × environment. Menu "GST Credentials": view / create / edit /
+ * service × environment. Menu "GST Login": view / create / edit /
  * delete, and POST for Verify. No /list: the grid reads vw_gst_credential.
  */
-@ApiTags('GST Credentials')
+@ApiTags('GST Login')
 @ApiBearerAuth('access-token')
 @ApiUnauthorizedResponse({ type: HttpErrorResponseDto })
-@ApiForbiddenResponse({ description: 'GST_RIGHT_<RIGHT>: the user_menus flag on GST Credentials' })
+@ApiForbiddenResponse({ description: 'GST_RIGHT_<RIGHT>: the user_menus flag on GST Login' })
 @Controller('gst/company-credentials')
 @UseFilters(GstExceptionFilter)
 export class GstCompanyCredentialController {
@@ -45,7 +45,7 @@ export class GstCompanyCredentialController {
   @ApiOperation({
     summary: 'Create (no gccId) or update a company credential; secrets are write-only',
     description:
-      'Needs create / edit on GST Credentials. password is required on create; each secret: absent ' +
+      'Needs create / edit on GST Login. password is required on create; each secret: absent ' +
       'or "" keeps it, a value is encrypted with GST_CRED_KEY, "clear" sets clientId / clientSecret ' +
       '/ appKey NULL. The GSTIN is not a field: the response carries `gstin` (branch GSTIN, else ' +
       'the company’s); 422 GST_NO_GSTIN when neither has one. 409 GST_CREDENTIAL_PRIMARY_EXISTS ' +
@@ -90,7 +90,7 @@ export class GstCompanyCredentialController {
   @Version(API_VERSION)
   @ApiOperation({
     summary: 'Soft delete a credential (its live session is retired)',
-    description: 'Needs delete on GST Credentials. 409 GST_ALREADY_DELETED.',
+    description: 'Needs delete on GST Login. 409 GST_ALREADY_DELETED.',
   })
   @ApiCreatedResponse({ description: '{ success, message, data: { gccId, deleted: true } }' })
   @ApiNotFoundResponse({ type: HttpErrorResponseDto })
@@ -125,7 +125,7 @@ export class GstCompanyCredentialController {
   @ApiOperation({
     summary: 'ONE sign-in at the provider, through the auth lease',
     description:
-      'Needs POST on GST Credentials (it reaches an outside system). Stamps gccLastVerifiedOn ' +
+      'Needs POST on GST Login (it reaches an outside system). Stamps gccLastVerifiedOn ' +
       '(success) / gccLastErrorMessage (failure) and keeps the session it gets. A refusal by the ' +
       'portal is data: { ok: false, message, errorCode }. Refused WITHOUT calling the portal: 409 ' +
       'GST_AUTH_BUSY (another sign-in holds the lease), GST_AUTH_RATE_LIMIT (4 sign-ins for this ' +

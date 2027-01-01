@@ -4,6 +4,10 @@ enum GdeStatus {
   GENERATED
   FAILED
   CANCELED
+  /// 20261231140000: in a JSON file, the number is not back
+  IN_FILE
+  /// 20261231140000: taken off the list by a user, with a reason
+  LEFT_OUT
   @@schema("accounts")
 }
 
@@ -54,7 +58,7 @@ model AccVoucherDocEinvoice {
   gdeIrpCode        String?              @db.VarChar(10) @map("gde_irp_code")
   /// When to try again. Without it a failed IRN either retries in a tight
   /// loop against a portal that is rate limiting us, or waits for a person to
-  /// notice. Drives the ix_gde_retry worklist.
+  /// notice. Empty = nobody sends it by itself. Drives ix_gde_due.
   gdeNextAttemptOn  DateTime?            @db.Timestamptz(6) @map("gde_next_attempt_on")
 
   gdeIsActive       Boolean              @default(true) @map("gde_is_active")
@@ -77,6 +81,30 @@ model AccVoucherDocEinvoice {
   gdeRequestPayload  Json?               @map("gde_request_payload")
   gdeResponsePayload Json?               @map("gde_response_payload")
 
+  // ── E-invoice and e-way bill, phase 1 (20261231141000_gst_documents_p1) ──
+  /// SANDBOX | PRODUCTION: a TEST number is never a real one.
+  gdeEnvironment      String?    @db.VarChar(10) @map("gde_environment")
+  /// GSP | FILE | HAND | PORTAL (found by asking)
+  gdeMadeVia          String?    @db.VarChar(12) @map("gde_made_via")
+  /// The value the portal holds; AmountDiffers marks a difference from the bill.
+  gdePortalValue      Decimal?   @db.Decimal(18, 2) @map("gde_portal_value")
+  gdeAmountDiffers    Boolean    @default(false) @map("gde_amount_differs")
+  /// The reason number of the portal, 1 to 4.
+  gdeCancelCode       Int?       @db.SmallInt @map("gde_cancel_code")
+  /// GSP | HAND | PORTAL
+  gdeCancelledVia     String?    @db.VarChar(12) @map("gde_cancelled_via")
+  /// Why it was left out (status LEFT_OUT). Who and when: txn_status_log.
+  gdeLeftReason       String?    @db.VarChar(200) @map("gde_left_reason")
+  /// The GST number it was sent under.
+  gdeSellerGstin      String?    @db.VarChar(15) @map("gde_seller_gstin")
+  /// The open JSON file it is in (status IN_FILE). No FK yet: gst_batch comes in a later phase.
+  gdeBatchId          String?    @db.Uuid @map("gde_batch_id")
+  /// True from just before it goes out until a clear answer: the next try asks the portal first.
+  gdeAskFirst         Boolean    @default(false) @map("gde_ask_first")
+  /// Who is sending it now, and until when that claim holds.
+  gdeClaimBy          String?    @db.VarChar(80) @map("gde_claim_by")
+  gdeClaimUpto        DateTime?  @db.Timestamptz(6) @map("gde_claim_upto")
+
   // Relations
   docRegister       AccVoucherDocRegister @relation(fields: [gdeGdrId, gdeAccYear], references: [gdrId, gdrAccYear], onDelete: Cascade, map: "fk_gde_gdr")
 
@@ -89,10 +117,9 @@ model AccVoucherDocEinvoice {
   // Partial unique index uq_acc_voucher_doc_einvoice_irn -- (gde_irn,
   // gde_acc_year) since 20260922100000, the year trailing so a lookup by IRN
   // alone still uses it -- and partial index
-  // idx_gde_status are not expressible in Prisma schema. Nor is the retry
-  // worklist added by 20260921120000:
-  //
-  //   CREATE INDEX ix_gde_retry
-  //       ON accounts.acc_voucher_doc_einvoice (gde_company_id, gde_next_attempt_on)
-  //       WHERE gde_is_deleted = false AND gde_status = 'FAILED';
+  // idx_gde_status are not expressible in Prisma schema. Nor are
+  // ix_gde_due (company, next_attempt_on; waiting for a try), ix_gde_todo
+  // (company, branch, status; the list) and ix_gde_batch (batch_id) of
+  // 20261231141000. The first replaced ix_gde_retry, which knew only FAILED.
+  // CHECK constraints (DB-only): the lists above; GENERATED needs environment and seller GSTIN, IN_FILE a batch, LEFT_OUT a reason.
 }

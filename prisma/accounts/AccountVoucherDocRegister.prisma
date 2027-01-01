@@ -203,7 +203,8 @@ model AccVoucherDocRegister {
   voucherType              AccVoucherType    @relation(fields: [gdrVoucherTypeId], references: [vchrTypeId], map: "fk_gdr_voucher_type")
   details                  AccVoucherDocDetail[]
   einvoice                 AccVoucherDocEinvoice?
-  ewaybill                 AccVoucherDocEwaybill?
+  /// Several: a cancelled one stays (deleted) beside the new one. At most one is not deleted.
+  ewaybills                AccVoucherDocEwaybill[]
 
   // LIST-partitioned on gdr_acc_year as of 20260922100000, so the primary key
   // carries the partition key and a row is addressed by the pair --

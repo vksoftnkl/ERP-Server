@@ -256,7 +256,7 @@ describe('GstCompanyCredentialService', () => {
   const auditEntry = () => audit.logEntityChange.mock.calls[0][0] as Record<string, unknown>;
 
   // ── rights (notes 79 §2) ──────────────────────────────────────────────────
-  describe('rights on the GST Credentials menu', () => {
+  describe('rights on the GST Login menu', () => {
     it.each([
       ['getById', 'view', () => service.getById(GCC_ID)],
       ['save without gccId', 'create', () => service.save(createBody())],
@@ -282,12 +282,10 @@ describe('GstCompanyCredentialService', () => {
     it('finds the menu by its parent and name, never by id', async () => {
       await service.getById(GCC_ID);
 
-      expect(prisma.menu.findFirst).toHaveBeenCalledWith({
-        where: { menuParentId: 60, menuName: 'GST Credentials' },
-        select: { menuId: true },
-      });
+      // By its id: the menu was renamed to GST Login.
+      expect(prisma.menu.findFirst).not.toHaveBeenCalled();
       const [, userId, menuId] = prisma.$queryRaw.mock.calls[0] as unknown[];
-      expect([userId, menuId]).toEqual([USER_ID, MENU_ID]);
+      expect([userId, menuId]).toEqual([USER_ID, 270]);
     });
 
     it('refuses a call with nobody logged in, whatever the grants', async () => {

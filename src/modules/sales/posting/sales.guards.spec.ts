@@ -4,6 +4,7 @@ import {
   assertAmendable,
   assertBackdate,
   assertBandWritable,
+  loadDeclaredLocks,
   assertBillAdds,
   assertCancellable,
   assertCreditLimit,
@@ -747,7 +748,12 @@ describe('sales.guards', () => {
 
   describe('the declared locks', () => {
     const locksClient = (irn: boolean, ewb: boolean) =>
-      clientOf(routedQuery([['acc_voucher_doc_einvoice', [{ irn_live: irn, ewb_live: ewb }]]]));
+      clientOf(
+        routedQuery([
+          ['FOR NO KEY UPDATE', [{ gdr_id: GDR_ID }]],
+          ['acc_voucher_doc_einvoice', [{ irn_live: irn, ewb_live: ewb }]],
+        ]),
+      );
 
     it('reads nothing for a document with no register row', async () => {
       const query = routedQuery([]);
@@ -765,6 +771,56 @@ describe('sales.guards', () => {
         status: 409,
         body: { errors: [{ field: 'sbId', code: SALES_ERROR_CODES.IRN_LIVE }] },
       });
+    });
+
+    const heldClient = (row: Record<string, unknown>) =>
+      clientOf(
+        routedQuery([
+          ['FOR NO KEY UPDATE', [{ gdr_id: GDR_ID }]],
+          ['acc_voucher_doc_einvoice', [{ irn_live: false, ewb_live: false, ...row }]],
+        ]),
+      );
+
+    it.each([
+      ['in a JSON file', { in_file: true }, 'GST_IN_FILE'],
+      ['being sent', { being_sent: true }, 'GST_BEING_SENT'],
+      ['ended on the road', { ewb_ended: true }, 'SALES_EWB_LIVE'],
+      [
+        'cancelled on the portal',
+        { irn_cancelled: true, irn_cancelled_on: new Date('2026-12-30T20:00:00Z') },
+        'GST_CANCELLED_ON_PORTAL',
+      ],
+      ['left out', { left_out: true }, 'GST_LEFT_OUT'],
+      ['waiting for an answer', { waiting: true }, 'GST_BEING_SENT'],
+    ])('refuses an amend of a bill %s', async (_state, row, code) => {
+      const refusal = await refusalOf(assertAmendable(heldClient(row), GDR_ID));
+
+      expect(refusal).toMatchObject({ status: 409, body: { errors: [{ code }] } });
+      if (code === 'GST_CANCELLED_ON_PORTAL') {
+        // 20:00 UTC on the 30th is the 31st in India.
+        expect(refusal).toMatchObject({ body: { errors: [{ params: { date: '31-12-2026' } }] } });
+      }
+    });
+
+    it('stops a cancel only for a file or a send: loadDeclaredLocks passes the other states on', async () => {
+      await expect(
+        loadDeclaredLocks(heldClient({ ewb_ended: true, left_out: true }), GDR_ID),
+      ).resolves.toMatchObject({
+        irnLive: false,
+        ewbLive: false,
+        ewbEnded: true,
+        leftOut: true,
+      });
+      await expect(
+        refusalOf(loadDeclaredLocks(heldClient({ in_file: true }), GDR_ID)),
+      ).resolves.toMatchObject({
+        body: { errors: [{ code: 'GST_IN_FILE' }] },
+      });
+    });
+
+    it('leaves a bill with nothing made free', async () => {
+      await expect(assertAmendable(heldClient({}), GDR_ID)).resolves.toBeUndefined();
+      await expect(assertBandWritable(heldClient({}), GDR_ID)).resolves.toBeUndefined();
     });
 
     it('refuses an amend under a live e-way bill', async () => {

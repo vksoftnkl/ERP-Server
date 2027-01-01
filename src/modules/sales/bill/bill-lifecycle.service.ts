@@ -145,7 +145,9 @@ import {
   chargeLegsOf,
   decimal,
   docTaxOf,
+  goodsAlreadyMoved,
   isCreditTender,
+  movesGoods,
   partyDebitOf,
   registerChargesOf,
   salesAmountOf,
@@ -2363,9 +2365,7 @@ export class BillLifecycleService {
     const refno = snap.refno ?? bill.sbBillRefno ?? bill.sbId;
 
     // 1 · the goods. Lines against a challan already left the shelf.
-    const moving = snap.items.filter(
-      (i) => !i.isService && i.srcDocType !== 'DELIVERY_CHALLAN' && i.qty > 0,
-    );
+    const moving = snap.items.filter(movesGoods);
     const stock = await this.stock.post(
       tx,
       {
@@ -3450,6 +3450,7 @@ export class BillLifecycleService {
       docType: snap.docType === 'BILL_OF_SUPPLY' ? 'BILL_OF_SUPPLY' : 'INVOICE',
       tranNature: 'SALE',
       docFlow: 'OUTWARD',
+      goodsAlreadyMoved: goodsAlreadyMoved(snap.items),
       docSign: 1,
       docNo: bill.sbBillRefno ?? bill.sbId,
       docDate: snap.billDate,

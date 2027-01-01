@@ -27,6 +27,7 @@ import { TransportBandService } from '../posting/transport-band.service';
 import {
   assertAccYearWritable,
   assertBandWritable,
+  assertGstEditable,
   assertSalesmen,
   assertVoucherPartitionExists,
   loadDayClosed,
@@ -875,11 +876,21 @@ export class DeliveryChallanService {
           );
         }
         const gdrId = await this.register.registerIdOf(tx, keys.id, keys.accYear);
-        if ((await loadDeclaredLocks(tx, gdrId)).ewbLive) {
+        const locks = await loadDeclaredLocks(tx, gdrId, keys.accYear);
+        if (locks.ewbLive || locks.ewbEnded) {
           refuse(
             g,
             SALES_ERROR_CODES.EWB_LIVE,
             'This challan has a live e-way bill and cannot be amended — cancel it and raise a fresh one',
+            { field: 'sdcId' },
+          );
+        } else if (locks.leftOut || locks.waiting) {
+          refuse(
+            g,
+            locks.leftOut ? SALES_ERROR_CODES.GST_LEFT_OUT : SALES_ERROR_CODES.GST_BEING_SENT,
+            locks.leftOut
+              ? 'The e-way bill of this challan is left out — put it back first'
+              : 'The portal has not answered for this challan yet',
             { field: 'sdcId' },
           );
         }
@@ -1794,14 +1805,8 @@ export class DeliveryChallanService {
         );
       }
       const gdrId = await this.register.registerIdOf(tx, keys.id, keys.accYear);
-      const { ewbLive } = await loadDeclaredLocks(tx, gdrId);
-      if (ewbLive) {
-        throwSalesLocked(
-          'This challan has a live e-way bill and cannot be amended — cancel it and raise a fresh one',
-          SALES_ERROR_CODES.EWB_LIVE,
-          'sdcId',
-        );
-      }
+      // Lock 2, as the bill and the return ask it: a declared or held challan is not edited.
+      assertGstEditable(await loadDeclaredLocks(tx, gdrId, keys.accYear), 'sdcId');
       const items = await this.store.loadItems(tx, row);
       await this.assertUnwindable(tx, row, items, dto.editRemark);
       // Notes 89 — the challan as /get answered it before the amend (the revision's `before`).

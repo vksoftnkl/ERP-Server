@@ -42,6 +42,17 @@ export const SALES_ERROR_CODES = {
   IRN_LIVE: 'SALES_IRN_LIVE',
   EWB_LIVE: 'SALES_EWB_LIVE',
   DECLARED_LOCKED: 'GST_DECLARED_LOCKED',
+  // E-invoice and e-way bill, phase 1 (plan-einvoice-ewaybill-2026-12-31 E9).
+  /** The bill is in a JSON file for the portal: nothing of it changes until the result is back. */
+  GST_IN_FILE: 'GST_IN_FILE',
+  /** It is being sent, or a send of it has no answer yet. */
+  GST_BEING_SENT: 'GST_BEING_SENT',
+  /** Left out by a user: put it back before editing. */
+  GST_LEFT_OUT: 'GST_LEFT_OUT',
+  /** Its e-invoice was cancelled on the portal; only the cancel of the bill is left (params date). */
+  GST_CANCELLED_ON_PORTAL: 'GST_CANCELLED_ON_PORTAL',
+  /** A document cancel met a live e-invoice or e-way bill. */
+  GST_CANCEL_FIRST: 'GST_CANCEL_FIRST',
   IRN_WINDOW_PASSED: 'SALES_IRN_WINDOW_PASSED',
   EWB_WINDOW_PASSED: 'SALES_EWB_WINDOW_PASSED',
   IRN_CANCEL_FAILED: 'GST_IRN_CANCEL_FAILED',
@@ -397,7 +408,11 @@ export type GstDocStatus =
   | 'FAILED'
   | 'CANCELLED'
   | 'EXPIRED'
-  | 'REJECTED';
+  | 'REJECTED'
+  /** In a JSON file for the portal, the number not back yet. */
+  | 'IN_FILE'
+  /** Taken off the list by a user, with a reason. */
+  | 'LEFT_OUT';
 
 export interface PostingIrnBlock {
   status: GstDocStatus;
