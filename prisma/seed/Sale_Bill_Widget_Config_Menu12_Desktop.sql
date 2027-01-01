@@ -7,13 +7,14 @@
 -- col.chargeLine label as migration 20261221100000_sales_bill_r3_charges writes them
 -- (addendum-2-r3-charges-2026-12-18.md §4.2 D9).
 --
--- 9 fixed.form_section rows (platform Desktop) and the 54 fixed.form_field rows
+-- 9 fixed.form_section rows (platform Desktop) and the 57 fixed.form_field rows
 -- under them: what the Qt screen's right-click "Visibility Settings" and menu 243
 -- "Widgets" edit, and what NexDialog reads (/widget-masters/config?menu_id=12&
 -- platform=Desktop) to hide a widget whose .ui fieldKey / sectionKey matches.
 --
 --   header        sbCustAddr, sbCustGstin, sbBillType, sbPriceLevel, godown,
---                 sbDeliveryMode, sbVchrTypeId, sbHasPromo, sbHasLoyalty
+--                 sbDeliveryMode, sbVchrTypeId, sbHasPromo, sbHasLoyalty, beat,
+--                 sbUsrRefno (Order No + its date), sbVehicleNo (30-12)
 --   staff         sbSalesmanId, sbLoadmanId, sbDriverId, sbPackedId (off),
 --                 sbSupervisorId, sbAgentId (off)
 --   transport     sbVehicleId, sbTransporterId, sbLrNo, sbDistanceKm,
@@ -110,6 +111,9 @@ SELECT sec.section_id, v.fname, v.gui, v.pos, v.vis, 'system'
     ('header', 'sbVchrTypeId', 'Type', 7, true),
     ('header', 'sbHasPromo', 'Promo', 8, true),
     ('header', 'sbHasLoyalty', 'Loyalty', 9, true),
+    ('header', 'beat', 'Beat', 10, true),
+    ('header', 'sbUsrRefno', 'Order No · Date', 11, true),
+    ('header', 'sbVehicleNo', 'Vehicle No', 12, true),
     ('staff', 'sbSalesmanId', 'Salesman', 1, true),
     ('staff', 'sbLoadmanId', 'Loadman', 2, true),
     ('staff', 'sbDriverId', 'Driver', 3, true),
