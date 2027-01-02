@@ -877,6 +877,7 @@ ORDER BY c.chg_module, c.chg_disp_order, c.chg_name$seed$)
  WHERE q.sq_company_id = 'icompany_id'::uuid
   AND q.sq_branch_id  = 'ibranch_id'::uuid
   AND q.sq_acc_year   = 'iacc_year'
+  AND NOT q.sq_is_deleted
 
    
    
