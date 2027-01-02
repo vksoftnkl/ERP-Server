@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { HttpException } from '@nestjs/common';
 import { Prisma, SaleQuotation, SaleQuotationItem, TransactionChargeDetail } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
@@ -633,6 +635,98 @@ describe('QuotationService — refusals and update-path rules', () => {
     });
   });
 
+  describe('a converted quotation', () => {
+    const converted = () =>
+      quotation({
+        sqStatus: 'CONVERTED',
+        sqConvertedDocType: 'SALE_BILL',
+        sqConvertedDocId: BILL_ID,
+        sqConvertedOn: CREATED_ON,
+      });
+    const remove = () => service.softDelete(QUOTE_ID, COMPANY_ID, BRANCH_ID, ACC_YEAR);
+    const REFUSED = {
+      status: 409,
+      body: {
+        success: false,
+        message: 'Already converted — edit the document it became',
+        errors: [
+          {
+            field: 'sqId',
+            message: 'Already converted — edit the document it became',
+            code: 'QUOTATION_CONVERTED',
+          },
+        ],
+      },
+    };
+    const nothingWritten = () => {
+      for (const table of [
+        prisma.saleQuotation,
+        prisma.saleQuotationItem,
+        prisma.transactionChargeDetail,
+        prisma.txnStatusLog,
+      ] as Record<string, jest.Mock>[]) {
+        for (const write of ['create', 'update', 'updateMany']) {
+          if (table[write]) expect(table[write]).not.toHaveBeenCalled();
+        }
+      }
+      expect(audit.logEntityChange).not.toHaveBeenCalled();
+    };
+
+    it.each([
+      ['as it is', {}],
+      ['with another status in the payload', { sqStatus: 'DRAFT' }],
+      ['with its conversion cleared in the payload', { sqStatus: 'SENT', sqConvertedDocId: null }],
+    ])('is not changed, saved %s', async (_how, extra) => {
+      prisma.saleQuotation.findFirst.mockResolvedValue(converted());
+
+      expect(await refusalOf(update({ items: [], ...extra }))).toEqual(REFUSED);
+      nothingWritten();
+    });
+
+    it('is not deleted', async () => {
+      prisma.saleQuotation.findFirst.mockResolvedValue(converted());
+
+      expect(await refusalOf(remove())).toEqual(REFUSED);
+      nothingWritten();
+    });
+
+    it.each([
+      ['a change', () => update({ sqRemarks: 'x' })],
+      ['a delete', () => remove()],
+    ])('refuses %s when a bill converts it while the row lock is awaited', async (_what, act) => {
+      // Open until the lock is granted; what is read after it is the bill's commit.
+      prisma.$queryRaw.mockImplementation(async (sql: TemplateStringsArray, ids: string[]) => {
+        expect(sql.join('?')).toContain('FOR UPDATE');
+        expect(ids).toEqual([QUOTE_ID]);
+        prisma.saleQuotation.findFirst.mockResolvedValue(converted());
+        return [];
+      });
+
+      expect(await refusalOf(act())).toEqual(REFUSED);
+      nothingWritten();
+    });
+
+    it.each(['DRAFT', 'SENT', 'ACCEPTED'])(
+      'one still %s is changed and deleted',
+      async (sqStatus) => {
+        prisma.saleQuotation.findFirst.mockResolvedValue(quotation({ sqStatus }));
+
+        await expect(update({ sqRemarks: 'x' })).resolves.toMatchObject({ sqId: QUOTE_ID });
+        await expect(remove()).resolves.toEqual({ sqId: QUOTE_ID, deleted: true });
+      },
+    );
+
+    it('is worded in the seed', () => {
+      const { rows } = JSON.parse(
+        readFileSync(resolve(__dirname, '../../../../prisma/seed/Error_Messages.json'), 'utf8'),
+      ) as { rows: { code: string; todo: string }[] };
+
+      expect(rows.filter((r) => r.code === 'QUOTATION_CONVERTED')).toMatchObject([
+        { todo: 'Edit the document it became.' },
+      ]);
+    });
+  });
+
   describe('naming a unique violation', () => {
     it('reports the serial-number index as a taken serial', async () => {
       prisma.saleQuotation.update.mockRejectedValue(
@@ -657,12 +751,16 @@ describe('QuotationService — refusals and update-path rules', () => {
         status: 409,
         body: { errors: [{ field: 'sqQuoteRefno', code: QuotationErrorCode.QUOTE_NO_TAKEN }] },
       });
-      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      // Only the quotation's row lock: no index was looked up.
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
     });
 
     it('reads the reported name itself when the partition lookup fails', async () => {
       prisma.saleQuotation.update.mockRejectedValue(uniqueViolation('ux_sq_slno'));
-      prisma.$queryRaw.mockRejectedValue(new Error('permission denied for pg_inherits'));
+      // The row lock, then the lookup.
+      prisma.$queryRaw
+        .mockResolvedValueOnce([])
+        .mockRejectedValue(new Error('permission denied for pg_inherits'));
 
       const refusal = await refusalOf(update({ sqRemarks: 'x' }));
 
@@ -719,6 +817,26 @@ describe('QuotationService — refusals and update-path rules', () => {
       });
       expect(prisma.txnStatusLog.create).not.toHaveBeenCalled();
       expect(audit.logEntityChange).not.toHaveBeenCalled();
+    });
+
+    it('locks every quotation in one call, by id, before it reads any', async () => {
+      const other = { ...ref, srcDocId: PARENT_ID };
+
+      await service.syncQuotationConversion(
+        prisma as unknown as Prisma.TransactionClient,
+        { refs: [other, ref, other] },
+        USER_ID,
+        new Date(),
+      );
+
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      const [sql, ids] = prisma.$queryRaw.mock.calls[0] as [TemplateStringsArray, string[]];
+      expect(sql.join('?')).toMatch(/ORDER BY sq_id\s+FOR UPDATE/);
+      expect(ids).toEqual([PARENT_ID, QUOTE_ID]);
+      expect(prisma.saleQuotation.findFirst).toHaveBeenCalledTimes(2);
+      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.saleQuotation.findFirst.mock.invocationCallOrder[0],
+      );
     });
 
     it('trims the year before keying the quotation it recomputes', async () => {

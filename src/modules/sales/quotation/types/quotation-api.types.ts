@@ -125,6 +125,9 @@ export type QuotationConversionRef = {
   srcDocId: string;
   srcAccYear: string;
   fields: QuotationSrcDocFields;
+  // The document is going away (a bill cancelled or deleted): a quotation that
+  // is no longer there is skipped, where a save naming one is refused.
+  held?: boolean;
 };
 // What one quotation's conversion columns were left holding. Reported back to
 // the caller so a bill save can show the screen what happened to the quote it

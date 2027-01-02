@@ -59,6 +59,7 @@ import {
 import { StatutoryService } from '../../../common/posting/statutory.service';
 import { TransportBandService } from '../posting/transport-band.service';
 import { dcSourceOrdersOfLines, lockChallansOfLines } from '../delivery-challan/dc-common';
+import { lockQuotations } from '../quotation/quotation-lock';
 import {
   assertAccYearWritable,
   assertAmendable,
@@ -995,6 +996,7 @@ export class BillLifecycleService {
       data: { sbStatus: BILL_STATUS_CANCELLED, sbModifiedOn: now, sbModifiedBy: ctx.actorName },
     });
     await this.afterStatusChange(tx, cancelled, items, ctx.actor, now);
+    await this.bills.releaseQuotation(tx, cancelled, ctx.actor, now);
     // Delivery tracking §5.2: a cancelled (or voided) bill drops out of BND → NA.
     await this.deliveryStatus.recompute(tx, [{ billId: bill.sbId, billAccYear: bill.sbAccYear }]);
     await appendTxnStatusLog(tx, {
@@ -4282,6 +4284,11 @@ async function lockBillOrders(
   );
   // Then the challans: headers, then lines.
   await lockChallanLines(tx, dcLineIds);
+  // And the quotation: a bill created from it locks it before its stock too.
+  await lockQuotations(
+    tx,
+    headers.map((h) => (h.sbSrcDocType === 'QUOTATION' ? h.sbSrcDocId : null)),
+  );
 }
 
 interface GoodsSource {

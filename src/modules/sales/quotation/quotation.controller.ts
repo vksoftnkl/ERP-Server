@@ -109,6 +109,7 @@ export class QuotationController {
   @ApiQuery({ name: 'sqAccYear', schema: { type: 'string' } })
   @ApiOkResponse({ type: QuotationSuccessDeleteDto })
   @ApiBadRequestResponse({ type: QuotationErrorResponseDto })
+  @ApiConflictResponse({ type: QuotationErrorResponseDto })
   @ApiNotFoundResponse({ type: QuotationErrorResponseDto })
   async remove(
     @Query('sqId', new ParseUUIDPipe({ version: '7' })) sqId: string,

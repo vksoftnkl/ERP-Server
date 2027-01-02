@@ -812,6 +812,7 @@ export class BillService {
         actor,
         now,
       );
+      await this.releaseQuotation(tx, existing, actor, now);
       await appendTxnStatusLog(tx, {
         companyId: existing.sbCompanyId,
         branchId: existing.sbBranchId,
@@ -2325,6 +2326,20 @@ export class BillService {
         fields: BILL_SRC_DOC_FIELDS,
       },
     ];
+  }
+  /** A bill cancelled or deleted gives its quotation back; one deleted since does not stop it. */
+  async releaseQuotation(
+    tx: Prisma.TransactionClient,
+    bill: SaleBill,
+    actor: string,
+    now: Date,
+  ): Promise<void> {
+    await this.quotationService.syncQuotationConversion(
+      tx,
+      { refs: this.toQuotationRefs(bill).map((ref) => ({ ...ref, held: true })) },
+      actor,
+      now,
+    );
   }
   // The quotation the bill was raised from — sb_src_doc_type / sb_src_doc_id /
   // sb_src_doc_year again, read with the other discriminator. The header is the

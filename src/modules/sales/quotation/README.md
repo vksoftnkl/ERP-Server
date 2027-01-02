@@ -290,14 +290,24 @@ converts the quote, and posting it only puts that invoice into the books.
 
 Because the answer is derived rather than stamped once:
 
-- an edit that repoints the bill at another quotation, or moves it to `CANCELLED`, hands this one
-  its **pre-conversion** status back — read off the `CONVERTED` step in the trail above, so the
-  quote returns to the `SENT` / `ACCEPTED` / `DRAFT` it actually left, and to `ACCEPTED` only when
-  no such step is there to read;
+- an edit that repoints the bill at another quotation, or the bill's cancel, void or delete (a
+  draft), hands this one its **pre-conversion** status back — read off the `CONVERTED` step in the
+  trail above, so the quote returns to the `SENT` / `ACCEPTED` / `DRAFT` it actually left, and to
+  `ACCEPTED` only when no such step is there to read;
 - a recompute that agrees with the row writes nothing — no update, no audit row, no trail step;
 - only a stamp naming a `SALE_BILL` is ever withdrawn: a quotation moved to `CONVERTED` by hand, or
   converted into something else, is left alone;
-- a quotation billed twice keeps naming the **first** live bill raised against it.
+- a quotation billed twice keeps naming the **first** live bill raised against it, and stays
+  `CONVERTED` until the last of them is gone;
+- a bill cancelled, voided or deleted whose quotation is no longer there skips it (`held`); a bill
+  save naming such a quotation is refused.
+
+The quotation is read under its row lock (`quotation-lock.ts`), so two bills saved or cancelled
+together cannot each miss the other.
+
+**While it is `CONVERTED` it is not edited or deleted.** `POST /create` with its `sqId` and
+`DELETE /delete` answer **409 `QUOTATION_CONVERTED`** before anything is written, judged on the
+stored status under the same lock. When the last bill goes, both work again.
 
 The status move is logged as a `CONVERTED` step (remark *Converted to sale bill*), and the reversal
 as a step back to the earlier status (*Sale bill conversion withdrawn*). Repointing an

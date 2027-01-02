@@ -61,6 +61,8 @@ import {
   assertTaxRateRefs,
   collectTaxRateRefs,
 } from '../../Inventory/tax-rate-master/utils/tax-rate-reference.helper';
+import { throwSalesLocked } from '../posting/sales.errors';
+import { lockQuotations } from './quotation-lock';
 // accounts.acc_voucher_types row "Quo" / Sales Quotation. Its numbering format
 // (prefix / suffix / width / reset frequency) seeds the acc_voucher_seq row the
 // quotation numbers are drawn from.
@@ -521,6 +523,7 @@ export class QuotationService {
     sqAccYear: string,
   ): Promise<{ sqId: string; deleted: true }> {
     return this.prisma.$transaction(async (tx) => {
+      await lockQuotations(tx, [sqId]);
       const existing = await tx.saleQuotation.findFirst({
         where: {
           sqId,
@@ -538,6 +541,7 @@ export class QuotationService {
           SALES_ERROR_CODES.NOT_FOUND,
         );
       }
+      this.assertNotConverted(existing);
       const modifiedOn = new Date();
       const actor = this.requestContextService.getUserId() ?? DEFAULT_ACTOR;
       const result = await tx.saleQuotation.updateMany({
@@ -638,6 +642,19 @@ export class QuotationService {
       };
     });
   }
+  // A converted quotation is the record of what the document it became was made
+  // from: it is neither changed nor deleted. Judged on the STORED row, read under
+  // its lock, never on the payload. The bill it became writes the conversion
+  // columns through syncQuotationConversion, which does not pass here.
+  private assertNotConverted(quotation: SaleQuotation): void {
+    if (quotation.sqStatus === QUOTATION_STATUS_CONVERTED) {
+      throwSalesLocked(
+        'Already converted — edit the document it became',
+        QuotationErrorCode.CONVERTED,
+        'sqId',
+      );
+    }
+  }
   // Re-derives the conversion columns of every quotation a bill save touched:
   // sq_status, sq_converted_doc_type, sq_converted_doc_id and sq_converted_on.
   //
@@ -683,9 +700,18 @@ export class QuotationService {
         targets.set(key, { ...ref, srcAccYear });
       }
     }
+    // All in one call, which locks by id: two saves that swap their quotations
+    // would each hold the one the other waits for.
+    await lockQuotations(
+      tx,
+      [...targets.values()].map((target) => target.srcDocId),
+    );
     const results: QuotationConversionResult[] = [];
     for (const target of targets.values()) {
-      results.push(await this.syncOneQuotationConversion(tx, target, actor, now));
+      const result = await this.syncOneQuotationConversion(tx, target, actor, now);
+      if (result) {
+        results.push(result);
+      }
     }
     return results;
   }
@@ -694,10 +720,13 @@ export class QuotationService {
     ref: QuotationConversionRef,
     actor: string,
     now: Date,
-  ): Promise<QuotationConversionResult> {
+  ): Promise<QuotationConversionResult | null> {
     const existing = await tx.saleQuotation.findFirst({
       where: { sqId: ref.srcDocId, sqAccYear: ref.srcAccYear, sqIsDeleted: false },
     });
+    if (!existing && ref.held) {
+      return null;
+    }
     if (!existing) {
       // Named against the caller's own column (sbSrcDocId), so a bill quoting a
       // quotation that is not there comes back as a 400 on the field the client
@@ -973,6 +1002,7 @@ export class QuotationService {
     const sqId = saveQuotationDto.sqId!;
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await lockQuotations(tx, [sqId]);
         const existing = await tx.saleQuotation.findFirst({
           where: {
             sqId,
@@ -987,6 +1017,7 @@ export class QuotationService {
             SALES_ERROR_CODES.NOT_FOUND,
           );
         }
+        this.assertNotConverted(existing);
         const now = new Date();
         const modifiedBy = resolveActor(
           saveQuotationDto.sqModifiedBy,

@@ -348,14 +348,16 @@ above, where only a `POSTED` bill draws quantity down.
 
 **Derived, not stamped once.** A quotation is `CONVERTED` exactly while a live bill names it — one
 that is neither soft deleted nor `CANCELLED`. So an edit that repoints `sbSrcDocId` at another
-quotation, or a save that moves the bill to `CANCELLED`, hands the abandoned quote its **previous**
-status back, read off the `CONVERTED` step in its own status trail (`ACCEPTED` if the trail has no
-such step to read). Both sides of an edit are recomputed, exactly as the order fulfilment sync does.
+quotation, or the bill's cancel, void or delete (`releaseQuotation`), hands the abandoned quote its
+**previous** status back, read off the `CONVERTED` step in its own status trail (`ACCEPTED` if the
+trail has no such step to read). Both sides of an edit are recomputed, exactly as the order
+fulfilment sync does.
 
 Two safeguards on that reversal: only a stamp naming a `SALE_BILL` is ever taken back — a quotation
 converted by hand, or into something else, is left alone — and a recompute that agrees with what the
 row already says writes nothing at all, so re-saving a converted bill costs no update, no audit row
 and no trail step. A quotation billed twice keeps naming the **first** live bill raised against it.
+A cancel or delete skips a quotation that is no longer there.
 
 **Rejections**: `sbSrcDocId` — a 400 — when the id and year name no active quotation. A reference
 missing either half of that pair is ignored rather than rejected, the same way the order refs are.

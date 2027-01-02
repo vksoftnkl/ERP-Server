@@ -15,6 +15,8 @@ export enum QuotationErrorCode {
   QUOTE_NO_TAKEN = 'QUOTATION_QUOTE_NO_TAKEN',
   /** The quotation serial number (sqQuoteSlno) is already used. */
   SLNO_TAKEN = 'QUOTATION_SLNO_TAKEN',
+  /** The quotation has become another document, so it is neither changed nor deleted. */
+  CONVERTED = 'QUOTATION_CONVERTED',
 
   // ─── applied charges (txn_charge_detail rows of the quotation) ────────────
   /** The same charge line number (cdSlno) appears twice on one save. */
