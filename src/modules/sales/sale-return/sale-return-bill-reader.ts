@@ -316,13 +316,15 @@ export function lineFactsOf(r: LineRow): BillLineFacts {
   parts.loyaltyPv = dec(r.sbi_loyalty_pv);
   parts.loyaltyPoints = dec(r.sbi_loyalty_points);
   parts.weightQty = dec(r.sbi_weight_qty);
+  // At 2 places, as the line's net: a charge after tax may leave half a paisa on the line.
   const priceParts = parts.taxableAmt
     .plus(parts.cgstAmt)
     .plus(parts.sgstAmt)
     .plus(parts.igstAmt)
     .plus(parts.cessAmt)
     .plus(parts.acessAmt)
-    .plus(dec(r.sbi_chrg_after_tax));
+    .plus(dec(r.sbi_chrg_after_tax))
+    .toDecimalPlaces(2);
   return {
     billItemId: String(r.sbi_id),
     accYear: String(r.sbi_acc_year).trim(),

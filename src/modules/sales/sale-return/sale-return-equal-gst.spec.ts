@@ -31,12 +31,23 @@ const halvesOf = (amount: Dec, perc: number, style: Style) => {
   return { once, c, s: style === 'equal' ? c : once.minus(c) };
 };
 
-function soldLine(no: number, price: number, qty: number, style: Style, gst = 18, igst = false) {
-  const taxable = r2(
+/** `freight`: the line's share of a charge, in its taxable value (before) or after its GST; `net` leaves the second out. */
+function soldLine(
+  no: number,
+  price: number,
+  qty: number,
+  style: Style,
+  gst = 18,
+  igst = false,
+  freight: { before?: number; after?: number } = {},
+) {
+  const goods = r2(
     D(price)
       .times(qty)
       .div(1 + gst / 100),
   );
+  const taxable = goods.plus(freight.before ?? 0);
+  const after = D(freight.after ?? 0);
   const { once, c, s } = halvesOf(taxable, gst, style);
   const net = taxable.plus(once);
   const facts = lineFactsOf({
@@ -47,13 +58,15 @@ function soldLine(no: number, price: number, qty: number, style: Style, gst = 18
     sbi_item_unit_id: 'pcs',
     sbi_bill_qty: qty,
     sbi_to_base_factor: 1,
-    sbi_gross_amt: taxable,
-    sbi_net_gross: taxable,
+    sbi_gross_amt: goods,
+    sbi_net_gross: goods,
+    sbi_chrg_before_tax: freight.before ?? 0,
+    sbi_chrg_after_tax: after,
     sbi_taxable_amt: taxable,
     sbi_cgst_amt: igst ? 0 : c,
     sbi_sgst_amt: igst ? 0 : s,
     sbi_igst_amt: igst ? once : 0,
-    sbi_net_amt: net,
+    sbi_net_amt: r2(net.plus(after)),
     sbi_tax_perc: gst,
     sbi_cgst_perc: igst ? 0 : gst / 2,
     sbi_sgst_perc: igst ? 0 : gst / 2,
@@ -74,8 +87,11 @@ function returnAll(
   const step = D(o.step ?? 1);
   const facts: BillLineFacts[] = lines.map((l) => l.facts);
   const charges = o.charges ?? [];
+  /** One before tax is in its lines already. */
   const chargeParts = (c: BillChargeFacts) =>
-    c.onBill.amount.plus(c.onBill.cgst).plus(c.onBill.sgst);
+    c.beforeTax
+      ? ZERO
+      : c.onBill.amount.plus(c.onBill.cgst).plus(c.onBill.sgst).plus(c.onBill.igst);
   const price = lines
     .reduce((t, l) => t.plus(l.net), ZERO)
     .plus(charges.reduce((t, c) => t.plus(chargeParts(c)).plus(c.oddTax ?? ZERO), ZERO));
@@ -288,6 +304,135 @@ describe('a return of a bill with equal CGST and SGST', () => {
     // Half of it is 29.83 + 12.93 = 42.76, and the rest closes the bill.
     const r = returnAll([soldLine(1, 29.825, 2, 'equal', 0)], [{ 1: 1 }, { 1: 1 }], { charges });
     expect([r.billAmt, ...r.credit]).toEqual([86, 43, 43]);
+  });
+
+  describe('with freight before and after tax (owner 01-01-2027, the Charge Master tick)', () => {
+    /** The freight row as the bill stores it, read by the return. */
+    const freightRow = async (amount: number, over: Record<string, unknown> = {}) => {
+      const row = {
+        cd_id: 'cd-1',
+        cd_acc_year: '2026-2027',
+        cd_role: 'FREIGHT',
+        cd_type: 'ADD',
+        cd_before_tax: false,
+        cd_tax_apl: false,
+        cd_method: 'FIXED',
+        amount,
+        cgst: 0,
+        sgst: 0,
+        igst: 0,
+        net: amount,
+        ...over,
+      };
+      const client = { $queryRaw: async () => [row] } as unknown as Prisma.TransactionClient;
+      return new SaleReturnBillReader().billCharges(client, { sbId: 'b', accYear: 'y' }, null);
+    };
+    /** Goods 600.00 + 400.00 and 18 %, freight 60.00 + 40.00. */
+    const lines = (side: 'before' | 'after', igst = false) => [
+      soldLine(1, 708, 1, 'equal', 18, igst, { [side]: 60 }),
+      soldLine(2, 472, 1, 'equal', 18, igst, { [side]: 40 }),
+    ];
+    const ticks: [string, 'before' | 'after', Record<string, unknown>, number, number[]][] = [
+      ['with the goods', 'before', { cd_before_tax: true }, 1298, [779, 519]],
+      ['after tax', 'after', {}, 1280, [768, 512]],
+      [
+        'after tax with its own 12 %',
+        'after',
+        { cd_tax_apl: true, cgst: 6, sgst: 6, net: 112 },
+        1292,
+        [775, 517],
+      ],
+    ];
+
+    it.each(ticks)(
+      '%s: the whole bill, and line by line',
+      async (_name, side, over, bill, parts) => {
+        const charges = await freightRow(100, over);
+        const whole = returnAll(lines(side), [{ 1: 1, 2: 1 }], { charges });
+        expect([whole.billAmt, ...whole.credit]).toEqual([bill, bill]);
+        const [t] = whole.notes;
+        expect(t.cgst.toString()).toBe(t.sgst.toString());
+        expect(returnAll(lines(side), [{ 1: 1 }, { 2: 1 }], { charges }).credit).toEqual(parts);
+      },
+    );
+
+    it('the same to another state', async () => {
+      const igst = { cd_tax_apl: true, igst: 12, net: 112 };
+      for (const [side, over, bill] of [
+        ['before', { cd_before_tax: true }, 1298],
+        ['after', {}, 1280],
+        ['after', igst, 1292],
+      ] as const) {
+        const charges = await freightRow(100, over);
+        const r = returnAll(lines(side, true), [{ 1: 1 }, { 2: 1 }], { charges });
+        expect([r.billAmt, r.total]).toEqual([bill, bill]);
+        expect(r.notes.map((t) => +t.cgst)).toEqual([0, 0]);
+      }
+    });
+
+    describe('a typed charge that splits to half a paisa on a line', () => {
+      /** Two equal lines of `price`, each with `share` of the charge after tax. */
+      const twoLines = (price: number, share: number, style: Style = 'equal') =>
+        [1, 2].map((no) => soldLine(no, price, 1, style, 18, false, { after: share }));
+      const each: Record<number, number>[] = [{ 1: 1 }, { 2: 1 }];
+
+      it('is not taken for an odd paisa of the GST', () => {
+        const oddOf = (price: number, share: number, style?: Style) =>
+          twoLines(price, share, style)[0].facts.oddTax!.toNumber() + 0;
+        expect([50.005, 50.0049, 50.0051, -50.005].map((v) => oddOf(118, v))).toEqual([0, 0, 0, 0]);
+        // 55.50 has one of its own, 55.49 + 0.01: it stays. Split the old way it has none.
+        expect([50.005, 50.0049, 50.0051, -50.005].map((v) => oddOf(55.5, v))).toEqual([
+          0.01, 0.01, 0.01, 0.01,
+        ]);
+        expect(oddOf(55.5, 50.005, 'split')).toBe(0);
+      });
+
+      it('100.01 over two lines, no round off: 168.01 and 168.00', async () => {
+        const r = returnAll(twoLines(118, 50.005), each, {
+          charges: await freightRow(100.01),
+          step: 0,
+        });
+        expect([r.billAmt, ...r.credit]).toEqual([336.01, 168.01, 168]);
+        expect(r.notes.map((t) => +t.roundOff)).toEqual([0, 0]);
+      });
+
+      it('100.01 over two lines, round off to 1: 168 and 168', async () => {
+        const r = returnAll(twoLines(118, 50.005), each, { charges: await freightRow(100.01) });
+        expect([r.billAmt, ...r.credit]).toEqual([336, 168, 168]);
+      });
+
+      it('a part return of 168.49 is 168, and one of 168.50 is 169', async () => {
+        // 100.97 is 50.485 a line: 168.49 back, which the paisa made 168.50. 100.99 is a true 168.50.
+        const credit = async (freight: number, share: number) => {
+          const r = returnAll(twoLines(118, share), each, { charges: await freightRow(freight) });
+          expect(r.total).toBe(r.billAmt);
+          return r.credit;
+        };
+        expect(await credit(100.97, 50.485)).toEqual([168, 169]);
+        expect(await credit(100.99, 50.495)).toEqual([169, 168]);
+      });
+
+      it('300 bills with typed freight, returned line by line, give back the bill', async () => {
+        let seed = 41;
+        const next = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+        for (let k = 0; k < 300; k++) {
+          const count = 2 + next(4);
+          const freight = (100 + next(20000)) / 100;
+          const price = (1000 + next(40000)) / 100;
+          const sold = Array.from({ length: count }, (_, i) =>
+            soldLine(i + 1, price, 1, 'equal', [5, 12, 18, 28][next(4)], false, {
+              after: Number((freight / count).toFixed(4)),
+            }),
+          );
+          const r = returnAll(
+            sold,
+            sold.map((_, i) => ({ [i + 1]: 1 })),
+            { charges: await freightRow(freight), step: [0, 0.5, 1][k % 3] },
+          );
+          expect({ k, total: r.total }).toEqual({ k, total: r.billAmt });
+        }
+      });
+    });
   });
 
   it('300 bills returned line by line give what a bill from before gives, and in the end the bill', () => {

@@ -1025,6 +1025,117 @@ describe('BillAutoChargesService', () => {
     });
   });
 
+  describe('the tick "Apply Before Tax" of the Charge Master (owner 01-01-2027)', () => {
+    type Flags = { beforeTax: boolean; taxApl: boolean; taxCode: string | null };
+    const WITH_GOODS: Flags = { beforeTax: true, taxApl: false, taxCode: null };
+    const AFTER: Flags = { beforeTax: false, taxApl: false, taxCode: null };
+    const OWN_GST: Flags = { beforeTax: false, taxApl: true, taxCode: 'gst12' };
+    /** The freight row by `flags`; loading + unloading (28.00) stay with the goods. */
+    const billOf = (
+      flags: Flags,
+      over: Partial<StoredBill> = {},
+      line: Partial<StoredLine> = {},
+    ) => {
+      const was = storedBill(over);
+      return {
+        ...was,
+        lines: [storedLine({ chrgBeforeTax: flags.beforeTax ? D('71.2') : D(28), ...line })],
+        charges: was.charges.map((c) => (c.role === 'FREIGHT' ? { ...c, ...flags } : c)),
+      };
+    };
+    const save = (now: StoredBill, before: StoredBill | null, amend = false) => {
+      readBill.mockResolvedValue(now);
+      return service.checkAndKeep(client(), KEYS, before, undefined, amend);
+    };
+
+    it.each([
+      ['with the goods', WITH_GOODS],
+      ['after tax', AFTER],
+      ['after tax with its own GST', OWN_GST],
+    ])('a bill saved %s keeps that on edit, amend, validate and post', async (_name, flags) => {
+      const posted = billOf(flags, { status: 'POSTED' });
+      await expect(save(billOf(flags), billOf(flags))).resolves.not.toBeNull();
+      await expect(save(billOf(flags), posted, true)).resolves.not.toBeNull();
+      await expect(service.postRefusals(client(), KEYS)).resolves.toEqual([]);
+      // A body that leaves the flags out has the stored ones, whatever the master says now.
+      const body = {
+        sbId: 'bill',
+        sbCompanyId: 'co',
+        sbBranchId: 'br',
+        charges: [{ cdId: 'cd-FREIGHT' }, { cdId: 'cd-LOADING' }, { cdId: 'cd-UNLOADING' }],
+      } as unknown as SaveBillDto;
+      await expect(service.dryRun(client(), body)).resolves.toEqual([]);
+    });
+
+    it('a desktop from before amends a bill saved after tax: accepted, and back with the goods', async () => {
+      for (const flags of [AFTER, { ...OWN_GST, taxCode: null }]) {
+        const posted = billOf(flags, { status: 'POSTED' });
+        await expect(save(billOf(WITH_GOODS), posted, true)).resolves.not.toBeNull();
+      }
+      // It sends the GST rate blank, which leaves a stored one in place: that row is refused.
+      // No desktop stores one; only an API client does.
+      const left = billOf({ ...WITH_GOODS, taxCode: 'gst12' });
+      await expect(save(left, billOf(OWN_GST, { status: 'POSTED' }), true)).rejects.toMatchObject({
+        response: { errors: [{ code: 'SALE_BILL_CHARGE_ROW_WRONG', field: 'charges' }] },
+      });
+    });
+
+    it('unticked and ticked again on a saved bill: the new row may have another tick', async () => {
+      await expect(save(billOf(AFTER), billOf(WITH_GOODS))).resolves.not.toBeNull();
+    });
+
+    it.each(['SALES_ORDER', 'DELIVERY_CHALLAN'])(
+      'a line from a %s: the order line’s rate, after tax',
+      async (srcDocType) => {
+        const src = { srcDocType, srcDocId: 'doc', srcItemId: 'src-1' };
+        const rate = {
+          itemId: 'rice',
+          unitId: 'bag',
+          toBaseFactor: D(1),
+          freight: D(50),
+          load: D(7),
+        };
+        readRates.mockResolvedValue(new Map([[`${srcDocType}|src-1`, rate]]));
+        const amounts = { FREIGHT: D(200), LOADING: D(28), UNLOADING: D(28) };
+        const imported = (flags: Flags, chrgBeforeTax: number) => {
+          const line = {
+            ...src,
+            freightQty: D(50),
+            freightAmt: D(200),
+            loadQty: D(7),
+            loadAmt: D(28),
+            unloadQty: D(7),
+            unloadAmt: D(28),
+            chrgBeforeTax: D(chrgBeforeTax),
+          };
+          const b = billOf(flags, { header: amounts }, line);
+          return { ...b, charges: b.charges.map((c) => ({ ...c, amount: amounts[c.role!] })) };
+        };
+        await expect(save(imported(AFTER, 56), null)).resolves.not.toBeNull();
+        await expect(save(imported(OWN_GST, 56), null)).resolves.not.toBeNull();
+        await expect(save(imported(WITH_GOODS, 256), null)).resolves.not.toBeNull();
+        await expect(save(imported(WITH_GOODS, 56), null)).rejects.toMatchObject({ status: 422 });
+      },
+    );
+
+    it('a tampered row is still refused: flags, amount, a typed one without the right', async () => {
+      const refusedBy = async (now: StoredBill) =>
+        save(now, null).then(
+          () => [],
+          (e: { response: { errors: { code: string }[] } }) => e.response.errors.map((x) => x.code),
+        );
+      const wrong = 'SALE_BILL_CHARGE_ROW_WRONG';
+      expect(await refusedBy(billOf({ ...OWN_GST, beforeTax: true }))).toContain(wrong);
+      expect(await refusedBy(billOf({ ...AFTER, taxCode: 'gst12' }))).toContain(wrong);
+      const less = billOf(AFTER);
+      less.charges[0].amount = D(1);
+      expect(await refusedBy(less)).toContain('SALE_BILL_CHARGE_CHANGED');
+      const typed = billOf(AFTER, {}, { freightQty: D(0), freightAmt: D(0) });
+      typed.charges[0].method = 'FIXED';
+      expect(await refusedBy(typed)).toContain('SALE_BILL_CHARGE_TYPED_NOT_ALLOWED');
+    });
+  });
+
   it('dropZeroCharges drops the rows sent at 0, and only those', () => {
     const rows = [{ cdId: 'a', cdAmount: 0 }, { cdAmount: '0.00' }, { cdAmount: 5 }, { cdId: 'b' }];
     expect(dropZeroCharges(rows)).toEqual([{ cdAmount: 5 }, { cdId: 'b' }]);

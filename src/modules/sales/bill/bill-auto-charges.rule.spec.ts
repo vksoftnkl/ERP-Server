@@ -10,6 +10,7 @@ import {
 } from './bill-auto-charges.rule';
 
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
+const MANUAL: RuleBill['calc'] = { freight: 'manual', loading: 'manual' };
 const ORDER = 'order-1';
 const SRC = 'src-cd';
 
@@ -168,9 +169,15 @@ describe('autoChargeRefusals', () => {
     expect(out[0].params).toMatchObject({ expected: '50.00', sent: '50.01', lineText: '' });
   });
 
-  it('refuses a row that is not taxed with the goods, two rows, and a header that is not the row', () => {
-    for (const over of [{ beforeTax: false }, { taxApl: true }, { taxCode: 'GST18' }]) {
+  it('refuses tax flags that do not go together, two rows, and a header that is not the row', () => {
+    for (const over of [
+      { taxApl: true },
+      { taxApl: true, taxCode: 'GST18' },
+      { taxCode: 'GST18' },
+      { beforeTax: false, taxCode: 'GST18' },
+    ]) {
       expect(codes(freightRow(over, {}, 50))).toEqual(['ROW_WRONG']);
+      expect(codes({ ...freightRow(over, {}, 50), calc: MANUAL })).toEqual(['ROW_WRONG']);
     }
     expect(codes(bill({ charges: [...bill().charges, row('FREIGHT', 5)] }))).toEqual(['ROW_WRONG']);
     expect(codes(bill({ header: { FREIGHT: D(0), LOADING: D(20), UNLOADING: D(12) } }))).toEqual([
@@ -277,7 +284,66 @@ describe('autoChargeRefusals', () => {
     };
     expect(codes({ ...freightRow({ method: 'FIXED' }), calc: manual })).toEqual([]);
     expect(codes({ ...freightRow(carriedRow()), calc: manual }, { source: null })).toEqual([]);
-    expect(codes({ ...freightRow({ beforeTax: false }), calc: manual })).toEqual(['ROW_WRONG']);
+    expect(codes({ ...freightRow({ beforeTax: false }), calc: manual })).toEqual([]);
+    expect(codes({ ...freightRow({ taxCode: 'GST18' }), calc: manual })).toEqual(['ROW_WRONG']);
+  });
+
+  describe('a charge after tax: the Charge Master’s "Apply Before Tax" is off (owner 01-01-2027)', () => {
+    const AFTER = { beforeTax: false };
+    const shapes: [string, Partial<RuleCharge>][] = [
+      ['without GST', AFTER],
+      ['with its own GST', { ...AFTER, taxApl: true, taxCode: 'GST12' }],
+      ['with its own GST at its ledger’s rate (no rate named)', { ...AFTER, taxApl: true }],
+    ];
+    /** Freight after tax; loading + unloading (32.00) stay in the line's before-tax part. */
+    const after = (over: Partial<RuleCharge>, chrgBeforeTax: Prisma.Decimal | null = D(32)) =>
+      freightRow(over, { chrgBeforeTax }, 50);
+
+    it.each(shapes)('passes %s: worked out, typed, manual', (_name, over) => {
+      expect(judge(after(over))).toEqual([]);
+      const typed = freightRow(
+        { ...over, method: 'FIXED' },
+        { ...NO_FREIGHT, chrgBeforeTax: D(32) },
+      );
+      expect(codes(typed, { canEditRate: true })).toEqual([]);
+      expect(codes(typed)).toEqual(['TYPED_NOT_ALLOWED']);
+      expect(codes({ ...typed, calc: MANUAL })).toEqual([]);
+    });
+
+    it.each(shapes)('a changed figure is refused %s', (_name, over) => {
+      const b = after(over);
+      expect(
+        codes({ ...b, lines: [ruleLine({ freightAmt: D(49), chrgBeforeTax: D(32) })] }),
+      ).toEqual(['CHANGED', 'ROW_WRONG']);
+      expect(codes(freightRow(over, { chrgBeforeTax: D(32) }, 49))).toEqual([
+        'CHANGED',
+        'CHANGED',
+        'ROW_WRONG',
+      ]);
+      expect(codes(freightRow({ ...over, type: 'DEDUCT' }, { chrgBeforeTax: D(32) }, 50))).toEqual([
+        'ROW_WRONG',
+      ]);
+    });
+
+    it('the line still holds the charges before tax, and names those only', () => {
+      const [refusal, ...more] = judge(after(AFTER, D('31.99')));
+      expect(more).toEqual([]);
+      expect(refusal).toMatchObject({
+        code: 'SALE_BILL_CHARGE_ROW_WRONG',
+        field: 'sbiChrgBeforeTax',
+        line: 1,
+        params: { charge: 'Loading' },
+      });
+      expect(refusal.message).toMatch(/loading \+ unloading 32\.00/);
+    });
+
+    it('with all three after tax the line needs no before-tax charge', () => {
+      const all = bill({
+        lines: [ruleLine({ chrgBeforeTax: null })],
+        charges: bill().charges.map((c) => ({ ...c, beforeTax: false })),
+      });
+      expect(judge(all)).toEqual([]);
+    });
   });
 
   describe('a row carried from an order', () => {
@@ -395,8 +461,8 @@ describe('autoChargeRefusals', () => {
       expect(why(two({ srcCdId: null, method: 'KG' }))).toBe(1);
     });
 
-    it('refuses an after-tax one, and a line figure for it', () => {
-      expect(codes(freightRow(carriedRow({ beforeTax: false })))).toEqual(['ROW_WRONG']);
+    it('passes an after-tax one it holds, and refuses a line figure for it', () => {
+      expect(codes(freightRow(carriedRow({ beforeTax: false })))).toEqual([]);
       expect(codes(freightRow(carriedRow(), {}))).toEqual(['ROW_WRONG']);
     });
 

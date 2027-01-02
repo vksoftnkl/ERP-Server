@@ -22,8 +22,13 @@ interface Sold {
 }
 interface Charge {
   amount: number;
+  /** Its own GST; 0 = none (Tax Applicable off). */
   gst: number;
   type?: 'ADD' | 'DEDUCT';
+  /** Its share on each line, as the desktop spreads it; without it the charge is on its own row only. */
+  shares?: number[];
+  /** Apply Before Tax: in the taxable value of the lines. */
+  beforeTax?: boolean;
 }
 interface Shop {
   sold: Sold[];
@@ -136,12 +141,19 @@ const OPTS = { day: '2027-01-12', defaultCustomerId: null, roundOffStep: 1, dryR
 function bodyOf(shop: Shop, parts: number[] = [], billAmt?: number): SaveBillDto {
   const igst = shop.igst ?? false;
   const step = shop.step ?? 1;
+  const shareOf = (i: number, beforeTax: boolean) =>
+    sum(
+      (shop.charges ?? [])
+        .filter((c) => (c.beforeTax ?? false) === beforeTax)
+        .map((c) => (c.type === 'DEDUCT' ? -1 : 1) * (c.shares?.[i] ?? 0)),
+    );
   const items = shop.sold.map((x, i) => {
     const gst = x.gst ?? 18;
     const qty = x.qty ?? 1;
     const coupon = parts[i] ?? 0;
     const netGross = Number(((x.price * qty) / (1 + gst / 100) - coupon).toFixed(4));
-    const taxable = r2(netGross);
+    const [before, after] = [shareOf(i, true), shareOf(i, false)];
+    const taxable = r2(netGross + before);
     const tax = gstOf(taxable, gst, x.style ?? shop.style, igst);
     return {
       sbiLineNo: i + 1,
@@ -151,6 +163,8 @@ function bodyOf(shop: Shop, parts: number[] = [], billAmt?: number): SaveBillDto
       sbiNetQty: qty,
       sbiNetGross: netGross,
       sbiTaxableAmt: taxable,
+      sbiChrgBeforeTax: before,
+      sbiChrgAfterTax: after,
       sbiBillSchAmt: coupon,
       sbiCouponAmt: coupon,
       sbiTaxPerc: gst,
@@ -160,7 +174,7 @@ function bodyOf(shop: Shop, parts: number[] = [], billAmt?: number): SaveBillDto
       sbiCgstAmt: tax.c,
       sbiSgstAmt: tax.s,
       sbiIgstAmt: tax.i,
-      sbiNetAmt: r2(taxable + tax.once),
+      sbiNetAmt: r2(taxable + tax.once + after),
     };
   });
   const charges = (shop.charges ?? []).map((c) => {
@@ -168,8 +182,8 @@ function bodyOf(shop: Shop, parts: number[] = [], billAmt?: number): SaveBillDto
     return {
       cdType: c.type ?? 'ADD',
       cdAmount: c.amount,
-      cdBeforeTax: false,
-      cdTaxApl: true,
+      cdBeforeTax: c.beforeTax ?? false,
+      cdTaxApl: c.gst > 0,
       cdCgstAmt: tax.c,
       cdSgstAmt: tax.s,
       cdIgstAmt: tax.i,
@@ -178,11 +192,15 @@ function bodyOf(shop: Shop, parts: number[] = [], billAmt?: number): SaveBillDto
     };
   });
   const sign = (c: { cdType: string }) => (c.cdType === 'DEDUCT' ? -1 : 1);
-  const once = sum([...items.map((i) => i.sbiNetAmt), ...charges.map((c) => sign(c) * c.cdNetAmt)]);
+  const once = sum([
+    ...items.map((i) => i.sbiNetAmt - i.sbiChrgAfterTax),
+    ...charges.map((c) => (c.cdBeforeTax ? 0 : sign(c) * c.cdNetAmt)),
+  ]);
   const taxable = sum([
     ...items.map((i) => i.sbiTaxableAmt),
-    ...charges.map((c) => sign(c) * c.cdAmount),
+    ...charges.map((c) => (c.cdTaxApl ? sign(c) * c.cdAmount : 0)),
   ]);
+  const untaxed = sum(charges.map((c) => (c.cdTaxApl || c.cdBeforeTax ? 0 : sign(c) * c.cdAmount)));
   const tax = sum([
     ...items.map((i) => i.sbiCgstAmt + i.sbiSgstAmt + i.sbiIgstAmt),
     ...charges.map((c) => sign(c) * (c.cdCgstAmt + c.cdSgstAmt + c.cdIgstAmt)),
@@ -197,7 +215,7 @@ function bodyOf(shop: Shop, parts: number[] = [], billAmt?: number): SaveBillDto
     sbRoundOffStep: step,
     sbTaxableAmt: taxable,
     sbTaxAmt: tax,
-    sbRoundOff: r2(total - taxable - tax),
+    sbRoundOff: r2(total - taxable - tax - untaxed),
     sbBillAmt: total,
     sbCoupons: shop.coupon ? [{ lcpCode: 'PG1-AAAA', amount: shop.coupon }] : [],
     items,
@@ -356,6 +374,88 @@ describe('a coupon on a bill with equal CGST and SGST', () => {
     expect([stored, snapshotFromDto(dto, new Map())].map((s) => s.charges[0].oddTax)).toEqual([
       -0.01, -0.01,
     ]);
+  });
+
+  describe('with freight before and after tax (owner 01-01-2027, the Charge Master tick)', () => {
+    /** Goods 1000.00 + 18 % on two lines, freight 100.00. */
+    const shop = (freight: Partial<Charge>, over: Partial<Shop> = {}): Shop => ({
+      sold: [{ price: 708 }, { price: 472 }],
+      style: 'equal',
+      charges: [{ amount: 100, gst: 0, shares: [60, 40], ...freight }],
+      ...over,
+    });
+    const ticks: [string, Partial<Charge>, number][] = [
+      ['with the goods', { beforeTax: true }, 1298],
+      ['after tax', {}, 1280],
+      ['after tax with its own 12 %', { gst: 12 }, 1292],
+      ['after tax, on its own row only', { shares: undefined }, 1280],
+    ];
+
+    it.each(ticks)('%s: the coupon takes 50 off the same bill', async (_name, freight, billAmt) => {
+      for (const igst of [false, true]) {
+        for (const style of ['equal', 'split'] as const) {
+          const as = (coupon?: number) => sell(shop(freight, { igst, style, coupon }));
+          expect(await as()).toMatchObject({ ...OK, billAmt });
+          expect(await as(50)).toMatchObject({ ...OK, billAmt: billAmt - 50 });
+        }
+      }
+    });
+
+    it('the coupon is worked out on the goods: the line parts are the same for every tick', async () => {
+      const partsOf = async (freight: Partial<Charge>) => {
+        const dto = bodyOf(shop(freight, { coupon: 50 }));
+        const service = serviceWith(50);
+        const r = await service.preview(TX, couponInputOf(snapshotFromDto(dto, new Map()), OPTS));
+        return r.lines.map((l) => l.couponAmt);
+      };
+      const parts = await partsOf({});
+      expect(parts).toHaveLength(2);
+      expect(await partsOf({ beforeTax: true })).toEqual(parts);
+      expect(await partsOf({ gst: 12 })).toEqual(parts);
+    });
+
+    it('a bill amount without the freight is refused', async () => {
+      const r = await sell(shop({}, { coupon: 50 }), (dto) => void (dto.sbBillAmt = 1130));
+      expect(r.refusals).toEqual(['SALES_COUPON_CHANGED']);
+      expect(r.addsUp).toBe(false);
+    });
+
+    it('a row sent after tax while its lines still hold it before tax does not add up', async () => {
+      const r = await sell(shop({ beforeTax: true }), (dto) => {
+        dto.charges![0].cdBeforeTax = false;
+      });
+      expect(r.addsUp).toBe(false);
+    });
+
+    it('300 bills: every tick adds up, with equal halves and the odd paisa in the round off', async () => {
+      let seed = 31;
+      const next = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+      for (let k = 0; k < 300; k++) {
+        const sold = Array.from({ length: 1 + next(8) }, () => ({
+          price: (2000 + next(50000)) / 100,
+          gst: [0, 5, 12, 18, 28][next(5)],
+        }));
+        const shares = sold.map(() => next(3000) / 100);
+        const freight = { amount: sum(shares), shares };
+        const rest = {
+          sold,
+          coupon: next(2) ? 1 + next(15) : undefined,
+          igst: next(4) === 0,
+          step: [1, 0.5, 0.01][k % 3],
+        };
+        for (const tick of [{ gst: 0, beforeTax: true }, { gst: 0 }, { gst: 12 }]) {
+          const as = (style: Style) =>
+            sell({ ...rest, style, charges: freight.amount > 0 ? [{ ...freight, ...tick }] : [] });
+          const now = await as('equal');
+          expect({ k, tick, ...now }).toMatchObject({ k, tick, ...OK });
+          expect({ k, tick, billAmt: (await as('split')).billAmt }).toEqual({
+            k,
+            tick,
+            billAmt: now.billAmt,
+          });
+        }
+      }
+    });
   });
 
   it('400 bills: both desktops save, at the same bill amount', async () => {

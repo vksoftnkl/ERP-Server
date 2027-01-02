@@ -358,6 +358,68 @@ describe('P0 charge matrix — a bill Qt built validates, posts balanced and fil
     expect(registerOf(snap)).toEqual({ other: 100, deduction: 0 });
   });
 
+  it.each<[string, Record<string, unknown>, number[], [number, number, number, number, number]]>([
+    // the charge row, [line taxable, line half], [bill, SALES, freight ledger, GST, register taxable]
+    ['with the goods', { cdBeforeTax: true }, [1100, 99], [1298, 1000, 100, 198, 1100]],
+    ['after tax', {}, [1000, 90], [1280, 1000, 100, 180, 1000]],
+    [
+      'after tax with its own 12 %',
+      { cdTaxApl: true, cdTaxCode: GST12, cdCgstAmt: 6, cdSgstAmt: 6 },
+      [1000, 90],
+      [1292, 1000, 100, 192, 1100],
+    ],
+  ])(
+    'freight 100.00 %s (owner 01-01-2027, the Charge Master tick)',
+    (_name, over, [taxable, half], [bill, sales, freight, gst, docTaxable]) => {
+      const row = charge({
+        cdRole: 'FREIGHT',
+        cdType: 'ADD',
+        cdAmount: 100,
+        cdSepPost: true,
+        cdLedgerCode: LED.freight,
+        ...over,
+      });
+      const snap = qtBill({
+        line: goods(taxable, half, half),
+        charges: [row],
+        taxable: docTaxable,
+        cgst: gst / 2,
+        sgst: gst / 2,
+        bill,
+      });
+      const legs = expectPosts(snap);
+      const taxOf = (role: string) =>
+        legs.filter((l) => l.roleTag === role).reduce((t, l) => t + l.amount, 0);
+      expect(legs[1]).toMatchObject({ roleTag: 'SALES', drCr: 'CR', amount: sales });
+      expect(legOf(legs, LED.freight)).toEqual([
+        expect.objectContaining({ drCr: 'CR', amount: freight }),
+      ]);
+      expect([taxOf('OUTPUT_CGST'), taxOf('OUTPUT_SGST')]).toEqual([gst / 2, gst / 2]);
+      expect(snap.taxableAmt).toBe(docTaxable);
+      expect(registerOf(snap)).toEqual({ other: 100, deduction: 0 });
+    },
+  );
+
+  it('loading that does not post separately: in SALES with the goods, on its own ledger after tax', () => {
+    const loading = (cdBeforeTax: boolean) =>
+      charge({ cdRole: 'LOADING', cdAmount: 10, cdBeforeTax, cdLedgerCode: LED.add });
+    const before = expectPosts(
+      qtBill({
+        line: goods(1010, 90.9, 90.9),
+        charges: [loading(true)],
+        taxable: 1010,
+        cgst: 90.9,
+        sgst: 90.9,
+        bill: 1191.8,
+      }),
+    );
+    const after = expectPosts(
+      qtBill({ charges: [loading(false)], taxable: 1000, cgst: 90, sgst: 90, bill: 1190 }),
+    );
+    expect([before[1].amount, legOf(before, LED.add).length]).toEqual([1010, 0]);
+    expect([after[1].amount, legOf(after, LED.add)[0].amount]).toEqual([1000, 10]);
+  });
+
   it('M7 — DEDUCT rows at 0.00 (the 12 posted bills): no leg, the same totals', () => {
     const snap = qtBill({
       charges: [

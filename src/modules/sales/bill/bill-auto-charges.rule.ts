@@ -19,9 +19,9 @@ import { isTypedMethod, type CarrySourceFact } from './bill-auto-charges.reader'
  * them (422 via throwSalesRefusals) or lists them (/bills/validate). Nothing runs for a bill
  * from before R3 (A2-28). Per charge:
  *  - shape, whatever the mode (SALE_BILL_CHARGE_ROW_WRONG): two rows of the role, unless each
- *    is carried from a different order row (a bill of several orders); a row not
- *    taxed with the goods or not of type ADD; a row, a line figure or a header figure with the tick off; the
- *    header not the row. Manual mode checks nothing else of the charge.
+ *    is carried from a different order row (a bill of several orders); a row whose
+ *    tax flags do not go together (hasTaxShape) or not of type ADD; a row, a line figure or a header
+ *    figure with the tick off; the header not the row. Manual mode checks nothing else of the charge.
  *  - a row carried from an order's charge row (rule 4, A2-34): since 23-12-2026 (owner: as 3.0,
  *    the order LINES' rates) no bill takes one any more. Only a row the stored bill already
  *    holds passes, judged as before: its source a live ORDER row of the same
@@ -33,7 +33,8 @@ import { isTypedMethod, type CarrySourceFact } from './bill-auto-charges.reader'
  *  - worked out (rule 1): every line figure, the row and the header exactly as the work-out
  *    (SALE_BILL_CHARGE_CHANGED, params { charge, expected, sent, lineText, line? }), and the
  *    row the sum of its lines (rule 3).
- * Then per line: its before-tax charges must hold its freight + loading + unloading.
+ * Then per line: its before-tax charges must hold what it has of the three, those with an
+ * after-tax row left out.
  */
 
 type Dec = Prisma.Decimal;
@@ -109,9 +110,13 @@ const LINE_AMOUNT: Record<AutoRole, LineKey> = {
   UNLOADING: 'unloadAmt',
 };
 
-/** A2-7: on the bill the three are always before tax, taxed with the goods. */
-function withGoods(c: RuleCharge): boolean {
-  return c.beforeTax && !c.taxApl && !c.taxCode;
+/**
+ * Before tax: taxed with the goods, so no GST of its own. After tax: with or without its own GST, and a rate only with
+ * it. The row follows the Charge Master's "Apply Before Tax" (owner, 01-01-2027; replaces A2-7). It is not compared with
+ * the master: a saved row keeps its own tick, and a till may hold an older list.
+ */
+function hasTaxShape(c: RuleCharge): boolean {
+  return c.taxApl ? !c.beforeTax : !c.taxCode;
 }
 
 /** The three are charged, never taken off: a type other than ADD (blank = ADD, the column's default). */
@@ -185,8 +190,11 @@ export function autoChargeRefusals(input: {
       rowWrong(role, `${rows.length} rows of one charge`);
       continue;
     }
-    if (!rows.every(withGoods)) {
-      rowWrong(role, 'the row must be before tax, taxed with the goods (no GST of its own)');
+    if (!rows.every(hasTaxShape)) {
+      rowWrong(
+        role,
+        'the row is either before tax or has its own GST, and a GST rate only with its own GST',
+      );
       continue;
     }
     if (!rows.every(isAdded)) {
@@ -327,24 +335,23 @@ export function autoChargeRefusals(input: {
     headerIsRow();
   }
 
-  // A line's before-tax charges must hold its freight, loading and unloading (S4 rule 3). A
-  // before-tax DEDUCT row lowers that figure by its own share, which this check cannot see,
-  // so a bill with one is left to the "bill adds up" guard (SALES_AMOUNT_MISMATCH).
+  // A line's before-tax charges must hold its freight, loading and unloading (S4 rule 3). One with
+  // an after-tax row sits in the line's after-tax part instead. A before-tax DEDUCT row lowers that
+  // figure by its own share, which this check cannot see, so a bill with one is left to the "bill
+  // adds up" guard (SALES_AMOUNT_MISMATCH).
   const hasBeforeTaxDeduct = bill.charges.some(
     (c) => c.beforeTax && (c.type ?? '').toUpperCase() === 'DEDUCT' && !c.amount.isZero(),
   );
   if (!hasBeforeTaxDeduct) {
+    const withGoods = AUTO_ROLES.filter((role) => liveRows(bill, role).every((c) => c.beforeTax));
     for (const line of bill.lines) {
-      const roles = line.freightAmt.plus(line.loadAmt).plus(line.unloadAmt);
+      const held = withGoods.filter((role) => !line[LINE_AMOUNT[role]].isZero());
+      const roles = held.reduce((sum, role) => sum.plus(line[LINE_AMOUNT[role]]), ZERO);
       if (roles.gt(0) && (line.chrgBeforeTax ?? ZERO).lt(roles)) {
-        const role: AutoRole = !line.freightAmt.isZero()
-          ? 'FREIGHT'
-          : !line.loadAmt.isZero()
-            ? 'LOADING'
-            : 'UNLOADING';
+        const names = held.map((role) => CHARGE_LABEL[role].toLowerCase()).join(' + ');
         rowWrong(
-          role,
-          `line ${line.lineNo}: before-tax charges ${fmt(line.chrgBeforeTax ?? ZERO, 2)} are less than its freight + loading + unloading ${fmt(roles, 2)}`,
+          held[0],
+          `line ${line.lineNo}: before-tax charges ${fmt(line.chrgBeforeTax ?? ZERO, 2)} are less than its ${names} ${fmt(roles, 2)}`,
           { line: line.lineNo, field: 'sbiChrgBeforeTax' },
         );
       }
