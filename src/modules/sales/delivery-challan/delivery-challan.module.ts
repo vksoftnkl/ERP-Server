@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CancelQuestionService } from 'src/common/posting/cancel-question';
 import { AuditLogModule } from '../../audit-log/audit-log.module';
 import { ChargeDetailModule } from '../../master/charge-detail/charge-detail.module';
 import { TenderDetailModule } from '../../accountsModule/tenderDetail/tender-detail.module';
@@ -23,4 +24,9 @@ import { DeliveryChallanService } from './delivery-challan.service';
   providers: [DeliveryChallanService, DeliveryChallanExceptionFilter],
   exports: [DeliveryChallanService],
 })
-export class DeliveryChallanModule {}
+export class DeliveryChallanModule {
+  /** The GST routes ask here whether the document could be cancelled before its number is given up. */
+  constructor(question: CancelQuestionService) {
+    question.answerFor('sdc', DeliveryChallanService);
+  }
+}

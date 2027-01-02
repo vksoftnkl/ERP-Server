@@ -188,6 +188,10 @@
       "description": "fixed.grid_details + fixed.grid_columns for grid 264 (MAIN LIST - E-INVOICE AND E-WAY BILLS, menu 335); the same rows as migration 20261231141000_gst_documents_p1; after Grid_Details.sql / Grid_Columns.sql, which do not carry it"
     },
     {
+      "file": "Print_Sale_Einvoice.sql",
+      "description": "public.print_template_assignment: a Sales Bill with an e-invoice (purpose SALE_EINVOICE, migration 20270101130000_gst_documents_p2) prints on SALE_INVOICE_A4, every company; only where that design is installed and nothing is assigned yet"
+    },
+    {
       "file": "Purchase_Bill_Read_Grid_249.sql",
       "description": "fixed.grid_details + fixed.grid_columns for grid 249 (MAIN LIST - SUPPLIER BILL LAYOUTS), the list of Supplier Bill Layouts (menu 318, Read bill of Purchase Entry); the same rows as migration 20261223130000_purchase_bill_read, pinned column ids; after Grid_Details.sql / Grid_Columns.sql, which do not carry it"
     },

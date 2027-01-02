@@ -9,7 +9,7 @@ import {
   type MenuRights,
   RIGHT_COLUMN,
 } from 'src/common/posting/rights';
-import { lockGstRegisterRow } from 'src/common/posting/gst-doc-locks';
+import { lockGstDocumentRow, lockGstRegisterRow } from 'src/common/posting/gst-doc-locks';
 import { throwForbidden } from 'src/common/utils/module-shared.utils';
 import { GST_DOC_CODES, gstRefuse } from '../gst-refuse';
 
@@ -191,10 +191,12 @@ export class GstDocStore {
   }
 
   /**
-   * Lock a document and its papers, then read it. The bill's own edit and cancel take the same
-   * rows in the same order (readGstDocLocks), so whoever comes second sees what the first one did.
+   * Lock a document and its papers, then read it: always the document, register, e-invoice, e-way
+   * bill. The bill's own edit and cancel take the same rows in the same order (readGstDocLocks), so
+   * whoever comes second sees what the first one did, and nobody waits in a circle.
    */
   async lockOne(tx: Prisma.TransactionClient, key: GstDocKey): Promise<GstDocRow> {
+    await lockGstDocumentRow(tx, key.gdrId, key.accYear);
     await lockGstRegisterRow(tx, key.gdrId, key.accYear);
     await tx.$queryRaw`
       SELECT gde_id FROM accounts.acc_voucher_doc_einvoice

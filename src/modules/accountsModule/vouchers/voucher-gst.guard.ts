@@ -20,9 +20,9 @@ export function assertNoLiveGstNumber(locks: GstDocLocks, refno: string): void {
     );
   }
   if (locks.irnLive) {
-    stop(VCH.IRN_LIVE, `${refno} carries IRN ${locks.irn ?? ''} — cancel the e-invoice first`);
+    stop(VCH.IRN_LIVE, `${refno} carries IRN ${locks.irn ?? ''} — cancel the e-invoice on the portal first`);
   }
   if (locks.ewbLive) {
-    stop('GST_CANCEL_FIRST', `${refno} has a live e-way bill — cancel it first`);
+    stop('GST_CANCEL_FIRST', `${refno} has a live e-way bill — cancel it on the portal first`);
   }
 }

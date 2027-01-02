@@ -24,6 +24,9 @@ const billRow = (over: Row = {}): Row => ({
   sb_device_id: DEVICE,
   sb_revision_no: 2,
   einvoice_pending: false,
+  gde_status: null,
+  gde_environment: null,
+  gde_irn: null,
   ...over,
 });
 const ledger = (over: Row = {}): Row => ({
@@ -58,6 +61,8 @@ interface World {
   templates: ReturnType<typeof template>[];
   onPost: boolean;
   design: 'JSON_BANDS' | 'ESCPOS_TEXT' | null;
+  /** sales.print_before_einvoice */
+  before: string | null;
 }
 
 function harness(over: Partial<World> = {}) {
@@ -73,6 +78,7 @@ function harness(over: Partial<World> = {}) {
     templates: [template('en'), template('ta')],
     onPost: false,
     design: 'JSON_BANDS',
+    before: null,
     ...over,
   };
   const rows: Row[] = [];
@@ -144,7 +150,10 @@ function harness(over: Partial<World> = {}) {
   const relay = { send: jest.fn().mockResolvedValue({ wamid: 'w', relayMsgId: null, acceptedAt: '2027-01-01T10:00:00Z' }) };
   const print = { renderForWhatsApp: jest.fn().mockResolvedValue({ ok: true, bytes: Buffer.from('%PDF'), versionId: 'v1' }) };
   const appSettings = {
-    resolveEffective: jest.fn(async (scope: Row) => [{ asdKey: 'sales.default_customer_id', value: w.walkIn(scope) }]),
+    resolveEffective: jest.fn(async (scope: Row) => [
+      { asdKey: 'sales.default_customer_id', value: w.walkIn(scope) },
+      ...(w.before ? [{ asdKey: 'sales.print_before_einvoice', value: w.before }] : []),
+    ]),
   };
   const sends = new WaSendService(store as never, settings as never, relay as never, print as never, appSettings as never);
   const assignments = {
@@ -331,6 +340,48 @@ describe('the history step and another writer of the same number (unique clash)'
   });
 });
 
+describe('sales.print_before_einvoice and a bill that waits for its e-invoice', () => {
+  const waits = (gde_status: string | null, over: Row = {}) => billRow({ einvoice_pending: true, gde_status, ...over });
+
+  it.each(['PENDING', 'FAILED', 'REJECTED', 'IN_FILE'])('STOP, %s: not by hand, not again, not by itself, whatever is confirmed', async (status) => {
+    const h = harness({ before: 'STOP', bill: waits(status) });
+    for (const trigger of ['MANUAL', 'RETRY'] as const) {
+      for (const confirmWithoutIrn of [false, true]) {
+        expect(await codeOf(h.prepare(trigger, { confirmWithoutIrn }))).toEqual([409, 'WA_EINVOICE_STOP', 'docId']);
+      }
+    }
+    expect(h.rows).toEqual([]);
+    expect(await h.look()).toMatchObject({ canSend: false, cannotSendCode: 'WA_EINVOICE_STOP', einvoicePending: true, einvoiceStop: true });
+    expect(h.appSettings.resolveEffective).toHaveBeenCalledWith({ companyId: 'co', branchId: 'br' }, expect.anything());
+    expect(await h.prepare('ON_POST', { confirmWithoutIrn: true })).toMatchObject({ status: 'SKIPPED', errorCode: 'WA_EINVOICE_STOP' });
+    expect(h.rows).toEqual([expect.objectContaining({ wmlStatus: 'SKIPPED', wmlErrorCode: 'WA_EINVOICE_STOP' })]);
+    expect(h.relay.send).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, string | null, string | null]>([
+    ['not installed', null, 'PENDING'],
+    ['ASK', 'ASK', 'PENDING'],
+    ['ALLOW', 'ALLOW', 'PENDING'],
+    ['STOP, cancelled on the portal', 'STOP', 'CANCELED'],
+    ['STOP, no e-invoice row', 'STOP', null],
+  ])('%s: asks, and goes with a yes', async (_, before, status) => {
+    const h = harness({ before, bill: waits(status) });
+    expect(await h.look()).toMatchObject({ canSend: true, cannotSendCode: null, einvoicePending: true, einvoiceStop: false });
+    expect(await codeOf(h.prepare())).toEqual([409, 'WA_EINVOICE_PENDING', 'confirmWithoutIrn']);
+    expect(await h.prepare('ON_POST')).toMatchObject({ status: 'SKIPPED', errorCode: 'WA_EINVOICE_PENDING' });
+    expect(await h.prepare('MANUAL', { confirmWithoutIrn: true })).toMatchObject({ status: 'SENDING' });
+  });
+
+  it('STOP: a bill with its e-invoice, or one that needs none, goes', async () => {
+    const made = { einvoice_pending: false, gde_status: 'GENERATED', gde_environment: 'PRODUCTION', gde_irn: 'a'.repeat(64) };
+    for (const bill of [billRow(made), billRow()]) {
+      const h = harness({ before: 'STOP', bill });
+      expect(await h.look()).toMatchObject({ canSend: true, einvoiceStop: false });
+      expect(await h.prepare()).toMatchObject({ status: 'SENDING' });
+    }
+  });
+});
+
 describe('STOP without a usable number', () => {
   it.each([['no number', null], ['a landline', '04222222222']])('%s: the look and the press say the same', async (_, led_whatsapp_no) => {
     const h = harness({ stopped: true, led: ledger({ led_whatsapp_no }) });
@@ -353,7 +404,7 @@ describe('the look before a send', () => {
       connected: true, siteOffline: false, fallbackClickToChat: true, onPost: false, canSend: true, cannotSendCode: null, cannotSendReason: null,
       phone: '9000054321', phoneSource: 'CARD_WHATSAPP', isWalkIn: false, stopped: false, lang: 'en',
       langs: [{ code: 'en', approved: true }, { code: 'ta', approved: false }],
-      designName: 'Sale Invoice A5', usedToday: 12, messagingLimit: 250, einvoicePending: false, last: null,
+      designName: 'Sale Invoice A5', usedToday: 12, messagingLimit: 250, einvoicePending: false, einvoiceStop: false, last: null,
     });
     expect(h.store.right).toHaveBeenCalledWith(12, 'view', expect.any(String));
     expect(h.rows).toEqual([]);

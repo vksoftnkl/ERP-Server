@@ -17,6 +17,14 @@ export const PTL_CODE_PATTERN = /^[A-Za-z0-9_-]+$/;
 export const PTL_CODE_MAX_LENGTH = 60;
 export const PTL_NAME_MAX_LENGTH = 120;
 
+/**
+ * A purpose the program chooses by itself may have no design of its own: its documents print on the
+ * designs of the purposes named here as well. A bill with an e-invoice is still a Sales Bill.
+ */
+export const DESIGNS_ALSO_OF: Readonly<Record<string, readonly string[]>> = {
+  SALE_EINVOICE: ['SALE_INVOICE'],
+};
+
 // ── §3 print_template_version (ptv_) ──────────────────────────────────────
 
 /// ck_ptv_status. DRAFT is editable, PUBLISHED and RETIRED are not.

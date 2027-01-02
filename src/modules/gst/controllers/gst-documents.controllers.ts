@@ -14,6 +14,8 @@ import { API_VERSION } from 'src/common/constants/api-version';
 import { HttpErrorResponseDto } from 'src/common/dto/http-error-response.dto';
 import { GstDocumentsService } from '../documents/gst-documents.service';
 import type {
+  GstCancelAnswer,
+  GstCancelledByHandPayload,
   GstChangedPayload,
   GstCheckPayload,
   GstCountsPayload,
@@ -120,6 +122,28 @@ export class GstDocumentsController {
     };
   }
 
+  @Get('cancel-question')
+  @Version(API_VERSION)
+  @ApiOperation({
+    summary: 'Can this document be cancelled, apart from its living number?',
+    description: `VIEW. ${OWN_FORM} The document's real cancel, rolled back: nothing is written. Ask it when the user presses Cancel while a number is alive. A document that cannot be cancelled is an answer (200, possible false), not an error.`,
+  })
+  @ApiOkResponse({ description: '{ success, message, data: GstCancelAnswer }' })
+  @ApiNotFoundResponse({ type: HttpErrorResponseDto })
+  async cancelQuestion(@Query() q: GstDocDto): Promise<GstSuccessResponse<GstCancelAnswer>> {
+    const data = await this.documents.cancelQuestion(q);
+    return {
+      success: true,
+      message:
+        data.possible === null
+          ? 'Not asked'
+          : data.possible
+            ? 'It can be cancelled'
+            : 'It cannot be cancelled',
+      data,
+    };
+  }
+
   @Post('check')
   @HttpCode(200)
   @Version(API_VERSION)
@@ -184,18 +208,22 @@ export class GstDocumentsController {
   @Version(API_VERSION)
   @ApiOperation({
     summary: 'It was cancelled on the portal by hand',
-    description: `CANCEL + OVERRIDE. ${OWN_FORM} ${WRITES} 409 GST_CANCEL_EWAY_FIRST, GST_NOT_MADE; 422 GST_REASON_MISSING, GST_DATE_*.`,
+    description: `CANCEL + OVERRIDE. ${OWN_FORM} ${WRITES} 409 GST_CANCEL_EWAY_FIRST, GST_NOT_MADE; 409 with the cancel's own refusals and GST_BILL_STAYS when the document could not be cancelled: nothing is written, send billStays true when the portal has cancelled it already; 422 GST_REASON_MISSING, GST_DATE_*.`,
   })
   @ApiOkResponse({ description: '{ success, message, data: GstDocumentPayload }' })
   @ApiConflictResponse({ type: HttpErrorResponseDto })
   @ApiUnprocessableEntityResponse({ type: HttpErrorResponseDto })
   async cancelledByHand(
     @Body() dto: GstCancelledByHandDto,
-  ): Promise<GstSuccessResponse<GstDocumentPayload>> {
+  ): Promise<GstSuccessResponse<GstCancelledByHandPayload>> {
+    const data = await this.documents.cancelledByHand(dto);
+    const stays = data.refusals[0];
     return {
       success: true,
-      message: 'Cancelled number saved',
-      data: await this.documents.cancelledByHand(dto),
+      message: stays
+        ? `Cancelled number saved, the document stays. ${stays.message}`
+        : 'Cancelled number saved',
+      data,
     };
   }
 }

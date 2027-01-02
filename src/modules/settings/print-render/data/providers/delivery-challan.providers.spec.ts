@@ -596,6 +596,8 @@ describe('DcPrintSource', () => {
     // The partition key on the challan and on its lines.
     expect(sqls[1]).toMatch(/d\.sdc_acc_year = \?::bpchar/);
     expect(sqls[2]).toMatch(/i\.sdi_acc_year = \?::bpchar/);
+    // A number of the portal's TEST side never prints.
+    expect(sqls[1]).toContain("w.gdw_environment = 'PRODUCTION'");
   });
 
   it('a reprint reads again: the next render sees the print count a recorded print bumped', async () => {

@@ -342,6 +342,36 @@ describe('PrintTemplateService.listTemplates', () => {
     });
   });
 
+  it('a purpose without designs of its own also lists those it prints on, marked with their own purpose', async () => {
+    const { service, tx } = buildService();
+    tx.printPurpose.findUnique.mockResolvedValueOnce({ ppoCode: 'SALE_EINVOICE' } as never);
+    tx.printTemplate.findMany.mockResolvedValueOnce([
+      templateRow({ purpose: { ppoCode: 'SALE_INVOICE', ppoName: 'Sales Invoice' } }),
+    ] as never);
+
+    const { items } = await service.listTemplates({ ptlPurposeId: 'P-EINV' });
+
+    expect(whereOf(tx)).toMatchObject({
+      purpose: {
+        OR: [{ ppoId: 'P-EINV' }, { ppoCode: { in: ['SALE_INVOICE'] }, ppoIsDeleted: false }],
+      },
+    });
+    expect(items[0]).toMatchObject({
+      ptlPurposeCode: 'SALE_INVOICE',
+      ptlAlsoForPurposes: ['SALE_EINVOICE'],
+    });
+  });
+
+  it('every other purpose lists its own designs alone', async () => {
+    const { service, tx } = buildService();
+    tx.printPurpose.findUnique.mockResolvedValueOnce({ ppoCode: 'SALE_RETURN' } as never);
+
+    await service.listTemplates({ ptlPurposeId: 'P-SR' });
+
+    expect(whereOf(tx)).toMatchObject({ ptlPurposeId: 'P-SR' });
+    expect(whereOf(tx)).not.toHaveProperty('purpose');
+  });
+
   it('leaves the revisions out when includeVersions is false', async () => {
     const { service, tx } = buildService();
 

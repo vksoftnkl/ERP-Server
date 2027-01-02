@@ -1984,7 +1984,6 @@ describe('DcReturnService', () => {
         prisma,
       );
       expect(gst.cancelEwb).not.toHaveBeenCalled();
-      expect(legs.reverseLegs).not.toHaveBeenCalled();
     });
 
     it('refuses a live e-way bill with no generated-on date', async () => {
@@ -1998,7 +1997,7 @@ describe('DcReturnService', () => {
       expect(statutory.withinCancelWindow).not.toHaveBeenCalled();
     });
 
-    it('cancels a live e-way bill inside its window before reversing', async () => {
+    it('asks about a live e-way bill inside its window', async () => {
       register.registerIdOf.mockResolvedValue(GDR_ID);
       jest.mocked(guards.loadDeclaredLocks).mockResolvedValue({ irnLive: false, ewbLive: true });
 

@@ -35,7 +35,7 @@ export class WaMessagesController {
       '404 WA_DOC_NOT_FOUND; 409 WA_DOC_NOT_POSTED / WA_DOC_CANCELLED / WA_NOT_CONNECTED / WA_NOT_ACTIVATED / WA_OPTED_OUT / ' +
       'WA_SITE_OFFLINE, WA_RETRY_NOT_ALLOWED while one to the same number is still SENDING; WA_ALREADY_DELIVERED (field changed = ' +
       'the bill was edited since) / WA_MAYBE_SENT when one to this number went or may have gone, unless confirmResend; a bill: ' +
-      'WA_NO_NUMBER, WA_EINVOICE_PENDING unless confirmWithoutIrn; FAILED with WA_MAYBE_SENT = no clear answer came; 400 WA_BAD_NUMBER.',
+      'WA_NO_NUMBER, WA_EINVOICE_PENDING unless confirmWithoutIrn, WA_EINVOICE_STOP always; FAILED with WA_MAYBE_SENT = no clear answer came; 400 WA_BAD_NUMBER.',
   })
   async send(@Body() dto: WaSendDto) {
     return ok('WhatsApp send done', await this.messages.send(dto));
@@ -48,7 +48,7 @@ export class WaMessagesController {
     summary:
       'What the send box of a document shows first (View on its menu); changes nothing, asks nobody outside → { connected, siteOffline, ' +
       'fallbackClickToChat, onPost, canSend, cannotSendCode, cannotSendReason, phone, phoneSource, isWalkIn, stopped, lang, langs, designName, ' +
-      'usedToday, messagingLimit, einvoicePending, last }. 403 WA_RIGHT_VIEW, AUTH_COMPANY_NOT_ALLOWED; 404 WA_DOC_NOT_FOUND.',
+      'usedToday, messagingLimit, einvoicePending, einvoiceStop, last }. 403 WA_RIGHT_VIEW, AUTH_COMPANY_NOT_ALLOWED; 404 WA_DOC_NOT_FOUND.',
   })
   async forDocument(@Query() dto: WaDocumentDto) {
     return ok('WhatsApp of the document read', await this.documents.look(dto));

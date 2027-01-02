@@ -18,7 +18,14 @@ import {
   reverseBillAdjustmentsWith,
   type BillAdjustmentContext,
 } from '../../../common/posting/bill-adjustment.helper';
+import {
+  askCancel,
+  type CancelAnswer,
+  type CancelQuestionKeys,
+  endCancel,
+} from '../../../common/posting/cancel-question';
 import { DocRegisterService } from '../../../common/posting/doc-register.service';
+import type { PaperLocks } from '../../../common/posting/gst-doc-locks';
 import { GstGatewayService } from '../posting/gst-gateway.service';
 import { LoyaltyLedgerService } from '../posting/loyalty-ledger.service';
 import { PromotionUsageService } from '../posting/promotion-usage.service';
@@ -2589,7 +2596,23 @@ export class SaleReturnService {
        WHERE sb_id = ${bill.sbId}::uuid AND sb_acc_year = ${bill.accYear}::char(9)`;
   }
 
-  async cancel(dto: CancelSaleReturnDto): Promise<Record<string, unknown>> {
+  /** Could it be cancelled, apart from a living number? The cancel itself, rolled back. */
+  askCancel(keys: CancelQuestionKeys): Promise<CancelAnswer> {
+    return askCancel(() =>
+      this.cancel(
+        {
+          srId: keys.id,
+          srCompanyId: keys.companyId,
+          srBranchId: keys.branchId,
+          srAccYear: keys.accYear,
+          reason: 'asked',
+        },
+        true,
+      ),
+    );
+  }
+
+  async cancel(dto: CancelSaleReturnDto, asked = false): Promise<Record<string, unknown>> {
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
       const row = await this.store.lock(tx, this.keys(dto));
@@ -2611,9 +2634,8 @@ export class SaleReturnService {
       // order) before anything of the bill is read: the refresh below rewrites
       // sbi_return_qty / sb_returned_amt from what every posted return took.
       await this.lockBillOf(tx, row);
-      // The session check first: assertUnwindable may cancel the IRN / e-way bill on its way through.
       await this.assertRefundSessionOpen(tx, row);
-      await this.assertUnwindable(tx, row, dto.reason, 'cancel');
+      const papers = await this.assertUnwindable(tx, row, 'cancel');
       await this.lockGoods(tx, row, [], 'cancel');
       const reversal = await this.unwind(tx, row, ctx.actor, ctx.actorName, dto.reason, now);
       await this.store.setStatus(tx, row, 'CANCELLED', {}, ctx.actor, now);
@@ -2652,6 +2674,11 @@ export class SaleReturnService {
         { srStatus: 'CANCELLED' },
         ctx.actor,
         `Sale return cancelled: ${dto.reason}`,
+      );
+      await endCancel(
+        () => this.assertNumbersGone(tx, row, papers, dto.reason, 'cancel'),
+        asked,
+        dto.srId,
       );
       return {
         ...this.keys(dto),
@@ -2713,7 +2740,8 @@ export class SaleReturnService {
       // back with a Receipt, not by re-posting the return. Asked before
       // anything is unwound.
       await this.assertRefundSessionOpen(tx, row);
-      await this.assertUnwindable(tx, row, dto.editRemark, 'amend');
+      const papers = await this.assertUnwindable(tx, row, 'amend');
+      await this.assertNumbersGone(tx, row, papers, dto.editRemark, 'amend');
       // Notes 89 — the return as /get answered it before the amend.
       const before = await this.documentOf(tx, keys);
       // Its bill's coupon numbers before the goods, the order the bill itself takes.
@@ -3028,9 +3056,8 @@ export class SaleReturnService {
   private async assertUnwindable(
     tx: Prisma.TransactionClient,
     row: DocRow,
-    reason: string,
     verb: 'cancel' | 'amend',
-  ): Promise<void> {
+  ): Promise<PaperLocks> {
     const keys = this.store.keysOf(row);
     const docDate =
       isoDate(row.srReturnDate as Date) ??
@@ -3060,8 +3087,28 @@ export class SaleReturnService {
       );
     }
     await this.assertAdjustedBillsWritable(tx, row, note?.abl_id ?? null, verb);
+    // Its papers, locked here in the order of every other writer. In a JSON file or being sent refuses
+    // now; a living number refuses last (assertNumbersGone).
     const gdrId = await this.register.registerIdOf(tx, keys.id, keys.accYear);
-    const { irnLive, ewbLive } = await loadDeclaredLocks(tx, gdrId);
+    return { gdrId, ...(await loadDeclaredLocks(tx, gdrId)) };
+  }
+
+  /**
+   * A living number goes before the document. A cancel asks this as its very last step (endCancel), so
+   * that whatever else refuses it is said before anybody cancels a number on the portal for nothing;
+   * an amend asks it before it changes anything.
+   */
+  private async assertNumbersGone(
+    tx: Prisma.TransactionClient,
+    row: DocRow,
+    { gdrId, irnLive, ewbLive }: PaperLocks,
+    reason: string,
+    verb: 'cancel' | 'amend',
+  ): Promise<void> {
+    const keys = this.store.keysOf(row);
+    const docDate =
+      isoDate(row.srReturnDate as Date) ??
+      (await businessTodayFor(tx, { companyId: keys.companyId, branchId: keys.branchId }));
     if (irnLive || ewbLive) {
       const gst = await this.blocks.gstRows(tx, gdrId, keys.accYear);
       if (irnLive) {

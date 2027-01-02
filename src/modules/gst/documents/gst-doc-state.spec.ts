@@ -4,6 +4,7 @@ import {
   einvoiceStateOf,
   ewayStateOf,
   paperCanOf,
+  statusLineOf,
   type PaperFacts,
   type EinvoiceState,
   type EwayState,
@@ -128,5 +129,54 @@ describe('gst-doc-state', () => {
       leaveOut: false,
       edit: true,
     });
+  });
+});
+
+describe('statusLineOf: the words of picture 2', () => {
+  const inv = (state: EinvoiceState, test = false) =>
+    statusLineOf({ kind: 'EINVOICE', state, test });
+  const way = (
+    state: EwayState,
+    o: Partial<{ validUpto: string | null; vehicleNo: string | null; test: boolean }> = {},
+  ) =>
+    statusLineOf({ kind: 'EWAYBILL', state, test: false, validUpto: null, vehicleNo: null, ...o });
+
+  it.each([
+    ['NOT_NEEDED', 'not needed', 'GREY'],
+    ['NOT_MADE', 'not made', 'AMBER'],
+    ['WAITING', 'waiting', 'AMBER'],
+    ['BEING_SENT', 'waiting', 'AMBER'],
+    ['IN_FILE', 'in file', 'AMBER'],
+    ['FAILED', 'failed', 'RED'],
+    ['LEFT_OUT', 'left out', 'GREY'],
+    ['CANCELLED', 'cancelled', 'GREY'],
+  ] as const)('%s', (state, word, tone) => {
+    expect(inv(state)).toEqual({ text: `E-invoice ${word}`, tone });
+    expect(way(state)).toEqual({ text: `E-way bill ${word}`, tone });
+  });
+
+  it('e-invoice done, by hand too, too late, and one cancelled on the portal only', () => {
+    expect(inv('PORTAL_ONLY')).toEqual({ text: 'E-invoice cancelled', tone: 'GREY' });
+    expect(inv('DONE')).toEqual({ text: 'E-invoice done', tone: 'GREEN' });
+    expect(inv('BY_HAND')).toEqual({ text: 'E-invoice done', tone: 'GREEN' });
+    expect(inv('TOO_LATE')).toEqual({ text: 'E-invoice too late', tone: 'RED' });
+  });
+
+  it('an e-way bill says until when it is valid, or that its vehicle is missing', () => {
+    const validUpto = '02-01-2027 11:59 PM';
+    for (const state of ['DONE', 'BY_HAND', 'ENDS_TODAY'] as const) {
+      expect(way(state, { validUpto })).toEqual({
+        text: `E-way bill valid until ${validUpto}`,
+        tone: 'GREEN',
+      });
+    }
+    expect(way('DONE')).toEqual({ text: 'E-way bill vehicle missing', tone: 'AMBER' });
+    expect(way('ENDED', { validUpto })).toEqual({ text: 'E-way bill ended', tone: 'RED' });
+  });
+
+  it('a document that never has the paper has no line, and a TEST number says so', () => {
+    expect(inv('NONE')).toBeNull();
+    expect(inv('DONE', true)).toEqual({ text: 'E-invoice done (test)', tone: 'AMBER' });
+    expect(inv('NOT_MADE', true)).toEqual({ text: 'E-invoice not made', tone: 'AMBER' });
   });
 });

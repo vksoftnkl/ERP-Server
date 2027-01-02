@@ -76,6 +76,8 @@ export const WA_CODES = {
   META_OTHER: 'WA_META_OTHER',
   /** The bill needs an e-invoice and has no IRN yet: asked by hand (confirmWithoutIrn), never sent by itself. */
   EINVOICE_PENDING: 'WA_EINVOICE_PENDING',
+  /** The same, and the setting sales.print_before_einvoice is STOP: not sent at all. */
+  EINVOICE_STOP: 'WA_EINVOICE_STOP',
   OFFER_NOT_AGREED: 'WA_OFFER_NOT_AGREED',
   OFFER_ALREADY_SENT: 'WA_OFFER_ALREADY_SENT',
   /** The relay was asked but never answered: it may have gone, so it is never sent again. */

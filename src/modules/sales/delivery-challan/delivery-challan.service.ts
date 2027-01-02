@@ -14,7 +14,14 @@ import { SaleOrderService } from '../sale-order/sale-order.service';
 import { StockReservationService } from '../posting/stock-reservation.service';
 import { DC_SOURCE_KEYS, resolveSourceLines } from '../posting/source-lines';
 import { DcFulfilmentService } from '../posting/dc-fulfilment.service';
+import {
+  askCancel,
+  type CancelAnswer,
+  type CancelQuestionKeys,
+  endCancel,
+} from '../../../common/posting/cancel-question';
 import { DocRegisterService } from '../../../common/posting/doc-register.service';
+import type { PaperLocks } from '../../../common/posting/gst-doc-locks';
 import { GstGatewayService } from '../posting/gst-gateway.service';
 import { SalesContextService, type SalesCallContext } from '../posting/sales-context.service';
 import { SalesDocBlocksService } from '../posting/sales-doc-blocks.service';
@@ -881,7 +888,7 @@ export class DeliveryChallanService {
           refuse(
             g,
             SALES_ERROR_CODES.EWB_LIVE,
-            'This challan has a live e-way bill and cannot be amended — cancel it and raise a fresh one',
+            'This challan has a live e-way bill and cannot be amended — cancel it at the portal and raise a fresh one',
             { field: 'sdcId' },
           );
         } else if (locks.leftOut || locks.waiting) {
@@ -1679,8 +1686,24 @@ export class DeliveryChallanService {
 
   // ── §4 cancel / amend ────────────────────────────────────────────────────
 
+  /** Could it be cancelled, apart from a living number? The cancel itself, rolled back. */
+  askCancel(keys: CancelQuestionKeys): Promise<CancelAnswer> {
+    return askCancel(() =>
+      this.cancel(
+        {
+          sdcId: keys.id,
+          sdcCompanyId: keys.companyId,
+          sdcBranchId: keys.branchId,
+          sdcAccYear: keys.accYear,
+          reason: 'asked',
+        },
+        true,
+      ),
+    );
+  }
+
   /** §8.2 — the reversal; answers the /get payload plus `reversalVoucherRefno`. */
-  async cancel(dto: CancelDeliveryChallanDto): Promise<Record<string, unknown>> {
+  async cancel(dto: CancelDeliveryChallanDto, asked = false): Promise<Record<string, unknown>> {
     const now = new Date();
     const out = await this.prisma.$transaction(async (tx) => {
       // Q6 (user 11-17): its orders first, then the challan — the bill's order.
@@ -1707,7 +1730,7 @@ export class DeliveryChallanService {
         throwSalesRight('This user may not cancel on this menu', SALES_ERROR_CODES.RIGHT_CANCEL);
       }
       const items = await this.store.loadItems(tx, row);
-      await this.assertUnwindable(tx, row, items, dto.reason);
+      const papers = await this.assertUnwindable(tx, row, items);
       // User 11-17 — its source orders, locked before the unwind's stock writes
       // (lock order: sale_order, then stock — as the amend and the bill).
       await lockDcOrders(tx, [row], items);
@@ -1748,6 +1771,11 @@ export class DeliveryChallanService {
         { sdcStatus: 'CANCELLED' },
         ctx.actor,
         `Challan cancelled: ${dto.reason}`,
+      );
+      await endCancel(
+        () => this.assertNumbersGone(tx, row, papers, dto.reason),
+        asked,
+        dto.sdcId,
       );
       return { reversalVoucherRefno: reversal, cancelledOn: now.toISOString() };
     }, TX);
@@ -1808,7 +1836,8 @@ export class DeliveryChallanService {
       // Lock 2, as the bill and the return ask it: a declared or held challan is not edited.
       assertGstEditable(await loadDeclaredLocks(tx, gdrId, keys.accYear), 'sdcId');
       const items = await this.store.loadItems(tx, row);
-      await this.assertUnwindable(tx, row, items, dto.editRemark);
+      const papers = await this.assertUnwindable(tx, row, items);
+      await this.assertNumbersGone(tx, row, papers, dto.editRemark);
       // Notes 89 — the challan as /get answered it before the amend (the revision's `before`).
       const before = await this.documentOf(tx, keys);
       // The source orders, old and new, locked BEFORE the unwind's stock
@@ -1916,8 +1945,7 @@ export class DeliveryChallanService {
     tx: Prisma.TransactionClient,
     row: DocRow,
     items: DocRow[],
-    reason: string,
-  ): Promise<void> {
+  ): Promise<PaperLocks> {
     const keys = this.store.keysOf(row);
     const docDate =
       isoDate(row.sdcDcDate as Date) ??
@@ -1944,8 +1972,27 @@ export class DeliveryChallanService {
         'sdcId',
       );
     }
+    // Its papers, locked here in the order of every other writer. In a JSON file or being sent refuses
+    // now; a living number refuses last (assertNumbersGone).
     const gdrId = await this.register.registerIdOf(tx, keys.id, keys.accYear);
-    const { ewbLive } = await loadDeclaredLocks(tx, gdrId);
+    return { gdrId, ...(await loadDeclaredLocks(tx, gdrId)) };
+  }
+
+  /**
+   * A living number goes before the challan. A cancel asks this as its very last step (endCancel), so
+   * that whatever else refuses it is said before anybody cancels a number on the portal for nothing;
+   * an amend asks it before it changes anything.
+   */
+  private async assertNumbersGone(
+    tx: Prisma.TransactionClient,
+    row: DocRow,
+    { gdrId, ewbLive }: PaperLocks,
+    reason: string,
+  ): Promise<void> {
+    const keys = this.store.keysOf(row);
+    const docDate =
+      isoDate(row.sdcDcDate as Date) ??
+      (await businessTodayFor(tx, { companyId: keys.companyId, branchId: keys.branchId }));
     if (ewbLive) {
       const gst = await this.blocks.gstRows(tx, gdrId, keys.accYear);
       const w = gst.ewbGeneratedOn

@@ -120,6 +120,8 @@ export interface PrintTemplatePayload {
   ptlPurposeId: string;
   ptlPurposeCode: string | null;
   ptlPurposeName: string | null;
+  /// Codes of the OTHER purposes this design may be chosen for (DESIGNS_ALSO_OF).
+  ptlAlsoForPurposes: string[];
   ptlCode: string;
   ptlName: string;
   ptlDescription: string | null;

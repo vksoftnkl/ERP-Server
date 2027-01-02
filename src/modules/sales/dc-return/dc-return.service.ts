@@ -10,7 +10,14 @@ import { TenderDrCr } from '../../accountsModule/tenderDetail/types/tender-detai
 import { DcFulfilmentService } from '../posting/dc-fulfilment.service';
 import { SaleOrderService } from '../sale-order/sale-order.service';
 import { StockReservationService } from '../posting/stock-reservation.service';
+import {
+  askCancel,
+  type CancelAnswer,
+  type CancelQuestionKeys,
+  endCancel,
+} from '../../../common/posting/cancel-question';
 import { DocRegisterService } from '../../../common/posting/doc-register.service';
+import type { PaperLocks } from '../../../common/posting/gst-doc-locks';
 import { GstGatewayService } from '../posting/gst-gateway.service';
 import { SalesContextService, type SalesCallContext } from '../posting/sales-context.service';
 import { SalesDocBlocksService } from '../posting/sales-doc-blocks.service';
@@ -1709,7 +1716,23 @@ export class DcReturnService {
 
   // ── cancel / transport ───────────────────────────────────────────────────
 
-  async cancel(dto: CancelDcReturnDto): Promise<Record<string, unknown>> {
+  /** Could it be cancelled, apart from a living number? The cancel itself, rolled back. */
+  askCancel(keys: CancelQuestionKeys): Promise<CancelAnswer> {
+    return askCancel(() =>
+      this.cancel(
+        {
+          sdrId: keys.id,
+          sdrCompanyId: keys.companyId,
+          sdrBranchId: keys.branchId,
+          sdrAccYear: keys.accYear,
+          reason: 'asked',
+        },
+        true,
+      ),
+    );
+  }
+
+  async cancel(dto: CancelDcReturnDto, asked = false): Promise<Record<string, unknown>> {
     const now = new Date();
     const out = await this.prisma.$transaction(async (tx) => {
       const row = await this.store.lock(tx, this.keys(dto));
@@ -1749,33 +1772,9 @@ export class DcReturnService {
       const soiIds = await this.lockOrdersOf(tx, await this.store.loadItems(tx, row));
       const openBefore = await this.lockChallanOpen(tx, row);
       const gdrId = await this.register.registerIdOf(tx, keys.id, keys.accYear);
-      const { ewbLive } = await loadDeclaredLocks(tx, gdrId);
-      if (ewbLive) {
-        const gst = await this.blocks.gstRows(tx, gdrId, keys.accYear);
-        const w = gst.ewbGeneratedOn
-          ? await this.statutory.withinCancelWindow(
-              keys.companyId,
-              'EWAYBILL',
-              gst.ewbGeneratedOn,
-              docDate,
-              new Date(),
-              tx,
-            )
-          : { within: false };
-        if (!w.within) {
-          throwSalesLocked(
-            "The e-way bill's cancellation window has passed — cancel it at the portal first",
-            SALES_ERROR_CODES.EWB_WINDOW_PASSED,
-            'posting.ewb',
-          );
-        }
-        await this.gst.cancelEwb({
-          gdrId: gdrId!,
-          accYear: keys.accYear,
-          companyId: keys.companyId,
-          reason: dto.reason,
-        });
-      }
+      // Its papers, locked here in the order of every other writer. In a JSON file or being sent
+      // refuses now; a living number refuses last (assertNumbersGone).
+      const papers: PaperLocks = { gdrId, ...(await loadDeclaredLocks(tx, gdrId)) };
       // Its goods and its orders' reservations, before the reversal draws the voucher serial.
       await this.stock.lockGoods(
         tx,
@@ -1860,6 +1859,12 @@ export class DcReturnService {
         ctx.actor,
         `DC return cancelled: ${dto.reason}`,
       );
+      const openAfter = await this.challanOpen(tx, row);
+      await endCancel(
+        () => this.assertNumbersGone(tx, row, papers, docDate, dto.reason),
+        asked,
+        dto.sdrId,
+      );
       return {
         reversalVoucherRefno: reversal,
         cancelledOn: now.toISOString(),
@@ -1868,7 +1873,7 @@ export class DcReturnService {
           sdcAccYear: String(row.sdrDcAccYear).trim(),
           refno: (row.sdrDcRefno as string | null) ?? null,
           openBefore: openBefore.toFixed(3),
-          openAfter: (await this.challanOpen(tx, row)).toFixed(3),
+          openAfter: openAfter.toFixed(3),
         } as ChallanOpen,
       };
     }, TX);
@@ -1879,6 +1884,46 @@ export class DcReturnService {
       cancelledOn: out.cancelledOn,
       ...(out.challan ? { challan: { ...(doc.challan as object), ...out.challan } } : {}),
     };
+  }
+
+  /**
+   * A living number goes before the return. The cancel asks this as its very last step (endCancel), so
+   * that whatever else refuses it is said before anybody cancels a number on the portal for nothing.
+   */
+  private async assertNumbersGone(
+    tx: Prisma.TransactionClient,
+    row: DocRow,
+    { gdrId, ewbLive }: PaperLocks,
+    docDate: string,
+    reason: string,
+  ): Promise<void> {
+    const keys = this.store.keysOf(row);
+    if (ewbLive) {
+      const gst = await this.blocks.gstRows(tx, gdrId, keys.accYear);
+      const w = gst.ewbGeneratedOn
+        ? await this.statutory.withinCancelWindow(
+            keys.companyId,
+            'EWAYBILL',
+            gst.ewbGeneratedOn,
+            docDate,
+            new Date(),
+            tx,
+          )
+        : { within: false };
+      if (!w.within) {
+        throwSalesLocked(
+          "The e-way bill's cancellation window has passed — cancel it at the portal first",
+          SALES_ERROR_CODES.EWB_WINDOW_PASSED,
+          'posting.ewb',
+        );
+      }
+      await this.gst.cancelEwb({
+        gdrId: gdrId!,
+        accYear: keys.accYear,
+        companyId: keys.companyId,
+        reason,
+      });
+    }
   }
 
   /** §8.3 `PUT /transport` (EDIT): the INWARD band; answers the /get payload. */

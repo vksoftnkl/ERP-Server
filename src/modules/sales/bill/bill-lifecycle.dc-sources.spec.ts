@@ -264,6 +264,7 @@ describe('Sales Bill guardSources — challans (N1)', () => {
       stock: { lockGoods: jest.fn() },
       salesContext: { resolve: jest.fn().mockResolvedValue({ actor: 'a', rights: { amend: true }, settings: { allowPostedAmend: true } }) },
       assertUnwindable: jest.fn(),
+      assertNumbersGone: jest.fn(),
       unwind,
     });
     const items = [{ sbiSrcDocType: 'DELIVERY_CHALLAN', sbiSrcDocId: DC2, sbiSrcDocLineNo: 1 }];

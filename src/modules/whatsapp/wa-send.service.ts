@@ -10,6 +10,7 @@ import {
 import { isUniqueConstraintError } from 'src/common/utils/module-service.utils';
 import { PrintRenderService } from '../settings/print-render/print-render.service';
 import { AppSettingValueService } from '../settings/appSettings/app-setting-value.service';
+import { printBeforeEinvoice } from '../sales/posting/print-before-einvoice';
 import {
   dmy,
   inr,
@@ -307,6 +308,20 @@ export class WaSendService {
         errorText: STOPPED,
       }, tx);
     }
+    if (await this.einvoiceStop(doc, tx)) {
+      if (!onPost) {
+        waRefuse(WA_CODES.EINVOICE_STOP, `The e-invoice of ${doc.refno} is not made yet, and the setting stops sending without it`, 'docId');
+      }
+      return this.writeSkipOrFail({
+        ...base,
+        phone: choice.phone,
+        phoneSource: choice.source,
+        popupPhone,
+        status: 'SKIPPED',
+        errorCode: WA_CODES.EINVOICE_STOP,
+        errorText: 'The e-invoice (IRN) is not made yet, and the setting stops sending without it',
+      }, tx);
+    }
     if (doc.einvoicePending && !p.confirmWithoutIrn) {
       if (!onPost) {
         waRefuse(WA_CODES.EINVOICE_PENDING, `The e-invoice of ${doc.refno} is not made yet: send confirmWithoutIrn: true to send it without`, 'confirmWithoutIrn');
@@ -411,6 +426,12 @@ export class WaSendService {
       return this.writeSkipOrFail({ ...base, langWanted: pick.wanted, status: 'FAILED', errorCode: pick.code, errorText: pick.note }, tx);
     }
     return this.writeRow({ ...base, langWanted: pick.wanted, langSent: pick.lang, langNote: pick.note, params: {}, status: 'SENDING' }, tx);
+  }
+
+  /** The shop does not print a bill that waits for its e-invoice (sales.print_before_einvoice = STOP): then it is not sent either. */
+  async einvoiceStop(doc: DocFacts, tx?: Prisma.TransactionClient): Promise<boolean> {
+    if (!doc.einvoicePending || !doc.einvoice) return false;
+    return (await printBeforeEinvoice(this.appSettings, doc, doc.einvoice, tx ?? this.store.prisma)) === 'STOP';
   }
 
   private refuseNotConnected(conn: WaConnection | null): never {

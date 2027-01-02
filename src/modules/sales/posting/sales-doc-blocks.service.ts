@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { StatutoryService } from '../../../common/posting/statutory.service';
+import { AppSettingValueService } from '../../settings/appSettings/app-setting-value.service';
+import { einvoiceState, gstStatus, printBeforeEinvoice } from './print-before-einvoice';
 import { loadDayClosed } from './sales.guards';
 import { isoDateTime } from './sales-doc.utils';
 import type { GstDocStatus, LocksBlock, PostingBlock } from './types/posting.types';
@@ -47,6 +49,7 @@ export class SalesDocBlocksService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly statutory: StatutoryService,
+    private readonly appSettings: AppSettingValueService,
   ) {}
 
   async build(
@@ -107,6 +110,7 @@ export class SalesDocBlocksService {
         loyaltyRedeemed: facts.loyaltyRedeemed ?? 0,
         irn: gst.irn,
         ewb: gst.ewb,
+        printNow: posted ? await printBeforeEinvoice(this.appSettings, facts, gst.irn, c) : 'PRINT',
       },
       locks: {
         returns: facts.returns ?? 0,
@@ -134,7 +138,7 @@ export class SalesDocBlocksService {
     accYear: string,
   ): Promise<GstRows> {
     const na: GstRows = {
-      irn: { status: 'NA', number: null, ackNo: null, ackOn: null, message: null },
+      irn: { status: 'NA', live: false, number: null, ackNo: null, ackOn: null, message: null },
       ewb: {
         status: 'NA',
         number: null,
@@ -153,6 +157,7 @@ export class SalesDocBlocksService {
     const [row] = await c.$queryRaw<
       {
         gde_status: string | null;
+        gde_environment: string | null;
         gde_irn: string | null;
         gde_ack_no: string | null;
         gde_ack_on: Date | null;
@@ -166,7 +171,7 @@ export class SalesDocBlocksService {
         gdw_last_message: string | null;
       }[]
     >`
-      SELECT e.gde_status, e.gde_irn, e.gde_ack_no, e.gde_ack_on, e.gde_last_message,
+      SELECT e.gde_status, e.gde_environment, e.gde_irn, e.gde_ack_no, e.gde_ack_on, e.gde_last_message,
              w.gdw_status, w.gdw_no, w.gdw_generated_on, w.gdw_valid_upto, w.gdw_extended_upto,
              w.gdw_last_message, w.gdw_vehicle_no
         FROM (SELECT 1) x
@@ -183,7 +188,7 @@ export class SalesDocBlocksService {
     const validUpto = row.gdw_extended_upto ?? row.gdw_valid_upto;
     return {
       irn: {
-        status: gstStatus(row.gde_status),
+        ...einvoiceState(row),
         number: row.gde_irn,
         ackNo: row.gde_ack_no,
         ackOn: isoDateTime(row.gde_ack_on),
@@ -219,23 +224,4 @@ export class SalesDocBlocksService {
        WHERE avh_voucher_id = ${voucherId}::uuid AND avh_acc_year = ${accYear}::char(9)`;
     return row ? { refno: row.avh_voucher_refno, postedOn: row.avh_posted_on } : null;
   }
-}
-
-const GST_STATUSES: readonly GstDocStatus[] = [
-  'NA',
-  'PENDING',
-  'GENERATED',
-  'FAILED',
-  'CANCELLED',
-  'EXPIRED',
-  'REJECTED',
-  'IN_FILE',
-  'LEFT_OUT',
-];
-
-/** The database spells it CANCELED (GdeStatus / GdwStatus); this API says CANCELLED, as for every document. */
-function gstStatus(v: string | null): GstDocStatus {
-  const stored = (v ?? 'NA').toUpperCase();
-  const u = stored === 'CANCELED' ? 'CANCELLED' : stored;
-  return (GST_STATUSES as readonly string[]).includes(u) ? (u as GstDocStatus) : 'NA';
 }

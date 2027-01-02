@@ -30,18 +30,17 @@ export class GstGatewayService {
    * be undone (plan-einvoice-ewaybill-2026-12-31 E6). So the document refuses
    * while a number is alive, and the numbers are cancelled first.
    */
-  cancelIrn(req: IrnCancelRequest): Promise<{ cancelledOn: string }> {
-    this.refuse(req, 'e-invoice', 'posting.irn');
+  cancelIrn(_req: IrnCancelRequest): Promise<{ cancelledOn: string }> {
+    this.refuse('e-invoice', 'posting.irn');
   }
 
-  cancelEwb(req: IrnCancelRequest): Promise<{ cancelledOn: string }> {
-    this.refuse(req, 'e-way bill', 'posting.ewb');
+  cancelEwb(_req: IrnCancelRequest): Promise<{ cancelledOn: string }> {
+    this.refuse('e-way bill', 'posting.ewb');
   }
 
-  private refuse(req: IrnCancelRequest, what: string, field: string): never {
-    this.logger.warn(`Cancel refused: the ${what} of register ${req.gdrId} is alive`);
+  private refuse(what: string, field: string): never {
     throwSalesLocked(
-      `This document has a live ${what} — cancel the e-way bill and the e-invoice first, then the document`,
+      `This document has a live ${what} — cancel it on the portal (the e-way bill first), then here in the list E-invoice and E-way Bills`,
       SALES_ERROR_CODES.GST_CANCEL_FIRST,
       field,
     );

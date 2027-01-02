@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CancelQuestionService } from './cancel-question';
 import { DocRegisterService } from './doc-register.service';
 import { StatutoryService } from './statutory.service';
 import { VoucherPostingService } from './voucher-posting.service';
@@ -10,7 +11,12 @@ import { VoucherPostingService } from './voucher-posting.service';
  * documents reach them through `SalesPostingModule`, which re-exports this
  * module; the Voucher Register imports it directly.
  */
-const SERVICES = [VoucherPostingService, DocRegisterService, StatutoryService];
+const SERVICES = [
+  VoucherPostingService,
+  DocRegisterService,
+  StatutoryService,
+  CancelQuestionService,
+];
 
 @Module({
   providers: SERVICES,

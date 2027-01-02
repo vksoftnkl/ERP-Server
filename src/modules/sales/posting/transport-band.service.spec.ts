@@ -124,17 +124,23 @@ describe('TransportBandService', () => {
   });
 
   describe('write', () => {
-    const writeTx = (existing: { ttdId: string } | null, declared = false) => {
+    const writeTx = (
+      existing: { ttdId: string } | null,
+      declared = false,
+      brName: string | null = 'Coimbatore Branch',
+    ) => {
       const delegate = {
         findFirst: jest.fn().mockResolvedValue(existing),
         create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => bandRow(data)),
         update: jest.fn(async ({ data }: { data: Record<string, unknown> }) => bandRow(data)),
       };
+      const branch = jest.fn().mockResolvedValue(brName === null ? null : { brName });
       const tx = {
         txnTransportDetail: delegate,
+        branchMaster: { findUnique: branch },
         $queryRaw: jest.fn().mockResolvedValue([{ irn_live: declared, ewb_live: false }]),
       } as unknown as Prisma.TransactionClient;
-      return { tx, delegate };
+      return { tx, delegate, branch };
     };
     const service = new TransportBandService({} as PrismaService);
 
@@ -190,22 +196,102 @@ describe('TransportBandService', () => {
       });
     });
 
-    it('refuses a band that names neither end with a coded 422, before it writes (ck_ttd_has_an_end)', async () => {
+    it.each([
+      ['SALE_BILL', 'OUTWARD', 'ttdFrom', 'ttdTo'],
+      ['DELIVERY_CHALLAN', 'OUTWARD', 'ttdFrom', 'ttdTo'],
+      ['SALE_RETURN', 'INWARD', 'ttdTo', 'ttdFrom'],
+      ['DC_RETURN', 'INWARD', 'ttdTo', 'ttdFrom'],
+    ] as const)(
+      '%s with only a distance and an LR: our side is the branch, its name and nothing else',
+      async (docType, direction, ours, theirs) => {
+        const { tx, delegate, branch } = writeTx(null);
+
+        const band = await service.write(
+          tx,
+          { ...REF, docType },
+          { direction, distanceKm: 42, lrNo: 'LR-9' },
+          'actor-1',
+          { gdrId: null, now: NOW },
+        );
+
+        expect(branch).toHaveBeenCalledWith({
+          where: { brId: 'branch-1' },
+          select: { brName: true },
+        });
+        const { data } = delegate.create.mock.calls[0][0];
+        const ends = Object.entries(data).filter(
+          ([k, v]) => (k.startsWith(ours) || k.startsWith(theirs)) && v !== null,
+        );
+        expect(ends).toEqual([[`${ours}Name`, 'Coimbatore Branch']]);
+
+        // Read and saved again as it came back: the same row, the branch not looked up again.
+        const { ttdId: _id, ...again } = band;
+        const second = writeTx({ ttdId: 'ttd-1' });
+        await service.write(second.tx, { ...REF, docType }, again, 'actor-1', {
+          gdrId: null,
+          now: NOW,
+        });
+        expect(second.delegate.update.mock.calls[0][0].data).toMatchObject({
+          [`${ours}Name`]: 'Coimbatore Branch',
+          [`${theirs}Name`]: null,
+          ttdDistanceKm: 42,
+          ttdLrNo: 'LR-9',
+        });
+        expect(second.branch).not.toHaveBeenCalled();
+      },
+    );
+
+    it('a named end is kept as it is: no branch name beside it', async () => {
+      const { tx, delegate, branch } = writeTx(null);
+      await service.write(
+        tx,
+        REF,
+        { direction: 'OUTWARD', to: { name: 'Ravi Stores' }, distanceKm: 42 },
+        'actor-1',
+        { gdrId: null, now: NOW },
+      );
+      expect(branch).not.toHaveBeenCalled();
+      expect(delegate.create.mock.calls[0][0].data).toMatchObject({
+        ttdFromName: null,
+        ttdToName: 'Ravi Stores',
+      });
+    });
+
+    it('a band that says nothing stays refused', async () => {
+      const { tx, delegate } = writeTx(null);
+      const refusal = await refusalOf(
+        service.write(tx, REF, { direction: 'OUTWARD', from: {}, to: {} }, 'actor-1', {
+          gdrId: null,
+        }),
+      );
+      expect(refusal.status).toBe(422);
+      expect(delegate.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a branch without a name', 'SALE_BILL', '  ', {}],
+      ['a branch that is not there', 'SALE_BILL', null, {}],
+      ['a purchase bill', 'PURCHASE_BILL', 'Coimbatore Branch', {}],
+      ['a GRN', 'GRN', 'Coimbatore Branch', {}],
+      ['a purchase return', 'PURCHASE_RETURN', 'Coimbatore Branch', {}],
+      ['a stock transfer', 'STOCK_TRANSFER', 'Coimbatore Branch', {}],
+      ['a delivery note', 'DELIVERY_NOTE', 'Coimbatore Branch', {}],
+      [
+        'addresses typed without a name',
+        'SALE_BILL',
+        'Coimbatore Branch',
+        { from: { place: 'Salem', pin: '636001' }, to: { addr: '12 Main Rd' } },
+      ],
+    ] as const)('refuses a band that names neither end with a coded 422, before it writes: %s', async (_what, docType, brName, ends) => {
       for (const existing of [null, { ttdId: 'ttd-9' }]) {
-        const { tx, delegate } = writeTx(existing);
+        const { tx, delegate } = writeTx(existing, false, brName);
 
         const refusal = await refusalOf(
           service.write(
             tx,
-            REF,
-            // A vehicle, an LR and the addresses — but no godown and no name at either end.
-            {
-              direction: 'INWARD',
-              from: { place: 'Salem', pin: '636001' },
-              to: { addr: '12 Main Rd' },
-              mode: 'ROAD',
-              lrNo: 'LR-9',
-            },
+            { ...REF, docType },
+            // A mode and an LR — but no godown and no name at either end.
+            { direction: 'INWARD', mode: 'ROAD', lrNo: 'LR-9', ...ends },
             'actor-1',
             { gdrId: null, now: NOW },
           ),

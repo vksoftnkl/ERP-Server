@@ -7,6 +7,7 @@ import {
   toNullableNumber,
   toNumber,
 } from 'src/common/utils/module-service.utils';
+import { DESIGNS_ALSO_OF } from '../print-template.constants';
 import {
   PrintTemplateDatasetPayload,
   PrintTemplateErrorDetail,
@@ -148,6 +149,10 @@ export function toVersionPayload(
   };
 }
 
+function purposesPrintingOn(code: string | undefined): string[] {
+  return Object.keys(DESIGNS_ALSO_OF).filter((p) => !!code && DESIGNS_ALSO_OF[p].includes(code));
+}
+
 export function toTemplatePayload(
   row: TemplateRow & Partial<Omit<TemplateWithChildren, keyof TemplateRow>>,
 ): PrintTemplatePayload {
@@ -158,6 +163,7 @@ export function toTemplatePayload(
     ptlPurposeId: row.ptlPurposeId,
     ptlPurposeCode: row.purpose?.ppoCode ?? null,
     ptlPurposeName: row.purpose?.ppoName ?? null,
+    ptlAlsoForPurposes: purposesPrintingOn(row.purpose?.ppoCode),
     ptlCode: row.ptlCode,
     ptlName: row.ptlName,
     ptlDescription: row.ptlDescription,

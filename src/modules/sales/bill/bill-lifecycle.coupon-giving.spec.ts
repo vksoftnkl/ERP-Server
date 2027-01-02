@@ -60,6 +60,7 @@ const setup = (over: { gives?: boolean; given?: string[]; bill?: object } = {}) 
     withGodownSlips: jest.fn(async (p: unknown) => p),
     postDraftInTx: jest.fn(say('post', { couponNotes: [NOTE] })),
     assertUnwindable: jest.fn(),
+    assertNumbersGone: jest.fn(),
     unwind: jest.fn(
       (..._a: unknown[]) => (calls.push('unwind'), Promise.reject(new Error('stop here'))),
     ),

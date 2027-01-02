@@ -126,6 +126,7 @@ describe('BillLifecycleService — freight / loading / unloading (Sales Bill R3)
         })),
       },
       assertUnwindable: jest.fn(),
+      assertNumbersGone: jest.fn(),
       unwind: jest.fn(async () => ({ restateVoucherId: null })),
     });
 
@@ -168,6 +169,7 @@ describe('BillLifecycleService — freight / loading / unloading (Sales Bill R3)
       coupons: { lock: jest.fn(async () => false) },
       couponGiving: { givenIds: jest.fn(async () => []), prepare: jest.fn(async () => false) },
       assertUnwindable: jest.fn(),
+      assertNumbersGone: jest.fn(),
       unwind: jest.fn(async () => {
         throw new Error('unwinding');
       }),

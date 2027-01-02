@@ -78,7 +78,6 @@ export class BillReadService {
       adjustments,
       transport,
       batches,
-      voucherType,
       delivery,
       sbCoupons,
       couponsGiven,
@@ -98,8 +97,6 @@ export class BillReadService {
           bill.sbCompanyId,
           (payload.items ?? []).map((i) => ({ itemId: i.sbiItemId, batchNo: i.sbiBatchNo })),
         ),
-        // Voucher Types plan §7.4 / §5.4.
-        billVoucherTypeBlock(c, bill),
         // Delivery tracking §8.4 item 5.
         billDeliveryRead(c as Prisma.TransactionClient, this.deliveryPending, bill),
         this.couponsOf(c as Prisma.TransactionClient, bill, payload),
@@ -125,6 +122,8 @@ export class BillReadService {
       },
       c,
     );
+    // Voucher Types plan §7.4 / §5.4; a LIVE e-invoice number chooses the design with its QR.
+    const voucherType = await billVoucherTypeBlock(c, bill, posting.irn.live);
     return {
       ...payload,
       sbCoupons,

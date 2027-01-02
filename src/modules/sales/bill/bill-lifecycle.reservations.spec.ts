@@ -654,6 +654,7 @@ describe('BillLifecycleService.amend — lock order', () => {
         }),
       },
       assertUnwindable: jest.fn(),
+      assertNumbersGone: jest.fn(),
       unwind,
     });
 

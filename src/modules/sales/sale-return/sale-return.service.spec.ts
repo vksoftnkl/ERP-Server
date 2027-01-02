@@ -3163,7 +3163,33 @@ describe('SaleReturnService', () => {
       expect(gst.cancelIrn).not.toHaveBeenCalled();
     });
 
-    it('cancels a live IRN and e-way bill inside their windows first', async () => {
+    it('only asked: everything runs, then it is rolled back with what the number says', async () => {
+      const keys = { id: cancelDto.srId, companyId: COMPANY_ID, branchId: BRANCH_ID, accYear: ACC_YEAR };
+      await expect(service.askCancel(keys)).resolves.toEqual({
+        possible: true,
+        refusals: [],
+        warnings: [],
+        by: 'CANCEL',
+      });
+      expect(stock.cancel).toHaveBeenCalled();
+
+      register.registerIdOf.mockResolvedValue(GDR_ID);
+      jest.mocked(loadDeclaredLocks).mockResolvedValue({ irnLive: true, ewbLive: false });
+      blocks.gstRows.mockResolvedValue({ irnGeneratedOn: null, ewbGeneratedOn: null });
+      await expect(service.askCancel(keys)).resolves.toMatchObject({
+        possible: true,
+        warnings: [{ code: SALES_ERROR_CODES.IRN_WINDOW_PASSED }],
+      });
+
+      jest.mocked(loadDayClosed).mockResolvedValue(true);
+      await expect(service.askCancel(keys)).resolves.toMatchObject({
+        possible: false,
+        refusals: [{ code: SALES_ERROR_CODES.DAY_CLOSED, field: 'srReturnDate' }],
+        warnings: [],
+      });
+    });
+
+    it('asks about a live IRN and e-way bill inside their windows', async () => {
       register.registerIdOf.mockResolvedValue(GDR_ID);
       jest.mocked(loadDeclaredLocks).mockResolvedValue({ irnLive: true, ewbLive: true });
 
@@ -3285,7 +3311,6 @@ describe('SaleReturnService', () => {
         body: { errors: [{ field: 'posting.ewb', code: SALES_ERROR_CODES.EWB_WINDOW_PASSED }] },
       });
       expect(gst.cancelEwb).not.toHaveBeenCalled();
-      expect(stock.cancel).not.toHaveBeenCalled();
     });
 
     it('treats a live IRN with no generation time as past its window', async () => {
@@ -4470,6 +4495,14 @@ describe('SaleReturnService', () => {
         expect(store.setStatus).not.toHaveBeenCalled();
         expect(tx.$executeRaw).not.toHaveBeenCalled();
       };
+
+      it('only asked: says so too', async () => {
+        const keys = { id: KEYS.srId, companyId: KEYS.srCompanyId, branchId: KEYS.srBranchId, accYear: KEYS.srAccYear };
+        await expect(service.askCancel(keys)).resolves.toMatchObject({
+          possible: false,
+          refusals: [{ code: SALES_ERROR_CODES.YEAR_LOCKED, field: 'adjustedBills' }],
+        });
+      });
 
       it('cancel: 409 SALES_YEAR_LOCKED on adjustedBills, naming the bill and its year, before anything is written', async () => {
         const refusal = await refusalOf(service.cancel({ ...KEYS, reason: 'Posted twice' }));

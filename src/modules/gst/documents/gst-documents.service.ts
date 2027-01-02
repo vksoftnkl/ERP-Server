@@ -1,5 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import {
+  type CancelAnswer,
+  CancelQuestionService,
+  type CancelRefusal,
+} from 'src/common/posting/cancel-question';
+import { sourceTableOf } from 'src/common/posting/gst-doc-locks';
 import { dayText, istDayText, istToday } from 'src/common/posting/ist-text';
 import type { MenuRight, MenuRights } from 'src/common/posting/rights';
 import { StatutoryService } from 'src/common/posting/statutory.service';
@@ -9,7 +15,12 @@ import {
   TxnStatusEvent,
   TxnStatusSrcModule,
 } from 'src/common/txn-status-log/txn-status-log.helper';
-import { DEFAULT_ACTOR, isUniqueConstraintError } from 'src/common/utils/module-shared.utils';
+import { istClockText } from 'src/common/utils/ist-clock.util';
+import {
+  buildErrorResponse,
+  DEFAULT_ACTOR,
+  isUniqueConstraintError,
+} from 'src/common/utils/module-shared.utils';
 import type {
   GstCancelledByHandDto,
   GstDocsDto,
@@ -47,9 +58,12 @@ import {
   isOpen,
   paperCanOf,
   type PaperState,
+  statusLineOf,
 } from './gst-doc-state';
 import { type GstDocKey, type GstDocRow, GstDocStore } from './gst-doc.store';
 import type {
+  GstCancelAnswer,
+  GstCancelledByHandPayload,
   GstChangedPayload,
   GstCheckPayload,
   GstDocRefusal,
@@ -79,6 +93,9 @@ interface States {
   ewaybill: EwayState;
 }
 
+/** The rights of "cancelled on the portal by hand", on the document's own form. */
+const BY_HAND_CANCEL: readonly MenuRight[] = ['view', 'cancel', 'override'];
+
 /**
  * One e-invoice and one e-way bill, for the seven kinds of documents that can have them: look, check, see
  * the JSON, type a number, leave out, put back, and "it was cancelled on the portal"
@@ -89,11 +106,14 @@ interface States {
  */
 @Injectable()
 export class GstDocumentsService {
+  private readonly logger = new Logger(GstDocumentsService.name);
+
   constructor(
     private readonly store: GstDocStore,
     private readonly sender: GstSenderService,
     private readonly payloads: GstPayloadLoader,
     private readonly statutory: StatutoryService,
+    private readonly question: CancelQuestionService,
   ) {}
 
   // ── look ─────────────────────────────────────────────────────────────────
@@ -343,39 +363,70 @@ export class GstDocumentsService {
     });
   }
 
-  /** The user cancelled it on the portal himself: written here, so the bill can be cancelled too. */
-  async cancelledByHand(dto: GstCancelledByHandDto): Promise<GstDocumentPayload> {
+  /**
+   * Could the document itself be cancelled, apart from its living number? Asked when somebody wants to
+   * cancel: it costs as much as a cancel (common/posting/cancel-question.ts). Writes nothing.
+   */
+  async cancelQuestion(key: GstDocKey): Promise<GstCancelAnswer> {
+    const doc = await this.store.one(key);
+    this.store.assertRights(doc, await this.store.rightsOn([doc.menuId]), ['view']);
+    const answer = await this.askCancel(doc);
+    return {
+      gdrId: doc.gdrId,
+      accYear: doc.accYear,
+      docNo: doc.docNo,
+      asked: answer !== null,
+      possible: answer?.possible ?? null,
+      by: answer?.by ?? 'CANCEL',
+      refusals: answer?.refusals ?? [],
+      warnings: answer?.warnings ?? [],
+    };
+  }
+
+  /** Null: cancelled already, or a kind nobody answers for (accounts vouchers). */
+  private askCancel(doc: GstDocRow): Promise<CancelAnswer | null> {
+    if (doc.billCancelled) return Promise.resolve(null);
+    const at = sourceTableOf({
+      source: doc.sourceModule,
+      nature: doc.tranNature,
+      doc_type: doc.docType,
+    });
+    return this.question.ask(at?.prefix ?? null, {
+      id: doc.sourceDocId,
+      companyId: doc.companyId,
+      branchId: doc.branchId,
+      accYear: doc.accYear,
+    });
+  }
+
+  /**
+   * The user cancelled it on the portal himself: written here, so the document can be cancelled too. When
+   * no number stays alive, it is asked first whether the document can be: if not, nothing is written and
+   * the cancel's own refusal comes back, with GST_BILL_STAYS behind it. When the portal has cancelled
+   * already, `billStays` writes the number all the same, and the answer names why the document stays.
+   */
+  async cancelledByHand(dto: GstCancelledByHandDto): Promise<GstCancelledByHandPayload> {
+    const seen = await this.store.one(dto);
+    this.store.assertRights(seen, await this.store.rightsOn([seen.menuId]), BY_HAND_CANCEL);
+    this.sender.assertRole();
+    this.judgeCancelledByHand(dto, seen);
+    const refusals = await this.whyItStays(dto, seen);
+    if (refusals.length > 0 && dto.billStays !== true) {
+      const document = nameOf(seen);
+      const message = `${document} cannot be cancelled, so its number is not written as cancelled: ${refusals[0].message}`;
+      throw new ConflictException(
+        buildErrorResponse(message, [
+          ...refusals.map((r) => ({ ...r, field: r.field ?? 'document' })),
+          { field: 'billStays', code: C.BILL_STAYS, message, params: { document } },
+        ] as never),
+      );
+    }
     const on = momentOf(dto.cancelledOn);
     const note = dto.note?.trim() ?? '';
-    return this.write(dto, ['view', 'cancel', 'override'], async (tx, doc) => {
-      const s = statesOf(doc);
+    const payload = await this.write(dto, BY_HAND_CANCEL, async (tx, doc) => {
+      this.judgeCancelledByHand(dto, doc);
       const einvoice = dto.einvoice === true;
       const ewaybill = dto.ewaybill === true;
-      if (!einvoice && !ewaybill) {
-        gstRefuse(C.NOT_MADE, 'Neither the e-invoice nor the e-way bill is ticked', 'einvoice');
-      }
-      if (dto.reasonCode === 4 && note === '') {
-        gstRefuse(C.REASON_MISSING, 'Give the reason in words', 'note');
-      }
-      for (const [asked, state, field] of [
-        [einvoice, s.einvoice, 'einvoice'],
-        [ewaybill, s.ewaybill, 'ewaybill'],
-      ] as const) {
-        if (asked && !isAlive(state)) {
-          gstRefuse(C.NOT_MADE, `${doc.docNo} has no live number to cancel (${state})`, field);
-        }
-      }
-      if (einvoice && !ewaybill && isAlive(s.ewaybill)) {
-        gstRefuse(
-          C.CANCEL_EWAY_FIRST,
-          'The e-way bill is alive: the portal cancels it first',
-          'ewaybill',
-        );
-      }
-      const made = [einvoice ? doc.ackOn : null, ewaybill ? doc.madeOn : null].filter(
-        (d): d is Date => d !== null,
-      );
-      assertMoment(doc, on, 'cancelledOn', made);
       const reason = note
         ? `${CANCEL_REASONS[dto.reasonCode]}: ${note}`
         : CANCEL_REASONS[dto.reasonCode];
@@ -399,6 +450,66 @@ export class GstDocumentsService {
         await this.trail(tx, doc, TxnStatusEvent.EINV_CANCELED, `${doc.irn} ${reason}`);
       }
     });
+    return { ...payload, refusals };
+  }
+
+  /**
+   * The question, in its own transaction, over before the write starts: both lock the same rows. Not asked
+   * while the e-invoice stays alive: only the e-way bill goes then, and the document is not touched.
+   * A fault in the question never holds back a number that is dead on the portal already (`billStays`).
+   */
+  private async whyItStays(dto: GstCancelledByHandDto, doc: GstDocRow): Promise<CancelRefusal[]> {
+    if (dto.einvoice !== true && isAlive(statesOf(doc).einvoice)) return [];
+    try {
+      return (await this.askCancel(doc))?.refusals ?? [];
+    } catch (error) {
+      if (dto.billStays !== true) throw error;
+      this.logger.error(
+        `Cancel question of ${doc.sourceDocId} (${doc.docNo}) failed, its number is written all the same: ${String(error)}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      const document = nameOf(doc);
+      return [
+        {
+          field: 'document',
+          code: C.STAYS_UNKNOWN,
+          message: `It could not be checked whether ${document} can be cancelled: the reason is not known`,
+          params: { document },
+        },
+      ];
+    }
+  }
+
+  /** What is ticked is alive, in the portal's order, with a reason and a possible moment. */
+  private judgeCancelledByHand(dto: GstCancelledByHandDto, doc: GstDocRow): void {
+    const s = statesOf(doc);
+    const einvoice = dto.einvoice === true;
+    const ewaybill = dto.ewaybill === true;
+    if (!einvoice && !ewaybill) {
+      gstRefuse(C.NOT_MADE, 'Neither the e-invoice nor the e-way bill is ticked', 'einvoice');
+    }
+    if (dto.reasonCode === 4 && !dto.note?.trim()) {
+      gstRefuse(C.REASON_MISSING, 'Give the reason in words', 'note');
+    }
+    for (const [asked, state, field] of [
+      [einvoice, s.einvoice, 'einvoice'],
+      [ewaybill, s.ewaybill, 'ewaybill'],
+    ] as const) {
+      if (asked && !isAlive(state)) {
+        gstRefuse(C.NOT_MADE, `${doc.docNo} has no live number to cancel (${state})`, field);
+      }
+    }
+    if (einvoice && !ewaybill && isAlive(s.ewaybill)) {
+      gstRefuse(
+        C.CANCEL_EWAY_FIRST,
+        'The e-way bill is alive: the portal cancels it first',
+        'ewaybill',
+      );
+    }
+    const made = [einvoice ? doc.ackOn : null, ewaybill ? doc.madeOn : null].filter(
+      (d): d is Date => d !== null,
+    );
+    assertMoment(doc, momentOf(dto.cancelledOn), 'cancelledOn', made);
   }
 
   // ── the road of every write ──────────────────────────────────────────────
@@ -712,6 +823,7 @@ export class GstDocumentsService {
         partyGstin: doc.partyGstin,
         billValue: doc.billValue.toFixed(2),
         status: doc.billCancelled ? 'CANCELLED' : 'POSTED',
+        goods: goodsWayOf(doc),
       },
       einvoice: {
         status: doc.eStatus ?? 'NA',
@@ -738,6 +850,11 @@ export class GstDocumentsService {
         cancelledVia: doc.eCancelledVia,
         cancelReason: doc.eCancelReason,
         file: doc.eBatchId ? { id: doc.eBatchId } : null,
+        line: statusLineOf({
+          kind: 'EINVOICE',
+          state: s.einvoice,
+          test: isTest(doc.eEnvironment),
+        }),
         can: einvoiceCan,
       },
       ewaybill: {
@@ -766,6 +883,13 @@ export class GstDocumentsService {
         cancelledVia: doc.wCancelledVia,
         cancelReason: doc.wCancelReason,
         file: doc.wBatchId ? { id: doc.wBatchId } : null,
+        line: statusLineOf({
+          kind: 'EWAYBILL',
+          state: s.ewaybill,
+          test: isTest(doc.wEnvironment),
+          validUpto: doc.validUpto ? istClockText(doc.validUpto) : null,
+          vehicleNo: doc.vehicleNo,
+        }),
         can: ewaybillCan,
       },
       can: docCanOf({
@@ -929,6 +1053,16 @@ function uniqueKeys(keys: readonly GstDocKey[]): GstDocKey[] {
       ]),
     ).values(),
   ];
+}
+
+/** "Sales Bill bil00984": the words of a refusal fit all kinds. */
+const nameOf = (doc: GstDocRow): string => `${doc.typeName} ${doc.docNo}`;
+
+const isTest = (environment: string | null): boolean => environment === 'SANDBOX';
+
+function goodsWayOf(doc: GstDocRow): 'OUT' | 'IN' | null {
+  if (doc.neverEway) return null;
+  return doc.docFlow === 'INWARD' || doc.tranNature === 'SALES_RETURN' ? 'IN' : 'OUT';
 }
 
 const iso = (d: Date | null): string | null => d?.toISOString() ?? null;

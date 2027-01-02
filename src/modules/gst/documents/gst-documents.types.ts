@@ -1,7 +1,8 @@
+import type { CancelRefusal } from 'src/common/posting/cancel-question';
 import type { FixKind } from '../payload/gst-bill';
 import type { FaultGroup } from '../payload/gst-check';
 import type { GstPaper } from '../dto/gst-documents.dto';
-import type { DocCan, EinvoiceState, EwayState, PaperCan } from './gst-doc-state';
+import type { DocCan, EinvoiceState, EwayState, PaperCan, StatusLine } from './gst-doc-state';
 
 /** The answers of /gst/documents/*, /gst/einvoice/manual and /gst/ewaybill/manual. Money is text, times are ISO (UTC). */
 export interface GstPaperPayload {
@@ -26,6 +27,8 @@ export interface GstPaperPayload {
   cancelReason: string | null;
   /** The JSON file it is in (phase 6). */
   file: { id: string } | null;
+  /** Its part of the status line on the document's own screen; null = no line and no button. */
+  line: StatusLine | null;
   can: PaperCan;
 }
 
@@ -69,10 +72,34 @@ export interface GstDocumentPayload {
     partyGstin: string | null;
     billValue: string;
     status: 'POSTED' | 'CANCELLED';
+    /** Which way the goods go: a sales return and a challan return bring them in. null: a voucher moves none. */
+    goods: 'OUT' | 'IN' | null;
   };
   einvoice: GstEinvoicePayload;
   ewaybill: GstEwaybillPayload;
   can: DocCan;
+}
+
+/** GET gst/documents/cancel-question. */
+export interface GstCancelAnswer {
+  gdrId: string;
+  accYear: string;
+  docNo: string;
+  /** False: nobody answers for this kind of document (accounts vouchers), or it is cancelled already. */
+  asked: boolean;
+  /** Null: not asked. */
+  possible: boolean | null;
+  /** VOID: the bill of an open till session, through /bills/void. */
+  by: 'CANCEL' | 'VOID';
+  /** Why not: the refusal the cancel itself gives, worded. */
+  refusals: CancelRefusal[];
+  /** What the cancel then says about the living number. Empty: none alive. */
+  warnings: CancelRefusal[];
+}
+
+/** POST gst/documents/cancelled-by-hand: the document, and why the bill stays (empty: it can be cancelled now). */
+export interface GstCancelledByHandPayload extends GstDocumentPayload {
+  refusals: CancelRefusal[];
 }
 
 export interface GstDocRef {
@@ -133,6 +160,8 @@ export interface GstCountsPayload {
 }
 
 export interface GstReminderPayload {
+  /** Show the box: the counter's setting is on, and a bill is failed, waiting or near its last day. */
+  show: boolean;
   lastDayToday: number;
   soon: number;
   tooLate: number;

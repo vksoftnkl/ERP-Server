@@ -91,7 +91,8 @@ describe('the usable print design rule has not drifted in its copies (re-review 
     // own design, else the base's, else SALE_INVOICE (OP-4)
     expect(sql).toMatch(
       inOrder(
-        'CASE',
+        // the e-invoice's own design comes first (migration 20270101130000_gst_documents_p2)
+        "THEN 'SALE_EINVOICE'",
         'WHEN',
         rule('cpp', 'b.sb_company_id'),
         'THEN cpp.ppo_code',

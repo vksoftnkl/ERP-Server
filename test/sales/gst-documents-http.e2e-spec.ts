@@ -1092,6 +1092,83 @@ describe('GST documents, phase 1 (e2e, live DB)', () => {
 
   // ── the list ──────────────────────────────────────────────────────────────
 
+  // ── phase 2: the status line, the print, the order of the locks ───────────
+
+  it('the document says its line, and the bill which design it prints on', async () => {
+    const b = await bill('LINE');
+    const open = await look(b.doc);
+    expect(open.doc.goods).toBe('OUT');
+    expect(open.einvoice.line).toEqual({ text: 'E-invoice not made', tone: 'AMBER' });
+    expect(open.ewaybill.line).toEqual({ text: 'E-way bill not needed', tone: 'GREY' });
+    const read = async () =>
+      explain('bill get', await get('bills/get', billKeys(b.sbId)), 200).body.data;
+    const before = await read();
+    expect(before.posting.registerId).toBe(b.doc.gdrId);
+    expect(before.posting.irn.live).toBe(false);
+    expect(before.voucherType.printPurposeCode).toBe(before.voucherType.usualPrintPurposeCode);
+
+    const irn = irnOf();
+    const made = { ...b.doc, irn, ackNo: '112610123456789', ackOn: istNow(-1) };
+    explain('by hand', await post('gst/einvoice/manual', made), 201);
+    expect((await look(b.doc)).einvoice.line).toEqual({ text: 'E-invoice done', tone: 'GREEN' });
+    const after = await read();
+    expect(after.posting).toMatchObject({ printNow: 'PRINT', irn: { live: true, number: irn } });
+    // Where the purpose is set up (seed Print_Sale_Einvoice.sql) the bill prints on it.
+    const [set] = await h.prisma.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM public.print_template_assignment a JOIN public.print_purpose p ON p.ppo_id = a.pta_purpose_id
+       WHERE p.ppo_code = 'SALE_EINVOICE' AND p.ppo_company_id IS NULL AND p.ppo_is_active AND NOT p.ppo_is_deleted
+         AND a.pta_is_active AND NOT a.pta_is_deleted AND (a.pta_company_id IS NULL OR a.pta_company_id = ${COMPANY}::uuid)`;
+    expect(after.voucherType).toEqual({
+      ...before.voucherType,
+      ...(set.n > 0 ? { printPurposeCode: 'SALE_EINVOICE' } : {}),
+    });
+
+    // A number of the portal's TEST side is no number for the print.
+    await h.prisma
+      .$executeRaw`UPDATE accounts.acc_voucher_doc_einvoice SET gde_environment = 'SANDBOX' WHERE gde_gdr_id = ${b.doc.gdrId}::uuid AND gde_acc_year = ${ACC_YEAR}`;
+    const test = await read();
+    expect(test.posting.irn.live).toBe(false);
+    expect(test.posting.printNow).toBe(before.posting.printNow);
+    expect(test.voucherType).toEqual(before.voucherType);
+    expect((await look(b.doc)).einvoice.line).toEqual({
+      text: 'E-invoice done (test)',
+      tone: 'AMBER',
+    });
+  });
+
+  it('a GST step waits for whoever holds the bill, without holding the register row, and takes the next number', async () => {
+    const b = await bill('LOCK');
+    let answer: Promise<any> | undefined;
+    // The other counter: it holds the bill and writes its history step, as re-tender and WhatsApp do.
+    await h.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM sales.sale_bill WHERE sb_id = ${b.sbId}::uuid AND sb_acc_year = ${ACC_YEAR} FOR UPDATE`;
+        await tx.$executeRaw`
+          INSERT INTO public.txn_status_log (tsl_company_id, tsl_branch_id, tsl_acc_year, tsl_src_module, tsl_src_doc_type, tsl_src_doc_id,
+                 tsl_src_doc_refno, tsl_seq_no, tsl_event, tsl_to_status, tsl_changed_by, tsl_created_by)
+          SELECT tsl_company_id, tsl_branch_id, tsl_acc_year, tsl_src_module, tsl_src_doc_type, tsl_src_doc_id,
+                 tsl_src_doc_refno, tsl_seq_no + 1, 'ZT_OTHER', tsl_to_status, tsl_changed_by, tsl_created_by
+            FROM public.txn_status_log WHERE tsl_src_doc_id = ${b.sbId}::uuid AND tsl_acc_year = ${ACC_YEAR}
+           ORDER BY tsl_seq_no DESC LIMIT 1`;
+        answer = post('gst/documents/leave-out', { docs: [b.doc], reason: `ZT ${tag}` }).then(
+          (r) => r,
+        );
+        await new Promise((done) => setTimeout(done, 1500));
+        // No circle: what every other writer takes next is free while the GST step waits.
+        await tx.$queryRaw`SELECT 1 FROM accounts.acc_voucher_doc_register WHERE gdr_id = ${b.doc.gdrId}::uuid AND gdr_acc_year = ${ACC_YEAR} FOR UPDATE NOWAIT`;
+      },
+      { timeout: 20_000 },
+    );
+    const res = explain('leave out', await answer!, 201);
+    expect(JSON.stringify(res.body.data)).not.toContain('"ok":false');
+    expect((await look(b.doc)).einvoice.state).toBe('LEFT_OUT');
+    const steps = await h.prisma.$queryRaw<{ n: number; event: string }[]>`
+      SELECT tsl_seq_no AS n, tsl_event AS event FROM public.txn_status_log
+       WHERE tsl_src_doc_id = ${b.sbId}::uuid AND tsl_acc_year = ${ACC_YEAR} ORDER BY tsl_seq_no DESC LIMIT 2`;
+    expect(steps[1].event).toBe('ZT_OTHER');
+    expect(steps[0].n).toBe(steps[1].n + 1);
+  });
+
   it('the list, its counts and the reminder say the same, and hide the forms a user may not see', async () => {
     const b = await bill('LIST');
     const found = explain(

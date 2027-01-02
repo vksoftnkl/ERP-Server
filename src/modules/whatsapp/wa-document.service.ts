@@ -46,6 +46,8 @@ export interface WaDocumentLook {
   usedToday: number;
   messagingLimit: number | null;
   einvoicePending: boolean;
+  /** Not sent at all until the e-invoice is made: the shop's setting. No yes helps. */
+  einvoiceStop: boolean;
   /** The latest message of this document, to any number. */
   last: {
     wmlId: string;
@@ -98,7 +100,7 @@ export class WaDocumentService {
     const client = this.store.prisma;
     const doc = await readDocFacts(client, { companyId: q.companyId, docType: q.docType, docId: q.docId, accYear: q.docAccYear });
     const templateName = WA_TEMPLATE_OF_KIND[doc.kind];
-    const [conn, settings, onPost, target, templates, designName, usedToday, messages] = await Promise.all([
+    const [conn, settings, onPost, target, templates, designName, usedToday, messages, einvoiceStop] = await Promise.all([
       this.store.row(q.companyId),
       this.settings.read(q.companyId),
       this.settings.goesOnPost(q.companyId, q.docType),
@@ -107,6 +109,7 @@ export class WaDocumentService {
       this.designName(doc),
       this.store.usedToday(q.companyId),
       this.messagesOf(doc),
+      this.sends.einvoiceStop(doc),
     ]);
     const { choice, party, walkIn, stopPartyId } = target;
     const phone = choice.ok ? choice.phone : null;
@@ -135,6 +138,7 @@ export class WaDocumentService {
       (!doc.partyId && WA_CODES.NO_NUMBER) ||
       (stopped && WA_CODES.OPTED_OUT) ||
       (!choice.ok && choice.code) ||
+      (einvoiceStop && WA_CODES.EINVOICE_STOP) ||
       (!lang && WA_CODES.TEMPLATE_NOT_APPROVED) ||
       (!designName && WA_CODES.PDF_NO_DESIGN) ||
       (messages.some((m) => m.wml_status === 'SENDING' && m.wml_phone === phone) && WA_CODES.RETRY_NOT_ALLOWED) ||
@@ -158,6 +162,7 @@ export class WaDocumentService {
       usedToday,
       messagingLimit: conn?.wacMsgLimit ?? null,
       einvoicePending: doc.einvoicePending === true,
+      einvoiceStop,
       last: lastOf(messages, doc.revision),
     };
   }

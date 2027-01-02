@@ -11,6 +11,9 @@
 -- as it holds them. A new database takes its grids from this file alone
 -- (20261203130000_new_database_alignment).
 --
+-- 86 TXN MAIN LIST - BILLS as migration 20270101130000_gst_documents_p2 leaves it: print_purpose_code is
+-- SALE_EINVOICE for a bill with a live e-invoice.
+--
 -- 62 MAIN LIST - COMPUTER USERS as migration 20261120110000_users_step6_show_deleted_disc_limit
 -- leaves it: Show deleted through the token iusr_is_deleted (read as text; unsent = live
 -- users) and Last Login as IST 12-hour text.
@@ -960,6 +963,38 @@ ORDER BY tm.tnd_display_position, tm.tnd_name$seed$)
        b.sb_delivery_status,
        b.sb_delivery_mode,
        CASE
+           WHEN EXISTS (SELECT 1
+               FROM accounts.acc_voucher_doc_register gr
+               JOIN accounts.acc_voucher_doc_einvoice ge ON ge.gde_gdr_id = gr.gdr_id AND ge.gde_acc_year = gr.gdr_acc_year
+              WHERE ge.gde_acc_year = 'iacc_year'
+                AND ge.gde_company_id = 'icompany_id'::uuid
+                AND ge.gde_branch_id = 'ibranch_id'::uuid
+                AND gr.gdr_acc_year = 'iacc_year'
+                AND gr.gdr_source_module = 'SALES'
+                AND gr.gdr_source_doc_id = b.sb_id
+                AND gr.gdr_is_deleted = false
+                AND ge.gde_is_deleted = false
+                AND ge.gde_status = 'GENERATED'
+                AND ge.gde_environment = 'PRODUCTION'
+                AND NULLIF(btrim(ge.gde_irn), '') IS NOT NULL)
+            AND EXISTS (SELECT 1 FROM public.print_purpose ep
+              WHERE ep.ppo_company_id IS NULL AND ep.ppo_code = 'SALE_EINVOICE'
+                AND ep.ppo_is_deleted = false AND ep.ppo_is_active = true
+                AND EXISTS (SELECT 1
+               FROM (SELECT da.pta_template_id
+                       FROM public.print_template_assignment da
+                      WHERE da.pta_purpose_id = ep.ppo_id
+                        AND da.pta_output_mode = 'PRINT'
+                        AND da.pta_is_active = true AND da.pta_is_deleted = false
+                        AND (da.pta_company_id IS NULL OR da.pta_company_id = b.sb_company_id)
+                        AND da.pta_branch_id IS NULL AND da.pta_device_id IS NULL
+                      ORDER BY da.pta_specificity DESC, da.pta_created_on DESC
+                      LIMIT 1) dw
+               JOIN public.print_template dwt ON dwt.ptl_id = dw.pta_template_id
+              WHERE dwt.ptl_is_active = true AND dwt.ptl_is_deleted = false
+                AND dwt.ptl_published_rev_id IS NOT NULL
+                AND (dwt.ptl_company_id IS NULL OR dwt.ptl_company_id = b.sb_company_id)))
+               THEN 'SALE_EINVOICE'
            WHEN (cpp.ppo_id IS NOT NULL AND cpp.ppo_is_deleted = false AND cpp.ppo_is_active = true
  AND EXISTS (SELECT 1 FROM public.print_template dl
               WHERE dl.ptl_purpose_id = cpp.ppo_id

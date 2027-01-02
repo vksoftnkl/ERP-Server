@@ -165,6 +165,13 @@ export class GstCancelledByHandDto extends GstDocDto {
   @OptionalTrimmedString(100)
   @NoControlChars()
   note?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'After 409 GST_BILL_STAYS: the portal has cancelled it already, write it though the bill cannot be cancelled',
+  })
+  @OptionalNotNullBoolean()
+  billStays?: boolean;
 }
 
 export class GstEinvoiceManualDto extends GstDocDto {

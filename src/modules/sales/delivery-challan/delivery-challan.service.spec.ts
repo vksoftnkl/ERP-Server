@@ -1796,7 +1796,7 @@ describe('DeliveryChallanService', () => {
       expect(gst.cancelEwb).not.toHaveBeenCalled();
     });
 
-    it('cancels a live e-way bill inside its window before unwinding', async () => {
+    it('asks about a live e-way bill inside its window last, after everything that could refuse', async () => {
       register.registerIdOf.mockResolvedValue(GDR_ID);
       jest.mocked(loadDeclaredLocks).mockResolvedValue({ irnLive: false, ewbLive: true });
 
@@ -1808,7 +1808,7 @@ describe('DeliveryChallanService', () => {
         companyId: COMPANY_ID,
         reason: 'Wrong customer',
       });
-      expect(gst.cancelEwb.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(gst.cancelEwb.mock.invocationCallOrder[0]).toBeGreaterThan(
         stock.cancel.mock.invocationCallOrder[0],
       );
     });

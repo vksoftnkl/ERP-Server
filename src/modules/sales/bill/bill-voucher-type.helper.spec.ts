@@ -281,6 +281,7 @@ describe('billVoucherTypeBlock (§5.4, OP-4; review S2 / decision 62)', () => {
       vchrParentId: 3,
       printTitle: 'TAX INVOICE',
       printPurposeCode: 'SALE_INVOICE',
+      usualPrintPurposeCode: 'SALE_INVOICE',
       printAfterPost: true,
     });
   });
@@ -380,6 +381,7 @@ describe('billVoucherTypeBlock (§5.4, OP-4; review S2 / decision 62)', () => {
       vchrParentId: null,
       printTitle: null,
       printPurposeCode: 'SALE_INVOICE',
+      usualPrintPurposeCode: 'SALE_INVOICE',
       printAfterPost: false,
     });
   });
@@ -681,5 +683,40 @@ describe('billTypeDeliveryMode (delivery tracking Q3, decision 42)', () => {
   it('is INSTANT for a POS bill whatever the type says', () => {
     expect(billTypeDeliveryMode('DISPATCH', 'PICKUP', 'POS')).toBe('INSTANT');
     expect(billTypeDeliveryMode('DISPATCH', 'PICKUP', 'WHOLESALE')).toBe('DISPATCH');
+  });
+});
+
+describe('billVoucherTypeBlock: a bill with a LIVE e-invoice number', () => {
+  const blockOf = async (live: boolean | undefined, installed: boolean) => {
+    const sql: string[] = [];
+    const $queryRaw = jest.fn(async (strings: TemplateStringsArray) => {
+      sql.push(strings.join('?'));
+      return strings.join('?').includes('SELECT 1 AS ok') && installed ? [{ ok: 1 }] : [];
+    });
+    const block = await billVoucherTypeBlock(
+      { $queryRaw } as never,
+      { sbVchrTypeId: 3, sbCompanyId: ACME },
+      live,
+    );
+    return { block, sql };
+  };
+
+  it('prints with SALE_EINVOICE, and still names the usual design', async () => {
+    const { block, sql } = await blockOf(true, true);
+    expect(block).toMatchObject({
+      printPurposeCode: 'SALE_EINVOICE',
+      usualPrintPurposeCode: 'SALE_INVOICE',
+    });
+    // The shared purpose only, as grid 86 says it.
+    expect(sql[1]).toContain('ep.ppo_company_id IS NULL');
+  });
+
+  it('SALE_EINVOICE not set up, or no live number: exactly the answer of before', async () => {
+    expect((await blockOf(true, false)).block.printPurposeCode).toBe('SALE_INVOICE');
+    for (const live of [false, undefined]) {
+      const { block, sql } = await blockOf(live, true);
+      expect(block.printPurposeCode).toBe('SALE_INVOICE');
+      expect(sql).toHaveLength(1);
+    }
   });
 });

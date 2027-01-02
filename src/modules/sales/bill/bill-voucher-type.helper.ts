@@ -36,6 +36,8 @@ export const OFFER_BASE_BILL_TYPE_KEY = 'sales.offer_base_bill_type';
 export const BILL_VOUCHER_TYPE_KEY = 'sales.bill_voucher_type';
 /** The print design a bill uses when its type names none with a layout (§5.4). */
 export const DEFAULT_BILL_PRINT_PURPOSE = 'SALE_INVOICE';
+/** The print design of a bill with a LIVE e-invoice number: the one with a place for the IRN and the QR. */
+export const EINVOICE_BILL_PRINT_PURPOSE = 'SALE_EINVOICE';
 
 export const BILL_VOUCHER_TYPE_ERRORS = {
   REQUIRED: 'VT_BILL_TYPE_REQUIRED',
@@ -483,6 +485,8 @@ export interface BillVoucherTypeBlock {
   vchrParentId: number | null;
   printTitle: string | null;
   printPurposeCode: string;
+  /** The bill's design without its e-invoice: the Print box offers the formats of both. */
+  usualPrintPurposeCode: string;
   printAfterPost: boolean;
 }
 
@@ -514,8 +518,39 @@ export function designUsable(d: DesignFacts): boolean {
  * rule, else SALE_INVOICE (not itself checked, as before). A child whose design
  * has a layout but nothing assigned yet prints with the base's. Title: the
  * type's, else the base's, else the chosen design's name.
+ *
+ * `einvoiceLive` (posting.irn.live): a bill with a LIVE e-invoice number prints with SALE_EINVOICE,
+ * when that is set up for the company; every other bill answers as it always did.
  */
 export async function billVoucherTypeBlock(
+  client: RawClient,
+  bill: { sbVchrTypeId?: number | null; sbCompanyId: string },
+  einvoiceLive = false,
+): Promise<BillVoucherTypeBlock> {
+  const usual = await usualBillTypeBlock(client, bill);
+  return einvoiceLive && (await einvoiceDesignUsable(client, bill.sbCompanyId))
+    ? { ...usual, printPurposeCode: EINVOICE_BILL_PRINT_PURPOSE }
+    : usual;
+}
+
+/**
+ * Parts (a) and (c) of the usable rule, not (b): SALE_EINVOICE has no template of its own, it is
+ * assigned to one drawn for SALE_INVOICE (plan-einvoice-ewaybill-2026-12-31 G). The shared purpose
+ * only: the program chooses it, and grid 86 (the list of bills) says the same in SQL.
+ */
+async function einvoiceDesignUsable(client: RawClient, companyId: string): Promise<boolean> {
+  const company = Prisma.sql`${companyId}::uuid`;
+  const rows = await client.$queryRaw<{ ok: number }[]>`
+    SELECT 1 AS ok FROM public.print_purpose ep
+     WHERE ep.ppo_code = ${EINVOICE_BILL_PRINT_PURPOSE}
+       AND ep.ppo_company_id IS NULL
+       AND ${printDesignRuleSql(PRINT_DESIGN_LIVE_RULE, 'ep', company)}
+       AND ${printDesignRuleSql(PRINT_DESIGN_ASSIGNMENT_RULE, 'ep', company)}
+     LIMIT 1`;
+  return rows.length > 0;
+}
+
+async function usualBillTypeBlock(
   client: RawClient,
   bill: { sbVchrTypeId?: number | null; sbCompanyId: string },
 ): Promise<BillVoucherTypeBlock> {
@@ -571,6 +606,7 @@ export async function billVoucherTypeBlock(
       vchrParentId: null,
       printTitle: null,
       printPurposeCode: DEFAULT_BILL_PRINT_PURPOSE,
+      usualPrintPurposeCode: DEFAULT_BILL_PRINT_PURPOSE,
       printAfterPost: false,
     };
   }
@@ -600,6 +636,7 @@ export async function billVoucherTypeBlock(
     vchrParentId: r.vchr_parent_id,
     printTitle: r.own_title?.trim() || r.base_title?.trim() || design.name || null,
     printPurposeCode: design.code,
+    usualPrintPurposeCode: design.code,
     printAfterPost: r.print_after_post === true,
   };
 }

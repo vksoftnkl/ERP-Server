@@ -26,6 +26,7 @@ const facts = (overrides: Partial<DocPostingFacts> = {}): DocPostingFacts => ({
 
 const gstRow = (overrides: Record<string, unknown> = {}) => ({
   gde_status: null,
+  gde_environment: 'PRODUCTION',
   gde_irn: null,
   gde_ack_no: null,
   gde_ack_on: null,
@@ -62,11 +63,17 @@ function clientFor(opts: {
 
 describe('SalesDocBlocksService', () => {
   let statutory: { withinCancelWindow: jest.Mock };
+  let appSettings: { resolveEffective: jest.Mock };
 
   const serviceOn = (client: ReturnType<typeof clientFor>) =>
-    new SalesDocBlocksService(client as unknown as PrismaService, statutory as never);
+    new SalesDocBlocksService(
+      client as unknown as PrismaService,
+      statutory as never,
+      appSettings as never,
+    );
 
   beforeEach(() => {
+    appSettings = { resolveEffective: jest.fn().mockResolvedValue([]) };
     statutory = {
       withinCancelWindow: jest.fn().mockResolvedValue({
         limit: { value: 24 },
@@ -91,7 +98,7 @@ describe('SalesDocBlocksService', () => {
       cogsAmt: 412.5,
       loyaltyEarned: 0,
       loyaltyRedeemed: 0,
-      irn: { status: 'NA', number: null, ackNo: null, ackOn: null, message: null },
+      irn: { status: 'NA', live: false, number: null, ackNo: null, ackOn: null, message: null },
       ewb: {
         status: 'NA',
         number: null,
@@ -100,6 +107,7 @@ describe('SalesDocBlocksService', () => {
         message: null,
         vehicleNo: null,
       },
+      printNow: 'PRINT',
     });
     expect(locks).toEqual({
       returns: 0,
@@ -155,6 +163,7 @@ describe('SalesDocBlocksService', () => {
 
     expect(posting.irn).toEqual({
       status: 'GENERATED',
+      live: true,
       number: 'IRN-1',
       ackNo: 'ACK-1',
       ackOn: ACK_ON.toISOString(),
@@ -348,11 +357,74 @@ describe('SalesDocBlocksService', () => {
     const service = new SalesDocBlocksService(
       prisma as unknown as PrismaService,
       statutory as never,
+      appSettings as never,
     );
 
     await service.build(facts(), tx as unknown as Prisma.TransactionClient);
 
     expect(tx.$queryRaw).toHaveBeenCalled();
     expect(prisma.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe('SalesDocBlocksService: may this print now (sales.print_before_einvoice)', () => {
+  const IRN = 'a'.repeat(64);
+  const printOf = async (
+    gst: Record<string, unknown>,
+    setting: string | null = null,
+    status = 'POSTED',
+  ) => {
+    const appSettings = {
+      resolveEffective: jest
+        .fn()
+        .mockResolvedValue(
+          setting === null ? [] : [{ asdKey: 'sales.print_before_einvoice', value: setting }],
+        ),
+    };
+    const statutory = {
+      withinCancelWindow: jest.fn().mockResolvedValue({ limit: { value: 24 }, within: true }),
+    };
+    const service = new SalesDocBlocksService(
+      clientFor({ gst: gstRow(gst) }) as never,
+      statutory as never,
+      appSettings as never,
+    );
+    const { posting } = await service.build(facts({ status }));
+    return { now: posting.printNow, live: posting.irn.live, asked: appSettings.resolveEffective };
+  };
+
+  it.each([
+    [null, 'ASK'],
+    ['ASK', 'ASK'],
+    ['ALLOW', 'PRINT'],
+    ['STOP', 'STOP'],
+  ])('the setting %s answers %s while the e-invoice is not made', async (setting, now) => {
+    for (const gde_status of ['PENDING', 'FAILED', 'REJECTED', 'IN_FILE']) {
+      expect(await printOf({ gde_status }, setting)).toMatchObject({ now, live: false });
+    }
+  });
+
+  it.each(['NA', 'CANCELED', 'EXEMPT', null])(
+    'e-invoice %s: never a number to wait for, so it prints and no setting is read',
+    async (gde_status) => {
+      const r = await printOf({ gde_status }, 'STOP');
+      expect(r.now).toBe('PRINT');
+      expect(r.asked).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a LIVE number prints; a TEST number, or a made row without its number, is not one', async () => {
+    const made = { gde_status: 'GENERATED', gde_irn: IRN };
+    expect(await printOf(made, 'STOP')).toMatchObject({ now: 'PRINT', live: true });
+    expect(await printOf({ ...made, gde_environment: 'SANDBOX' }, 'STOP')).toMatchObject({
+      now: 'STOP',
+      live: false,
+    });
+    expect(await printOf({ ...made, gde_irn: '  ' })).toMatchObject({ now: 'ASK', live: false });
+    expect((await printOf({ ...made, gde_status: 'CANCELED' })).live).toBe(false);
+  });
+
+  it('a draft is not asked about', async () => {
+    expect((await printOf({ gde_status: 'PENDING' }, 'STOP', 'DRAFT')).now).toBe('PRINT');
   });
 });

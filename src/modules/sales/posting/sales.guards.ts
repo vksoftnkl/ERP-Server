@@ -826,7 +826,7 @@ export async function assertBandWritable(
   const locks = await loadDeclaredLocks(client, gdrId, accYear);
   if (locks.irnLive || locks.ewbLive || locks.ewbEnded) {
     throwSalesLocked(
-      'The transport details have already been declared and cannot be edited — a later vehicle change is a portal operation (POST /gst/ewaybill/vehicle)',
+      'The transport details have already been declared and cannot be edited — change the vehicle on the portal',
       SALES_ERROR_CODES.DECLARED_LOCKED,
       'transport',
     );

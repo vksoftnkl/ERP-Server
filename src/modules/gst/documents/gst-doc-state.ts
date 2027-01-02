@@ -101,6 +101,63 @@ function openWordOf(p: PaperFacts, billCancelled: boolean, never: boolean, now: 
   return p.nextTryOn !== null || p.askFirst ? 'WAITING' : 'NOT_MADE';
 }
 
+export type LineTone = 'GREEN' | 'AMBER' | 'RED' | 'GREY';
+/** One paper in the status line of a saved document: "E-invoice done" (picture 2). */
+export interface StatusLine {
+  text: string;
+  tone: LineTone;
+}
+
+const LINE_WORDS: Readonly<
+  Record<Exclude<PaperState, 'NONE' | 'DONE' | 'BY_HAND' | 'ENDS_TODAY'>, [string, LineTone]>
+> = {
+  NOT_NEEDED: ['not needed', 'GREY'],
+  NOT_MADE: ['not made', 'AMBER'],
+  WAITING: ['waiting', 'AMBER'],
+  BEING_SENT: ['waiting', 'AMBER'],
+  IN_FILE: ['in file', 'AMBER'],
+  FAILED: ['failed', 'RED'],
+  TOO_LATE: ['too late', 'RED'],
+  ENDED: ['ended', 'RED'],
+  LEFT_OUT: ['left out', 'GREY'],
+  CANCELLED: ['cancelled', 'GREY'],
+  PORTAL_ONLY: ['cancelled', 'GREY'],
+};
+
+/**
+ * The words of picture 2, the same on all four screens. null: this kind of document never has the
+ * paper, so no line and no button. A number of the portal's TEST side says so: it never prints.
+ */
+export function statusLineOf(
+  paper:
+    | { kind: 'EINVOICE'; state: EinvoiceState; test: boolean }
+    | {
+        kind: 'EWAYBILL';
+        state: EwayState;
+        test: boolean;
+        /** DD-MM-YYYY hh:mm AM, null while its time has not started. */
+        validUpto: string | null;
+        vehicleNo: string | null;
+      },
+): StatusLine | null {
+  const { kind, state } = paper;
+  if (state === 'NONE') return null;
+  const [word, tone] =
+    state === 'DONE' || state === 'BY_HAND' || state === 'ENDS_TODAY'
+      ? madeWordOf(paper)
+      : LINE_WORDS[state];
+  const name = kind === 'EINVOICE' ? 'E-invoice' : 'E-way bill';
+  return paper.test && isMade(state)
+    ? { text: `${name} ${word} (test)`, tone: 'AMBER' }
+    : { text: `${name} ${word}`, tone };
+}
+
+function madeWordOf(paper: Parameters<typeof statusLineOf>[0]): [string, LineTone] {
+  if (paper.kind === 'EINVOICE') return ['done', 'GREEN'];
+  if (paper.validUpto !== null) return [`valid until ${paper.validUpto}`, 'GREEN'];
+  return paper.vehicleNo ? ['done', 'GREEN'] : ['vehicle missing', 'AMBER'];
+}
+
 /** Nothing made, nothing on its way: it can be sent, typed or left out. */
 export const isOpen = (s: PaperState): boolean =>
   s === 'NOT_MADE' || s === 'FAILED' || s === 'TOO_LATE' || s === 'WAITING';

@@ -26,6 +26,8 @@ import type {
 export const GST_LIST_MENU = 335;
 const WARN_DAYS_KEY = 'sales.gst_warn_days';
 const WARN_DAYS_DEFAULT = 7;
+/** DEVICE, BOOL: a counter that should not see the reminder switches it off. Not installed = on. */
+const REMINDER_KEY = 'sales.gst_reminder';
 /** One read of the list, at the most. */
 const QUERY_MS = 30_000;
 
@@ -89,13 +91,27 @@ export class GstListService {
   }
 
   /**
-   * The line on Home and at day close: all days, only what is still open. Its own query, because it runs
-   * at every login: it starts from the open papers (ix_gde_todo, ix_gdw_todo), never from all bills.
+   * The box when NexERP opens (picture 15): all days, only what is still open. A counter with the setting
+   * off is asked nothing more, and gets zeros. Its own query, because it runs at every login: it starts from the open papers (ix_gde_todo, ix_gdw_todo), never from all bills.
    */
   async reminder(q: GstReminderDto): Promise<GstReminderPayload> {
     const userId = await this.assertScope(q);
-    const warnDays = await this.warnDays(q);
-    const rows = await this.run<Omit<GstReminderPayload, 'warnDays'>>(
+    const settings = await this.settings.resolveEffective({
+      companyId: q.companyId,
+      branchId: q.branchId ?? null,
+      deviceId: this.store.deviceId(),
+    });
+    const warnDays = warnDaysOf(settings);
+    if (
+      settings
+        .find((i) => i.asdKey === REMINDER_KEY)
+        ?.value?.trim()
+        .toLowerCase() === 'false'
+    ) {
+      const nothing = { lastDayToday: 0, soon: 0, tooLate: 0, waiting: 0, failed: 0 };
+      return { show: false, ...nothing, warnDays };
+    }
+    const rows = await this.run<Omit<GstReminderPayload, 'warnDays' | 'show'>>(
       `WITH open AS (
          SELECT gde_gdr_id AS id, gde_acc_year AS yr FROM accounts.acc_voucher_doc_einvoice
           WHERE gde_company_id = $1::uuid AND ($2 = '' OR gde_branch_id = NULLIF($2, '')::uuid)
@@ -155,7 +171,9 @@ export class GstListService {
          FROM y`,
       [q.companyId, q.branchId ?? '', userId, warnDays],
     );
-    return { ...rows[0], warnDays };
+    const n = rows[0];
+    // Too late alone is no reason to ask every morning: nothing can be sent for it any more.
+    return { show: n.lastDayToday + n.soon + n.waiting + n.failed > 0, ...n, warnDays };
   }
 
   private async rows(q: GstListDto, userId: string, limit: number, skip: number) {
@@ -213,12 +231,12 @@ export class GstListService {
   }
 
   private async warnDays(q: GstReminderDto): Promise<number> {
-    const items = await this.settings.resolveEffective({
-      companyId: q.companyId,
-      branchId: q.branchId ?? null,
-    });
-    const days = Number(items.find((i) => i.asdKey === WARN_DAYS_KEY)?.value);
-    return Number.isInteger(days) && days > 0 ? days : WARN_DAYS_DEFAULT;
+    return warnDaysOf(
+      await this.settings.resolveEffective({
+        companyId: q.companyId,
+        branchId: q.branchId ?? null,
+      }),
+    );
   }
 
   /** Grid 264's stored SQL, checked as /configured-grid-sql/run checks it, every token bound ('' = all). */
@@ -258,4 +276,9 @@ export class GstListService {
       ishow: show,
     });
   }
+}
+
+function warnDaysOf(settings: readonly { asdKey: string; value: string | null }[]): number {
+  const days = Number(settings.find((i) => i.asdKey === WARN_DAYS_KEY)?.value);
+  return Number.isInteger(days) && days > 0 ? days : WARN_DAYS_DEFAULT;
 }

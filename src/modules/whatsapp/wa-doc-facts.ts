@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { waRefuse } from './wa-errors';
 import { billVoucherTypeBlock } from '../sales/bill/bill-voucher-type.helper';
+import { einvoiceState } from '../sales/posting/print-before-einvoice';
 import { WA_CODES, WA_KIND_OF_DOC, WA_VT, type WaDocType, type WaDocKind } from './wa.constants';
 
 type Raw = Pick<Prisma.TransactionClient, '$queryRaw'>;
@@ -34,6 +35,8 @@ export interface DocFacts {
   revision?: number;
   /** A bill that needs an e-invoice and has no IRN yet. */
   einvoicePending?: boolean;
+  /** A bill: its e-invoice as the screens see it. */
+  einvoice?: ReturnType<typeof einvoiceState>;
 }
 
 export interface PartyFacts {
@@ -132,9 +135,12 @@ async function readBillFacts(
       sb_device_id: string | null;
       sb_revision_no: number;
       einvoice_pending: boolean;
+      gde_status: string | null;
+      gde_environment: string | null;
+      gde_irn: string | null;
     }[]
   >`
-    SELECT b.sb_branch_id, b.sb_bill_refno, b.sb_bill_date, b.sb_bill_amt, b.sb_status, b.sb_cust_id, b.sb_cust_name,
+    SELECT e.gde_status::text AS gde_status, e.gde_environment::text AS gde_environment, e.gde_irn, b.sb_branch_id, b.sb_bill_refno, b.sb_bill_date, b.sb_bill_amt, b.sb_status, b.sb_cust_id, b.sb_cust_name,
            b.sb_cust_phone, b.sb_vchr_type_id, b.sb_device_id, b.sb_revision_no,
            EXISTS (
              SELECT 1 FROM accounts.acc_voucher_doc_register g
@@ -146,6 +152,8 @@ async function readBillFacts(
                    WHERE e.gde_gdr_id = g.gdr_id AND e.gde_acc_year = g.gdr_acc_year AND NOT e.gde_is_deleted
                      AND e.gde_status::text IN ('GENERATED', 'NA', 'LEFT_OUT'))) AS einvoice_pending
       FROM sales.sale_bill b
+      LEFT JOIN accounts.acc_voucher_doc_einvoice e
+             ON e.gde_gdr_id = b.sb_doc_register_id AND e.gde_acc_year = b.sb_acc_year AND NOT e.gde_is_deleted
      WHERE b.sb_id = ${p.docId}::uuid AND b.sb_acc_year = ${p.accYear}::bpchar
        AND b.sb_company_id = ${p.companyId}::uuid AND b.sb_is_deleted = false`;
   if (!r) notFound({ docType: 'SALE_BILL', ...p });
@@ -171,6 +179,7 @@ async function readBillFacts(
     printPurposeCode: type.printPurposeCode,
     revision: r.sb_revision_no,
     einvoicePending: r.einvoice_pending,
+    einvoice: einvoiceState(r),
   };
 }
 

@@ -9,6 +9,7 @@ import { SavePrintTemplateDatasetDto } from './dto/save-print-template-dataset.d
 import { SavePrintTemplateDto } from './dto/save-print-template.dto';
 import { SavePrintTemplateVersionDto } from './dto/save-print-template-version.dto';
 import {
+  DESIGNS_ALSO_OF,
   PRINT_TEMPLATE_SCREEN_NAME,
   PTD_DEFAULT_ROW_LIMIT,
   PTD_DEFAULT_SOURCE_KIND,
@@ -230,7 +231,14 @@ export class PrintTemplateService {
       }
     }
     if (query.ptlPurposeId) {
-      where.ptlPurposeId = query.ptlPurposeId;
+      const also = await this.designsAlsoOf(query.ptlPurposeId);
+      if (also.length === 0) {
+        where.ptlPurposeId = query.ptlPurposeId;
+      } else {
+        where.purpose = {
+          OR: [{ ppoId: query.ptlPurposeId }, { ppoCode: { in: also }, ppoIsDeleted: false }],
+        };
+      }
     }
     if (query.ptlIsActive !== undefined) {
       where.ptlIsActive = query.ptlIsActive;
@@ -280,6 +288,15 @@ export class PrintTemplateService {
       total,
       total_pages: total === 0 ? 0 : Math.ceil(total / limit),
     };
+  }
+
+  /** The codes whose designs this purpose may print on besides its own (DESIGNS_ALSO_OF). */
+  private async designsAlsoOf(purposeId: string): Promise<string[]> {
+    const purpose = await this.prisma.printPurpose.findUnique({
+      where: { ppoId: purposeId },
+      select: { ppoCode: true },
+    });
+    return [...(DESIGNS_ALSO_OF[purpose?.ppoCode ?? ''] ?? [])];
   }
 
   // ═══ Writes ══════════════════════════════════════════════════════════════

@@ -29,6 +29,18 @@ export type TransportDocType =
   // transporter / LR, OUTWARD from the note's godown.
   | 'DELIVERY_NOTE';
 
+/**
+ * Our end of our own sales papers: a return comes back to us. When nobody says where the goods go from
+ * or to, that end is the document's own branch. Not the purchase papers and the delivery note: their
+ * services name an end themselves, so a band without one is a fault there and stays refused.
+ */
+const OUR_END: Partial<Record<TransportDocType, 'from' | 'to'>> = {
+  SALE_BILL: 'from',
+  DELIVERY_CHALLAN: 'from',
+  SALE_RETURN: 'to',
+  DC_RETURN: 'to',
+};
+
 export interface TransportEnd {
   godownId?: string | null;
   branchId?: string | null;
@@ -114,12 +126,20 @@ export class TransportBandService {
       },
       select: { ttdId: true },
     });
-    const from = input.from ?? {};
-    const to = input.to ?? {};
+    let from = input.from ?? {};
+    let to = input.to ?? {};
     // ck_ttd_has_an_end: a band names at least one end — a godown or a name,
-    // from or to. Refused here with a code rather than letting the CHECK end
-    // the transaction as a bare 500 (Sale Return /transport with only a
-    // vehicle or LR no, S: bug 3).
+    // from or to. Only a distance, an LR or a transporter was given: our side is
+    // the branch, by its name alone. No address and no PIN, so the e-way bill is
+    // the same as without it; never the party, whose copy would outlive a change
+    // of the document's customer.
+    if (!hasAnEnd(from, to)) {
+      const name = await this.ourName(tx, ref, input);
+      if (name && OUR_END[ref.docType] === 'from') from = { ...from, name };
+      else if (name) to = { ...to, name };
+    }
+    // Refused here with a code rather than letting the CHECK end the transaction
+    // as a bare 500 (Sale Return /transport with only a vehicle or LR no, S: bug 3).
     if (!hasAnEnd(from, to)) {
       throwSalesRefused(
         'The transport details name neither end: give the from / to godown, or a from / to name',
@@ -180,6 +200,24 @@ export class TransportBandService {
     return toRow(row);
   }
 
+  private async ourName(
+    tx: Prisma.TransactionClient,
+    ref: TransportDocRef,
+    input: TransportBandInput,
+  ): Promise<string | null> {
+    // An address typed without its name stays refused: the bill would print the customer's own address
+    // while the e-way bill goes to the typed one.
+    const typed = [input.from, input.to].some((e) => endHasContent({ ...e, branchId: null }));
+    if (typed || !OUR_END[ref.docType] || !TransportBandService.hasContent(input)) {
+      return null;
+    }
+    const branch = await tx.branchMaster.findUnique({
+      where: { brId: ref.branchId },
+      select: { brName: true },
+    });
+    return branch?.brName?.trim() || null;
+  }
+
   /** Soft-delete the band when a DRAFT is deleted. Never on a POSTED document. */
   async remove(
     tx: Prisma.TransactionClient,
@@ -202,12 +240,9 @@ export class TransportBandService {
     if (!input) {
       return false;
     }
-    const ends = [input.from ?? {}, input.to ?? {}];
-    const endHas = ends.some((e) =>
-      Object.values(e).some((v) => v !== null && v !== undefined && v !== ''),
-    );
     return (
-      endHas ||
+      endHasContent(input.from) ||
+      endHasContent(input.to) ||
       !!input.mode ||
       !!input.transporterId ||
       !!input.transporterName ||
@@ -217,6 +252,10 @@ export class TransportBandService {
       (input.distanceKm ?? null) !== null
     );
   }
+}
+
+function endHasContent(end: TransportEnd | null | undefined): boolean {
+  return Object.values(end ?? {}).some((v) => v !== null && v !== undefined && v !== '');
 }
 
 /** What ck_ttd_has_an_end holds: either end's godown or name is set (a blank string counts, as in the CHECK). */

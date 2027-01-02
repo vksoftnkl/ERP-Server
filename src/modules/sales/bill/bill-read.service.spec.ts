@@ -85,7 +85,11 @@ describe('BillReadService', () => {
       // Delivery tracking Q8: sales.delivery_old_days (absent → 30).
       setting: jest.fn().mockResolvedValue(null),
     };
-    docBlocks = { build: jest.fn().mockResolvedValue({ posting: { p: 1 }, locks: { l: 1 } }) };
+    docBlocks = {
+      build: jest
+        .fn()
+        .mockResolvedValue({ posting: { p: 1, irn: { live: false } }, locks: { l: 1 } }),
+    };
     transportBand = { read: jest.fn().mockResolvedValue(null) };
     statutory = { limit: jest.fn().mockResolvedValue({ value: 30 }) };
     loyalty = { preview: jest.fn() };
@@ -792,7 +796,7 @@ describe('BillReadService', () => {
       );
       expect(decorated).toMatchObject({
         sbId: BILL_ID,
-        posting: { p: 1 },
+        posting: { p: 1, irn: { live: false } },
         locks: { l: 1 },
         rights: { view: true },
         sources: [

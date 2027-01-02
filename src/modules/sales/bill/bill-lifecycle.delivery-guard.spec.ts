@@ -3,8 +3,8 @@ import { BillLifecycleService } from './bill-lifecycle.service';
 
 /**
  * §8.4 item 3 / C7 — the delivery guard sits BEFORE the IRN step: a bill whose
- * goods left the godown is refused (BILL_DELIVERED_CANCEL) without the IRN
- * ever being cancelled at the portal.
+ * goods left the godown is refused (BILL_DELIVERED_CANCEL) without a word about
+ * its number. The number itself is the last step of a cancel (endCancel).
  */
 jest.mock('../posting/sales.guards', () => ({
   ...jest.requireActual('../posting/sales.guards'),
@@ -45,15 +45,10 @@ function harness(given: number) {
     gst: { cancelIrn, cancelEwb: jest.fn() },
   });
   const tx = { $queryRaw: jest.fn().mockResolvedValue([{ refno: 'DN/2026-2027/D3/00042', at: new Date() }]) };
-  const run = () =>
-    (svc as unknown as { assertUnwindable: (...a: unknown[]) => Promise<void> }).assertUnwindable(
-      tx,
-      BILL,
-      {},
-      'why',
-      'cancel',
-    );
-  return { run, cancelIrn };
+  const guards = svc as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+  const run = () => guards.assertUnwindable(tx, BILL, {}, 'cancel');
+  const last = (locks: unknown) => guards.assertNumbersGone(tx, BILL, {}, locks, 'why', 'cancel');
+  return { run, last, cancelIrn };
 }
 
 describe('bill cancel / void: the delivery guard runs before the IRN cancel (C7)', () => {
@@ -65,9 +60,12 @@ describe('bill cancel / void: the delivery guard runs before the IRN cancel (C7)
     expect(h.cancelIrn).not.toHaveBeenCalled();
   });
 
-  it('nothing given → the IRN step runs as before', async () => {
+  it('nothing given → the guards hand the living number on, and the last step asks about it', async () => {
     const h = harness(0);
-    await h.run();
+    const locks = await h.run();
+    expect(locks).toMatchObject({ irnLive: true });
+    expect(h.cancelIrn).not.toHaveBeenCalled();
+    await h.last(locks);
     expect(h.cancelIrn).toHaveBeenCalledTimes(1);
   });
 });

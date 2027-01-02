@@ -1,4 +1,4 @@
-import { readGstDocLocks } from './gst-doc-locks';
+import { lockGstDocumentRow, readGstDocLocks } from './gst-doc-locks';
 
 const GDR_ID = '019c6f6c-be87-7a11-8905-36092c46ad04';
 
@@ -36,5 +36,44 @@ describe('readGstDocLocks', () => {
       ewbLive: false,
     });
     expect($queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe('lockGstDocumentRow', () => {
+  const run = async (row: Record<string, unknown> | null) => {
+    const sql: string[] = [];
+    const $queryRaw = jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      sql.push(
+        strings.reduce((out, s, i) => {
+          const v = values[i - 1] as { sql?: string } | string;
+          return out + (typeof v === 'object' ? v.sql : `[${v}]`) + s;
+        }),
+      );
+      return sql.length === 1 && row ? [{ doc_id: 'DOC', voucher_id: 'VOUCHER', ...row }] : [];
+    });
+    await lockGstDocumentRow({ $queryRaw } as never, GDR_ID, '2026-2027');
+    return sql;
+  };
+
+  it.each([
+    ['SALES', 'SALE', 'INVOICE', 'sales.sale_bill', 'sb_id = [DOC]'],
+    ['SALES', 'SALES_RETURN', 'CREDIT_NOTE', 'sales.sale_return', 'sr_id = [DOC]'],
+    ['SALES', 'DELIVERY_CHALLAN', 'DELIVERY_CHALLAN', 'sales.sale_dc', 'sdc_id = [DOC]'],
+    ['SALES', 'DELIVERY_CHALLAN', 'CHALLAN', 'sales.sale_dc_return', 'sdr_id = [DOC]'],
+    ['ACCOUNTS', 'EXPENSE', 'INVOICE', 'accounts.acc_voucher_header', 'avh_voucher_id = [VOUCHER]'],
+  ])('%s %s %s locks the row in %s', async (source, nature, doc_type, table, key) => {
+    const [read, lock] = await run({ source, nature, doc_type });
+    // The register row is only read: its lock comes after the document's.
+    expect(read).not.toMatch(/FOR (NO KEY )?UPDATE/);
+    expect(lock).toContain(`FROM ${table}\n`);
+    expect(lock).toContain(key);
+    expect(lock).toMatch(/FOR UPDATE$/);
+  });
+
+  it('locks nothing for a register row it does not know, or none', async () => {
+    expect(await run({ source: 'PURCHASE', nature: 'PURCHASE', doc_type: 'INVOICE' })).toHaveLength(
+      1,
+    );
+    expect(await run(null)).toHaveLength(1);
   });
 });

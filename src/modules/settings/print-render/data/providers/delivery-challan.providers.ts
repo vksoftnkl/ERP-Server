@@ -829,6 +829,7 @@ export class DcPrintSource {
                  WHERE g.gdr_source_doc_id = d.sdc_id AND g.gdr_acc_year = d.sdc_acc_year
                    AND g.gdr_is_deleted = false
                    AND w.gdw_status IN ('GENERATED', 'EXPIRED') AND w.gdw_no IS NOT NULL
+                   AND w.gdw_environment = 'PRODUCTION'
                  ORDER BY (g.gdr_doc_status <> 'CANCELED') DESC, w.gdw_generated_on DESC NULLS LAST
                  LIMIT 1) ewb ON true
          WHERE d.sdc_id = ${docId}::uuid
@@ -925,6 +926,7 @@ export class DcPrintSource {
                  WHERE g.gdr_source_doc_id = r.sdr_id AND g.gdr_acc_year = r.sdr_acc_year
                    AND g.gdr_is_deleted = false
                    AND w.gdw_status IN ('GENERATED', 'EXPIRED') AND w.gdw_no IS NOT NULL
+                   AND w.gdw_environment = 'PRODUCTION'
                  ORDER BY (g.gdr_doc_status <> 'CANCELED') DESC, w.gdw_generated_on DESC NULLS LAST
                  LIMIT 1) ewb ON true
          WHERE r.sdr_id = ${docId}::uuid

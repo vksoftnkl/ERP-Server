@@ -93,7 +93,7 @@ describe('WhatsApp on Post (decision 17) — after the commit, never in the way 
       await new Promise((r) => setImmediate(r));
       expect(sends.deliver).toHaveBeenCalledTimes(1);
     });
-    it.each(['WA_OPTED_OUT', 'WA_BAD_NUMBER', 'WA_EINVOICE_PENDING'])('skipped with %s: the block says why, nothing goes', async (errorCode) => {
+    it.each(['WA_OPTED_OUT', 'WA_BAD_NUMBER', 'WA_EINVOICE_PENDING', 'WA_EINVOICE_STOP'])('skipped with %s: the block says why, nothing goes', async (errorCode) => {
       const { hook, sends } = make(true, { ...row, status: 'SKIPPED', errorCode }, { ids: [3], defined: true });
       await expect(hook.fire(bill)).resolves.toMatchObject({ status: 'SKIPPED', errorCode });
       await new Promise((r) => setImmediate(r));

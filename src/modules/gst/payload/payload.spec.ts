@@ -110,6 +110,34 @@ const codes = (h: Head, l = [line()], f = facts()) =>
   checkBill(gstBillOf(h, l), f).map((x) => `${x.code}/${x.kind}`);
 
 describe('gst payload and check', () => {
+  it.each([
+    ['bill', { tranNature: 'SALE' }, 'from'],
+    ['challan', { docType: 'CHALLAN', sourceModule: 'DELIVERY' }, 'from'],
+    ['sale return', { docType: 'CREDIT_NOTE', tranNature: 'SALES_RETURN' }, 'to'],
+    ['challan return', { docType: 'CHALLAN', docFlow: 'INWARD' }, 'to'],
+  ] as const)('an end that says only our branch changes no JSON: %s', (_what, o, ours) => {
+    const band = {
+      from: none,
+      to: none,
+      mode: 'ROAD',
+      transporterName: null,
+      transporterGstin: null,
+      lrNo: 'LR-9',
+      lrDate: '2026-12-30',
+      distance: 42,
+    };
+    const without = gstBillOf(head({ ...o, band }), [line()]);
+    const named = gstBillOf(
+      head({ ...o, band: { ...band, [ours]: { ...none, name: 'Coimbatore Branch' } } }),
+      [line()],
+    );
+    expect(named).toEqual(without);
+    expect([named.dispatch, named.ship]).toEqual([null, null]);
+    expect(ewaybillPayload(named)).toEqual(ewaybillPayload(without));
+    expect(einvoicePayload(named)).toEqual(einvoicePayload(without));
+    expect(ewaybillPayload(named)).toMatchObject({ transactionType: 1 });
+  });
+
   it('writes the e-invoice in the form of the portal, without empty fields', () => {
     const p = einvoicePayload(
       gstBillOf(head({ total: n(1340.45), roundOff: n(0.45) }), [line()]),

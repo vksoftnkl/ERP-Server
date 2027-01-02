@@ -414,8 +414,13 @@ export type GstDocStatus =
   /** Taken off the list by a user, with a reason. */
   | 'LEFT_OUT';
 
+/** May a saved document be printed now: yes, ask first ("Print without it" / Wait), or no. */
+export type PrintNow = 'PRINT' | 'ASK' | 'STOP';
+
 export interface PostingIrnBlock {
   status: GstDocStatus;
+  /** A number of the LIVE portal: only such a one prints. A TEST number is false. */
+  live: boolean;
   number: string | null;
   ackNo: string | null;
   ackOn: string | null;
@@ -447,6 +452,8 @@ export interface PostingBlock {
   loyaltyRedeemed: number;
   irn: PostingIrnBlock;
   ewb: PostingEwbBlock;
+  /** ASK / STOP only while the e-invoice this document needs is not there (sales.print_before_einvoice). */
+  printNow: PrintNow;
 }
 
 /**

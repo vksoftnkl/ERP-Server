@@ -2,6 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { Prisma, type SaleBill, type TillVoid } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { RequestContextService } from '../../../common/request-context/request-context.service';
+import {
+  askCancel,
+  type CancelAnswer,
+  type CancelQuestionKeys,
+} from '../../../common/posting/cancel-question';
 import { loadRights } from '../../../common/posting/rights';
 import { throwSalesNotFound } from 'src/common/utils/module-service.utils';
 import { throwTill, tillErrorCodeOf } from '../../till/till-errors';
@@ -125,7 +130,33 @@ export class BillVoidService {
   //  POST /bills/void — §3.2
   // ═══════════════════════════════════════════════════════════════════════
 
-  async void(dto: VoidBillDto): Promise<Record<string, unknown>> {
+  /**
+   * Could the bill be cancelled, apart from a living number? Through the door it has: a bill of an open
+   * till session is voided. Of the void, only what the user can still give is not asked: its
+   * reason, and a supervisor's approval.
+   */
+  async askCancel(keys: CancelQuestionKeys): Promise<CancelAnswer> {
+    const answer = await this.lifecycle.askCancel(keys);
+    if (!answer.refusals.some((r) => r.code === SALES_ERROR_CODES.USE_VOID)) {
+      return answer;
+    }
+    return askCancel(
+      () =>
+        this.void(
+          {
+            sbId: keys.id,
+            sbCompanyId: keys.companyId,
+            sbBranchId: keys.branchId,
+            sbAccYear: keys.accYear,
+            reasonId: '',
+          },
+          true,
+        ),
+      'VOID',
+    );
+  }
+
+  async void(dto: VoidBillDto, asked = false): Promise<Record<string, unknown>> {
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
       // 1 · the bill, locked. A bill already voided answers idempotently.
@@ -176,6 +207,10 @@ export class BillVoidService {
       const caller = this.callerOf(ctx);
       const supervisor = (await loadRights(tx, ctx.actor, TILL_MENU.SESSIONS)).override;
       const session = await this.lockSession(tx, sessionRow, caller, supervisor);
+
+      if (asked) {
+        await this.lifecycle.cancelIn(tx, bill, ctx, 'asked', now, { action: 'void', asked });
+      }
 
       // 4 · the reason.
       const reason = await tx.tillReason.findFirst({

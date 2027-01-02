@@ -25,6 +25,9 @@ export interface GstDocLocks {
   irn?: string | null;
 }
 
+/** The locks with the register row they were read from. */
+export type PaperLocks = GstDocLocks & { gdrId: string | null };
+
 interface LockRow {
   irn_live: boolean | null;
   ewb_live: boolean | null;
@@ -38,8 +41,55 @@ interface LockRow {
   irn: string | null;
 }
 
+/** The document behind a register row, by the letters of its columns: bill, return, challan, challan return, voucher. */
+export type GstDocumentKind = 'sb' | 'sr' | 'sdc' | 'sdr' | 'avh';
+
+/** Where the document of a register row lives. Goods coming back on a challan file as CHALLAN. */
+export function sourceTableOf(row: {
+  source: string;
+  nature: string;
+  doc_type: string;
+}): { table: string; prefix: GstDocumentKind } | null {
+  if (row.source === 'ACCOUNTS') return { table: 'accounts.acc_voucher_header', prefix: 'avh' };
+  if (row.source !== 'SALES') return null;
+  if (row.nature === 'SALE') return { table: 'sales.sale_bill', prefix: 'sb' };
+  if (row.nature === 'SALES_RETURN') return { table: 'sales.sale_return', prefix: 'sr' };
+  if (row.nature !== 'DELIVERY_CHALLAN') return null;
+  return row.doc_type === 'CHALLAN'
+    ? { table: 'sales.sale_dc_return', prefix: 'sdr' }
+    : { table: 'sales.sale_dc', prefix: 'sdc' };
+}
+
 /**
- * The first lock of everyone who changes the papers of a document, in a statement of its own. "E-way
+ * Lock the bill, return, challan or voucher behind a register row, BEFORE lockGstRegisterRow.
+ * Every other writer of the document (edit, cancel, re-tender, delivery mode) starts with this row
+ * and takes the register row after it, and the number of a history step (txn_status_log) is free
+ * only for whoever holds it. The register row is read without a lock: what it points to never changes.
+ */
+export async function lockGstDocumentRow(
+  client: LocksClient,
+  gdrId: string,
+  accYear: string,
+): Promise<void> {
+  const [row] = await client.$queryRaw<
+    { source: string; nature: string; doc_type: string; doc_id: string; voucher_id: string }[]
+  >`
+    SELECT gdr_source_module::text AS source, gdr_tran_nature::text AS nature, gdr_doc_type::text AS doc_type,
+           gdr_source_doc_id AS doc_id, gdr_voucher_id AS voucher_id
+      FROM accounts.acc_voucher_doc_register
+     WHERE gdr_id = ${gdrId}::uuid AND gdr_acc_year = ${accYear}::char(9)`;
+  const at = row ? sourceTableOf(row) : null;
+  if (!at) return;
+  const column = (name: string) => Prisma.raw(`${at.prefix}_${name}`);
+  await client.$queryRaw`
+    SELECT 1 FROM ${Prisma.raw(at.table)}
+     WHERE ${column(at.prefix === 'avh' ? 'voucher_id' : 'id')} = ${at.prefix === 'avh' ? row.voucher_id : row.doc_id}::uuid
+       AND ${column('acc_year')} = ${accYear}::char(9)
+       FOR UPDATE`;
+}
+
+/**
+ * The lock of everyone who changes the papers of a document, after the document's own row, in a statement of its own. "E-way
  * bill made again" closes the old row and INSERTS a new one: whoever waited on the old row only
  * would go on without ever seeing the new one. The next statement after this lock sees it.
  *
@@ -59,7 +109,8 @@ export async function lockGstRegisterRow(
 /**
  * Read AND LOCK the live e-invoice and e-way rows of a register row (FOR UPDATE), so an edit or a
  * cancel and a send of the same bill wait for each other. Deleted rows are ignored. The register
- * row is locked first, as GstDocStore.lockOne does: always register, e-invoice, e-way bill.
+ * row is locked first, as GstDocStore.lockOne does: always register, e-invoice, e-way bill. The
+ * caller holds the document's own row already (lockGstDocumentRow says why that one goes before all).
  *
  * `accYear` keeps the read in one partition. Without it every partition's (gdr_id, acc_year) key is
  * probed once: the sales verbs carry only the register id, which is unique over all years.

@@ -68,6 +68,7 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
   - By hand nothing is written for a refusal: no number 409 `WA_NO_NUMBER`, not a mobile number 400 `WA_BAD_NUMBER`, both field `phone`.
     By itself: no number = no row at all; a bad number, STOP or an e-invoice not made = one SKIPPED row.
   - E-invoice not made (`einvoicePending` in `wa-doc-facts.ts`): 409 `WA_EINVOICE_PENDING` unless `confirmWithoutIrn`; never by itself.
+    With `sales.print_before_einvoice` = STOP: 409 `WA_EINVOICE_STOP`, no way round (`sales/posting/print-before-einvoice.ts`, the rule of the print).
   - Repeat: 409 `WA_ALREADY_DELIVERED`; field `changed` when the bill was edited since. The bill's revision is kept in `wml_params`
     (`$docRevision`, never sent).
   - A yes (`confirmResend`) counts for what had gone when the request came in: of several at one moment one goes, the rest are asked again.
