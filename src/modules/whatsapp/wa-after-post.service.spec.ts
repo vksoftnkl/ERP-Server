@@ -1,5 +1,6 @@
 import { WaPostHook } from './hook/wa-post-hook';
 import { WaAfterPostService } from './wa-after-post.service';
+import { WaSettingsService } from './wa-settings.service';
 
 const event = { docType: 'SALES_ORDER' as const, docId: 'so', accYear: '2026-2027', companyId: 'co', branchId: 'br', vchrTypeId: 4 };
 
@@ -15,6 +16,7 @@ function make(tick: boolean, prepared: unknown, setting?: { ids: number[]; defin
   };
   const settings = {
     onPostSetting: jest.fn().mockResolvedValue(setting ?? { ids: tick ? [4] : [], defined: true }),
+    goesOnPost: WaSettingsService.prototype.goesOnPost,
   };
   const svc = new WaAfterPostService(hook, store as never, sends as never, settings as never);
   svc.onModuleInit();
@@ -28,16 +30,16 @@ describe('WhatsApp on Post (decision 17) — after the commit, never in the way 
     expect(sends.prepareDocument).not.toHaveBeenCalled();
   });
   it('waOnPost false unticks this one; true sends with the tick off', async () => {
-    const row = { wmlId: 'w', accYear: '2026-2027', status: 'SENDING', errorCode: null };
+    const row = { wmlId: 'w', accYear: '2026-2027', status: 'SENDING', phone: '919800012345', errorCode: null };
     const a = make(true, row);
     await expect(a.hook.fire({ ...event, waOnPost: false })).resolves.toBeNull();
     const b = make(false, row);
-    await expect(b.hook.fire({ ...event, waOnPost: true })).resolves.toEqual({ wmlId: 'w', accYear: '2026-2027', status: 'SENDING', errorCode: null });
+    await expect(b.hook.fire({ ...event, waOnPost: true })).resolves.toEqual({ wmlId: 'w', accYear: '2026-2027', status: 'SENDING', phone: '919800012345', errorCode: null });
     expect(b.sends.prepareDocument).toHaveBeenCalledWith(expect.objectContaining({ trigger: 'ON_POST', docType: 'SALES_ORDER' }));
   });
   it('not connected: the block says NOT_CONNECTED with the chat fallback, nothing logged', async () => {
     const { hook } = make(true, { notConnected: true, fallbackClickToChat: true });
-    await expect(hook.fire(event)).resolves.toEqual({ wmlId: null, accYear: null, status: 'NOT_CONNECTED', fallbackClickToChat: true });
+    await expect(hook.fire(event)).resolves.toEqual({ wmlId: null, accYear: null, status: 'NOT_CONNECTED', phone: null, fallbackClickToChat: true });
   });
   it('anything that breaks inside answers null: the post stands', async () => {
     const { hook, sends } = make(true, null);
@@ -61,5 +63,41 @@ describe('WhatsApp on Post (decision 17) — after the commit, never in the way 
       await expect(hook.fire(event)).resolves.toBeNull();
       expect(sends.prepareDocument).not.toHaveBeenCalled();
     }
+  });
+
+  describe('a Sales Bill', () => {
+    const bill = { ...event, docType: 'SALE_BILL' as const, docId: 'sb', vchrTypeId: 3 };
+    const row = { wmlId: 'w', accYear: '2026-2027', status: 'SENDING', phone: '919800012345', errorCode: null };
+
+    it('goes only by the Sales Bill (3) tick, a bill of one of the shop\'s own types too; the order tick does nothing for it', async () => {
+      for (const vchrTypeId of [3, 41, null]) {
+        const on = make(true, row, { ids: [3], defined: true });
+        await expect(on.hook.fire({ ...bill, vchrTypeId })).resolves.toMatchObject({ status: 'SENDING', phone: '919800012345' });
+        expect(on.sends.prepareDocument).toHaveBeenCalledWith(expect.objectContaining({ docType: 'SALE_BILL', docId: 'sb', trigger: 'ON_POST' }));
+        const off = make(true, row, { ids: [4, 41], defined: true });
+        await expect(off.hook.fire({ ...bill, vchrTypeId })).resolves.toBeNull();
+        expect(off.sends.prepareDocument).not.toHaveBeenCalled();
+      }
+      await expect(make(true, row, { ids: [3], defined: true }).hook.fire(event)).resolves.toBeNull();
+    });
+    it('without a number: nothing is said and nothing is sent', async () => {
+      const { hook, sends } = make(true, { noNumber: true }, { ids: [3], defined: true });
+      await expect(hook.fire(bill)).resolves.toBeNull();
+      await new Promise((r) => setImmediate(r));
+      expect(sends.deliver).not.toHaveBeenCalled();
+    });
+    it('answers before the PDF and the relay: they start after the answer', async () => {
+      const { hook, sends } = make(true, row, { ids: [3], defined: true });
+      await hook.fire(bill);
+      expect(sends.deliver).not.toHaveBeenCalled();
+      await new Promise((r) => setImmediate(r));
+      expect(sends.deliver).toHaveBeenCalledTimes(1);
+    });
+    it.each(['WA_OPTED_OUT', 'WA_BAD_NUMBER', 'WA_EINVOICE_PENDING'])('skipped with %s: the block says why, nothing goes', async (errorCode) => {
+      const { hook, sends } = make(true, { ...row, status: 'SKIPPED', errorCode }, { ids: [3], defined: true });
+      await expect(hook.fire(bill)).resolves.toMatchObject({ status: 'SKIPPED', errorCode });
+      await new Promise((r) => setImmediate(r));
+      expect(sends.deliver).not.toHaveBeenCalled();
+    });
   });
 });

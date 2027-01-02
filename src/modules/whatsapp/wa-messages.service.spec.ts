@@ -35,6 +35,7 @@ function harness(loaded: Row, chain: Row[], doc: Record<string, Row[]> = {}) {
       const sql = strings.join('?');
       sqls.push(sql);
       if (sql.includes('pg_advisory_xact_lock')) return [{ locked: 1 }];
+      if (sql.includes('FROM sales.sale_bill\n')) return [{ sb_revision_no: 2 }];
       if (sql.includes('wml_src_doc_type = ?')) return (doc[String(values[4])] ?? []).filter((r) => r.wml_id !== values[5]);
       if (sql.includes('FOR UPDATE')) return [{ wml_id: 'root' }];
       if (sql.includes('down AS')) return chain;
@@ -166,17 +167,36 @@ describe('retry (review S4): one transaction, the document locked, every try jud
     expect(h.sends.deliverForAnswer).toHaveBeenCalledTimes(1);
   });
 
-  it('a send by hand takes the same lock first, and is refused only while one is still on its way', async () => {
+  it('a send by hand takes the same lock first, and is judged like a retry on every message to that number', async () => {
     const send = { companyId: 'co', branchId: 'br', docType: 'SALES_ORDER' as const, docId: 'so', docAccYear: '2026-2027' };
-    for (const [status, goes] of [['SENDING', false], ['SENT', true], ['FAILED', true]] as const) {
-      const h = harness(row(), [], { '91': [row({ wml_id: 'x', wml_status: status, wml_error_code: 'WA_MAYBE_SENT' })] });
-      h.sends.prepareDocument.mockResolvedValue({ wmlId: 'new', status: 'SENDING', kind: 'ORDER', phone: '91' });
-      if (goes) await h.svc.send(send);
-      else expect((await refusal(h.svc.send(send))).error).toMatchObject({ code: 'WA_RETRY_NOT_ALLOWED', field: 'docId' });
-      expect(h.sqls[0]).toContain('pg_advisory_xact_lock');
-      expect(h.sends.prepareDocument).toHaveBeenCalledWith(expect.objectContaining({ trigger: 'MANUAL' }), h.tx);
-      expect(h.sends.deliverForAnswer).toHaveBeenCalledTimes(goes ? 1 : 0);
+    // status, error, code without the yes, code with it
+    for (const [status, error, first, confirmed] of [
+      ['SENDING', null, 'WA_RETRY_NOT_ALLOWED', 'WA_RETRY_NOT_ALLOWED'],
+      ['SENT', null, 'WA_ALREADY_DELIVERED', null],
+      ['DELIVERED', null, 'WA_ALREADY_DELIVERED', null],
+      ['READ', null, 'WA_ALREADY_DELIVERED', null],
+      ['FAILED', 'WA_MAYBE_SENT', 'WA_MAYBE_SENT', null],
+      ['FAILED', 'WA_RELAY_UNREACHABLE', null, null],
+      ['SKIPPED', 'WA_OPTED_OUT', null, null],
+    ] as const) {
+      for (const [confirmResend, code] of [[undefined, first], [true, confirmed]] as const) {
+        const h = harness(row(), [], { '91': [row({ wml_id: 'x', wml_status: status, wml_error_code: error })] });
+        h.sends.prepareDocument.mockResolvedValue({ wmlId: 'new', status: 'SENDING', kind: 'ORDER', phone: '91' });
+        if (code) expect((await refusal(h.svc.send({ ...send, confirmResend }))).error).toMatchObject({ code, latestWmlId: 'x' });
+        else await h.svc.send({ ...send, confirmResend });
+        expect(h.sqls[0]).toContain('pg_advisory_xact_lock');
+        expect(h.sends.prepareDocument).toHaveBeenCalledWith(expect.objectContaining({ trigger: 'MANUAL', confirmWithoutIrn: false }), h.tx);
+        expect(h.sends.deliverForAnswer).toHaveBeenCalledTimes(code ? 0 : 1);
+      }
     }
+  });
+
+  it('a send by hand for another company than the login: 403 after the right, nothing read', async () => {
+    const h = harness(row(), []);
+    const r = await refusal(h.svc.send({ companyId: 'other', branchId: 'br', docType: 'SALE_BILL', docId: 'sb', docAccYear: '2026-2027' }));
+    expect(r).toMatchObject({ status: 403, error: { code: 'AUTH_COMPANY_NOT_ALLOWED' } });
+    expect(h.store.right).toHaveBeenCalledWith(12, 'print', expect.any(String));
+    expect(h.store.prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('a try that is only SENT needs confirmResend too (31-12): a test and an order, first or latest', async () => {
@@ -207,17 +227,17 @@ describe('retry (review S4): one transaction, the document locked, every try jud
   });
 
   it('N9: a kind this build does not send is 400 VALIDATION_IS_IN, never "Still sending"', async () => {
-    const h = harness(row({ wml_kind: 'BILL', wml_status: 'SENDING' }), []);
+    const h = harness(row({ wml_kind: 'RECEIPT', wml_status: 'SENDING' }), []);
     const r = await refusal(h.svc.retry(dto()));
     expect(r.status).toBe(400);
-    expect(r.error).toMatchObject({ code: 'VALIDATION_IS_IN', field: 'wmlId', kind: 'BILL' });
+    expect(r.error).toMatchObject({ code: 'VALIDATION_IS_IN', field: 'wmlId', kind: 'RECEIPT' });
   });
 
   it('a test message is retried as a test, to its own number, in the transaction', async () => {
     const t = row({ wml_kind: 'TEST', wml_src_doc_type: null, wml_src_doc_id: null, wml_phone: '916000131026', wml_phone_source: 'TYPED' });
     const h = harness(t, [t]);
     await h.svc.retry(dto());
-    expect(h.sends.prepareTest).toHaveBeenCalledWith(expect.objectContaining({ phone: '916000131026', tryNo: 2, retryOf: 'a' }), h.tx);
+    expect(h.sends.prepareTest).toHaveBeenCalledWith(expect.objectContaining({ phone: '+916000131026', tryNo: 2, retryOf: 'a' }), h.tx);
   });
 });
 
@@ -226,7 +246,7 @@ describe('retry (review S5): a popup number keeps its place before the master nu
     const a = row({ wml_phone_source: 'TYPED', wml_phone: '919865322156', wml_params: { customer_name: 'ZT', $typedInPopup: true } });
     const h = harness(a, [a]);
     await h.svc.retry(dto());
-    expect(h.sends.prepareDocument).toHaveBeenCalledWith(expect.objectContaining({ bodyPhone: '919865322156' }), h.tx);
+    expect(h.sends.prepareDocument).toHaveBeenCalledWith(expect.objectContaining({ bodyPhone: '+919865322156' }), h.tx);
   });
   it('a number typed on the order (TYPED, no mark) or a master number is looked up again', async () => {
     for (const over of [{ wml_phone_source: 'TYPED', wml_params: { customer_name: 'ZT' } }, { wml_phone_source: 'PHONE1' }, { wml_phone_source: 'TYPED', wml_params: null }]) {
@@ -276,5 +296,90 @@ describe('retry of a coupon: by the rules of a first send', () => {
     const h = harness(a, [a]);
     expect((await refusal(h.svc.retry(dto({ companyId: 'other' })))).error).toMatchObject({ code: 'AUTH_COMPANY_NOT_ALLOWED' });
     expect(h.offers.prepareCoupon).not.toHaveBeenCalled();
+  });
+});
+
+describe('a Sales Bill (the harness has it at revision 2)', () => {
+  const send = { companyId: 'co', branchId: 'br', docType: 'SALE_BILL' as const, docId: 'sb', docAccYear: '2026-2027' };
+  const bill = (over: Row = {}) => row({ wml_kind: 'BILL', wml_src_doc_type: 'SALE_BILL', wml_src_doc_id: 'sb', ...over });
+  const next = { wmlId: 'new', status: 'SENDING', kind: 'BILL', phone: '919800099999', doc: { revision: 2 } };
+
+  it('edited after it went: field changed (its own words), and it goes with confirmResend; not edited, or unknown: the usual question', async () => {
+    for (const [params, field, changedSince] of [
+      [{ $docRevision: 1 }, 'changed', true],
+      [{ $docRevision: 2 }, 'confirmResend', false],
+      [null, 'confirmResend', false],
+      [{}, 'confirmResend', false],
+    ] as const) {
+      const sent = bill({ wml_id: 's', wml_status: 'DELIVERED', wml_params: params });
+      const h = harness(sent, [sent], { '919800099999': [sent] });
+      h.sends.prepareDocument.mockResolvedValue(next);
+      const said = { code: 'WA_ALREADY_DELIVERED', field, changedSince, latestWmlId: 's' };
+      expect((await refusal(h.svc.send(send))).error).toMatchObject(said);
+      expect((await refusal(h.svc.retry(dto()))).error).toMatchObject(said);
+      expect(h.sends.deliverForAnswer).not.toHaveBeenCalled();
+      await h.svc.send({ ...send, confirmResend: true });
+      await h.svc.retry(dto({ confirmResend: true }));
+      expect(h.sends.deliverForAnswer).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('Send again in the log locks the bill like a send by hand, and passes confirmWithoutIrn on', async () => {
+    const a = bill();
+    const h = harness(a, [a]);
+    h.sends.prepareDocument.mockResolvedValue(next);
+    await h.svc.retry(dto({ confirmWithoutIrn: true }));
+    expect(h.sqls.some((s) => s.includes('pg_advisory_xact_lock'))).toBe(true);
+    expect(h.sqls.some((s) => s.includes('FOR UPDATE OF l'))).toBe(false);
+    expect(h.sends.prepareDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ docType: 'SALE_BILL', docId: 'sb', trigger: 'RETRY', confirmWithoutIrn: true }),
+      h.tx,
+    );
+  });
+
+  it('a yes counts for what had gone when it came in: one sent after that asks again; a later yes goes', async () => {
+    for (const [over, code] of [[{ wml_status: 'SENT' }, 'WA_ALREADY_DELIVERED'], [{ wml_error_code: 'WA_MAYBE_SENT' }, 'WA_MAYBE_SENT']] as const) {
+      const old = bill({ wml_id: 'old', wml_status: 'SENT', wml_params: { $docRevision: 2 } });
+      const rows = [old];
+      const h = harness(old, rows, { '919800099999': rows });
+      h.sends.prepareDocument.mockResolvedValue(next);
+      // While this request waits for the lock, another one sends and is done.
+      h.store.prisma.$transaction.mockImplementationOnce(async (fn: (t: unknown) => unknown) => {
+        rows.push(bill({ wml_id: 'other', wml_params: { $docRevision: 2 }, wml_created_on: new Date(Date.now() + 1), ...over }));
+        return fn(h.tx);
+      });
+      expect((await refusal(h.svc.send({ ...send, confirmResend: true }))).error).toMatchObject({ code, field: 'confirmResend', latestWmlId: 'other' });
+      expect(h.sends.deliverForAnswer).not.toHaveBeenCalled();
+      await new Promise((r) => setTimeout(r, 5));
+      await h.svc.send({ ...send, confirmResend: true });
+      await h.svc.retry(dto({ confirmResend: true }));
+      expect(h.sends.deliverForAnswer).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('two presses at one moment: one goes, the other hears "still being sent"', async () => {
+    const rows: Row[] = [];
+    let queue: Promise<unknown> = Promise.resolve();
+    const tx = {
+      $queryRaw: async (strings: string[], ...values: unknown[]) =>
+        strings.join('?').includes('wml_src_doc_type = ?') ? rows.filter((r) => r.wml_id !== values[5]) : [{ locked: 1 }],
+    };
+    const h = harness(bill(), []);
+    // The lock: the second transaction starts when the first has ended.
+    h.store.prisma.$transaction.mockImplementation((fn: (t: unknown) => unknown) => {
+      const run = queue.then(() => fn(tx));
+      queue = run.catch(() => undefined);
+      return run;
+    });
+    h.sends.prepareDocument.mockImplementation(async () => {
+      const wmlId = `n${rows.length + 1}`;
+      rows.push(bill({ wml_id: wmlId, wml_status: 'SENDING', wml_params: { $docRevision: 2 } }));
+      return { ...next, wmlId };
+    });
+    const got = await Promise.allSettled([h.svc.send(send), h.svc.send({ ...send, confirmResend: true })]);
+    expect(got.map((g) => g.status)).toEqual(['fulfilled', 'rejected']);
+    const why = (got[1] as PromiseRejectedResult).reason as HttpException;
+    expect((why.getResponse() as { errors: Row[] }).errors[0]).toMatchObject({ code: 'WA_RETRY_NOT_ALLOWED', latestWmlId: 'n1' });
+    expect(h.sends.deliverForAnswer).toHaveBeenCalledTimes(1);
   });
 });

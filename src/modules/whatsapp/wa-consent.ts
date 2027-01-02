@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { AuditLogService } from '../audit-log/audit-log.service';
-import { normalisedOrNull } from './wa-phone';
+import { normalisedOrNull, stopKey, stopNumber } from './wa-phone';
 import { WA_META_OFFERS_OFF } from './wa.constants';
 
 export const WA_AUDIT_SCREEN = 'WhatsApp';
@@ -110,8 +110,8 @@ export async function stoppedNumbers(
   const rows = await client.$queryRaw<{ phone: string; since: Date }[]>`
     SELECT s.wsn_phone AS phone, s.wsn_stopped_on AS since
       FROM public.wa_stopped_number s
-     WHERE ${openStop(companyId)} AND s.wsn_phone = ANY(${asked}::text[])`;
-  return new Map(rows.map((r) => [r.phone, r.since]));
+     WHERE ${openStop(companyId)} AND s.wsn_phone = ANY(${asked.map(stopKey)}::text[])`;
+  return new Map(rows.map((r) => [stopNumber(r.phone), r.since]));
 }
 
 /** May nothing go to this number (normalised), or to this party? In one read, for the moment before a send. */
@@ -122,7 +122,7 @@ export async function isStopped(
   partyId: string | null,
 ): Promise<boolean> {
   const [row] = await client.$queryRaw<{ stopped: boolean }[]>`
-    SELECT EXISTS (SELECT 1 FROM public.wa_stopped_number s WHERE ${openStop(companyId)} AND s.wsn_phone = ${phone}::text)
+    SELECT EXISTS (SELECT 1 FROM public.wa_stopped_number s WHERE ${openStop(companyId)} AND s.wsn_phone = ${phone && stopKey(phone)}::text)
         OR EXISTS (SELECT 1 FROM accounts.acc_ledger_master l
                     WHERE l.led_id = ${partyId}::uuid AND l.led_wa_all_off_on IS NOT NULL) AS stopped`;
   return row.stopped;

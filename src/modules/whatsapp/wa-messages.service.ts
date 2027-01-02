@@ -4,19 +4,29 @@ import { MESSAGE_KEYS } from '../sales/quick-coupon/coupon-message';
 import { WA_HOUSE_CODES, waRefuse } from './wa-errors';
 import { WaOfferService, type OfferReady } from './wa-offer.service';
 import { WaSendService, type PreparedSend, type WaSendOutcome } from './wa-send.service';
+import { typedForm } from './wa-phone';
 import { isUnsure } from './wa-status';
 import { WaStore } from './wa-store.service';
-import { WA_CODES, WA_MENU, WA_MENU_OF_DOC, WA_POPUP_PHONE_MARK, WA_TEMPLATE_OF_COUPON, type WaDocType } from './wa.constants';
+import {
+  WA_CODES,
+  WA_MENU,
+  WA_MENU_OF_DOC,
+  WA_POPUP_PHONE_MARK,
+  WA_REVISION_MARK,
+  WA_TEMPLATE_OF_COUPON,
+  type WaDocType,
+  type WaServedDocType,
+} from './wa.constants';
 
 type Raw = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
-/** The kinds this build sends again: the test, the Sales Order confirmation and a coupon. */
-const RESENT_KINDS = ['TEST', 'ORDER', 'COUPON'];
+/** The kinds this build sends again. */
+const RESENT_KINDS = ['TEST', 'BILL', 'ORDER', 'COUPON'];
 /** A send's one transaction: the lock is held while steps 1–6 read and write the new row. */
 const TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
 
 /** What decides whether a message may go again. */
-type Try = Pick<LogRow, 'wml_id' | 'wml_acc_year' | 'wml_status' | 'wml_error_code' | 'wml_try_no' | 'wml_created_on'>;
+type Try = Pick<LogRow, 'wml_id' | 'wml_acc_year' | 'wml_status' | 'wml_error_code' | 'wml_try_no' | 'wml_created_on' | 'wml_params'>;
 
 interface LogRow {
   wml_id: string;
@@ -69,8 +79,8 @@ interface LogRow {
 }
 
 /**
- * Plan §5.3 "Documents" (scope cut 17/11): a hand send of a Sales Order
- * (Print on menu 11) and a retry from the log (309 Post). The log itself is
+ * Plan §5.3 "Documents": a hand send of a Sales Bill or a Sales Order (Print on
+ * its menu) and a retry from the log (309 Post). The log itself is
  * read by WaLogService (GET /whatsapp/log).
  */
 @Injectable()
@@ -82,19 +92,27 @@ export class WaMessagesService {
   ) {}
 
   /**
-   * POST /messages/send — synchronous: the answer is the row as it ended. While a message of the same document to the
-   * same number is still on its way, another one is refused: a send by hand and a retry at one moment send one.
+   * POST /messages/send — synchronous: the answer is the row as it ended. Judged, like a retry, on every message of the
+   * same document to the same number: one still on its way is refused (two presses at one moment send one), one that
+   * went or may have gone needs confirmResend. To another number it goes without a question.
+   *
+   * A yes counts for what had been sent when the request came in: of several at one moment one goes, and the others,
+   * which waited for the lock, are asked again.
    */
   async send(dto: {
     companyId: string;
     branchId: string;
-    docType: WaDocType;
+    docType: WaServedDocType;
     docId: string;
     docAccYear: string;
     phone?: string | null;
     lang?: string | null;
+    confirmResend?: boolean;
+    confirmWithoutIrn?: boolean;
   }): Promise<WaSendOutcome> {
+    const yesAt = dto.confirmResend === true ? new Date() : null;
     await this.store.right(WA_MENU_OF_DOC[dto.docType], 'print', 'send this document (Print right)');
+    this.store.assertCompany(dto.companyId);
     this.store.assertMainServer();
     const actor = await this.store.actor();
     const prepared = await this.store.prisma.$transaction(async (tx): Promise<PreparedSend> => {
@@ -108,16 +126,17 @@ export class WaMessagesService {
           trigger: 'MANUAL',
           bodyPhone: dto.phone?.trim() || null,
           lang: dto.lang ?? null,
+          confirmWithoutIrn: dto.confirmWithoutIrn === true,
           actor,
         },
         tx,
       );
-      if ('notConnected' in next) {
+      if (!('wmlId' in next)) {
         waRefuse(WA_CODES.NOT_CONNECTED, 'WhatsApp is not connected', 'companyId');
       }
       if (next.status === 'SENDING') {
-        // confirmed: a send by hand is never asked about one that went; only one still going stops it.
-        this.assertMayGo(await this.sameNumber(tx, dto.companyId, next.kind, dto.docType, dto.docId, next.phone, next.wmlId), true, 'docId');
+        const others = await this.sameNumber(tx, dto.companyId, next.kind, dto.docType, dto.docId, next.phone, next.wmlId);
+        this.assertMayGo(others, yesAt, 'docId', next.doc?.revision);
       }
       return next;
     }, TX_OPTIONS);
@@ -138,7 +157,14 @@ export class WaMessagesService {
    * (before the master numbers); a number typed on the order is read from the
    * order as it now stands.
    */
-  async retry(dto: { companyId: string; wmlId: string; accYear: string; confirmResend?: boolean }): Promise<WaSendOutcome> {
+  async retry(dto: {
+    companyId: string;
+    wmlId: string;
+    accYear: string;
+    confirmResend?: boolean;
+    confirmWithoutIrn?: boolean;
+  }): Promise<WaSendOutcome> {
+    const yesAt = dto.confirmResend === true ? new Date() : null;
     await this.store.right(WA_MENU.LOG, 'post', 'resend WhatsApp messages');
     this.store.assertCompany(dto.companyId);
     this.store.assertMainServer();
@@ -147,7 +173,7 @@ export class WaMessagesService {
     const prepared = await this.store.prisma.$transaction(async (tx): Promise<PreparedSend> => {
       const row = await this.loadRow(dto.companyId, dto.wmlId, dto.accYear, tx);
       if (!RESENT_KINDS.includes(row.wml_kind)) {
-        // Review N9 — scope cut 17/11: this build resends test messages and Sales Order confirmations only.
+        // Review N9 — receipts and reminders are not built.
         waRefuse(
           WA_HOUSE_CODES.KIND_NOT_SENT,
           `A ${row.wml_kind} message cannot be resent by this server version (only ${RESENT_KINDS.join(', ')})`,
@@ -155,7 +181,7 @@ export class WaMessagesService {
           { kind: row.wml_kind },
         );
       }
-      const docId = row.wml_kind === 'ORDER' ? row.wml_src_doc_id : null;
+      const docId = row.wml_kind === 'ORDER' || row.wml_kind === 'BILL' ? row.wml_src_doc_id : null;
       if (docId) await this.lockDocument(tx, dto.companyId, row.wml_src_doc_type as WaDocType, docId);
       else await this.lockRoot(tx, row);
       const chain = await this.chain(tx, row);
@@ -164,20 +190,20 @@ export class WaMessagesService {
         row,
       );
       if (coupon) {
-        this.assertMayGo([latest], true, 'wmlId');
+        this.assertNoneGoing([latest], 'wmlId');
         // By the rules of a first send; one that went is never sent again, confirmResend or not.
         const messageKey = MESSAGE_KEYS.find((k) => WA_TEMPLATE_OF_COUPON[k] === row.wml_template_name) ?? 'GENERAL';
         const couponId = row.wml_src_doc_id as string;
         return this.offers.prepareCoupon(tx, { ready: coupon, couponId, messageKey, trigger: 'RETRY' });
       }
-      const confirmed = dto.confirmResend === true;
       const toNumber = (phone: string | null, except?: string) =>
         docId ? this.sameNumber(tx, dto.companyId, row.wml_kind, row.wml_src_doc_type as WaDocType, docId, phone, except) : Promise.resolve([]);
-      this.assertMayGo([...chain, ...(await toNumber(row.wml_phone))], confirmed, 'wmlId');
+      const revision = row.wml_kind === 'BILL' ? await this.billRevision(tx, row) : undefined;
+      this.assertMayGo([...chain, ...(await toNumber(row.wml_phone))], yesAt, 'wmlId', revision);
       const tryNo = latest.wml_try_no + 1;
       if (row.wml_kind === 'TEST') {
         return this.sends.prepareTest(
-          { companyId: dto.companyId, phone: row.wml_phone ?? '', tryNo, retryOf: row.wml_id, actor },
+          { companyId: dto.companyId, phone: typedForm(row.wml_phone ?? ''), tryNo, retryOf: row.wml_id, actor },
           tx,
         );
       }
@@ -190,42 +216,40 @@ export class WaMessagesService {
           trigger: 'RETRY',
           tryNo,
           retryOf: row.wml_id,
-          bodyPhone: typedInPopup(row) ? row.wml_phone : null,
+          bodyPhone: typedInPopup(row) ? typedForm(row.wml_phone as string) : null,
           lang: row.wml_lang_wanted,
+          confirmWithoutIrn: dto.confirmWithoutIrn === true,
           actor,
         },
         tx,
       );
-      if ('notConnected' in next) {
+      if (!('wmlId' in next)) {
         waRefuse(WA_CODES.NOT_CONNECTED, 'WhatsApp is not connected', 'companyId');
       }
       // The customer's number was changed since: the document may have gone to the new one already.
-      if (next.phone !== row.wml_phone) this.assertMayGo(await toNumber(next.phone, next.wmlId), confirmed, 'wmlId');
+      if (next.phone !== row.wml_phone) this.assertMayGo(await toNumber(next.phone, next.wmlId), yesAt, 'wmlId', revision);
       return next;
     }, TX_OPTIONS);
     return prepared.kind === 'COUPON' ? this.offers.deliverForAnswer(prepared) : this.sends.deliverForAnswer(prepared);
   }
 
-  /** Refuses (and so rolls back) unless none of these is on its way and, when not `confirmed`, none went or may have gone. */
-  private assertMayGo(tries: Try[], confirmed: boolean, field: string): void {
-    const newest = (which: (t: Try) => boolean) =>
-      tries.filter(which).reduce<Try | null>(
-        (a, t) => (!a || +t.wml_created_on > +a.wml_created_on || (+t.wml_created_on === +a.wml_created_on && t.wml_try_no > a.wml_try_no) ? t : a),
-        null,
-      );
-    const say = (code: string, t: Try, on: string, text: string) =>
-      waRefuse(code, `Message ${t.wml_id} (try ${t.wml_try_no}) ${text}`, on, {
-        status: t.wml_status,
-        latestWmlId: t.wml_id,
-        latestAccYear: t.wml_acc_year,
-      });
-    const going = newest((t) => t.wml_status === 'SENDING');
-    if (going) say(WA_CODES.RETRY_NOT_ALLOWED, going, field, 'is still being sent');
-    if (confirmed) return;
-    const went = newest((t) => ['SENT', 'DELIVERED', 'READ'].includes(t.wml_status));
-    if (went) say(WA_CODES.ALREADY_DELIVERED, went, 'confirmResend', `is already ${went.wml_status}: send confirmResend: true to send it again`);
-    const unsure = newest((t) => isUnsure({ status: t.wml_status, errorCode: t.wml_error_code }));
+  /**
+   * Refuses (and so rolls back) unless none of these is on its way and none went or may have gone, but for those written
+   * before `yesAt`, the moment the user's yes came in (null = no yes). `revision` = the bill's now: field `changed` says that what went is the bill before its edit.
+   */
+  private assertMayGo(tries: Try[], yesAt: Date | null, field: string, revision?: number): void {
+    this.assertNoneGoing(tries, field, revision);
+    const open = yesAt ? tries.filter((t) => t.wml_created_on >= yesAt) : tries;
+    const say = (code: string, t: Try, on: string, text: string) => refuseFor(t, revision, code, on, text);
+    const went = newest(open, (t) => ['SENT', 'DELIVERED', 'READ'].includes(t.wml_status));
+    if (went) say(WA_CODES.ALREADY_DELIVERED, went, changedSince(went, revision) ? 'changed' : 'confirmResend', `is already ${went.wml_status}: send confirmResend: true to send it again`);
+    const unsure = newest(open, (t) => isUnsure({ status: t.wml_status, errorCode: t.wml_error_code }));
     if (unsure) say(WA_CODES.MAYBE_SENT, unsure, 'confirmResend', 'may have gone: send confirmResend: true to send it again');
+  }
+
+  private assertNoneGoing(tries: Try[], field: string, revision?: number): void {
+    const going = newest(tries, (t) => t.wml_status === 'SENDING');
+    if (going) refuseFor(going, revision, WA_CODES.RETRY_NOT_ALLOWED, field, 'is still being sent');
   }
 
   /** Every message of one document to one number, by any chain (ix_wml_doc). */
@@ -240,11 +264,19 @@ export class WaMessagesService {
   ): Promise<Try[]> {
     if (!phone) return [];
     return tx.$queryRaw<Try[]>`
-      SELECT wml_id, wml_acc_year, wml_status, wml_error_code, wml_try_no, wml_created_on
+      SELECT wml_id, wml_acc_year, wml_status, wml_error_code, wml_try_no, wml_created_on, wml_params
         FROM public.wa_message_log
        WHERE wml_src_doc_type = ${docType} AND wml_src_doc_id = ${docId}::uuid
          AND wml_company_id = ${companyId}::uuid AND wml_kind = ${kind} AND wml_phone = ${phone}
          AND wml_is_deleted = false AND wml_id IS DISTINCT FROM ${except}::uuid`;
+  }
+
+  /** sb_revision_no of the bill a row is about. */
+  private async billRevision(tx: Raw, row: LogRow): Promise<number | undefined> {
+    const [bill] = await tx.$queryRaw<{ sb_revision_no: number }[]>`
+      SELECT sb_revision_no FROM sales.sale_bill
+       WHERE sb_id = ${row.wml_src_doc_id}::uuid AND sb_acc_year = ${row.wml_src_acc_year}::bpchar`;
+    return bill?.sb_revision_no;
   }
 
   /** Sends of one document, by hand and again, one after the other until the row is written. */
@@ -322,6 +354,28 @@ export class WaMessagesService {
        WHERE l.wml_id IN (SELECT wml_id FROM down) AND l.wml_company_id = ${row.wml_company_id}::uuid
        ORDER BY l.wml_try_no, l.wml_created_on`;
   }
+}
+
+function newest(tries: Try[], which: (t: Try) => boolean): Try | null {
+  return tries.filter(which).reduce<Try | null>(
+    (a, t) => (!a || +t.wml_created_on > +a.wml_created_on || (+t.wml_created_on === +a.wml_created_on && t.wml_try_no > a.wml_try_no) ? t : a),
+    null,
+  );
+}
+
+function refuseFor(t: Try, revision: number | undefined, code: string, field: string, text: string): never {
+  waRefuse(code, `Message ${t.wml_id} (try ${t.wml_try_no}) ${text}`, field, {
+    status: t.wml_status,
+    latestWmlId: t.wml_id,
+    latestAccYear: t.wml_acc_year,
+    ...(revision === undefined ? {} : { changedSince: changedSince(t, revision) }),
+  });
+}
+
+/** What went is an older revision than the bill has now. Unknown (an order, an old or a cleared row) = no. */
+export function changedSince(row: { wml_params: unknown }, revision: number | undefined): boolean {
+  const sent = (row.wml_params as Record<string, unknown> | null)?.[WA_REVISION_MARK];
+  return typeof sent === 'number' && revision !== undefined && revision > sent;
 }
 
 /** Review S5 — the row's number was typed in the send popup (WA_POPUP_PHONE_MARK in wml_params). */

@@ -3,7 +3,7 @@ import { Prisma, type WaConnection } from '@prisma/client';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import { WaRelayError } from './wa-errors';
 import { agreedWithNumber, clearOffers, ledgerHistory, ledgersWithNumbers, offersSwitchedOff } from './wa-consent';
-import { normalisedOrNull } from './wa-phone';
+import { phoneFromDigits } from './wa-phone';
 import { WaRelayClient, type RelayEvent } from './wa-relay.client';
 import { mergeStatus, statusChanged, type RelayStatus, type StatusRowState } from './wa-status';
 import { WaSendService } from './wa-send.service';
@@ -287,7 +287,7 @@ export class WaEventsService {
    * The mark on the last message to the number is only for the WhatsApp Log.
    */
   private async applyStop(tx: Prisma.TransactionClient, companyId: string, ev: RelayEvent, at: Date): Promise<boolean> {
-    const phone = normalisedOrNull(ev.fromPhone);
+    const phone = phoneFromDigits(ev.fromPhone);
     if (!phone) return false;
     const kept = await this.stops.add(tx, companyId, phone, at);
     if (kept === 'OVER') return false;

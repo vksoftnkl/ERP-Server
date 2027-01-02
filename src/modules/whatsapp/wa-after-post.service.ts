@@ -7,7 +7,7 @@ import { WaStore } from './wa-store.service';
 /**
  * F08–F10 — the ON_POST send, registered on WaPostHook at boot.
  *
- * Only for a voucher type in the posting company's whatsapp.on_post_types
+ * Only for a document ticked in the posting company's whatsapp.on_post_types
  * (review S7: per company, not on the shared voucher type), unless the post
  * body says otherwise (waOnPost false = not this one; true = send even with the
  * tick off). Steps 1–6 run now (a few reads and one log row) so the post's
@@ -32,7 +32,7 @@ export class WaAfterPostService implements OnModuleInit {
 
   async onPost(event: WaPostEvent): Promise<WaPostBlock | null> {
     if (event.waOnPost === false) return null;
-    if (event.waOnPost !== true && !(await this.ticked(event.companyId, event.vchrTypeId))) return null;
+    if (event.waOnPost !== true && !(await this.settings.goesOnPost(event.companyId, event.docType))) return null;
     const actor = await this.store.actor();
     const prepared = await this.sends.prepareDocument({
       companyId: event.companyId,
@@ -42,8 +42,9 @@ export class WaAfterPostService implements OnModuleInit {
       trigger: 'ON_POST',
       actor,
     });
+    if ('noNumber' in prepared) return null;
     if ('notConnected' in prepared) {
-      return { wmlId: null, accYear: null, status: 'NOT_CONNECTED', fallbackClickToChat: prepared.fallbackClickToChat };
+      return { wmlId: null, accYear: null, status: 'NOT_CONNECTED', phone: null, fallbackClickToChat: prepared.fallbackClickToChat };
     }
     if (prepared.status === 'SENDING') {
       setImmediate(() => {
@@ -54,13 +55,8 @@ export class WaAfterPostService implements OnModuleInit {
       wmlId: prepared.wmlId,
       accYear: prepared.accYear,
       status: prepared.status === 'SENDING' ? 'SENDING' : prepared.status === 'FAILED' ? 'FAILED' : 'SKIPPED',
+      phone: prepared.phone,
       errorCode: prepared.errorCode,
     };
-  }
-
-  /** Review S7 — the company's whatsapp.on_post_types lists this voucher type (a missing setting is []). */
-  private async ticked(companyId: string, vchrTypeId: number | null): Promise<boolean> {
-    if (vchrTypeId === null) return false;
-    return (await this.settings.onPostSetting(companyId)).ids.includes(vchrTypeId);
   }
 }

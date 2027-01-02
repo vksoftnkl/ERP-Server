@@ -4,7 +4,16 @@ import { PrismaService } from 'src/database/prisma/prisma.service';
 import { AppSettingValueService } from '../settings/appSettings/app-setting-value.service';
 import { AppSettingScope, type AppSettingEffectiveItem } from '../settings/appSettings/types/app-settings-api.types';
 import { waRefuseMany, type WaErrorDetail } from './wa-errors';
-import { WA_CODES, WA_ON_POST_SERVED, WA_SETTING, WA_TEMPLATE_OF_KIND } from './wa.constants';
+import {
+  WA_CODES,
+  WA_KIND_OF_DOC,
+  WA_ON_POST_TYPE,
+  WA_SERVED_DOC_TYPES,
+  WA_SETTING,
+  WA_TEMPLATE_OF_KIND,
+  type WaDocKind,
+  type WaServedDocType,
+} from './wa.constants';
 
 /**
  * §5.3 /whatsapp/settings — the whatsapp.* company settings this build uses.
@@ -25,7 +34,7 @@ export interface WaOnPostType {
   vchrTypeId: number;
   vchrTypeName: string;
   vchrParentId: number | null;
-  kind: 'ORDER';
+  kind: WaDocKind;
   templateName: string;
   on: boolean;
 }
@@ -143,7 +152,12 @@ export class WaSettingsService {
     return { ids, defined: true };
   }
 
-  /** The on-post ticks this build serves (Sales Order (4) only, scope cut 17/11), each with the company's choice. */
+  /** Does a document of this kind go by itself? A bill of one of the shop's own bill types follows the Sales Bill (3) tick. */
+  async goesOnPost(companyId: string, docType: WaServedDocType): Promise<boolean> {
+    return (await this.onPostSetting(companyId)).ids.includes(WA_ON_POST_TYPE[docType]);
+  }
+
+  /** The on-post ticks this build serves (Sales Bill (3), Sales Order (4)), each with its message and the company's choice. */
   async onPostTypes(companyId: string, setting?: WaOnPostSetting): Promise<WaOnPostType[]> {
     const { ids } = setting ?? (await this.onPostSetting(companyId));
     const rows = await this.prisma.$queryRaw<
@@ -151,14 +165,15 @@ export class WaSettingsService {
     >`
       SELECT vchr_type_id, vchr_type_name, vchr_parent_id
         FROM accounts.acc_voucher_types
-       WHERE vchr_type_id = ANY(${[...WA_ON_POST_SERVED]}::int[])
+       WHERE vchr_type_id = ANY(${Object.values(WA_ON_POST_TYPE)}::int[])
        ORDER BY vchr_type_id`;
+    const kindOf = (id: number) => WA_KIND_OF_DOC[WA_SERVED_DOC_TYPES.find((d) => WA_ON_POST_TYPE[d] === id) as WaServedDocType];
     return rows.map((r) => ({
       vchrTypeId: r.vchr_type_id,
       vchrTypeName: r.vchr_type_name,
       vchrParentId: r.vchr_parent_id,
-      kind: 'ORDER' as const,
-      templateName: WA_TEMPLATE_OF_KIND.ORDER,
+      kind: kindOf(r.vchr_type_id),
+      templateName: WA_TEMPLATE_OF_KIND[kindOf(r.vchr_type_id)],
       on: ids.includes(r.vchr_type_id),
     }));
   }
@@ -206,7 +221,7 @@ export class WaSettingsService {
     }
     if (has('ratePerMessage')) {
       const r = decIn(dto.ratePerMessage, 0, 9999, 4);
-      if (r === null) say('ratePerMessage', 'The order charge must be 0 to 9999, at most 4 decimals');
+      if (r === null) say('ratePerMessage', 'The bill and order charge must be 0 to 9999, at most 4 decimals');
       else writes.push({ key: WA_SETTING.RATE, value: r.toString() });
     }
     if (has('ratePerOffer')) {

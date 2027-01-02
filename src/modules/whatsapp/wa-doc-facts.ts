@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { waRefuse } from './wa-errors';
+import { billVoucherTypeBlock } from '../sales/bill/bill-voucher-type.helper';
 import { WA_CODES, WA_KIND_OF_DOC, WA_VT, type WaDocType, type WaDocKind } from './wa.constants';
 
 type Raw = Pick<Prisma.TransactionClient, '$queryRaw'>;
@@ -23,12 +24,16 @@ export interface DocFacts {
   partyId: string | null;
   /** The name printed on the document (a walk-in's typed name). */
   docPartyName: string | null;
-  /** The number typed on the order (so_cust_phone, else so_contact_phone). */
+  /** The number typed on the document (an order: so_cust_phone, else so_contact_phone). */
   docPhone: string | null;
   vchrTypeId: number | null;
   deviceId: string | null;
   /** The print purpose the PDF renders under (§5.2 step 7). */
   printPurposeCode: string;
+  /** A bill: sb_revision_no, one more with every edit of the posted bill. */
+  revision?: number;
+  /** A bill that needs an e-invoice and has no IRN yet. */
+  einvoicePending?: boolean;
 }
 
 export interface PartyFacts {
@@ -44,6 +49,8 @@ export interface PartyFacts {
 
 const SO_POSTED = ['CONFIRMED', 'PARTIAL', 'COMPLETED', 'CLOSED', 'EXPIRED'];
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const iso = (d: Date | null): string => (d ? d.toISOString().slice(0, 10) : '');
 
 /** Reads the document, refusing a missing one with WA_DOC_NOT_FOUND. */
@@ -52,7 +59,8 @@ export async function readDocFacts(
   p: { companyId: string; docType: WaDocType; docId: string; accYear: string },
 ): Promise<DocFacts> {
   const kind = WA_KIND_OF_DOC[p.docType];
-  // Scope cut 17/11: the Sales Order confirmation only (bills and receipts later).
+  if (p.docType === 'SALE_BILL') return readBillFacts(client, p);
+  // Receipts come later.
   if (p.docType !== 'SALES_ORDER') {
     notFound(p);
   }
@@ -95,6 +103,74 @@ export async function readDocFacts(
     vchrTypeId: WA_VT.ORDER,
     deviceId: r.so_device_id,
     printPurposeCode: 'SALE_ORDER',
+  };
+}
+
+/**
+ * A Sales Bill, the shop's own bill types included. Posted = POSTED only; a held bill is a DRAFT, a void one CANCELLED.
+ *
+ * Printed with the design of its voucher type, as the bill screen does. E-invoice: the register row of the bill says
+ * "applicable" for a walk-in bill too, so it must also have a GSTIN or be an export; then anything but a made,
+ * not-needed or left-out e-invoice is pending, no row at all included. The status is read as text: newer databases
+ * have more of them.
+ */
+async function readBillFacts(
+  client: Raw,
+  p: { companyId: string; docId: string; accYear: string },
+): Promise<DocFacts> {
+  const [r] = await client.$queryRaw<
+    {
+      sb_branch_id: string;
+      sb_bill_refno: string | null;
+      sb_bill_date: Date | null;
+      sb_bill_amt: Prisma.Decimal | null;
+      sb_status: string;
+      sb_cust_id: string | null;
+      sb_cust_name: string | null;
+      sb_cust_phone: string | null;
+      sb_vchr_type_id: number | null;
+      sb_device_id: string | null;
+      sb_revision_no: number;
+      einvoice_pending: boolean;
+    }[]
+  >`
+    SELECT b.sb_branch_id, b.sb_bill_refno, b.sb_bill_date, b.sb_bill_amt, b.sb_status, b.sb_cust_id, b.sb_cust_name,
+           b.sb_cust_phone, b.sb_vchr_type_id, b.sb_device_id, b.sb_revision_no,
+           EXISTS (
+             SELECT 1 FROM accounts.acc_voucher_doc_register g
+              WHERE g.gdr_id = b.sb_doc_register_id AND g.gdr_acc_year = b.sb_acc_year::text
+                AND NOT g.gdr_is_deleted AND g.gdr_is_einvoice_applicable
+                AND (btrim(COALESCE(g.gdr_party_gstin, '')) <> '' OR g.gdr_supply_nature::text IN ('EXPORT', 'SEZ'))
+                AND NOT EXISTS (
+                  SELECT 1 FROM accounts.acc_voucher_doc_einvoice e
+                   WHERE e.gde_gdr_id = g.gdr_id AND e.gde_acc_year = g.gdr_acc_year AND NOT e.gde_is_deleted
+                     AND e.gde_status::text IN ('GENERATED', 'NA', 'LEFT_OUT'))) AS einvoice_pending
+      FROM sales.sale_bill b
+     WHERE b.sb_id = ${p.docId}::uuid AND b.sb_acc_year = ${p.accYear}::bpchar
+       AND b.sb_company_id = ${p.companyId}::uuid AND b.sb_is_deleted = false`;
+  if (!r) notFound({ docType: 'SALE_BILL', ...p });
+  const type = await billVoucherTypeBlock(client, { sbVchrTypeId: r.sb_vchr_type_id, sbCompanyId: p.companyId });
+  return {
+    docType: 'SALE_BILL',
+    kind: WA_KIND_OF_DOC.SALE_BILL,
+    docId: p.docId,
+    accYear: p.accYear,
+    companyId: p.companyId,
+    branchId: r.sb_branch_id,
+    refno: r.sb_bill_refno ?? '',
+    date: iso(r.sb_bill_date),
+    amount: new Prisma.Decimal(r.sb_bill_amt ?? 0),
+    status: r.sb_status,
+    posted: r.sb_status === 'POSTED',
+    cancelled: r.sb_status === 'CANCELLED',
+    partyId: r.sb_cust_id,
+    docPartyName: r.sb_cust_name,
+    docPhone: r.sb_cust_phone,
+    vchrTypeId: r.sb_vchr_type_id ?? WA_VT.BILL,
+    deviceId: r.sb_device_id && UUID.test(r.sb_device_id) ? r.sb_device_id : null,
+    printPurposeCode: type.printPurposeCode,
+    revision: r.sb_revision_no,
+    einvoicePending: r.einvoice_pending,
   };
 }
 

@@ -6,7 +6,7 @@ import { ledgerHistory, ledgersWithNumbers, stoppedNumbers, usableNumbers } from
 import { dmy } from './wa-doc-facts';
 import { WA_HOUSE_CODES, waRefuse } from './wa-errors';
 import { phoneOf } from './wa-offer.rule';
-import { normalisedOrNull } from './wa-phone';
+import { normalisedOrNull, stopKey, stopNumber } from './wa-phone';
 import { WaStore, type WaActor } from './wa-store.service';
 import { WA_CODES, WA_MENU, WA_STOP_CLOCK_MS } from './wa.constants';
 
@@ -76,13 +76,13 @@ export class WaStopService {
     await this.lock(tx, companyId);
     const [{ over }] = await tx.$queryRaw<{ over: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM public.wa_stopped_number
-                      WHERE wsn_company_id = ${companyId}::uuid AND wsn_phone = ${phone} AND wsn_allowed_on IS NOT NULL
+                      WHERE wsn_company_id = ${companyId}::uuid AND wsn_phone = ${stopKey(phone)} AND wsn_allowed_on IS NOT NULL
                         AND (wsn_stopped_on >= ${at} OR wsn_allowed_on >= ${new Date(at.getTime() + WA_STOP_CLOCK_MS)})
                         AND NOT wsn_is_deleted) AS over`;
     if (over) return 'OVER';
     const added = await tx.$executeRaw`
       INSERT INTO public.wa_stopped_number (wsn_company_id, wsn_phone, wsn_stopped_on, wsn_created_by)
-      VALUES (${companyId}::uuid, ${phone}, ${at}, 'WhatsApp')
+      VALUES (${companyId}::uuid, ${stopKey(phone)}, ${at}, 'WhatsApp')
       ON CONFLICT (wsn_company_id, wsn_phone) WHERE wsn_is_active AND NOT wsn_is_deleted DO NOTHING`;
     return added > 0 ? 'NEW' : 'SAME';
   }
@@ -159,10 +159,10 @@ export class WaStopService {
       UPDATE public.wa_stopped_number
          SET wsn_is_active = false, wsn_allowed_on = GREATEST(now(), wsn_stopped_on), wsn_allowed_by = ${actor.userId}::uuid,
              wsn_modified_on = now(), wsn_modified_by = ${actor.userName}
-       WHERE wsn_company_id = ${companyId}::uuid AND wsn_phone = ANY(${party.numbers}::text[])
+       WHERE wsn_company_id = ${companyId}::uuid AND wsn_phone = ANY(${party.numbers.map(stopKey)}::text[])
          AND wsn_is_active AND NOT wsn_is_deleted
       RETURNING wsn_phone AS phone`;
-    const phones = closed.map((c) => c.phone).sort();
+    const phones = closed.map((c) => stopNumber(c.phone)).sort();
     if (party.stoppedOn) {
       // His numbers without a row get a closed one, so an old STOP of his that arrives late is known to be over.
       await tx.$executeRaw`
@@ -170,7 +170,7 @@ export class WaStopService {
                                               wsn_is_active, wsn_created_by)
         SELECT ${companyId}::uuid, n.phone, ${party.stoppedOn}, GREATEST(now(), ${party.stoppedOn}), ${actor.userId}::uuid,
                false, ${actor.userName}
-          FROM unnest(${party.numbers.filter((n) => !phones.includes(n))}::text[]) AS n(phone)`;
+          FROM unnest(${party.numbers.filter((n) => !phones.includes(n)).map(stopKey)}::text[]) AS n(phone)`;
     }
     if (party.stoppedOn || phones.length > 0) await this.clearDate(tx, party, phones, actor);
 

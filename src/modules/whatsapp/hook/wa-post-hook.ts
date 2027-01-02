@@ -5,7 +5,7 @@ import { Global, Injectable, Logger, Module } from '@nestjs/common';
  * post's transaction has committed, for every client (Qt, mobile).
  *
  * The post paths call `WaPostHook.fire(...)` once their transaction returned
- * (today the Sales Order post; bills and receipts later). This tiny global module is all they depend
+ * (the Sales Order post; the Sales Bill's is ready, its call comes with the bill files; receipts later). This tiny global module is all they depend
  * on: the WhatsApp module registers the handler at boot, so the sales and
  * accounts modules never import the WhatsApp module (no cycle through the
  * print engine), and with no handler registered `fire` answers null.
@@ -14,23 +14,27 @@ import { Global, Injectable, Logger, Module } from '@nestjs/common';
  * the post's answer simply carries no `whatsapp` block.
  */
 export interface WaPostEvent {
-  /** Scope cut 17/11: the Sales Order confirmation only; bills and receipts come later. */
-  docType: 'SALES_ORDER';
+  docType: 'SALE_BILL' | 'SALES_ORDER';
   docId: string;
   accYear: string;
   companyId: string;
   branchId: string;
-  /** The document's voucher type (4 Sales Order), looked up in the company's whatsapp.on_post_types. */
+  /** The document's own voucher type, for the record: the tick is the one of docType (a shop's own bill type follows Sales Bill). */
   vchrTypeId: number | null;
   /** The post body's waOnPost: absent = the company's on-post setting; false = not this one; true = send. */
   waOnPost?: boolean | null;
 }
 
-/** The post response's `whatsapp` block (§5.3). Present only when the company setting or the flag asked for a send. */
+/**
+ * The post response's `whatsapp` block (§5.3). Present only when the company setting or the flag asked for a send, and
+ * not for a bill without a number.
+ */
 export interface WaPostBlock {
   wmlId: string | null;
   accYear: string | null;
   status: 'SENDING' | 'SKIPPED' | 'FAILED' | 'NOT_CONNECTED';
+  /** Where it goes, or would have gone. Null when not connected or when no number was usable. */
+  phone: string | null;
   errorCode?: string | null;
   fallbackClickToChat?: boolean;
 }

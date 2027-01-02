@@ -4,13 +4,15 @@ import { WaSettingsService, parseOnPostTypes } from './wa-settings.service';
 /** Review S7 — "WhatsApp on Post" is the company's whatsapp.on_post_types (JSON list of voucher type ids). */
 const item = (key: string, value: string | null) => ({ asdKey: key, value });
 
-function harness(effective: { asdKey: string; value: string | null }[]) {
+const ORDER_TYPE = { vchr_type_id: 4, vchr_type_name: 'Sales Order', vchr_parent_id: null };
+
+function harness(effective: { asdKey: string; value: string | null }[], types = [ORDER_TYPE]) {
   const appSettings = {
     resolveEffective: jest.fn().mockResolvedValue(effective),
     save: jest.fn().mockResolvedValue([]),
   };
   const prisma = {
-    $queryRaw: jest.fn().mockResolvedValue([{ vchr_type_id: 4, vchr_type_name: 'Sales Order', vchr_parent_id: null }]),
+    $queryRaw: jest.fn().mockResolvedValue(types),
   };
   const svc = new WaSettingsService(prisma as never, appSettings as never);
   return { svc, appSettings, prisma };
@@ -75,6 +77,25 @@ describe('WaSettingsService (S7)', () => {
     const e = await h.svc.save('co', { onPostTypes: [{ vchrTypeId: 12, on: true }] }).catch((x: unknown) => x);
     expect(((e as HttpException).getResponse() as { errors: { field: string }[] }).errors[0].field).toBe('onPostTypes');
     expect(h.appSettings.save).not.toHaveBeenCalled();
+  });
+});
+
+describe('on-post ticks: Sales Bill (3) and Sales Order (4)', () => {
+  it('each with its own message and its own tick', async () => {
+    const got = await harness([item('whatsapp.on_post_types', '[3]')], [
+      { vchr_type_id: 3, vchr_type_name: 'Sales Bill', vchr_parent_id: null },
+      { vchr_type_id: 4, vchr_type_name: 'Sales Order', vchr_parent_id: null },
+    ]).svc.get('co');
+    expect(got.onPostTypes.map((t) => [t.vchrTypeId, t.kind, t.templateName, t.on])).toEqual([
+      [3, 'BILL', 'nex_bill_v1', true],
+      [4, 'ORDER', 'nex_order_confirm_v1', false],
+    ]);
+  });
+  it('a missing or unreadable setting = neither goes by itself', async () => {
+    for (const stored of [[], [item('whatsapp.on_post_types', 'x')], [item('whatsapp.on_post_types', '[]')]]) {
+      expect(await harness(stored).svc.goesOnPost('co', 'SALE_BILL')).toBe(false);
+      expect(await harness(stored).svc.goesOnPost('co', 'SALES_ORDER')).toBe(false);
+    }
   });
 });
 

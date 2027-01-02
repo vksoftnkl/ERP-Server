@@ -3,8 +3,8 @@
 Plan: `Shared/Prathap/whatsapp/whatsapp-plan-v1-2026-11-17.md` §5. Keys: `Shared/Prathap/whatsapp/whatsapp-keys-2026-11-17.md`.
 Relay API: `Shared/Prathap/whatsapp/wa-relay-keys-2026-11-17.md`. DB: migration `20261119100000_whatsapp`.
 
-**Scope cut (user, 17/11/2026): ONE transaction now — the Sales Order confirmation** — plus the plumbing.
-Bills, receipts, payment reminders (menu 308, gap / hours, the party statement PDF) and the customer
+Two documents: the Sales Order confirmation (17/11/2026) and the **Sales Bill** (01/01/2027, plan
+`Shared/Prathap/whatsapp/sales-bill-sending-2027-01-01/`), plus the plumbing. Receipts, payment reminders (menu 308, gap / hours, the party statement PDF) and the customer
 Message-language / opt-out edits come later. The DB already has everything for them (P1).
 
 Every message goes through VK's **wa-relay** (`WA_RELAY_URL`). This server never holds a Meta token: only
@@ -17,9 +17,10 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 |---|---|
 | GET connection/get · POST connection/refresh · POST connection/test | 307 View |
 | POST connection/activate · connect-start · disconnect · rotate-key | 307 Edit |
-| GET settings/get / POST settings/save (on-post tick: Sales Order only, per company: `whatsapp.on_post_types`) | 307 View / Edit |
-| POST messages/send (Sales Order) | Print on 11 |
-| POST messages/retry (Sales Order, test, coupon) | 309 Post; a coupon also its own right |
+| GET settings/get / POST settings/save (on-post ticks: Sales Bill 3 and Sales Order 4, per company: `whatsapp.on_post_types`) | 307 View / Edit |
+| POST messages/send (Sales Order, Sales Bill) | Print on 11 / 12; the login's own company |
+| GET messages/for-document (may it go, to which number, the last message; writes nothing) | View on 11 / 12; the login's own company |
+| POST messages/retry (Sales Order, Sales Bill, test, coupon) | 309 Post; a coupon also its own right |
 | POST `/quick-coupons/send` (module sales/quick-coupon) | Print on 328; a birthday or wedding coupon also Create on 329 |
 | POST `/occasion-coupons/send` (module sales/occasion-coupon) | Create on 329 |
 | GET parties/stopped `?companyId=&partyId=&phone=` | any login, any live company and any ledger of it (a report can show another company); of another than the login's only whether and since when, no numbers, no button |
@@ -41,6 +42,7 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 | `wa-poller.service.ts` | 10 s tick: pulls when due (60 s / 10 s fast window / 5 min back-off), SENDING sweeper, daily retention |
 | `wa-log.service.ts` | the WhatsApp Log: grid 222's own SQL, bound, read-only pool; totals and cost over every matching row |
 | `wa-messages.service.ts` | hand send + retry (one transaction: document locked, every message to that number judged) |
+| `wa-document.service.ts` | GET messages/for-document: what the send box and the bill's status line show |
 | `wa-offer.service.ts` + `wa-offer.rule.ts` | coupons: every check, the log row, the last look before the relay, the list in the background |
 | `wa-stop.service.ts` | typed STOP by number (`wa_stopped_number`): kept, shown, Allow again |
 | `wa-consent.ts` | the readers `isStopped` / `stoppedNumbers`, for other modules too; takes `cus_wa_offers` off (typed STOP, Meta 131050), only customers of the company or shared, with history |
@@ -49,8 +51,8 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
 
 ## Rules worth knowing
 
-- **Right, then company, then the rest** (31/12): every 307 route, the log and `messages/retry` refuse a `companyId` that is not the
-  login's (403 `AUTH_COMPANY_NOT_ALLOWED`, no detail). `messages/send` does not yet.
+- **Right, then company, then the rest** (31/12): every 307 route, the log and `messages/send`, `for-document`, `retry` refuse a `companyId` that is not the
+  login's (403 `AUTH_COMPANY_NOT_ALLOWED`, no detail).
 - **Test text** `nex_test_v1` (UTILITY, no blanks) in the company's language, else English. Not approved: 200, a FAILED row, `WA_TEMPLATE_NOT_APPROVED`.
 - **Grid 222** is closed on `/configured-grid-sql/run` (404). Cost = each Delivered or Read row's own rate and GST; only the sums are rounded.
 
@@ -62,7 +64,26 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
   the PDF and the relay call run after it. `waOnPost` in the post body: absent = the company's
   `whatsapp.on_post_types` (a JSON list of voucher type ids, e.g. `[4]`; COMPANY, else GLOBAL, else `[]`; review S7),
   false = not this one, true = send.
-- **PDF**: `PrintRenderService.renderForWhatsApp` — purpose SALE_ORDER, assignment WHATSAPP → PDF → PRINT,
+- **Sales Bill (01/01/2027)**
+  - By hand nothing is written for a refusal: no number 409 `WA_NO_NUMBER`, not a mobile number 400 `WA_BAD_NUMBER`, both field `phone`.
+    By itself: no number = no row at all; a bad number, STOP or an e-invoice not made = one SKIPPED row.
+  - E-invoice not made (`einvoicePending` in `wa-doc-facts.ts`): 409 `WA_EINVOICE_PENDING` unless `confirmWithoutIrn`; never by itself.
+  - Repeat: 409 `WA_ALREADY_DELIVERED`; field `changed` when the bill was edited since. The bill's revision is kept in `wml_params`
+    (`$docRevision`, never sent).
+  - A yes (`confirmResend`) counts for what had gone when the request came in: of several at one moment one goes, the rest are asked again.
+  - Right before the relay the bill is read again: cancelled → FAILED `WA_DOC_CANCELLED`; edited since its PDF was made →
+    FAILED `WA_DOC_CHANGED`, may go again.
+  - The history step locks the bill row first, as post / cancel / amend do, so two steps never take one `tsl_seq_no`. A writer
+    without that lock (e-invoice steps, any step of an order) can still clash: the step is tried once more, then only logged.
+  - A child voucher type follows the tick of Sales Bill (3). The walk-in is judged with the bill's own PC.
+  - The hook is ready (`docType: 'SALE_BILL'`); `BillLifecycleService` and the phone's upload do not call it yet (`hook-later.md`).
+- **Mobile number (01/01/2027)**, `wa-phone.ts`; the rule with examples is in `server-keys.md` of the Sales Bill plan, and NexERP has the same.
+  - `readPhone`: what a person typed or a card holds, before every send. 10 digits [6-9], also after 0, 91, +91, 0091; foreign only with + and a real country code.
+  - `phoneFromDigits`: Meta's number (a typed STOP), as it is. `typedForm`: a number of our log, for Send again.
+  - `normalisedOrNull`: to match a STOP with cards. Wider on purpose: a foreign number without + gets no message but keeps its STOP.
+  - `stopKey` / `stopNumber`: `wa_stopped_number` takes 11 digits at least (`ck_wsn_phone`); a shorter foreign number is kept with zeros in front.
+  - `normalisePhone`: the wide reading Price List still uses for its chat button.
+- **PDF**: `PrintRenderService.renderForWhatsApp` — purpose SALE_ORDER / the bill voucher type's own, assignment WHATSAPP → PDF → PRINT,
   one copy, PDF, **no print_log row**. Design: `docs/print-templates/sale-order-a5/` (deploy needs the user's OK).
 - **Statuses** apply by rank (SENDING < SENT < FAILED < DELIVERED < READ), each time set once: any order, idempotent.
 - **Poller** runs only on a main server (not `CLOUD_SYNC_ENABLED`), only with `WA_CRED_KEY` + `WA_RELAY_URL` set,
@@ -94,7 +115,7 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
   - `WaSendService.deliver` looks it up as the last thing before `relay.send`, for every message; nothing else calls `relay.send`.
     `prepareDocument` / `prepareTest` / the coupon checks look before that, for a clear refusal. A failed look-up = not sent.
   - A stopped number is refused, never replaced by another phone of the customer. The walk-in's ledger date does not count.
-  - Other modules: `isStopped(client, companyId, phone, partyId)`, numbers by `normalisePhone`. The desktop's chat buttons ask
+  - Other modules: `isStopped(client, companyId, phone, partyId)`, numbers by `normalisedOrNull`. The desktop's chat buttons ask
     `parties/stopped` first.
   - `wml_reply` STOP_ALL on the last message is for the WhatsApp Log only. Never decide by it.
   - Allow again closes the rows of the party's numbers and clears his date, and the date of others with a number it closed unless
@@ -109,7 +130,7 @@ the relay's install key, AES-256-GCM encrypted with `WA_CRED_KEY` (`wa_connectio
   - S4: `/messages/retry` in one transaction, under a lock per document (`lockDocument`, `/messages/send` too; a test: the chain's
     first row). It looks at every try of the chain and every message of that document to the same number: SENDING is refused;
     SENT, DELIVERED, READ (`WA_ALREADY_DELIVERED`) and may-have-gone (`WA_MAYBE_SENT`) need `confirmResend`. `/messages/send`
-    refuses only while one is SENDING.
+    judges the same way (01/01/2027; before, it refused only while one was SENDING).
   - S5: a number typed in the send popup is marked in `wml_params` (`$typedInPopup: true`, never sent) and a retry
     passes it as the popup number again.
   - N5: the poll lease is not re-entrant, 300 s, and a pull starts no page after 120 s.

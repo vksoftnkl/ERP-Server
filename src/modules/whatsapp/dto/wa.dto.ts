@@ -20,8 +20,8 @@ import { NullableStringStrict, OptionalBoolean, OptionalUuid, RequiredUuid, Trim
  */
 
 const ACC_YEAR = /^\d{4}-\d{4}$/;
-/** Scope cut 17/11: the Sales Order confirmation only (bills and receipts later). */
-export const WA_DOC_TYPE_VALUES = ['SALES_ORDER'] as const;
+/** The documents this build sends (receipts later). */
+export const WA_DOC_TYPE_VALUES = ['SALE_BILL', 'SALES_ORDER'] as const;
 
 export class WaCompanyDto {
   @ApiProperty({ format: 'uuid' })
@@ -51,8 +51,8 @@ export class WaDisconnectDto extends WaCompanyDto {
 }
 
 export class WaTestDto extends WaCompanyDto {
-  @ApiProperty({ example: '919865322154', description: 'A mobile number (10 digits or with 91)' })
-  @TrimmedString(20)
+  @ApiProperty({ example: '919865322154', description: 'A mobile number: 10 digits, or + and the country code' })
+  @TrimmedString(40)
   @IsNotEmpty()
   phone!: string;
 }
@@ -98,7 +98,7 @@ export class WaSettingsSaveDto extends WaCompanyDto {
 
   @ApiPropertyOptional({
     type: [WaOnPostTickDto],
-    description: "WhatsApp on Post ticks, saved as this company's whatsapp.on_post_types (Sales Order (4) only in this build)",
+    description: "WhatsApp on Post ticks, saved as this company's whatsapp.on_post_types (Sales Bill (3) and Sales Order (4) in this build; 3 covers the shop's own bill types)",
   })
   @IsOptional()
   @IsArray()
@@ -108,7 +108,8 @@ export class WaSettingsSaveDto extends WaCompanyDto {
   onPostTypes?: WaOnPostTickDto[];
 }
 
-export class WaSendDto extends WaCompanyDto {
+/** One document: what a send and the look before it name. */
+export class WaDocumentDto extends WaCompanyDto {
   @ApiProperty({ format: 'uuid', description: "The sender's branch" })
   @RequiredUuid()
   branchId!: string;
@@ -117,7 +118,7 @@ export class WaSendDto extends WaCompanyDto {
   @IsIn(WA_DOC_TYPE_VALUES)
   docType!: (typeof WA_DOC_TYPE_VALUES)[number];
 
-  @ApiProperty({ format: 'uuid', description: 'so_id' })
+  @ApiProperty({ format: 'uuid', description: 'sb_id / so_id' })
   @RequiredUuid()
   docId!: string;
 
@@ -125,15 +126,27 @@ export class WaSendDto extends WaCompanyDto {
   @IsString()
   @Matches(ACC_YEAR)
   docAccYear!: string;
+}
 
+export class WaSendDto extends WaDocumentDto {
   @ApiPropertyOptional({ description: 'A number typed in the send popup: goes first, never copied to the master' })
-  @NullableStringStrict(20)
+  @NullableStringStrict(40)
   phone?: string | null;
 
   @ApiPropertyOptional({ enum: ['en', 'ta'], nullable: true })
   @IsOptional()
   @IsIn(['en', 'ta'])
   lang?: string | null;
+
+  @ApiPropertyOptional({
+    description: 'Send again to a number it went to or may have gone to (answer to 409 WA_ALREADY_DELIVERED / WA_MAYBE_SENT)',
+  })
+  @OptionalBoolean()
+  confirmResend?: boolean;
+
+  @ApiPropertyOptional({ description: 'Send a bill before its e-invoice is made (answer to 409 WA_EINVOICE_PENDING)' })
+  @OptionalBoolean()
+  confirmWithoutIrn?: boolean;
 }
 
 export class WaRetryDto extends WaCompanyDto {
@@ -149,6 +162,10 @@ export class WaRetryDto extends WaCompanyDto {
   @ApiPropertyOptional({ description: 'Send again one that went or may have gone (answer to 409 WA_ALREADY_DELIVERED / WA_MAYBE_SENT)' })
   @OptionalBoolean()
   confirmResend?: boolean;
+
+  @ApiPropertyOptional({ description: 'Send a bill before its e-invoice is made (answer to 409 WA_EINVOICE_PENDING)' })
+  @OptionalBoolean()
+  confirmWithoutIrn?: boolean;
 }
 
 export class WaStoppedQueryDto extends WaCompanyDto {

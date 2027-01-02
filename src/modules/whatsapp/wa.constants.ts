@@ -48,6 +48,8 @@ export const WA_CODES = {
   DOC_NOT_FOUND: 'WA_DOC_NOT_FOUND',
   DOC_NOT_POSTED: 'WA_DOC_NOT_POSTED',
   DOC_CANCELLED: 'WA_DOC_CANCELLED',
+  /** A bill edited between its message being prepared and sent. */
+  DOC_CHANGED: 'WA_DOC_CHANGED',
   PARTY_NOT_FOUND: 'WA_PARTY_NOT_FOUND',
   NO_NUMBER: 'WA_NO_NUMBER',
   BAD_NUMBER: 'WA_BAD_NUMBER',
@@ -72,6 +74,8 @@ export const WA_CODES = {
   LOG_DATES: 'WA_LOG_DATES',
   ALLOW_AGAIN_CONFIRM: 'WA_ALLOW_AGAIN_CONFIRM',
   META_OTHER: 'WA_META_OTHER',
+  /** The bill needs an e-invoice and has no IRN yet: asked by hand (confirmWithoutIrn), never sent by itself. */
+  EINVOICE_PENDING: 'WA_EINVOICE_PENDING',
   OFFER_NOT_AGREED: 'WA_OFFER_NOT_AGREED',
   OFFER_ALREADY_SENT: 'WA_OFFER_ALREADY_SENT',
   /** The relay was asked but never answered: it may have gone, so it is never sent again. */
@@ -127,12 +131,14 @@ export type WaSrcDocType = WaDocType | 'COUPON';
 export type WaPhoneSource = 'WHATSAPP' | 'PHONE1' | 'PHONE2' | 'TYPED';
 
 /**
- * Review S5 — the one key of `wml_params` that is not a template parameter (the
+ * Review S5 — a key of `wml_params` that is not a template parameter (the
  * relay never sees it): true when the number was typed in the send popup, so a
  * retry passes it again as the popup number (before the master numbers). A
  * TYPED row without it took the number typed on the document.
  */
 export const WA_POPUP_PHONE_MARK = '$typedInPopup';
+/** The other one: the revision of the bill that went (sb_revision_no), so a later edit shows as "the customer has the old bill". */
+export const WA_REVISION_MARK = '$docRevision';
 
 export const WA_KIND_OF_DOC: Record<WaDocType, WaDocKind> = {
   SALE_BILL: 'BILL',
@@ -168,8 +174,10 @@ export type WaLang = (typeof WA_LANGS)[number];
 /** Phase-1 on-post voucher types (decision 18): 3 Sales Bill (+ its children), 4 SO, 12 Receipt. */
 export const WA_VT = { BILL: 3, ORDER: 4, RECEIPT: 12 } as const;
 
-/** The voucher types this build can send on post (scope cut 17/11: Sales Order only). */
-export const WA_ON_POST_SERVED: readonly number[] = [WA_VT.ORDER];
+/** The documents this build sends, each with its on-post tick: the voucher type in whatsapp.on_post_types. */
+export const WA_ON_POST_TYPE = { SALE_BILL: WA_VT.BILL, SALES_ORDER: WA_VT.ORDER } as const;
+export type WaServedDocType = keyof typeof WA_ON_POST_TYPE;
+export const WA_SERVED_DOC_TYPES = Object.keys(WA_ON_POST_TYPE) as WaServedDocType[];
 
 /** §3.4 app_setting_def keys (module WHATSAPP, max scope COMPANY). */
 export const WA_SETTING = {
