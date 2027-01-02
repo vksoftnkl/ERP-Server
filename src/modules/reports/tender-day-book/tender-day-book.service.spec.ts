@@ -37,7 +37,7 @@ async function refusalOf(promise: Promise<unknown>): Promise<{ status: number; b
 interface AggRow {
   ledger_id: string;
   ledger_name: string;
-  ledger_type: 'CASH' | 'BANK';
+  ledger_type: 'CASH' | 'BANK' | 'CLEARING';
   tender_id: string | null;
   tender_name: string | null;
   tender_type_id: number | null;
@@ -151,6 +151,43 @@ describe('TenderDayBookService', () => {
     service.dayBook({ companyId: COMPANY_ID, accYear: ACC_YEAR, fromDate: '2026-10-16', ...q });
   const noTender = (q: Record<string, unknown> = {}) =>
     service.noTender({ companyId: COMPANY_ID, accYear: ACC_YEAR, ...q });
+
+  // ── UPI and card: the clearing ledgers ────────────────────────────────────
+  describe('clearing ledgers (sheet case M4: no UPI in the book)', () => {
+    it('reads the clearing ledgers of this company, by the Day Summary’s rule', async () => {
+      await dayBook();
+      for (const kind of ['agg', 'rows'] as const) {
+        const { text } = read(kind)!;
+        expect(text).toContain('ct.tnd_settlement_ledger_id IS NOT NULL');
+        expect(text).toContain("ELSE 'CLEARING' END AS ledger_type");
+      }
+    });
+
+    it('a settlement is money out of clearing under the statement’s tender', async () => {
+      await dayBook();
+      expect(read('agg')!.text).toContain("g.cover_src_type = 'TENDER_SETTLEMENT'");
+      expect(read('agg')!.text).toContain('ct.tnd_id = i.asi_tender_id');
+    });
+
+    it('answers them as CLEARING, in the groups, the ledgers and the rows', async () => {
+      const upi = { ledger_name: 'UPI Clearing', ledger_type: 'CLEARING' as const, tender_id: UPI_TENDER };
+      feed.agg = [agg({ ...upi, debit: D(6108) })];
+      feed.lines = [line({ ...upi, amount: D(6108) })];
+      const book = await dayBook();
+      expect(book.groups).toEqual([
+        expect.objectContaining({ ledgerType: 'CLEARING', tenderId: UPI_TENDER, debit: '6108.00' }),
+      ]);
+      expect(book.ledgers[0]).toMatchObject({ ledgerType: 'CLEARING', debit: '6108.00' });
+      expect(book.rows[0]).toMatchObject({ ledgerType: 'CLEARING', debit: '6108.00' });
+    });
+
+    it('leaves them out of the lines with no tender', async () => {
+      await noTender();
+      for (const kind of ['byType', 'rows'] as const) {
+        expect(read(kind)!.text).toContain("x.tender_id IS NULL AND x.ledger_type <> 'CLEARING'");
+      }
+    });
+  });
 
   // ── the snapshot ──────────────────────────────────────────────────────────
   describe('the snapshot', () => {

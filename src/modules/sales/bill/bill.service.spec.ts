@@ -1375,6 +1375,40 @@ describe('BillService', () => {
       );
     });
 
+    it('a draft save of a taxed line without its tax → 422 SALE_BILL_LINE_TAX_MISSING', async () => {
+      Object.assign(prisma, {
+        company: {
+          findUnique: jest.fn().mockResolvedValue({
+            compStateCode: '33',
+            compGstRegType: 'REGULAR',
+            compGstApplicable: true,
+            compGstinNo: null,
+          }),
+        },
+        taxRateMaster: { findMany: jest.fn().mockResolvedValue([]) },
+      });
+      prisma.saleBillItem.create.mockResolvedValue(
+        makeItem({
+          sbiTaxPerc: new Prisma.Decimal(18),
+          sbiTaxableAmt: new Prisma.Decimal(200000),
+          sbiCgstAmt: new Prisma.Decimal(0),
+          sbiSgstAmt: new Prisma.Decimal(0),
+          sbiIgstAmt: new Prisma.Decimal(0),
+        }),
+      );
+      const items = [
+        { sbiItemId: ITEM_MASTER_ID, sbiItemUnitId: ITEM_UNIT_ID, sbiGodownId: GODOWN_ID },
+      ] as SaveBillDto['items'];
+      const refused = await service.save(baseDto({ items })).then(
+        () => null,
+        (e: { getStatus(): number; getResponse(): unknown }) => e,
+      );
+      expect(refused?.getStatus()).toBe(422);
+      expect((refused?.getResponse() as { errors: unknown[] }).errors).toEqual([
+        expect.objectContaining({ code: 'SALE_BILL_LINE_TAX_MISSING', field: 'sbiTaxPerc' }),
+      ]);
+    });
+
     it('R2 review m7: a draft save with a not-for-sale item → 422 SALE_BILL_ITEM_NOT_FOR_SALE', async () => {
       // only the not-for-sale read (where itemAllowSales: false) finds the item
       prisma.itemMaster.findMany.mockImplementation(((args: {
@@ -1443,6 +1477,95 @@ describe('BillService', () => {
       prisma.saleBill.create.mockRejectedValueOnce(clash(['sb_id', 'sb_acc_year']));
       const { body } = await refusal();
       expect(body.errors).toEqual([expect.objectContaining({ code: 'SALE_BILL_DUPLICATE' })]);
+    });
+  });
+
+  describe('the tax check of a save: what it is told (bill-line-tax.rule.ts)', () => {
+    const untaxed = (o: Partial<SaleBillItem> = {}) =>
+      makeItem({
+        sbiTaxPerc: new Prisma.Decimal(18),
+        sbiTaxableAmt: new Prisma.Decimal(200000),
+        sbiCgstAmt: new Prisma.Decimal(0),
+        sbiSgstAmt: new Prisma.Decimal(0),
+        sbiIgstAmt: new Prisma.Decimal(0),
+        ...o,
+      });
+    const line = { sbiItemId: ITEM_MASTER_ID, sbiItemUnitId: ITEM_UNIT_ID, sbiGodownId: GODOWN_ID };
+    const made = new Date('2027-01-01T09:00:00Z');
+    const stopped = new Date('2027-01-01T10:00:00Z');
+    const arrived = new Date('2027-01-01T12:00:00Z');
+    let session: jest.Mock;
+
+    beforeEach(() => {
+      session = jest.fn().mockResolvedValue(null);
+      Object.assign(prisma, {
+        company: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          findUnique: jest.fn().mockResolvedValue({
+            compStateCode: '33',
+            compGstRegType: 'REGULAR',
+            compGstApplicable: true,
+            compGstinNo: null,
+          }),
+        },
+        taxRateMaster: { findMany: jest.fn().mockResolvedValue([]) },
+        tillSession: { findFirst: session },
+      });
+    });
+
+    const applySave = (existing: SaleBill, opts: object) => {
+      // the stored line first; then the line the save writes
+      prisma.saleBillItem.findMany.mockResolvedValue([untaxed({ sbiId: LINE_B_ID })]);
+      prisma.saleBillItem.create.mockResolvedValue(untaxed());
+      prisma.saleBill.update.mockResolvedValue(makeBill({ sbPosStcd: '33' }));
+      return service
+        .applySaveInTx(
+          prisma as never,
+          existing,
+          baseDto({ sbId: BILL_ID, items: [line] as SaveBillDto['items'] }),
+          'vkpos',
+          new Date(),
+          opts,
+        )
+        .then(
+          () => 'saved',
+          (e: { getResponse(): { errors: { code: string }[] } }) => e.getResponse().errors[0].code,
+        );
+    };
+
+    it('an amend: the bill as POSTED, so a line that had no tax then is kept', async () => {
+      expect(await applySave(makeBill({ sbPosStcd: '33' }), { amend: true })).toBe('saved');
+      // posted in another state: the line has lost its tax now
+      expect(await applySave(makeBill({ sbPosStcd: '32' }), { amend: true })).toBe(
+        'SALE_BILL_LINE_TAX_MISSING',
+      );
+    });
+
+    it('a draft save over a draft has no such line to keep', async () => {
+      expect(await applySave(makeBill({ sbPosStcd: '33' }), {})).toBe('SALE_BILL_LINE_TAX_MISSING');
+    });
+
+    it('a draft save: the bill’s own time, and when it reached this server', async () => {
+      const closed = { tssStatus: 'CLOSED', tssBillingEndedOn: stopped, tssClosedOn: stopped };
+      const save = async (sbBillDatetime: Date, sbCreatedOn: Date) => {
+        prisma.saleBillItem.create.mockResolvedValue(untaxed());
+        prisma.saleBill.create.mockResolvedValue(
+          makeBill({ sbPosStcd: '33', sbSessionId: BILL_ID, sbBillDatetime, sbCreatedOn }),
+        );
+        return service.save(baseDto({ items: [line] as SaveBillDto['items'] })).then(
+          () => 'saved',
+          (e: { getResponse(): { errors: { code: string }[] } }) => e.getResponse().errors[0].code,
+        );
+      };
+      session.mockResolvedValue(closed);
+      expect(await save(made, arrived)).toBe('saved');
+      expect(await save(arrived, arrived)).toBe('SALE_BILL_LINE_TAX_MISSING'); // made after it stopped
+      expect(await save(made, made)).toBe('SALE_BILL_LINE_TAX_MISSING'); // here before it stopped
+      expect(session.mock.calls[0][0].where).toMatchObject({
+        tssId: BILL_ID,
+        tssCompanyId: makeBill().sbCompanyId,
+        tssBranchId: makeBill().sbBranchId,
+      });
     });
   });
 

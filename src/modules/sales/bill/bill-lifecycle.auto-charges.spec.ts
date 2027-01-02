@@ -45,6 +45,21 @@ describe('BillLifecycleService — freight / loading / unloading (Sales Bill R3)
     expect(h.postCore).not.toHaveBeenCalled();
   });
 
+  it('a post tells the tax check when the bill was made and when it reached this server', async () => {
+    const h = postHarness();
+    const made = new Date('2027-01-01T09:00:00Z');
+    const arrived = new Date('2027-01-01T12:00:00Z');
+    const bill = { sbSessionId: 'till-1', sbBillDatetime: made, sbCreatedOn: arrived };
+    const told = () => (h.runGuards.mock.calls.at(-1) as unknown[])[4];
+
+    await h.post(bill, { chargesChecked: true });
+    expect(told()).toMatchObject({
+      arrival: { sessionId: 'till-1', docTime: made, arrivedAt: arrived },
+    });
+    await h.post(bill, { chargesChecked: true, fromPhone: true });
+    expect(told()).toMatchObject({ arrival: 'phone' });
+  });
+
   it('does not check twice in save-and-post, nor a bill from before R3', async () => {
     const h = postHarness();
 

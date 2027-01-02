@@ -9,6 +9,9 @@ export const TENDER_BOOKS_ERROR = {
   DATE_REQUIRED: 'DATE_REQUIRED',
 } as const;
 
+/** CLEARING: money a UPI / card tender took, until the bank pays it out. */
+export type TenderBookLedgerType = 'CASH' | 'BANK' | 'CLEARING';
+
 /** One money line in the range, labelled with its tender (null = no tender). */
 export interface TenderBookRow {
   voucherDate: string;
@@ -23,7 +26,7 @@ export interface TenderBookRow {
   partyName: string | null;
   ledgerId: string;
   ledgerName: string;
-  ledgerType: 'CASH' | 'BANK';
+  ledgerType: TenderBookLedgerType;
   tenderId: string | null;
   tenderName: string | null;
   tenderTypeId: number | null;
@@ -34,7 +37,7 @@ export interface TenderBookRow {
   credit: string;
 }
 
-/** One tender (or tender type) on one cash / bank ledger. tenderId / tenderTypeId null = no tender. */
+/** One tender (or tender type) on one cash / bank / clearing ledger. tenderId / tenderTypeId null = no tender. */
 export interface TenderBookGroup {
   key: string;
   tenderId: string | null;
@@ -43,7 +46,7 @@ export interface TenderBookGroup {
   tenderTypeName: string | null;
   ledgerId: string;
   ledgerName: string;
-  ledgerType: 'CASH' | 'BANK';
+  ledgerType: TenderBookLedgerType;
   /** Σ of the year's labelled lines before fromDate (no opening set: it has no tender). */
   opening: string;
   debit: string;
@@ -51,11 +54,11 @@ export interface TenderBookGroup {
   closing: string;
 }
 
-/** Per cash / bank ledger: the books, so Σ groups + the opening set reconciles to the balance. */
+/** Per cash / bank / clearing ledger: the books, so Σ groups + the opening set reconciles to the balance. */
 export interface TenderBookLedger {
   ledgerId: string;
   ledgerName: string;
-  ledgerType: 'CASH' | 'BANK';
+  ledgerType: TenderBookLedgerType;
   /** The year's opening set (acc_opening_balance) — not a transaction, so in no tender group. */
   openingSet: string;
   opening: string;

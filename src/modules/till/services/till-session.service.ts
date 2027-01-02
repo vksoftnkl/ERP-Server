@@ -79,6 +79,7 @@ import {
 } from '../till-dates';
 import { throwTill, throwTillBadRequest, throwTillNotFound, tillErrorCodeOf } from '../till-errors';
 import { resolveRoleLedgers } from '../../accountsModule/ledgerRole/ledger-map.helper';
+import { isLateArrival } from '../late-arrival';
 import type { TillSettings } from '../till.settings';
 import { TillApprovalService, type GateAsk, type GateVerdict } from './till-approval.service';
 import { TillDayService } from './till-day.service';
@@ -3013,15 +3014,11 @@ export class TillSessionService {
     if (named && status !== TillSessionStatus.OPEN && status !== TillSessionStatus.SUSPENDED) {
       // Billing had stopped (COUNTING, PENDING_APPROVAL, CLOSED, VOIDED).
       const stoppedAt = session.tssBillingEndedOn ?? session.tssClosedOn;
-      const late =
+      if (
         scope.lateArrivalOk === true &&
-        status !== TillSessionStatus.VOIDED &&
-        !!scope.docTime &&
-        !!scope.arrivedAt &&
-        !!stoppedAt &&
-        scope.docTime.getTime() <= stoppedAt.getTime() &&
-        scope.arrivedAt.getTime() > stoppedAt.getTime();
-      if (late) {
+        stoppedAt &&
+        isLateArrival(session, scope.docTime, scope.arrivedAt)
+      ) {
         const ref = this.assertOwnedHere(session, {
           ...scope,
           userId: caller.userId,

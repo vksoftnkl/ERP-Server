@@ -14,6 +14,7 @@ import {
   type NoTenderPayload,
   type TenderBookGroup,
   type TenderBookLedger,
+  type TenderBookLedgerType,
   type TenderBookRow,
   type TenderDayBookPayload,
 } from './tender-day-book.types';
@@ -53,7 +54,7 @@ interface RawRow {
   party_name: string | null;
   ledger_id: string;
   ledger_name: string;
-  ledger_type: 'CASH' | 'BANK';
+  ledger_type: TenderBookLedgerType;
   side: 'DR' | 'CR';
   is_mirror: boolean;
   tender_id: string | null;
@@ -65,7 +66,7 @@ interface RawRow {
 
 /**
  * Notes 126 §4 — the Day Book by tender and the money lines with no tender:
- * the cash and bank ledgers' legs, each labelled with the tender it moved by
+ * the cash, bank and clearing (UPI, card) ledgers' legs, each labelled with the tender it moved by
  * (`labelledMoneyLinesSql`). Read only, one REPEATABLE READ snapshot per call,
  * custom plans (see prisma-generic-plan-slow-reports). Who may read it: the
  * Account Day Summary's readers — menu 284, or 181 Day Book Detail.
@@ -100,7 +101,7 @@ export class TenderDayBookService {
         {
           ledger_id: string;
           ledger_name: string;
-          ledger_type: 'CASH' | 'BANK';
+          ledger_type: TenderBookLedgerType;
           tender_id: string | null;
           tender_name: string | null;
           tender_type_id: number | null;
@@ -113,7 +114,7 @@ export class TenderDayBookService {
         WITH x0 AS (${lines}),
         -- the group key once, so SELECT and GROUP BY read the same column
         x AS (SELECT x0.*, CASE WHEN ${byType} THEN NULL ELSE x0.tender_id END AS gkey FROM x0)
-        SELECT x.ledger_id, l.led_name AS ledger_name, upper(l.led_ledger_type) AS ledger_type,
+        SELECT x.ledger_id, l.led_name AS ledger_name, x.ledger_type,
                x.gkey AS tender_id, max(tm.tnd_name) AS tender_name,
                x.tender_type_id, max(tt.ttm_type_name) AS tender_type_name,
                COALESCE(sum(x.signed) FILTER (WHERE x.voucher_date < ${scope.from}), 0) AS opening,
@@ -123,7 +124,7 @@ export class TenderDayBookService {
           JOIN accounts.acc_ledger_master l ON l.led_id = x.ledger_id::uuid
           LEFT JOIN accounts.acc_tender_master tm ON tm.tnd_id = x.gkey::uuid
           LEFT JOIN accounts.acc_tender_types tt ON tt.ttm_type_id = x.tender_type_id
-         GROUP BY x.ledger_id, l.led_name, l.led_ledger_type, x.gkey, x.tender_type_id
+         GROUP BY x.ledger_id, l.led_name, x.ledger_type, x.gkey, x.tender_type_id
          ORDER BY l.led_name, x.tender_type_id NULLS LAST, x.gkey`;
 
       const groups: TenderBookGroup[] = [];
@@ -234,7 +235,7 @@ export class TenderDayBookService {
         WITH x AS (${lines})
         SELECT vt.vchr_type_code AS code, count(*)::int AS n, sum(x.amount) AS amt
           FROM x LEFT JOIN accounts.acc_voucher_types vt ON vt.vchr_type_id = x.voucher_type_id
-         WHERE x.tender_id IS NULL
+         WHERE x.tender_id IS NULL AND x.ledger_type <> 'CLEARING'
          GROUP BY vt.vchr_type_code ORDER BY 2 DESC, 1`;
       const cap = q.limit ?? DEFAULT_ROW_CAP;
       const raw = await this.rows(db, scope, true, cap + 1);
@@ -278,7 +279,7 @@ export class TenderDayBookService {
       SELECT x.voucher_id, x.acc_year, x.voucher_date, x.voucher_type_id,
              vt.vchr_type_code AS voucher_type_code, x.refno, x.branch_id, x.session_id,
              x.party_id, p.led_name AS party_name, x.ledger_id, l.led_name AS ledger_name,
-             upper(l.led_ledger_type) AS ledger_type, x.side, x.is_mirror,
+             x.ledger_type, x.side, x.is_mirror,
              x.tender_id, tm.tnd_name AS tender_name, x.tender_type_id,
              tt.ttm_type_name AS tender_type_name, x.amount
         FROM x
@@ -287,7 +288,7 @@ export class TenderDayBookService {
         LEFT JOIN accounts.acc_voucher_types vt ON vt.vchr_type_id = x.voucher_type_id
         LEFT JOIN accounts.acc_tender_master tm ON tm.tnd_id = x.tender_id::uuid
         LEFT JOIN accounts.acc_tender_types tt ON tt.ttm_type_id = x.tender_type_id
-       WHERE (NOT ${noTenderOnly} OR x.tender_id IS NULL)
+       WHERE (NOT ${noTenderOnly} OR (x.tender_id IS NULL AND x.ledger_type <> 'CLEARING'))
        ORDER BY x.voucher_date, x.refno NULLS LAST, l.led_name, x.side DESC
        LIMIT ${cap}::int`;
   }

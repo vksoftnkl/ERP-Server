@@ -89,6 +89,7 @@ import { flatTransportOf } from './bill-transport-input';
 import { throwSalesLocked, throwSalesRefusals } from '../posting/sales.errors';
 import { billLineGodownRefusals } from './bill-line-godown.rule';
 import { billLineNotForSaleRefusals, priorLinesOf } from './bill-line-sale-item.rule';
+import { billLineTaxRefusals, taxLinesOf, type BillTaxContext } from './bill-line-tax.rule';
 import { SALES_ERROR_CODES, type SalesRefusal } from '../posting/types/posting.types';
 import { SaleBillErrorCode } from './types/sale-bill-error-codes';
 import {
@@ -900,7 +901,11 @@ export class BillService {
    * same transaction as the post, so a refusal there rolls the header, the
    * lines AND the number back. Run `prepareSave` first.
    */
-  async createBillInTx(tx: Prisma.TransactionClient, saveBillDto: SaveBillDto): Promise<SaleBill> {
+  async createBillInTx(
+    tx: Prisma.TransactionClient,
+    saveBillDto: SaveBillDto,
+    opts: { fromPhone?: boolean } = {},
+  ): Promise<SaleBill> {
     // Delivery tracking decision 42 (round 2): a POS bill asking for Pickup /
     // Dispatch is refused before anything is read or a number is drawn.
     assertPosDeliveryMode(saveBillDto.sbBillMode, saveBillDto.sbDeliveryMode);
@@ -1011,6 +1016,7 @@ export class BillService {
     // R2 review m7: a line whose item is not for sale, the same way (a new bill:
     // every line is new but those carried from an order / challan).
     await this.assertLineItemsForSale(tx, items, []);
+    await this.assertLinesTaxed(tx, created, items, opts);
     await this.fillChargeTypes(tx, saveBillDto.charges);
     const charges = await this.chargeDetailService.syncDocumentCharges(
       tx,
@@ -1093,7 +1099,11 @@ export class BillService {
    * `createBillInTx`, for the same one-call save-and-post. Run `prepareSave`
    * first.
    */
-  async updateBillInTx(tx: Prisma.TransactionClient, saveBillDto: SaveBillDto): Promise<SaleBill> {
+  async updateBillInTx(
+    tx: Prisma.TransactionClient,
+    saveBillDto: SaveBillDto,
+    opts: { fromPhone?: boolean } = {},
+  ): Promise<SaleBill> {
     saveBillDto.sbSessionId = await tillSessionIdOrNull(tx, saveBillDto.sbSessionId);
     const sbId = saveBillDto.sbId!;
     const existing = await tx.saleBill.findFirst({
@@ -1128,7 +1138,7 @@ export class BillService {
       saveBillDto.sbModifiedBy,
       this.requestContextService.getUserId(),
     );
-    const { updated } = await this.applySaveInTx(tx, existing, saveBillDto, modifiedBy, now);
+    const { updated } = await this.applySaveInTx(tx, existing, saveBillDto, modifiedBy, now, opts);
     return updated;
   }
   /**
@@ -1143,7 +1153,7 @@ export class BillService {
     modifiedBy: string,
     now: Date,
     // `amend`: the bill was POSTED until /bills/amend unwound it in this transaction.
-    opts: { notes?: string; amend?: boolean } = {},
+    opts: { notes?: string; amend?: boolean; fromPhone?: boolean } = {},
   ): Promise<{ updated: SaleBill; items: SaleBillItem[] }> {
     // Decision 64: an offline site saves Sales Bill (3) bills only; then Q5,
     // the type was fixed at the first save, with the number.
@@ -1206,6 +1216,10 @@ export class BillService {
     // R2 review m7: and a NEW line whose item is not for sale (owner 19-12: the
     // lines stored before this save, an amend's posted ones, are compared with).
     await this.assertLineItemsForSale(tx, items, priorItems);
+    await this.assertLinesTaxed(tx, updated, items, {
+      fromPhone: opts.fromPhone,
+      posted: opts.amend ? { posStcd: existing.sbPosStcd, lines: taxLinesOf(priorItems) } : undefined,
+    });
     await this.fillChargeTypes(tx, saveBillDto.charges);
     const charges = await this.chargeDetailService.syncDocumentCharges(
       tx,
@@ -2084,6 +2098,41 @@ export class BillService {
         schemeId: i.sbiSchemeId,
       })),
       priorLinesOf(prior),
+    );
+    if (refusals.length > 0) {
+      throwSalesRefusals('Bill cannot be saved', refusals);
+    }
+  }
+  /** A taxed line without the tax its place of supply calls for (bill-line-tax.rule.ts). */
+  private async assertLinesTaxed(
+    tx: Prisma.TransactionClient,
+    bill: SaleBill,
+    items: readonly SaleBillItem[],
+    opts: { fromPhone?: boolean; posted?: BillTaxContext['posted'] },
+  ): Promise<void> {
+    const refusals = await billLineTaxRefusals(
+      tx,
+      {
+        companyId: bill.sbCompanyId,
+        branchId: bill.sbBranchId,
+        custId: bill.sbCustId,
+        custGstType: bill.sbCustGstType,
+        posStcd: bill.sbPosStcd,
+        docType: bill.sbDocType,
+      },
+      taxLinesOf(items),
+      {
+        posted: opts.posted,
+        arrival: opts.fromPhone
+          ? 'phone'
+          : opts.posted
+            ? undefined
+            : {
+                sessionId: bill.sbSessionId,
+                docTime: bill.sbBillDatetime,
+                arrivedAt: bill.sbCreatedOn,
+              },
+      },
     );
     if (refusals.length > 0) {
       throwSalesRefusals('Bill cannot be saved', refusals);

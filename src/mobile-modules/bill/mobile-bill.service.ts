@@ -123,6 +123,7 @@ export class MobileBillService {
             sbUserId: userId,
             sbBillDate: billDay,
           }),
+          { fromPhone: true },
         );
         const { sbId, sbAccYear } = posted.done.keys;
         // The uploaded bill's own row only (never its voucher): on create,

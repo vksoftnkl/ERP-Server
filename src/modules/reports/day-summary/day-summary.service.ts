@@ -8,6 +8,7 @@ import {
   throwAccountsForbidden,
   throwUnprocessable,
 } from 'src/common/utils/module-service.utils';
+import { isClearingLedgerSql } from '../common/clearing-ledger.sql';
 import {
   countedLegsSql,
   createdByJoinSql,
@@ -651,24 +652,17 @@ export class DaySummaryService {
       .filter(([, c]) => c.moneyKind !== null)
       .map(([id]) => id);
     const types = await this.loadTypes(db);
+    const clearing = isClearingLedgerSql(scope.companyId, Prisma.sql`l.led_id`);
     const ledgers = await db.$queryRaw<
       { id: string; name: string; group_id: string; is_deleted: boolean; clearing: boolean }[]
     >`
         SELECT l.led_id AS id, l.led_name AS name, l.led_group_id AS group_id,
                l.led_is_deleted AS is_deleted,
-               EXISTS (SELECT 1 FROM accounts.acc_tender_master t
-                        WHERE t.tnd_ledger_id = l.led_id
-                          AND t.tnd_company_id = ${scope.companyId}::uuid
-                          AND t.tnd_is_deleted = false
-                          AND t.tnd_settlement_ledger_id IS NOT NULL) AS clearing
+               ${clearing} AS clearing
           FROM accounts.acc_ledger_master l
          WHERE (l.led_company_id IS NULL OR l.led_company_id = ${scope.companyId}::uuid)
            AND (l.led_group_id = ANY(${cashBankGroups}::uuid[])
-                OR EXISTS (SELECT 1 FROM accounts.acc_tender_master t
-                            WHERE t.tnd_ledger_id = l.led_id
-                              AND t.tnd_company_id = ${scope.companyId}::uuid
-                              AND t.tnd_is_deleted = false
-                              AND t.tnd_settlement_ledger_id IS NOT NULL))`;
+                OR ${clearing})`;
     const money: MoneyLedger[] = [];
     for (const l of ledgers) {
       const kind: MoneyKind | null =

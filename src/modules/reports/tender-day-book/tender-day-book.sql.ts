@@ -1,14 +1,25 @@
 import { Prisma } from '@prisma/client';
+import { isClearingLedgerSql } from '../common/clearing-ledger.sql';
 
 /**
- * Notes 126 §4 — every leg on a CASH / BANK ledger, LABELLED with the tender it
+ * Notes 126 §4 — every leg on a CASH / BANK / CLEARING ledger, LABELLED with the tender it
  * moved by. The legs are the books (they are what the Trial Balance and every
  * ledger balance read); the tender rows (`acc_tender_detail`) only label them,
  * so the Day Book by tender always adds up to the cash and bank ledgers, and
  * what no row labels is the "money line with no tender" a user goes looking for.
  *
  * A row labels the ledger it names or its settlement ledger (a card / UPI
- * payment out leaves the bank while the row names the clearing ledger).
+ * payment out leaves the bank while the row names the clearing ledger). The settlement
+ * ledger counts only when the voucher has no leg on the ledger the row names: a bill paid
+ * half by UPI and half into the bank has both legs, and its UPI row belongs to the first.
+ *
+ * CLEARING (UPI, card: isClearingLedgerSql) as the Account Day Summary shows it (02-01-2027):
+ * the sale is money in to clearing, under its tender; the settlement later is money out of
+ * clearing, under the same tender (the one its statement was imported for), and money in to
+ * the bank. So a tender's receipts count once, and what is left is still to come. A tender's
+ * surcharge (UPI 300.00 + 6.00) is part of its money there, though no tender row holds it. The caller
+ * gets `ledger_type` and must leave CLEARING out of the no-tender list: a journal on a
+ * clearing ledger needs no tender (notes 126).
  *
  * A leg group (voucher, ledger, side) is labelled by the tender rows of the
  * voucher that COVERS it — the voucher itself, or for a reversal mirror the
@@ -25,7 +36,7 @@ import { Prisma } from '@prisma/client';
  * even when the cancel deleted them: its legs and its mirror's still stand.
  *
  * Columns: voucher_id, acc_year, voucher_date, voucher_type_id, refno,
- * branch_id, session_id, party_id, ledger_id, side, tender_id, tender_type_id,
+ * branch_id, session_id, party_id, ledger_id, ledger_type, side, tender_id, tender_type_id,
  * amount (positive), signed (DR +, CR −), is_mirror, src_doc_type.
  */
 export interface MoneyLinesScope {
@@ -49,6 +60,10 @@ export function labelledMoneyLinesSql(scope: MoneyLinesScope): Prisma.Sql {
              h.avh_branch_id AS branch_id, h.avh_session_id AS session_id,
              h.avh_party_id AS party_id, h.avh_src_doc_type AS src_doc_type,
              v.av_ledger_id AS ledger_id, trim(v.av_dr_cr) AS side, sum(v.av_amount) AS amount,
+             CASE WHEN upper(l.led_ledger_type) IN ('CASH', 'BANK') THEN upper(l.led_ledger_type)
+                  ELSE 'CLEARING' END AS ledger_type,
+             array_agg(v.av_ledger_id) OVER (PARTITION BY h.avh_voucher_id, h.avh_acc_year,
+                                                          trim(v.av_dr_cr)) AS side_ledgers,
              COALESCE(o.avh_voucher_id, h.avh_voucher_id) AS cover_vid,
              COALESCE(o.avh_src_doc_type, h.avh_src_doc_type) AS cover_src_type,
              COALESCE(o.avh_src_doc_id, h.avh_src_doc_id) AS cover_src_id,
@@ -59,7 +74,9 @@ export function labelledMoneyLinesSql(scope: MoneyLinesScope): Prisma.Sql {
           ON v.av_voucher_id = h.avh_voucher_id AND v.av_acc_year = h.avh_acc_year
          AND v.av_is_deleted = false
         JOIN accounts.acc_ledger_master l
-          ON l.led_id = v.av_ledger_id AND upper(l.led_ledger_type) IN ('CASH', 'BANK')
+          ON l.led_id = v.av_ledger_id
+         AND (upper(l.led_ledger_type) IN ('CASH', 'BANK')
+              OR ${isClearingLedgerSql(scope.companyId, Prisma.sql`l.led_id`)})
         LEFT JOIN accounts.acc_voucher_header o
           ON o.avh_reversal_voucher_id = h.avh_voucher_id
          AND o.avh_reversal_acc_year = h.avh_acc_year
@@ -73,7 +90,7 @@ export function labelledMoneyLinesSql(scope: MoneyLinesScope): Prisma.Sql {
          AND (${scope.from}::date IS NULL OR h.avh_voucher_date >= ${scope.from}::date)
        GROUP BY h.avh_voucher_id, h.avh_acc_year, h.avh_voucher_date, h.avh_voucher_type_id,
                 h.avh_voucher_refno, h.avh_branch_id, h.avh_session_id, h.avh_party_id,
-                h.avh_src_doc_type, v.av_ledger_id, trim(v.av_dr_cr),
+                h.avh_src_doc_type, v.av_ledger_id, l.led_ledger_type, trim(v.av_dr_cr),
                 o.avh_voucher_id, o.avh_src_doc_type, o.avh_src_doc_id, o.avh_voucher_status,
                 h.avh_src_doc_id, h.avh_voucher_status
     ),
@@ -82,7 +99,9 @@ export function labelledMoneyLinesSql(scope: MoneyLinesScope): Prisma.Sql {
              t.td_tender_type_id AS tender_type_id, sum(t.td_amount) AS amt
         FROM legs g
         JOIN accounts.acc_tender_detail t
-          ON (t.td_tender_ledger_id = g.ledger_id OR t.td_settle_ledger_id = g.ledger_id)
+          ON (t.td_tender_ledger_id = g.ledger_id
+              OR (t.td_settle_ledger_id = g.ledger_id
+                  AND (t.td_tender_ledger_id = ANY (g.side_ledgers)) IS NOT TRUE))
          AND (t.td_is_deleted = false OR g.cover_status = 'CANCELLED')
          AND (
                ( trim(t.td_dr_cr) = CASE WHEN g.is_mirror
@@ -98,6 +117,16 @@ export function labelledMoneyLinesSql(scope: MoneyLinesScope): Prisma.Sql {
                                              ELSE CASE g.side WHEN 'DR' THEN 'CR' ELSE 'DR' END END )
              )
        GROUP BY 1, 2, 3, 4, 5
+      -- rows of 0.00 label nothing: the leg stays, with no tender
+      HAVING sum(t.td_amount) > 0
+      UNION ALL
+      -- a settlement has no tender row: its clearing leg is of the statement's tender
+      SELECT g.vid, g.ledger_id, g.side, ct.tnd_id, ct.tnd_type_id, g.amount
+        FROM legs g
+        JOIN accounts.acc_settlement_import i ON i.asi_id = g.cover_src_id
+        JOIN accounts.acc_tender_master ct
+          ON ct.tnd_id = i.asi_tender_id AND ct.tnd_ledger_id = g.ledger_id
+       WHERE g.cover_src_type = 'TENDER_SETTLEMENT' AND g.ledger_type = 'CLEARING'
     ),
     att AS (
       SELECT g.*, lb.tender_id, lb.tender_type_id, lb.amt,
@@ -107,21 +136,21 @@ export function labelledMoneyLinesSql(scope: MoneyLinesScope): Prisma.Sql {
     ),
     lines AS (
       SELECT vid, y, d, type_id, refno, branch_id, session_id, party_id, src_doc_type,
-             ledger_id, side, is_mirror, tender_id, tender_type_id,
-             CASE WHEN covered >= amount THEN round(amount * amt / covered, 2) ELSE amt END AS amount
+             ledger_id, ledger_type, side, is_mirror, tender_id, tender_type_id,
+             CASE WHEN covered >= amount OR ledger_type = 'CLEARING' THEN round(amount * amt / covered, 2) ELSE amt END AS amount
         FROM att
        WHERE tender_id IS NOT NULL
       UNION ALL
       SELECT DISTINCT ON (vid, ledger_id, side)
              vid, y, d, type_id, refno, branch_id, session_id, party_id, src_doc_type,
-             ledger_id, side, is_mirror, NULL::uuid, NULL::int,
+             ledger_id, ledger_type, side, is_mirror, NULL::uuid, NULL::int,
              amount - COALESCE(covered, 0)
         FROM att
-       WHERE COALESCE(covered, 0) < amount
+       WHERE COALESCE(covered, 0) < amount AND (covered IS NULL OR ledger_type <> 'CLEARING')
     )
     SELECT vid::text AS voucher_id, y AS acc_year, to_char(d, 'YYYY-MM-DD') AS voucher_date,
            type_id AS voucher_type_id, refno, branch_id::text, session_id::text, party_id::text,
-           src_doc_type, ledger_id::text, side, is_mirror, tender_id::text, tender_type_id,
+           src_doc_type, ledger_id::text, ledger_type, side, is_mirror, tender_id::text, tender_type_id,
            amount, CASE side WHEN 'DR' THEN amount ELSE -amount END AS signed
       FROM lines
      WHERE amount <> 0`;

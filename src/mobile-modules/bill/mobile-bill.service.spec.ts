@@ -132,6 +132,7 @@ describe('MobileBillService.create', () => {
     const answer = await service.create(dto({ sbBillDate: '2026-11-17T09:00:00+05:30' }));
 
     expect(lifecycle.saveAndPostInTx).toHaveBeenCalledTimes(1);
+    expect((lifecycle.saveAndPostInTx.mock.calls[0] as unknown[])[2]).toEqual({ fromPhone: true });
     const sent = (lifecycle.saveAndPostInTx.mock.calls[0] as unknown[])[1] as Record<
       string,
       unknown

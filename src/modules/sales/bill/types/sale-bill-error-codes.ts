@@ -53,6 +53,12 @@ export enum SaleBillErrorCode {
    * draft save, validate, post and amend refuse it; a posted bill is left as it is.
    */
   ITEM_NOT_FOR_SALE = 'SALE_BILL_ITEM_NOT_FOR_SALE',
+  /**
+   * A line's GST % is above 0 but the tax its place of supply calls for is 0.00
+   * (bill-line-tax.rule.ts). 422 via throwSalesRefusals, field sbiTaxPerc, line n,
+   * params { item, gst, tax }. The draft save, validate, post and amend refuse it.
+   */
+  LINE_TAX_MISSING = 'SALE_BILL_LINE_TAX_MISSING',
   /** Posting a bill that has no bill number (sbBillSlno / sbBillRefno) assigned. */
   NUMBER_MISSING = 'SALE_BILL_NUMBER_MISSING',
   /** Posting a bill whose voucher was already posted and cancelled in accounts. */

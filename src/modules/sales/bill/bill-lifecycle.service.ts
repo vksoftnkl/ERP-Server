@@ -95,6 +95,7 @@ import {
   priorLinesOf,
   storedBillLines,
 } from './bill-line-sale-item.rule';
+import { billLineTaxRefusals, taxLinesOf, type BillTaxContext } from './bill-line-tax.rule';
 import {
   SALES_ERROR_CODES,
   createGuardContext,
@@ -125,6 +126,7 @@ import {
   readStoredBill,
 } from './bill-auto-charges.reader';
 import { BillAutoChargesService } from './bill-auto-charges.service';
+import { keepTillOnAmend } from './bill-amend-till';
 import { BillService } from './bill.service';
 import {
   couponInputOf,
@@ -316,7 +318,11 @@ export class BillLifecycleService {
       // A POSTED bill is validated for its AMEND: judged with the lines and the customer it
       // was posted with, as the amend judges it.
       const posted = await this.postedBillOf(tx, dto);
-      await this.runGuards(tx, snap, ctx, guard, { adjustments: dto.adjustments, ...posted });
+      await this.runGuards(tx, snap, ctx, guard, {
+        adjustments: dto.adjustments,
+        arrival: { sessionId: snap.sessionId, docTime: snap.billDatetime, arrivedAt: new Date() },
+        ...posted,
+      });
       // What each carried charge row may name, as the save checks it before that lock.
       guard.refusals.push(
         ...(await this.bills.carriedRowsDryRun(
@@ -483,7 +489,12 @@ export class BillLifecycleService {
   private async postedBillOf(
     tx: Prisma.TransactionClient,
     dto: ValidateBillDto,
-  ): Promise<{ priorItems?: SaleBillItem[]; priorCustId?: string | null; stillPosted?: boolean }> {
+  ): Promise<{
+    priorItems?: SaleBillItem[];
+    priorCustId?: string | null;
+    priorPosStcd?: string | null;
+    stillPosted?: boolean;
+  }> {
     const bill = dto.sbId
       ? await tx.saleBill.findFirst({
           where: {
@@ -501,7 +512,12 @@ export class BillLifecycleService {
     const priorItems = await tx.saleBillItem.findMany({
       where: { sbiBillId: bill.sbId, sbiAccYear: bill.sbAccYear, sbiIsDeleted: false },
     });
-    return { priorItems, priorCustId: bill.sbCustId ?? null, stillPosted: true };
+    return {
+      priorItems,
+      priorCustId: bill.sbCustId ?? null,
+      priorPosStcd: bill.sbPosStcd,
+      stillPosted: true,
+    };
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -688,12 +704,13 @@ export class BillLifecycleService {
    * clash with `BillService.throwIfDuplicate`.
    *
    * `giveCoupons` is the answer of CouponGiveService.prepare. The phone does
-   * not pass it: its bills give no coupons.
+   * not pass it: its bills give no coupons. `fromPhone`: made on a phone, maybe offline
+   * and long ago (bill-line-tax.rule.ts).
    */
   async saveAndPostInTx(
     tx: Prisma.TransactionClient,
     dto: SaveBillDto,
-    { giveCoupons = false }: { giveCoupons?: boolean } = {},
+    { giveCoupons = false, fromPhone = false }: { giveCoupons?: boolean; fromPhone?: boolean } = {},
   ): Promise<BillSavedAndPosted> {
     const { post: _post, overrides, ...saveDto } = dto;
     void _post;
@@ -716,8 +733,8 @@ export class BillLifecycleService {
       await this.coupons.lock(tx, { companyId, branchId, accYear, billId: null }, codes, isoToday());
     }
     const saved = saveDto.sbId
-      ? await this.bills.updateBillInTx(tx, saveDto)
-      : await this.bills.createBillInTx(tx, saveDto);
+      ? await this.bills.updateBillInTx(tx, saveDto, { fromPhone })
+      : await this.bills.createBillInTx(tx, saveDto, { fromPhone });
     const keys: BillKeys = {
       sbId: saved.sbId,
       sbCompanyId: saved.sbCompanyId,
@@ -730,7 +747,7 @@ export class BillLifecycleService {
     const posted = await this.postDraftInTx(
       tx,
       bill,
-      { overrides, adjustments: saveDto.adjustments, chargesChecked: true, giveCoupons },
+      { overrides, adjustments: saveDto.adjustments, chargesChecked: true, giveCoupons, fromPhone },
       now,
     );
     return { keys, posted };
@@ -756,6 +773,7 @@ export class BillLifecycleService {
       /** The save in this same transaction has just checked freight / loading / unloading. */
       chargesChecked?: boolean;
       giveCoupons?: boolean;
+      fromPhone?: boolean;
     },
     now: Date,
   ): Promise<PostResult | null> {
@@ -806,7 +824,16 @@ export class BillLifecycleService {
       canOverride: ctx.rights.override,
       throwOnRefusal: false,
     });
-    await this.runGuards(tx, snap, ctx, guard, { adjustments: opts.adjustments });
+    await this.runGuards(tx, snap, ctx, guard, {
+      adjustments: opts.adjustments,
+      arrival: opts.fromPhone
+        ? 'phone'
+        : {
+            sessionId: bill.sbSessionId,
+            docTime: bill.sbBillDatetime ?? null,
+            arrivedAt: bill.sbCreatedOn,
+          },
+    });
     // Sales Bill R3 (S4): a stored draft is judged with its own kept rates (A2-27). Not again
     // after its own save in save-and-post: since 23-12-2026 the three charges of an order bill
     // come from the order LINES' rates, which no other bill can use up.
@@ -1233,6 +1260,7 @@ export class BillLifecycleService {
       void _e;
       void _o;
       void _p;
+      await keepTillOnAmend(tx, bill, saveDto);
       const { updated, items } = await this.bills.applySaveInTx(
         tx,
         draft,
@@ -1257,6 +1285,7 @@ export class BillLifecycleService {
         adjustments: dto.adjustments,
         priorItems,
         priorCustId: bill.sbCustId ?? null,
+        priorPosStcd: bill.sbPosStcd,
       });
       if (guard.refusals.length > 0) {
         throwSalesRefusals('Bill cannot be amended', guard.refusals);
@@ -1319,6 +1348,10 @@ export class BillLifecycleService {
       priorItems?: SaleBillItem[];
       /** Amend: the customer the bill was posted for (null = none; undefined = not an amend). */
       priorCustId?: string | null;
+      /** Amend: the place of supply the bill was posted with. */
+      priorPosStcd?: string | null;
+      /** Not an amend: when the bill was made and reached this server (a late one is not lost). */
+      arrival?: BillTaxContext['arrival'];
       /**
        * /validate of a POSTED bill: nothing is unwound, so its orders still count its own
        * quantity as delivered. An amend has already given that back.
@@ -1385,6 +1418,17 @@ export class BillLifecycleService {
       ? priorLinesOf(opts.priorItems)
       : await storedBillLines(tx, snap.sbId, snap.accYear);
     for (const r of await billLineNotForSaleRefusals(tx, snap.items, priorLines)) {
+      refuse(g, r.code, r.message, { field: r.field, line: r.line, params: r.params });
+    }
+
+    // A taxed line whose place of supply left it without tax (owner 02-01-2027).
+    for (const r of await billLineTaxRefusals(tx, snap, snap.items, {
+      posted: opts.priorItems && {
+        posStcd: opts.priorPosStcd ?? null,
+        lines: taxLinesOf(opts.priorItems),
+      },
+      arrival: opts.priorItems ? undefined : opts.arrival,
+    })) {
       refuse(g, r.code, r.message, { field: r.field, line: r.line, params: r.params });
     }
 

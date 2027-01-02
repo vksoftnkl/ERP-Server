@@ -595,7 +595,7 @@ describe('BillLifecycleService.runGuards — lock order', () => {
     const snap = {
       sbId: 'b1', companyId: 'c', branchId: 'b', accYear: '2026-2027', deviceId: 'd', billDate: '2026-12-26',
       custId: null, srcDocType: null, srcDocId: null, salesmanId: [], tenders: [], charges: [], billAmt: 0, taxAmt: 0,
-      items: [{ itemId: 'item-1', lineNo: 1, srcDocType: 'SALES_ORDER', srcDocId: SO_A, srcItemId: 'l1' }],
+      items: [{ itemId: 'item-1', lineNo: 1, srcDocType: 'SALES_ORDER', srcDocId: SO_A, srcItemId: 'l1', taxPerc: 0, taxableAmt: 0 }],
     };
     await (svc as unknown as { runGuards: (...a: unknown[]) => Promise<void> })
       .runGuards(tx, snap, { settings: {}, businessToday: '2026-12-26' }, { dryRun, refusals: [], warnings: [], overrides: [] }, {})
