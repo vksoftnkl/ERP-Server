@@ -4601,7 +4601,7 @@ SELECT o.so_id, o.so_company_id, o.so_branch_id, o.so_acc_year,
        COALESCE(NULLIF(btrim(o.so_cust_phone), ''), c.cus_phone1) AS cus_phone,
        a.arm_id, a.arm_name, ct.ctm_id, ct.ctm_name,
        CASE WHEN o.so_delivery_hold THEN 'DELIVERY HOLD'
-            WHEN o.is_part_billed THEN 'PART-BILLED'
+            WHEN o.is_part_billed THEN 'PART-DELIVERED'
             ELSE 'FRESH' END AS desk_status,
        o.is_part_billed, o.so_status, o.so_priority, (o.so_priority = 'URGENT') AS is_quick,
        o.so_delivery_hold, o.so_delivery_hold_reason,
